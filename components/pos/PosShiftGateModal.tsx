@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Lock, LogOut, Monitor, ShieldAlert, ShieldCheck, Unlock, X } from 'lucide-react';
+import { Lock, LogOut, Minimize2, Monitor, Power, ShieldAlert, ShieldCheck, Unlock, X } from 'lucide-react';
 import type { PosCaja, SesionCaja } from './types';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 
@@ -14,6 +14,9 @@ interface PosOpenShiftGateProps {
   jornadaCerradaTotal: boolean;
   errorMsg?: string | null;
   busyAction: boolean;
+  isStandaloneDesktop?: boolean;
+  onMinimizeDesktop?: () => void;
+  onCloseDesktop?: () => void;
   onOpenShift: (payload: {
     caja_id: string;
     caja_nombre: string;
@@ -34,6 +37,9 @@ export function PosOpenShiftGate({
   jornadaCerradaTotal,
   errorMsg,
   busyAction,
+  isStandaloneDesktop = false,
+  onMinimizeDesktop,
+  onCloseDesktop,
   onOpenShift,
   onExitWithoutOpen,
 }: PosOpenShiftGateProps) {
@@ -84,7 +90,29 @@ export function PosOpenShiftGate({
               )}
             </p>
           </div>
-          <Lock className="w-5 h-5 text-zinc-400" />
+          <div className="flex items-center gap-1.5">
+            {isStandaloneDesktop && onMinimizeDesktop && (
+              <button
+                type="button"
+                onClick={onMinimizeDesktop}
+                title="Minimizar ventana"
+                className="p-1.5 rounded-lg border border-zinc-200 hover:bg-zinc-100 text-zinc-600 cursor-pointer"
+              >
+                <Minimize2 className="w-4 h-4" />
+              </button>
+            )}
+            {isStandaloneDesktop && onCloseDesktop && (
+              <button
+                type="button"
+                onClick={onCloseDesktop}
+                title="Cerrar aplicación"
+                className="p-1.5 rounded-lg border border-red-200 hover:bg-red-50 text-red-600 cursor-pointer"
+              >
+                <Power className="w-4 h-4" />
+              </button>
+            )}
+            <Lock className="w-5 h-5 text-zinc-400" />
+          </div>
         </div>
 
         {jornadaCerradaTotal ? (

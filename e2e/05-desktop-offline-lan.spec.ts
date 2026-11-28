@@ -5,6 +5,9 @@ test.describe('Módulo 9: App de Escritorio Autónoma (Sin depender de Vercel) y
   test('M9-01: Abre pos-desktop con internet, cachea sesión y luego arranca 100% sin internet', async ({ page }) => {
     const state = createInitialMockState({ sesionAbierta: true });
     await setupPosMocks(page, state);
+    await page.route('**/lan/**', async (route) => {
+      await route.abort('connectionrefused');
+    });
 
     // 1. Primera apertura con internet en el bundle compilado del escritorio (:4173)
     await page.goto('http://localhost:4173');
@@ -18,6 +21,9 @@ test.describe('Módulo 9: App de Escritorio Autónoma (Sin depender de Vercel) y
     await page.unroute('**/api/**');
     await page.route('**/api/**', async (route) => {
       await route.abort('internetdisconnected');
+    });
+    await page.route('http://127.0.0.1:4321/**', async (route) => {
+      await route.abort('connectionrefused');
     });
 
     // 3. Recargar la app de escritorio SIN internet -> debe abrir directo desde disco y caché local

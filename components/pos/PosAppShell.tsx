@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownCircle,
+  ArrowRightLeft,
   ArrowUpCircle,
   Bike,
   Boxes,
@@ -17,6 +18,7 @@ import {
   Lock,
   LogOut,
   Maximize2,
+  Minimize2,
   Minus,
   MonitorSmartphone,
   MoreVertical,
@@ -57,12 +59,17 @@ import {
   lanGetState,
   lanPostAction,
   lanSyncSnapshot,
+  minimizeDesktopApp,
+  closeDesktopApp,
   openCashDrawer,
   printThermalTicket,
   readScaleWeightOnce,
   type ThermalTicketData,
   useBarcodeScanner,
 } from '@/lib/posHardwareBridge';
+import PosBusyIndicator from '@/components/ui/PosBusyIndicator';
+import PosTableTransferModal from '@/components/pos/PosTableTransferModal';
+import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
 import {
   BOUND_CAJA_CACHE_KEY,
   posFetch,
@@ -135,6 +142,7 @@ function getOrdenTabLabel(orden: PosOrden): string {
 export interface PosAppShellProps {
   user?: { username: string; name: string; role: string } | null;
   onNavigateDashboard?: () => void;
+  onOpenAdminPanel?: () => void;
   isStandaloneDesktop?: boolean;
   onDesktopLogout?: () => void;
 }
@@ -142,6 +150,7 @@ export interface PosAppShellProps {
 export default function PosAppShell({
   user: propUser = null,
   onNavigateDashboard,
+  onOpenAdminPanel,
   isStandaloneDesktop = false,
   onDesktopLogout,
 }: PosAppShellProps = {}) {
@@ -149,12 +158,14 @@ export default function PosAppShell({
   const goDashboard = useCallback(() => {
     if (onNavigateDashboard) {
       onNavigateDashboard();
+    } else if (onOpenAdminPanel) {
+      onOpenAdminPanel();
     } else if (onDesktopLogout) {
       onDesktopLogout();
     } else if (typeof window !== 'undefined') {
       window.location.href = '/';
     }
-  }, [onNavigateDashboard, onDesktopLogout]);
+  }, [onNavigateDashboard, onOpenAdminPanel, onDesktopLogout]);
   const fallbackUser = user?.name || user?.username || 'Cajero Principal';
   const canEditProducts = user?.role !== 'OPERATIVO_POS';
 
@@ -222,7 +233,15 @@ export default function PosAppShell({
   const [showCobroModal, setShowCobroModal] = useState(false);
   const [deviceId, setDeviceId] = useState('');
   const [ipLocal, setIpLocal] = useState('127.0.0.1');
-  const [boundCaja, setBoundCaja] = useState<PosCaja | null>(null);
+  const [boundCaja, setBoundCaja] = useState<PosCaja | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem(BOUND_CAJA_CACHE_KEY);
+      return raw ? (JSON.parse(raw) as PosCaja) : null;
+    } catch {
+      return null;
+    }
+  });
   const [cajasLibres, setCajasLibres] = useState<PosCaja[]>([]);
   const [cajasAbiertasHoy, setCajasAbiertasHoy] = useState<string[]>([]);
 
@@ -275,6 +294,10 @@ export default function PosAppShell({
   const [calcDomLoading, setCalcDomLoading] = useState(false);
   const [notaItemTarget, setNotaItemTarget] = useState<PosOrdenItem | null>(null);
   const [notaItemText, setNotaItemText] = useState('');
+  const [showTableTransferModal, setShowTableTransferModal] = useState(false);
+  const [compoundWizardProd, setCompoundWizardProd] = useState<ProductoVenta | null>(null);
+  const [domiciliarioTargetOrden, setDomiciliarioTargetOrden] = useState<PosOrden | null>(null);
+  const [domiciliarioDraftName, setDomiciliarioDraftName] = useState('');
 
   const [cashFlowModal, setCashFlowModal] = useState<'ENTRADA' | 'SALIDA' | null>(null);
 
@@ -655,11 +678,15 @@ export default function PosAppShell({
             body: JSON.stringify(payload),
             timeoutMs: 12000,
           });
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
           if (data?.success) {
             if (opId) ackedIds.push(opId);
             if (tempOrdenId && data.orden?.id) tempOrdenIdMap[tempOrdenId] = data.orden.id;
             if (tempSesionId && data.sesion?.id) tempSesionIdMap[tempSesionId] = data.sesion.id;
+          } else if (res.status >= 400 && res.status < 500) {
+            // Error definitivo de validación de negocio (no de red): descartar de la cola para evitar "1 pend." eterno
+            console.warn('[SyncFIFO] Operación rechazada por servidor:', payload.action, data?.error);
+            if (opId) ackedIds.push(opId);
           }
         } catch {
           break; // Cortar en orden FIFO si vuelve a caer la red
@@ -669,6 +696,8 @@ export default function PosAppShell({
       if (ackedIds.length > 0) {
         await lanAckPendingOps(posConfig.ipCajaPrincipal, ackedIds);
       }
+      const afterAckOps = isPrincipal ? await lanGetPendingOps(posConfig.ipCajaPrincipal) : [];
+      setPendingLanCount(afterAckOps.length);
 
       // Paso 1B: Drenar cola residual en localStorage
       const remainingLocal: OfflineOp[] = [];
@@ -881,6 +910,10 @@ export default function PosAppShell({
 
   const handleAgregarProducto = useCallback(
     async (prod: ProductoVenta, cantidad = 1) => {
+      if (prod.es_compuesto && prod.grupos_compuesto && prod.grupos_compuesto.length > 0) {
+        setCompoundWizardProd(prod);
+        return;
+      }
       setBusyAction(true);
       try {
         const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
@@ -905,6 +938,48 @@ export default function PosAppShell({
         focusCapture();
       } catch (e: unknown) {
         notify('err', e instanceof Error ? e.message : 'Error agregando producto');
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [ordenActiva, executePosAction, fetchPosState, focusCapture, notify]
+  );
+
+  const handleConfirmCompoundProduct = useCallback(
+    async (payload: {
+      producto: ProductoVenta;
+      cantidad: number;
+      precioUnitario: number;
+      notasComanda: string;
+      componentes: import('./types').ComponenteCompuestoElegido[];
+    }) => {
+      setBusyAction(true);
+      try {
+        const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+          orden_id: ordenActiva?.id,
+          canal_venta: ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR',
+          mesa_numero: ordenActiva?.mesa_numero || null,
+          items: [
+            {
+              producto_id: payload.producto.id,
+              codigo_producto: payload.producto.codigo,
+              nombre_producto: payload.producto.nombre,
+              categoria: payload.producto.categoria,
+              cantidad: payload.cantidad,
+              unidad: 'Und',
+              precio_unitario: payload.precioUnitario,
+              notas_comanda: payload.notasComanda,
+              componentes_compuesto: payload.componentes,
+            },
+          ],
+        });
+        await fetchPosState();
+        if (res.orden?.id) setOrdenActivaId(res.orden.id);
+        setCompoundWizardProd(null);
+        setCaptureInput('');
+        focusCapture();
+      } catch (e: unknown) {
+        notify('err', e instanceof Error ? e.message : 'Error agregando plato compuesto');
       } finally {
         setBusyAction(false);
       }
@@ -2213,6 +2288,9 @@ export default function PosAppShell({
         jornadaCerradaTotal={jornadaCerradaTotal}
         errorMsg={shiftError}
         busyAction={busyAction}
+        isStandaloneDesktop={isStandaloneDesktop}
+        onMinimizeDesktop={() => void minimizeDesktopApp()}
+        onCloseDesktop={() => void closeDesktopApp()}
         onExitWithoutOpen={goDashboard}
         onOpenShift={async (payload) => {
           setBusyAction(true);
@@ -2257,6 +2335,7 @@ export default function PosAppShell({
 
   return (
     <div className="fixed inset-0 z-[9999] w-screen h-screen bg-zinc-100 text-zinc-900 flex flex-col overflow-hidden select-none font-sans">
+      <PosBusyIndicator visible={busyAction || loading} />
 
       {failedPrints.length > 0 && (
         <div className="bg-red-600 text-white px-4 py-2 text-xs font-semibold flex items-center justify-between gap-3 shrink-0">
@@ -2491,6 +2570,18 @@ export default function PosAppShell({
             )}
           </div>
 
+          {isStandaloneDesktop && (
+            <button
+              type="button"
+              onClick={() => void minimizeDesktopApp()}
+              title="Minimizar ventana"
+              className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-700 font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <Minimize2 className="w-4 h-4" />
+              <span className="hidden xl:inline">Minimizar</span>
+            </button>
+          )}
+
           <button
             onClick={() => setShowExitModal(true)}
             className="px-3 py-1.5 rounded-lg bg-white hover:bg-red-50 border border-zinc-300 hover:border-red-300 text-zinc-800 hover:text-red-700 font-semibold flex items-center gap-1 cursor-pointer"
@@ -2680,14 +2771,41 @@ export default function PosAppShell({
                     </div>
                     <div className="flex items-center gap-2">
                       {posConfig.habilitaMesas && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={openAsignarMesaModal}
+                            className="px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Utensils className="w-3.5 h-3.5 text-sky-700" />
+                            <span>{ordenActiva.mesa_numero ? 'Cambiar Mesa' : 'Asignar Mesa'}</span>
+                            <span className="text-[10px] font-mono text-zinc-500">ALT+S</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowTableTransferModal(true)}
+                            className="px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                          >
+                            <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-700" />
+                            <span>Mover / Unir</span>
+                          </button>
+                        </>
+                      )}
+                      {ordenActiva.canal_venta === 'DOMICILIO' && (
                         <button
                           type="button"
-                          onClick={openAsignarMesaModal}
+                          onClick={() => {
+                            setDomiciliarioDraftName(ordenActiva.domiciliario_nombre || '');
+                            setDomiciliarioTargetOrden(ordenActiva);
+                          }}
                           className="px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
                         >
-                          <Utensils className="w-3.5 h-3.5 text-sky-700" />
-                          <span>{ordenActiva.mesa_numero ? 'Cambiar Mesa' : 'Asignar Mesa'}</span>
-                          <span className="text-[10px] font-mono text-zinc-500">ALT+S</span>
+                          <Bike className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>
+                            {ordenActiva.domiciliario_nombre
+                              ? `Domiciliario: ${ordenActiva.domiciliario_nombre}`
+                              : 'Asignar Domiciliario'}
+                          </span>
                         </button>
                       )}
                       {posConfig.habilitaDomicilios && ordenActiva.canal_venta !== 'DOMICILIO' && (
@@ -3135,7 +3253,19 @@ export default function PosAppShell({
                 </div>
                 <div className="mt-3 pt-2 border-t border-zinc-100 flex items-center justify-between gap-2">
                   <span className="font-bold tabular-nums text-zinc-950">{formatMoney(dom.gran_total)}</span>
-                  <div className="flex gap-1.5">
+                  <div className="flex gap-1.5 flex-wrap">
+                    {dom.estado !== 'FACTURADA' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDomiciliarioDraftName(dom.domiciliario_nombre || '');
+                          setDomiciliarioTargetOrden(dom);
+                        }}
+                        className="px-2.5 py-1 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-semibold cursor-pointer"
+                      >
+                        {dom.domiciliario_nombre ? 'Cambiar Rep.' : 'Asignar Domiciliario'}
+                      </button>
+                    )}
                     {dom.estado !== 'FACTURADA' && (
                       <button onClick={() => { setOrdenActivaId(dom.id); setActiveTab('VENTAS'); }} className="px-2.5 py-1 rounded bg-zinc-900 text-white text-xs font-semibold cursor-pointer">Abrir (F1)</button>
                     )}
@@ -3160,6 +3290,18 @@ export default function PosAppShell({
           categorias={categorias}
           canEditProducts={canEditProducts}
           busyAction={busyAction}
+          onSaveCompound={async (payload) => {
+            setBusyAction(true);
+            try {
+              await executePosAction('GUARDAR_COMPUESTO_PRODUCTO', payload);
+              await fetchPosState('full');
+              notify('ok', 'Configuración de plato compuesto guardada.');
+            } catch (e: unknown) {
+              notify('err', e instanceof Error ? e.message : 'Error guardando plato compuesto');
+            } finally {
+              setBusyAction(false);
+            }
+          }}
           onSaveProducto={async (payload) => {
             setBusyAction(true);
             try {
@@ -3947,6 +4089,143 @@ export default function PosAppShell({
             <button onClick={handleCrearDomicilio} className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm cursor-pointer">
               Crear Domicilio
             </button>
+          </div>
+        </div>
+      )}
+
+      {showTableTransferModal && ordenActiva && (
+        <PosTableTransferModal
+          ordenActiva={ordenActiva}
+          mesas={mesas}
+          ordenesAbiertas={ordenesAbiertas}
+          busyAction={busyAction}
+          onClose={() => setShowTableTransferModal(false)}
+          onMoverMesa={async (mesaDestino) => {
+            setBusyAction(true);
+            try {
+              await executePosAction('CAMBIAR_CANAL_ORDEN', {
+                orden_id: ordenActiva.id,
+                canal_venta: 'SALON_MESA',
+                mesa_id: mesaDestino.id,
+                mesa_numero: mesaDestino.numero,
+              });
+              await fetchPosState();
+              setShowTableTransferModal(false);
+              notify('ok', `Pedido movido a ${mesaDestino.nombre}.`);
+            } catch (e: unknown) {
+              notify('err', e instanceof Error ? e.message : 'Error moviendo mesa');
+            } finally {
+              setBusyAction(false);
+            }
+          }}
+          onUnirMesas={async (ordenDestino) => {
+            setBusyAction(true);
+            try {
+              await executePosAction('UNIR_MESAS', {
+                orden_origen_id: ordenActiva.id,
+                orden_destino_id: ordenDestino.id,
+              });
+              await fetchPosState();
+              setOrdenActivaId(ordenDestino.id);
+              setShowTableTransferModal(false);
+              notify(
+                'ok',
+                `Mesas unidas en ${ordenDestino.mesa_numero ? `Mesa ${ordenDestino.mesa_numero}` : ordenDestino.consecutivo}.`
+              );
+            } catch (e: unknown) {
+              notify('err', e instanceof Error ? e.message : 'Error uniendo mesas');
+            } finally {
+              setBusyAction(false);
+            }
+          }}
+        />
+      )}
+
+      {compoundWizardProd && (
+        <PosCompoundWizardModal
+          producto={compoundWizardProd}
+          busyAction={busyAction}
+          onClose={() => setCompoundWizardProd(null)}
+          onConfirm={handleConfirmCompoundProduct}
+        />
+      )}
+
+      {domiciliarioTargetOrden && (
+        <div className="fixed inset-0 z-[9995] bg-zinc-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-zinc-300 max-w-sm w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
+              <div>
+                <h3 className="text-sm font-black text-zinc-950">Asignar Domiciliario</h3>
+                <p className="text-[11px] text-zinc-500">
+                  {domiciliarioTargetOrden.consecutivo} · {domiciliarioTargetOrden.cliente_nombre || 'Domicilio'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDomiciliarioTargetOrden(null)}
+                className="p-1 text-zinc-500 hover:text-zinc-900 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {(['Domiciliario 1', 'Domiciliario 2', 'Domiciliario 3'] as const).map((rep) => (
+                <button
+                  key={rep}
+                  type="button"
+                  onClick={() => setDomiciliarioDraftName(rep)}
+                  className={`py-2.5 px-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                    domiciliarioDraftName === rep
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-emerald-50'
+                  }`}
+                >
+                  {rep}
+                </button>
+              ))}
+            </div>
+
+            <input
+              type="text"
+              value={domiciliarioDraftName}
+              onChange={(e) => setDomiciliarioDraftName(e.target.value)}
+              placeholder="O escribe nombre del repartidor..."
+              className="w-full px-3 py-2 border border-zinc-300 rounded-xl text-xs font-semibold"
+            />
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDomiciliarioTargetOrden(null)}
+                className="px-4 py-2 rounded-xl border border-zinc-300 text-xs font-semibold text-zinc-700 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={busyAction || !domiciliarioDraftName.trim()}
+                onClick={async () => {
+                  setBusyAction(true);
+                  try {
+                    await executePosAction('ASIGNAR_DOMICILIARIO_ORDEN', {
+                      orden_id: domiciliarioTargetOrden.id,
+                      domiciliario_nombre: domiciliarioDraftName.trim(),
+                    });
+                    await fetchPosState();
+                    notify('ok', `Domiciliario asignado: ${domiciliarioDraftName.trim()}`);
+                    setDomiciliarioTargetOrden(null);
+                  } catch (e: unknown) {
+                    notify('err', e instanceof Error ? e.message : 'Error asignando domiciliario');
+                  } finally {
+                    setBusyAction(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+              >
+                Guardar
+              </button>
+            </div>
           </div>
         </div>
       )}

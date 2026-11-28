@@ -184,10 +184,12 @@ export async function GET(request: Request) {
         { data: catsData },
         { data: zonasData },
         { data: clisData },
+        { data: gruposCompData },
+        { data: opcionesCompData },
       ] = await Promise.all([
         supabase
           .from('productos_venta')
-          .select('id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario')
+          .select('id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos')
           .eq('activo', true)
           .order('nombre', { ascending: true }),
         supabase
@@ -210,9 +212,28 @@ export async function GET(request: Request) {
         supabase.from('pos_categorias').select('id, nombre, es_inventariable, orden').eq('activa', true).order('orden', { ascending: true }),
         supabase.from('pos_zonas').select('id, nombre, orden').eq('activa', true).order('orden', { ascending: true }),
         supabase.from('pos_clientes').select('id, nombre, telefono, direccion, barrio').eq('activo', true).order('nombre', { ascending: true }),
+        supabase.from('pos_producto_grupos').select('*').order('orden', { ascending: true }),
+        supabase.from('pos_producto_grupo_opciones').select('*').order('orden', { ascending: true }),
       ]);
       if (errP) throw errP;
-      productos = prodsData || [];
+
+      const opcionesByGrupo = new Map<string, any[]>();
+      for (const op of opcionesCompData || []) {
+        const list = opcionesByGrupo.get(op.grupo_id) || [];
+        list.push(op);
+        opcionesByGrupo.set(op.grupo_id, list);
+      }
+      const gruposByProducto = new Map<string, any[]>();
+      for (const gr of gruposCompData || []) {
+        const list = gruposByProducto.get(gr.producto_id) || [];
+        list.push({ ...gr, opciones: opcionesByGrupo.get(gr.id) || [] });
+        gruposByProducto.set(gr.producto_id, list);
+      }
+
+      productos = (prodsData || []).map((p: any) => ({
+        ...p,
+        grupos_compuesto: gruposByProducto.get(p.id) || [],
+      }));
       creditosMovs = credMovsData || [];
       saldosCreditosRpc = Array.isArray(saldosRpcData) ? saldosRpcData : [];
       movimientosInventario = movsInvData || [];
@@ -1628,6 +1649,167 @@ export async function POST(request: NextRequest) {
         .single();
       if (errM) throw errM;
       return NextResponse.json({ success: true, movimiento: mov, existencia_nueva: nueva });
+    }
+
+    // 18. Asignar Domiciliario a una orden de domicilio
+    if (action === 'ASIGNAR_DOMICILIARIO_ORDEN') {
+      const { orden_id, domiciliario_nombre = '' } = body;
+      if (!orden_id) {
+        return NextResponse.json({ success: false, error: 'orden_id requerido' }, { status: 400 });
+      }
+      const cleanDom = String(domiciliario_nombre || '').trim() || null;
+      const { data: orden, error } = await supabase
+        .from('pos_ordenes')
+        .update({
+          domiciliario_nombre: cleanDom,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', orden_id)
+        .select('*')
+        .single();
+      if (error) throw error;
+      return NextResponse.json({ success: true, orden });
+    }
+
+    // 19. Unir dos mesas ocupadas (mueve ítems y pagos de origen a destino y libera origen)
+    if (action === 'UNIR_MESAS') {
+      const { orden_origen_id, orden_destino_id } = body;
+      if (!orden_origen_id || !orden_destino_id || orden_origen_id === orden_destino_id) {
+        return NextResponse.json(
+          { success: false, error: 'Debes seleccionar dos órdenes/mesas distintas para unir.' },
+          { status: 400 }
+        );
+      }
+
+      const [{ data: orig }, { data: dest }] = await Promise.all([
+        supabase.from('pos_ordenes').select('*').eq('id', orden_origen_id).single(),
+        supabase.from('pos_ordenes').select('*').eq('id', orden_destino_id).single(),
+      ]);
+
+      if (!orig || !dest) {
+        return NextResponse.json({ success: false, error: 'Orden de origen o destino no encontrada.' }, { status: 404 });
+      }
+      if (orig.estado === 'FACTURADA' || orig.estado === 'ANULADA' || dest.estado === 'FACTURADA' || dest.estado === 'ANULADA') {
+        return NextResponse.json({ success: false, error: 'Solo se pueden unir mesas con cuentas abiertas.' }, { status: 400 });
+      }
+
+      // Mover ítems activos hacia la orden destino
+      await supabase
+        .from('pos_orden_items')
+        .update({ orden_id: orden_destino_id })
+        .eq('orden_id', orden_origen_id)
+        .neq('estado_comanda', 'ANULADO');
+
+      // Mover pagos parciales hacia la orden destino renumerando
+      const [{ data: pagosDest }, { data: pagosOrig }] = await Promise.all([
+        supabase.from('pos_orden_pagos').select('id, numero_pago').eq('orden_id', orden_destino_id).order('numero_pago', { ascending: true }),
+        supabase.from('pos_orden_pagos').select('id').eq('orden_id', orden_origen_id).order('numero_pago', { ascending: true }),
+      ]);
+      let nextPagoNum = (pagosDest?.length || 0) + 1;
+      for (const po of pagosOrig || []) {
+        await supabase
+          .from('pos_orden_pagos')
+          .update({ orden_id: orden_destino_id, numero_pago: nextPagoNum++ })
+          .eq('id', po.id);
+      }
+
+      // Cerrar orden origen como unida y liberar su mesa
+      await supabase
+        .from('pos_ordenes')
+        .update({
+          estado: 'ANULADA',
+          cancelado_motivo: `Unida con ${dest.mesa_numero ? `Mesa ${dest.mesa_numero}` : dest.consecutivo} (${dest.consecutivo})`,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', orden_origen_id);
+
+      if (orig.mesa_numero) {
+        await supabase
+          .from('pos_mesas')
+          .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
+          .eq('numero', orig.mesa_numero);
+      }
+
+      await supabase.from('pos_auditoria_eventos').insert({
+        fecha: todayStr,
+        caja_nombre: cajaNombre,
+        caja_id: body.caja_id || null,
+        sesion_caja_id: body.sesion_caja_id || body.sesion_id || null,
+        usuario_cajero: cajeroNombre,
+        tipo_alerta: 'UNION_MESAS',
+        nivel_riesgo: 'BAJO',
+        orden_consecutivo: dest.consecutivo,
+        mesa_numero: dest.mesa_numero,
+        valor_afectado: Number(orig.gran_total || 0),
+        descripcion: `${cajeroNombre} unió ${orig.mesa_numero ? `Mesa ${orig.mesa_numero}` : orig.consecutivo} dentro de ${dest.mesa_numero ? `Mesa ${dest.mesa_numero}` : dest.consecutivo}.`,
+      });
+
+      const recalc = await recalcularTotalesOrden(orden_destino_id);
+      return NextResponse.json({ success: true, ...(recalc || {}) });
+    }
+
+    // 20. Configurar Plato Compuesto / Menú del Día (grupos y opciones)
+    if (action === 'GUARDAR_COMPUESTO_PRODUCTO') {
+      const denied = requireManagerRole();
+      if (denied) return denied;
+      const { producto_id, es_compuesto = true, precio_editable_pos = false, grupos = [] } = body;
+      if (!producto_id) {
+        return NextResponse.json({ success: false, error: 'producto_id requerido' }, { status: 400 });
+      }
+
+      await supabase
+        .from('productos_venta')
+        .update({
+          es_compuesto: Boolean(es_compuesto),
+          precio_editable_pos: Boolean(precio_editable_pos),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', producto_id);
+
+      // Reemplazar grupos y opciones limpiamente (CASCADE borra opciones anteriores)
+      await supabase.from('pos_producto_grupos').delete().eq('producto_id', producto_id);
+
+      if (Boolean(es_compuesto) && Array.isArray(grupos)) {
+        for (let gIdx = 0; gIdx < grupos.length; gIdx++) {
+          const g = grupos[gIdx];
+          if (!g?.nombre || !String(g.nombre).trim()) continue;
+          const { data: createdGrupo, error: gErr } = await supabase
+            .from('pos_producto_grupos')
+            .insert({
+              producto_id,
+              nombre: String(g.nombre).trim(),
+              orden: Number(g.orden ?? gIdx + 1),
+              obligatorio: g.obligatorio !== false,
+              min_selecciones: Number(g.min_selecciones ?? 1),
+              max_selecciones: Number(g.max_selecciones ?? 1),
+            })
+            .select('*')
+            .single();
+          if (gErr) throw gErr;
+
+          if (createdGrupo && Array.isArray(g.opciones) && g.opciones.length > 0) {
+            const opsInsert = g.opciones
+              .filter((o: any) => o?.nombre && String(o.nombre).trim())
+              .map((o: any, oIdx: number) => ({
+                grupo_id: createdGrupo.id,
+                producto_ref_id: o.producto_ref_id || null,
+                insumo_ref_id: o.insumo_ref_id || null,
+                nombre: String(o.nombre).trim(),
+                precio_adicional: Math.max(0, Math.round(Number(o.precio_adicional || 0))),
+                disponible: o.disponible !== false,
+                orden: Number(o.orden ?? oIdx + 1),
+              }));
+            if (opsInsert.length > 0) {
+              const { error: oErr } = await supabase
+                .from('pos_producto_grupo_opciones')
+                .insert(opsInsert);
+              if (oErr) throw oErr;
+            }
+          }
+        }
+      }
+
+      return NextResponse.json({ success: true });
     }
 
     return NextResponse.json({ success: false, error: 'Acción POS no reconocida' }, { status: 400 });

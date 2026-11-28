@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import './desktop.css';
 import PosAppShell from '@/components/pos/PosAppShell';
+import PosMonitoringDashboard from '@/components/pos/PosMonitoringDashboard';
 import {
   authenticateOffline,
   clearDesktopAuthSession,
@@ -14,9 +15,11 @@ import {
   type CachedSessionUser,
   type OfflineUserRecord,
 } from '@/lib/posApiClient';
+import { closeDesktopApp, minimizeDesktopApp } from '@/lib/posHardwareBridge';
 
 function DesktopAuthGate() {
   const [session, setSession] = useState<CachedSessionUser | null>(null);
+  const [viewMode, setViewMode] = useState<'POS' | 'ADMIN_PANEL'>('POS');
   const [checking, setChecking] = useState(true);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -98,12 +101,71 @@ function DesktopAuthGate() {
   }
 
   if (session) {
+    const canAdminPanel = session.role === 'ADMIN' || session.role === 'GESTOR';
+
+    if (viewMode === 'ADMIN_PANEL' && canAdminPanel) {
+      return (
+        <div className="min-h-screen bg-zinc-100 flex flex-col">
+          <header className="bg-zinc-950 text-white px-4 py-2.5 flex items-center justify-between border-b border-zinc-800 shrink-0">
+            <div className="flex items-center gap-3">
+              <div className="inline-flex items-center gap-2">
+                <span className="text-base font-black tracking-tight">ELIANA</span>
+                <span className="px-1.5 py-0.5 rounded bg-blue-600 text-[10px] font-bold">ADMIN</span>
+              </div>
+              <span className="text-xs text-zinc-400">
+                {session.name} ({session.role})
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setViewMode('POS')}
+                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Volver al POS
+              </button>
+              <button
+                type="button"
+                onClick={() => void minimizeDesktopApp()}
+                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer"
+              >
+                Minimizar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearDesktopAuthSession();
+                  setViewMode('POS');
+                  setSession(null);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer"
+              >
+                Cerrar Sesión
+              </button>
+              <button
+                type="button"
+                onClick={() => void closeDesktopApp()}
+                className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Cerrar App
+              </button>
+            </div>
+          </header>
+          <main className="flex-1 overflow-y-auto p-4 max-w-7xl w-full mx-auto">
+            <PosMonitoringDashboard />
+          </main>
+        </div>
+      );
+    }
+
     return (
       <PosAppShell
         user={session}
         isStandaloneDesktop={true}
+        onOpenAdminPanel={canAdminPanel ? () => setViewMode('ADMIN_PANEL') : undefined}
         onDesktopLogout={() => {
           clearDesktopAuthSession();
+          setViewMode('POS');
           setSession(null);
         }}
       />
@@ -111,7 +173,23 @@ function DesktopAuthGate() {
   }
 
   return (
-    <div className="min-h-screen bg-zinc-100 flex items-center justify-center p-4">
+    <div className="min-h-screen bg-zinc-100 flex items-center justify-center p-4 relative">
+      <div className="fixed top-3 right-3 flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => void minimizeDesktopApp()}
+          className="px-2.5 py-1.5 rounded-lg bg-white border border-zinc-300 hover:bg-zinc-100 text-zinc-700 text-[11px] font-semibold shadow-sm cursor-pointer"
+        >
+          Minimizar
+        </button>
+        <button
+          type="button"
+          onClick={() => void closeDesktopApp()}
+          className="px-2.5 py-1.5 rounded-lg bg-white border border-red-200 hover:bg-red-50 text-red-600 text-[11px] font-semibold shadow-sm cursor-pointer"
+        >
+          Cerrar App
+        </button>
+      </div>
       <div className="bg-white border border-zinc-300 rounded-2xl shadow-xl max-w-sm w-full p-6 space-y-4">
         <div className="text-center space-y-1">
           <div className="inline-flex items-center gap-2">

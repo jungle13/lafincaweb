@@ -21,14 +21,14 @@ export const dynamic = 'force-dynamic';
 const cachedLibroCaja = new Map<string, { data: any; expiry: number }>();
 
 async function buildPosDiaResumenYBitacora(fecha: string, sesionesPeriodo: any[], registrosPeriodo: any[]) {
-  const [ordenesRes, eventosRes] = await Promise.all([
+  const [ordenesRes, eventosRes, creditosRes, devolucionesRes] = await Promise.all([
     supabase
       .from('pos_ordenes')
       .select(
-        'id, consecutivo, sesion_caja_id, caja_nombre, cajero_nombre, gran_total, pago_efectivo, pago_datafono, pago_transferencia, pago_credito, estado, created_at, closed_at'
+        'id, consecutivo, sesion_caja_id, caja_nombre, cajero_nombre, gran_total, pago_efectivo, pago_datafono, pago_transferencia, pago_credito, metodo_pago, estado, created_at, closed_at'
       )
       .eq('fecha', fecha)
-      .eq('estado', 'PAGADA'),
+      .in('estado', ['FACTURADA', 'PAGADA']),
     supabase
       .from('pos_auditoria_eventos')
       .select(
@@ -36,10 +36,23 @@ async function buildPosDiaResumenYBitacora(fecha: string, sesionesPeriodo: any[]
       )
       .eq('fecha', fecha)
       .order('created_at', { ascending: false }),
+    supabase
+      .from('pos_creditos_movimientos')
+      .select('id, sesion_caja_id, monto, metodo_pago, tipo')
+      .eq('fecha', fecha)
+      .eq('tipo', 'ABONO')
+      .eq('metodo_pago', 'EFECTIVO'),
+    supabase
+      .from('pos_devoluciones')
+      .select('id, sesion_caja_id, valor_devuelto, metodo_reembolso')
+      .eq('fecha', fecha)
+      .eq('metodo_reembolso', 'EFECTIVO'),
   ]);
 
-  const ordenes = ordenesRes.data || [];
+  const ordenes = (ordenesRes.data || []).filter((o: any) => o.metodo_pago !== 'CONSUMO_INTERNO');
   const eventos = eventosRes.data || [];
+  const abonosEfectivoDia = (creditosRes.data || []).reduce((acc: number, m: any) => acc + Number(m.monto || 0), 0);
+  const devolucionesEfectivoDia = (devolucionesRes.data || []).reduce((acc: number, d: any) => acc + Number(d.valor_devuelto || 0), 0);
   const sesionesDia = (sesionesPeriodo || []).filter((s: any) => s.fecha === fecha);
   const registrosDia = (registrosPeriodo || []).filter((r: any) => r.fecha === fecha);
 
@@ -180,7 +193,8 @@ async function buildPosDiaResumenYBitacora(fecha: string, sesionesPeriodo: any[]
     .reverse()
     .find((s: any) => s.estado !== 'ABIERTA' && Number(s.efectivo_cierre || 0) > 0);
   const efectivoContado = ultimaCerrada ? Number(ultimaCerrada.efectivo_cierre || 0) : null;
-  const efectivoEsperado = baseInicial + efMonto + entradasEfectivo - salidasEfectivo;
+  const efectivoEsperado =
+    baseInicial + efMonto + abonosEfectivoDia + entradasEfectivo - salidasEfectivo - devolucionesEfectivoDia;
   const diferenciaEfectivo = efectivoContado !== null ? efectivoContado - efectivoEsperado : 0;
 
   // Bitácora cronológica unificada

@@ -119,7 +119,9 @@ export async function GET(req: NextRequest) {
     const auditoria = auditoriaRes.data || [];
     const stockCritico = stockCriticoRes.error ? [] : stockCriticoRes.data || [];
 
-    const pagadas = ordenes.filter((o) => o.estado === 'PAGADA');
+    const pagadas = ordenes.filter(
+      (o: any) => (o.estado === 'FACTURADA' || o.estado === 'PAGADA') && o.metodo_pago !== 'CONSUMO_INTERNO'
+    );
     const abiertas = ordenes.filter((o) => o.estado === 'ABIERTA');
     const anuladas = ordenes.filter((o) => o.estado === 'ANULADA' || o.estado === 'CANCELADA');
 

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { jsPDF } from 'jspdf';
 import {
   loadElianaPosConfig,
   type ElianaPosConfig,
@@ -255,13 +256,113 @@ export function formatReciboCajaTicket(
   return fitLinesToCols(lines, cols);
 }
 
+export type PrintablePdfCategory =
+  | 'Comandas'
+  | 'Prefacturas'
+  | 'Facturas'
+  | 'Recibos_Caja'
+  | 'Cierres_y_Tickets';
+
+function inferPdfCategoryFromTitle(title: string): PrintablePdfCategory {
+  const up = (title || '').toUpperCase();
+  if (up.includes('COMANDA') || up.includes('COCINA') || up.includes('BAR') || up.includes('PARRILLA')) {
+    return 'Comandas';
+  }
+  if (up.includes('PRECUENTA') || up.includes('PREFACTURA') || up.includes('PRE-CUENTA')) {
+    return 'Prefacturas';
+  }
+  if (up.includes('RECIBO DE CAJA') || up.startsWith('RECIBO RC-')) {
+    return 'Recibos_Caja';
+  }
+  if (up.includes('FACTURA') || up.includes('VENTA') || up.includes('TICKET DE VENTA')) {
+    return 'Facturas';
+  }
+  return 'Cierres_y_Tickets';
+}
+
+function getBogotaDateFolder(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Bogota',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value || '2026';
+    const m = parts.find((p) => p.type === 'month')?.value || '01';
+    const d = parts.find((p) => p.type === 'day')?.value || '01';
+    return `${y}-${m}-${d}`;
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+export async function archivePrintableAsPdf(params: {
+  categoria: PrintablePdfCategory;
+  consecutivo: string;
+  rawText: string;
+  anchoMm: 80 | 58;
+}): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const lines = params.rawText.replace(/\r/g, '').split('\n');
+    const widthMm = params.anchoMm === 58 ? 58 : 80;
+    const heightMm = Math.max(95, lines.length * 4.1 + 18);
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: [widthMm, heightMm],
+    });
+    doc.setFont('courier', 'normal');
+    doc.setFontSize(widthMm === 58 ? 7.5 : 8.5);
+
+    let y = 7;
+    for (const line of lines) {
+      doc.text(line, 3.5, y);
+      y += 4;
+    }
+
+    const bytes = Array.from(new Uint8Array(doc.output('arraybuffer')));
+    const nowTag = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+    const cleanRef = (params.consecutivo || 'DOC').replace(/[^a-zA-Z0-9_-]/g, '_');
+    await invokeTauri<string>('save_printable_pdf', {
+      fechaCarpeta: getBogotaDateFolder(),
+      categoriaCarpeta: params.categoria,
+      nombreArchivo: `${cleanRef}_${nowTag}.pdf`,
+      pdfBytes: bytes,
+    });
+  } catch (err) {
+    console.warn('[ElianaPDF] No se pudo archivar PDF local:', err);
+  }
+}
+
+export async function minimizeDesktopApp(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  await invokeTauri('minimize_app');
+}
+
+export async function closeDesktopApp(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  await invokeTauri('allow_close_app');
+}
+
 async function sendRawTicketOutput(
   title: string,
   rawText: string,
   cfg: ElianaPosConfig,
-  printerIpOverride?: string
+  printerIpOverride?: string,
+  pdfMeta?: { categoria: PrintablePdfCategory; consecutivo: string }
 ): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string }> {
   const printerIp = printerIpOverride || cfg.ipImpresora || '127.0.0.1:9100';
+
+  if (pdfMeta) {
+    void archivePrintableAsPdf({
+      categoria: pdfMeta.categoria,
+      consecutivo: pdfMeta.consecutivo,
+      rawText,
+      anchoMm: cfg.anchoTicketMm || 80,
+    });
+  }
 
   if (isTauriDesktop()) {
     const res = await invokeTauri<string>('print_escpos_ticket', {
@@ -301,7 +402,10 @@ export async function printReciboCaja(
 ): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string }> {
   const cfg = loadElianaPosConfig();
   const rawText = formatReciboCajaTicket(recibo, cfg);
-  return sendRawTicketOutput(`Recibo ${recibo.consecutivo}`, rawText, cfg, printerIpOverride);
+  return sendRawTicketOutput(`Recibo ${recibo.consecutivo}`, rawText, cfg, printerIpOverride, {
+    categoria: 'Recibos_Caja',
+    consecutivo: recibo.consecutivo,
+  });
 }
 
 /**
@@ -313,7 +417,10 @@ export async function printThermalTicket(
 ): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string }> {
   const cfg = loadElianaPosConfig();
   const rawText = formatThermalTicket(ticket, cfg);
-  return sendRawTicketOutput(ticket.titulo, rawText, cfg, printerIpOverride);
+  return sendRawTicketOutput(ticket.titulo, rawText, cfg, printerIpOverride, {
+    categoria: inferPdfCategoryFromTitle(ticket.titulo),
+    consecutivo: ticket.consecutivo || 'TICKET',
+  });
 }
 
 /**

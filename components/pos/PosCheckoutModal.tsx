@@ -136,10 +136,21 @@ export default function PosCheckoutModal({
     [itemsActivos, itemPagoMap]
   );
 
-  // Mantener marcados por defecto todos los insumos pendientes al cambiar los pagos registrados
+  // Mantener selección estable entre refrescos de fondo; solo resetear al cambiar de orden o tras un pago parcial
+  const pendingIdsKey = itemsPendientes.map((it) => it.id).join('|');
+  const lastResetScopeRef = useRef<string>('');
   useEffect(() => {
-    setSelectedItemIds(itemsPendientes.map((it) => it.id));
-  }, [itemsPendientes]);
+    const scopeKey = `${ordenActiva.id}:${pagosRegistrados.length}`;
+    if (lastResetScopeRef.current !== scopeKey) {
+      lastResetScopeRef.current = scopeKey;
+      setSelectedItemIds(itemsPendientes.map((it) => it.id));
+    } else {
+      // Conservar la selección manual del usuario filtrando únicamente ítems que ya no están pendientes
+      const pendingSet = new Set(itemsPendientes.map((it) => it.id));
+      setSelectedItemIds((prev) => prev.filter((id) => pendingSet.has(id)));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ordenActiva.id, pagosRegistrados.length, pendingIdsKey]);
 
   const esSeleccionParcial =
     selectedItemIds.length > 0 && selectedItemIds.length < itemsPendientes.length;

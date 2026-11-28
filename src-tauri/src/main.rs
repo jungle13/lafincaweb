@@ -230,33 +230,50 @@ impl LanStore {
                 .get("canal_venta")
                 .and_then(|v| v.as_str())
                 .unwrap_or("SALON_MESA");
-            let prod_id = op_json
-                .get("producto_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let prod_nombre = op_json
-                .get("nombre_producto")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Producto");
-            let cantidad = op_json
-                .get("cantidad")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0);
-            let precio = op_json
-                .get("precio_unitario")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let subtotal = (cantidad * precio).round();
-            let item_obj = serde_json::json!({
-                "id": format!("off-item-{}-{}", ts, seq),
-                "producto_id": prod_id,
-                "nombre_producto": prod_nombre,
-                "cantidad": cantidad,
-                "precio_unitario": precio,
-                "subtotal": subtotal,
-                "estado_comanda": "PENDIENTE",
-                "notas": op_json.get("notas").cloned().unwrap_or(serde_json::json!(""))
-            });
+
+            let mut incoming_items: Vec<serde_json::Value> = Vec::new();
+            if let Some(arr) = op_json.get("items").and_then(|v| v.as_array()) {
+                for (idx, it) in arr.iter().enumerate() {
+                    let prod_id = it.get("producto_id").cloned().unwrap_or(serde_json::Value::Null);
+                    let codigo = it.get("codigo_producto").and_then(|v| v.as_str()).unwrap_or("");
+                    let nombre = it.get("nombre_producto").and_then(|v| v.as_str()).unwrap_or("Producto");
+                    let cat = it.get("categoria").and_then(|v| v.as_str()).unwrap_or("General");
+                    let cant = it.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                    let precio = it.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let sub = (cant * precio).round();
+                    let notas = it.get("notas_comanda").or_else(|| it.get("notas")).cloned().unwrap_or(serde_json::json!(""));
+                    let comp = it.get("componentes_compuesto").cloned().unwrap_or(serde_json::Value::Null);
+                    incoming_items.push(serde_json::json!({
+                        "id": format!("off-item-{}-{}-{}", ts, seq, idx),
+                        "producto_id": prod_id,
+                        "codigo_producto": codigo,
+                        "nombre_producto": nombre,
+                        "categoria": cat,
+                        "cantidad": cant,
+                        "precio_unitario": precio,
+                        "subtotal": sub,
+                        "estado_comanda": "PENDIENTE",
+                        "notas_comanda": notas,
+                        "componentes_compuesto": comp
+                    }));
+                }
+            } else if op_json.get("nombre_producto").is_some() {
+                let prod_id = op_json.get("producto_id").cloned().unwrap_or(serde_json::Value::Null);
+                let prod_nombre = op_json.get("nombre_producto").and_then(|v| v.as_str()).unwrap_or("Producto");
+                let cantidad = op_json.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                let precio = op_json.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let subtotal = (cantidad * precio).round();
+                incoming_items.push(serde_json::json!({
+                    "id": format!("off-item-{}-{}", ts, seq),
+                    "producto_id": prod_id,
+                    "nombre_producto": prod_nombre,
+                    "cantidad": cantidad,
+                    "precio_unitario": precio,
+                    "subtotal": subtotal,
+                    "estado_comanda": "PENDIENTE",
+                    "notas_comanda": op_json.get("notas").cloned().unwrap_or(serde_json::json!(""))
+                }));
+            }
 
             let mut target_id = existing_id.clone();
             let mut result_orden = serde_json::Value::Null;
@@ -267,20 +284,22 @@ impl LanStore {
                         o.get("id").and_then(|i| i.as_str()).unwrap_or("") == target_id
                     }) {
                         if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
-                            items.push(item_obj.clone());
+                            for it in &incoming_items {
+                                items.push(it.clone());
+                            }
                             let sum: f64 = items
                                 .iter()
                                 .filter(|it| {
-                                    it.get("estado_comanda")
-                                        .and_then(|s| s.as_str())
-                                        .unwrap_or("")
-                                        != "ANULADO"
+                                    it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "ANULADO"
                                 })
                                 .map(|it| it.get("subtotal").and_then(|s| s.as_f64()).unwrap_or(0.0))
                                 .sum();
+                            let desc = ord.get("descuento").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let prop = ord.get("propina").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let dom = ord.get("costo_domicilio").and_then(|v| v.as_f64()).unwrap_or(0.0);
                             if let Some(o_obj) = ord.as_object_mut() {
                                 o_obj.insert("subtotal_bruto".to_string(), serde_json::json!(sum));
-                                o_obj.insert("gran_total".to_string(), serde_json::json!(sum));
+                                o_obj.insert("gran_total".to_string(), serde_json::json!((sum - desc + prop + dom).max(0.0)));
                             }
                         }
                         result_orden = ord.clone();
@@ -290,18 +309,28 @@ impl LanStore {
                 if result_orden.is_null() {
                     target_id = format!("off-ord-{}-{}", ts, seq);
                     let consecutivo = format!("OFF-{:04}", seq % 10000);
+                    let sum: f64 = incoming_items
+                        .iter()
+                        .map(|it| it.get("subtotal").and_then(|s| s.as_f64()).unwrap_or(0.0))
+                        .sum();
+                    let dom = op_json.get("costo_domicilio").and_then(|v| v.as_f64()).unwrap_or(0.0);
                     let new_ord = serde_json::json!({
                         "id": target_id,
                         "consecutivo": consecutivo,
                         "canal_venta": canal,
                         "mesa_numero": mesa_num,
+                        "cliente_nombre": op_json.get("cliente_nombre").cloned().unwrap_or(serde_json::Value::Null),
+                        "cliente_telefono": op_json.get("cliente_telefono").cloned().unwrap_or(serde_json::Value::Null),
+                        "cliente_direccion": op_json.get("cliente_direccion").cloned().unwrap_or(serde_json::Value::Null),
+                        "domiciliario_nombre": op_json.get("domiciliario_nombre").cloned().unwrap_or(serde_json::Value::Null),
+                        "costo_domicilio": dom,
                         "estado": "ABIERTA",
-                        "subtotal_bruto": subtotal,
-                        "gran_total": subtotal,
+                        "subtotal_bruto": sum,
+                        "gran_total": sum + dom,
                         "descuento": 0,
                         "propina": 0,
-                        "items": [item_obj],
-                        "pagos": []
+                        "items": incoming_items,
+                        "pagos_detalle": []
                     });
                     ordenes.insert(0, new_ord.clone());
                     result_orden = new_ord;
@@ -336,14 +365,149 @@ impl LanStore {
                 {
                     if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
                         for it in items.iter_mut() {
-                            if it.get("estado_comanda").and_then(|s| s.as_str()) == Some("PENDIENTE")
-                            {
+                            if it.get("estado_comanda").and_then(|s| s.as_str()) == Some("PENDIENTE") {
                                 if let Some(it_obj) = it.as_object_mut() {
-                                    it_obj.insert(
-                                        "estado_comanda".to_string(),
-                                        serde_json::json!("ENVIADO"),
-                                    );
+                                    it_obj.insert("estado_comanda".to_string(), serde_json::json!("COMANDADO"));
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if action == "ANULAR_ITEM_ORDEN" || action == "ACTUALIZAR_ITEM_PRECIO_CANTIDAD" || action == "ACTUALIZAR_NOTA_ITEM" {
+            let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            let item_id = op_json.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes
+                    .iter_mut()
+                    .find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id)
+                {
+                    if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
+                        for it in items.iter_mut() {
+                            if it.get("id").and_then(|i| i.as_str()).unwrap_or("") == item_id {
+                                if let Some(it_obj) = it.as_object_mut() {
+                                    if action == "ANULAR_ITEM_ORDEN" {
+                                        it_obj.insert("estado_comanda".to_string(), serde_json::json!("ANULADO"));
+                                    } else if action == "ACTUALIZAR_NOTA_ITEM" {
+                                        if let Some(n) = op_json.get("notas_comanda").cloned() {
+                                            it_obj.insert("notas_comanda".to_string(), n);
+                                        }
+                                    } else {
+                                        let c = op_json.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                                        let p = op_json.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                        it_obj.insert("cantidad".to_string(), serde_json::json!(c));
+                                        it_obj.insert("precio_unitario".to_string(), serde_json::json!(p));
+                                        it_obj.insert("subtotal".to_string(), serde_json::json!((c * p).round()));
+                                    }
+                                }
+                            }
+                        }
+                        let sum: f64 = items
+                            .iter()
+                            .filter(|it| it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "ANULADO")
+                            .map(|it| it.get("subtotal").and_then(|s| s.as_f64()).unwrap_or(0.0))
+                            .sum();
+                        if let Some(o_obj) = ord.as_object_mut() {
+                            o_obj.insert("subtotal_bruto".to_string(), serde_json::json!(sum));
+                            o_obj.insert("gran_total".to_string(), serde_json::json!(sum));
+                        }
+                    }
+                }
+            }
+        } else if action == "ASIGNAR_MESERO_ORDEN" || action == "ASIGNAR_DOMICILIARIO_ORDEN" {
+            let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes
+                    .iter_mut()
+                    .find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id)
+                {
+                    if let Some(o_obj) = ord.as_object_mut() {
+                        if action == "ASIGNAR_MESERO_ORDEN" {
+                            if let Some(m) = op_json.get("mesero_nombre").cloned() {
+                                o_obj.insert("mesero_nombre".to_string(), m);
+                            }
+                        } else if let Some(d) = op_json.get("domiciliario_nombre").cloned() {
+                            o_obj.insert("domiciliario_nombre".to_string(), d);
+                        }
+                    }
+                }
+            }
+        } else if action == "CAMBIAR_CANAL_ORDEN" {
+            let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            let target_mesa = op_json.get("mesa_numero").and_then(|v| v.as_i64());
+            let mut old_mesa: Option<i64> = None;
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
+                    old_mesa = ord.get("mesa_numero").and_then(|n| n.as_i64());
+                    if let Some(o_obj) = ord.as_object_mut() {
+                        o_obj.insert("canal_venta".to_string(), serde_json::json!("SALON_MESA"));
+                        if let Some(tm) = target_mesa {
+                            o_obj.insert("mesa_numero".to_string(), serde_json::json!(tm));
+                        }
+                    }
+                }
+            }
+            if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
+                for m in mesas.iter_mut() {
+                    let num = m.get("numero").and_then(|n| n.as_i64());
+                    if old_mesa.is_some() && num == old_mesa {
+                        if let Some(mo) = m.as_object_mut() {
+                            mo.insert("estado".to_string(), serde_json::json!("LIBRE"));
+                            mo.insert("orden_activa_id".to_string(), serde_json::Value::Null);
+                        }
+                    }
+                    if target_mesa.is_some() && num == target_mesa {
+                        if let Some(mo) = m.as_object_mut() {
+                            mo.insert("estado".to_string(), serde_json::json!("OCUPADA"));
+                            mo.insert("orden_activa_id".to_string(), serde_json::json!(ord_id));
+                        }
+                    }
+                }
+            }
+        } else if action == "UNIR_MESAS" {
+            let ord_origen_id = op_json.get("orden_origen_id").and_then(|v| v.as_str()).unwrap_or("");
+            let ord_destino_id = op_json.get("orden_destino_id").and_then(|v| v.as_str()).unwrap_or("");
+            let mut moved_items: Vec<serde_json::Value> = Vec::new();
+            let mut mesa_origen: Option<i64> = None;
+
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(orig) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_origen_id) {
+                    mesa_origen = orig.get("mesa_numero").and_then(|n| n.as_i64());
+                    if let Some(its) = orig.get("items").and_then(|v| v.as_array()) {
+                        for it in its {
+                            if it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "ANULADO" {
+                                moved_items.push(it.clone());
+                            }
+                        }
+                    }
+                    if let Some(o_obj) = orig.as_object_mut() {
+                        o_obj.insert("estado".to_string(), serde_json::json!("ANULADA"));
+                    }
+                }
+                if let Some(dest) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_destino_id) {
+                    if let Some(dest_its) = dest.get_mut("items").and_then(|v| v.as_array_mut()) {
+                        for it in moved_items {
+                            dest_its.push(it);
+                        }
+                        let sum: f64 = dest_its
+                            .iter()
+                            .filter(|it| it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "ANULADO")
+                            .map(|it| it.get("subtotal").and_then(|s| s.as_f64()).unwrap_or(0.0))
+                            .sum();
+                        if let Some(d_obj) = dest.as_object_mut() {
+                            d_obj.insert("subtotal_bruto".to_string(), serde_json::json!(sum));
+                            d_obj.insert("gran_total".to_string(), serde_json::json!(sum));
+                        }
+                    }
+                }
+            }
+            if let Some(mo_num) = mesa_origen {
+                if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
+                    for m in mesas.iter_mut() {
+                        if m.get("numero").and_then(|n| n.as_i64()) == Some(mo_num) {
+                            if let Some(mo) = m.as_object_mut() {
+                                mo.insert("estado".to_string(), serde_json::json!("LIBRE"));
+                                mo.insert("orden_activa_id".to_string(), serde_json::Value::Null);
                             }
                         }
                     }
@@ -352,7 +516,7 @@ impl LanStore {
         } else if action == "FACTURAR_ORDEN" || action == "ANULAR_ORDEN_COMPLETA" {
             let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
             let next_estado = if action == "FACTURAR_ORDEN" {
-                "PAGADA"
+                "FACTURADA"
             } else {
                 "ANULADA"
             };
@@ -366,18 +530,27 @@ impl LanStore {
                     if let Some(o_obj) = ord.as_object_mut() {
                         o_obj.insert("estado".to_string(), serde_json::json!(next_estado));
                         if action == "FACTURAR_ORDEN" {
-                            if let Some(mp) = op_json.get("metodo_pago").cloned() {
-                                o_obj.insert("metodo_pago".to_string(), mp);
+                            for field in [
+                                "metodo_pago",
+                                "pago_efectivo",
+                                "pago_datafono",
+                                "pago_transferencia",
+                                "pago_credito",
+                                "efectivo_recibido",
+                                "cambio_entregado",
+                                "propina",
+                                "descuento",
+                            ] {
+                                if let Some(val) = op_json.get(field).cloned() {
+                                    o_obj.insert(field.to_string(), val);
+                                }
                             }
-                            if let Some(pe) = op_json.get("pago_efectivo").cloned() {
-                                o_obj.insert("pago_efectivo".to_string(), pe);
-                            }
-                            if let Some(pd) = op_json.get("pago_datafono").cloned() {
-                                o_obj.insert("pago_datafono".to_string(), pd);
-                            }
-                            if let Some(pt) = op_json.get("pago_transferencia").cloned() {
-                                o_obj.insert("pago_transferencia".to_string(), pt);
-                            }
+                            let sub = o_obj.get("subtotal_bruto").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let desc = o_obj.get("descuento").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let prop = o_obj.get("propina").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let dom = o_obj.get("costo_domicilio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            o_obj.insert("gran_total".to_string(), serde_json::json!((sub - desc + prop + dom).max(0.0)));
+                            o_obj.insert("closed_at".to_string(), serde_json::json!(ts.to_string()));
                         }
                     }
                 }
@@ -390,6 +563,21 @@ impl LanStore {
                                 m_obj.insert("estado".to_string(), serde_json::json!("LIBRE"));
                                 m_obj.insert("orden_activa_id".to_string(), serde_json::Value::Null);
                             }
+                        }
+                    }
+                }
+            }
+        } else if action == "CIERRE_PARCIAL_TURNO" || action == "CIERRE_TOTAL_CAJA" {
+            let next_ses_estado = if action == "CIERRE_TOTAL_CAJA" { "CERRADA_TOTAL" } else { "CERRADA_PARCIAL" };
+            if let Some(obj) = root.as_object_mut() {
+                obj.insert("sesionActiva".to_string(), serde_json::Value::Null);
+                if action == "CIERRE_TOTAL_CAJA" {
+                    obj.insert("jornadaCerradaTotal".to_string(), serde_json::json!(true));
+                }
+                if let Some(sesiones) = obj.get_mut("sesiones").and_then(|s| s.as_array_mut()) {
+                    if let Some(last) = sesiones.iter_mut().find(|s| s.get("estado").and_then(|e| e.as_str()) == Some("ABIERTA")) {
+                        if let Some(s_obj) = last.as_object_mut() {
+                            s_obj.insert("estado".to_string(), serde_json::json!(next_ses_estado));
                         }
                     }
                 }
@@ -667,6 +855,60 @@ fn encode_cp850(text: &str) -> Vec<u8> {
 }
 
 #[tauri::command]
+fn minimize_app(window: tauri::Window) {
+    let _ = window.minimize();
+}
+
+fn sanitize_fs_segment(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+#[tauri::command]
+fn save_printable_pdf(
+    app: tauri::AppHandle,
+    fecha_carpeta: String,
+    categoria_carpeta: String,
+    nombre_archivo: String,
+    pdf_bytes: Vec<u8>,
+) -> Result<String, String> {
+    let base_dir = app
+        .path()
+        .desktop_dir()
+        .or_else(|_| app.path().document_dir())
+        .map_err(|e| format!("No se pudo localizar el Escritorio: {}", e))?;
+
+    let fecha_clean = sanitize_fs_segment(&fecha_carpeta);
+    let cat_clean = sanitize_fs_segment(&categoria_carpeta);
+    let file_clean = sanitize_fs_segment(&nombre_archivo);
+    let final_name = if file_clean.to_lowercase().ends_with(".pdf") {
+        file_clean
+    } else {
+        format!("{}.pdf", file_clean)
+    };
+
+    let target_dir = base_dir
+        .join("Impresiones_POS")
+        .join(if fecha_clean.is_empty() { "Sin_Fecha" } else { &fecha_clean })
+        .join(if cat_clean.is_empty() { "Otros" } else { &cat_clean });
+
+    fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("No se pudo crear carpeta {:?}: {}", target_dir, e))?;
+
+    let full_path = target_dir.join(final_name);
+    fs::write(&full_path, &pdf_bytes)
+        .map_err(|e| format!("Error guardando PDF {:?}: {}", full_path, e))?;
+
+    Ok(full_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 fn test_printer_connection(printer_ip: String) -> Result<String, String> {
     let addr = if printer_ip.contains(':') {
         printer_ip
@@ -836,6 +1078,8 @@ fn main() {
             read_scale_weight,
             set_open_shift_state,
             allow_close_app,
+            minimize_app,
+            save_printable_pdf,
             test_printer_connection,
             get_desktop_diagnostics
         ])
@@ -864,17 +1108,23 @@ mod tests {
             file_path: tmp_file.clone(),
             lock: Arc::new(Mutex::new(())),
         };
-        store.write_state(r#"{"mesas":[{"numero":2,"estado":"LIBRE"}],"ordenes":[],"pendingOps":[]}"#);
+        store.write_state(r#"{"mesas":[{"numero":2,"estado":"LIBRE"},{"numero":3,"estado":"LIBRE"}],"ordenes":[],"pendingOps":[]}"#);
         let r1 = store.apply_and_queue_action(serde_json::json!({
             "action": "ABRIR_O_AGREGAR_ORDEN",
             "mesa_numero": 2,
-            "nombre_producto": "Punta de Anca",
-            "cantidad": 2,
-            "precio_unitario": 45000,
+            "items": [
+                {
+                    "producto_id": "p-1",
+                    "nombre_producto": "Punta de Anca",
+                    "cantidad": 2,
+                    "precio_unitario": 45000
+                }
+            ],
             "idempotency_key": "k-1"
         }));
         assert_eq!(r1.get("success").and_then(|v| v.as_bool()), Some(true));
         let ord_id = r1["orden"]["id"].as_str().unwrap().to_string();
+        assert_eq!(r1["orden"]["items"][0]["nombre_producto"].as_str(), Some("Punta de Anca"));
         assert_eq!(r1["orden"]["gran_total"].as_f64(), Some(90000.0));
 
         let state_mid: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
@@ -889,7 +1139,7 @@ mod tests {
         }));
         let state_after: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
         assert_eq!(state_after["mesas"][0]["estado"].as_str(), Some("LIBRE"));
-        assert_eq!(state_after["ordenes"][0]["estado"].as_str(), Some("PAGADA"));
+        assert_eq!(state_after["ordenes"][0]["estado"].as_str(), Some("FACTURADA"));
 
         let remaining = store.ack_pending_ops(&[op_id]);
         assert_eq!(remaining, 1);

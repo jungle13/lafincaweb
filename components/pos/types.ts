@@ -10,6 +10,35 @@ export interface OperarioPos {
   rol_sistema?: string;
 }
 
+export interface ComponenteCompuestoElegido {
+  grupo: string;
+  opcion: string;
+  producto_ref_id?: string | null;
+  precio_adicional?: number;
+}
+
+export interface PosProductoGrupoOpcion {
+  id: string;
+  grupo_id: string;
+  producto_ref_id?: string | null;
+  insumo_ref_id?: string | null;
+  nombre: string;
+  precio_adicional: number;
+  disponible: boolean;
+  orden: number;
+}
+
+export interface PosProductoGrupo {
+  id: string;
+  producto_id: string;
+  nombre: string;
+  orden: number;
+  obligatorio: boolean;
+  min_selecciones: number;
+  max_selecciones: number;
+  opciones: PosProductoGrupoOpcion[];
+}
+
 export interface PosOrdenItem {
   id: string;
   orden_id: string;
@@ -25,6 +54,7 @@ export interface PosOrdenItem {
   tarifa_impuesto?: number;
   impuesto_valor?: number;
   notas_comanda: string | null;
+  componentes_compuesto?: ComponenteCompuestoElegido[] | null;
   estado_comanda: 'PENDIENTE' | 'COMANDADO' | 'ENTREGADO' | 'ANULADO';
 }
 
@@ -125,6 +155,9 @@ export interface ProductoVenta {
   inv_minimo?: number;
   inv_maximo?: number;
   controla_inventario?: boolean;
+  es_compuesto?: boolean;
+  precio_editable_pos?: boolean;
+  grupos_compuesto?: PosProductoGrupo[];
 }
 
 export interface PosCategoria {

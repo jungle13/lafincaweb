@@ -2,9 +2,10 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { Download, Edit3, PackagePlus, Search, Trash2, X } from 'lucide-react';
+import { Download, Edit3, Layers, PackagePlus, Search, Trash2, X } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import type { PosCategoria, ProductoVenta } from './types';
+import PosCompoundConfigModal from './PosCompoundConfigModal';
 
 interface PosProductsModuleProps {
   productos: ProductoVenta[];
@@ -13,6 +14,27 @@ interface PosProductsModuleProps {
   busyAction: boolean;
   onSaveProducto: (payload: Partial<ProductoVenta>) => Promise<void>;
   onDeleteProducto: (id: string) => Promise<void>;
+  onSaveCompound?: (payload: {
+    producto_id: string;
+    es_compuesto: boolean;
+    precio_editable_pos: boolean;
+    grupos: Array<{
+      id?: string;
+      nombre: string;
+      orden: number;
+      obligatorio: boolean;
+      min_selecciones: number;
+      max_selecciones: number;
+      opciones: Array<{
+        id?: string;
+        producto_ref_id?: string | null;
+        nombre: string;
+        precio_adicional: number;
+        disponible: boolean;
+        orden: number;
+      }>;
+    }>;
+  }) => Promise<void>;
 }
 
 export default function PosProductsModule({
@@ -22,6 +44,7 @@ export default function PosProductsModule({
   busyAction,
   onSaveProducto,
   onDeleteProducto,
+  onSaveCompound,
 }: PosProductsModuleProps) {
   const [search, setSearch] = useState('');
   const [deptoFiltro, setDeptoFiltro] = useState('TODOS');
@@ -29,6 +52,7 @@ export default function PosProductsModule({
   const [focusArea, setFocusArea] = useState<'SEARCH' | 'CARDS'>('SEARCH');
   const [showFormModal, setShowFormModal] = useState(false);
   const [editingProd, setEditingProd] = useState<Partial<ProductoVenta>>({});
+  const [compoundTarget, setCompoundTarget] = useState<ProductoVenta | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -250,6 +274,15 @@ export default function PosProductsModule({
                 >
                   <Edit3 className="w-4 h-4" /> Modificar
                 </button>
+                {onSaveCompound && (
+                  <button
+                    onClick={() => selectedProd && setCompoundTarget(selectedProd)}
+                    disabled={!selectedProd}
+                    className="px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 disabled:opacity-40 text-xs font-bold text-amber-900 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Layers className="w-4 h-4" /> Menú / Compuesto
+                  </button>
+                )}
                 <button
                   onClick={() => selectedProd && window.confirm(`¿Desactivar "${selectedProd.nombre}"?`) && onDeleteProducto(selectedProd.id)}
                   disabled={!selectedProd || busyAction}
@@ -488,6 +521,19 @@ export default function PosProductsModule({
             </div>
           </form>
         </div>
+      )}
+
+      {compoundTarget && onSaveCompound && (
+        <PosCompoundConfigModal
+          producto={compoundTarget}
+          productosCatalogo={productos}
+          busyAction={busyAction}
+          onClose={() => setCompoundTarget(null)}
+          onSave={async (payload) => {
+            await onSaveCompound(payload);
+            setCompoundTarget(null);
+          }}
+        />
       )}
     </div>
   );

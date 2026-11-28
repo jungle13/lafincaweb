@@ -6,6 +6,7 @@ export interface MockPosState {
   ordenes: any[];
   mesas: any[];
   salidas: any[];
+  extraProductos?: any[];
   reciboSeq: number;
   lastActions: Array<{ action: string; payload: any }>;
   requireSupervisorPinOnCancel: boolean;
@@ -54,6 +55,7 @@ export async function setupPosMocks(page: Page, state: MockPosState) {
       existencia: 50,
       controla_inventario: true,
     },
+    ...(state.extraProductos || []),
   ];
 
   await page.route('**/api/health', async (route) => {
