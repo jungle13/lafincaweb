@@ -106,13 +106,13 @@ function DesktopAuthGate() {
     if (viewMode === 'ADMIN_PANEL' && canAdminPanel) {
       return (
         <div className="min-h-screen bg-zinc-100 flex flex-col">
-          <header className="bg-zinc-950 text-white px-4 py-2.5 flex items-center justify-between border-b border-zinc-800 shrink-0">
+          <header className="bg-white text-zinc-900 px-4 py-2.5 flex items-center justify-between border-b border-zinc-200 shadow-xs shrink-0">
             <div className="flex items-center gap-3">
               <div className="inline-flex items-center gap-2">
-                <span className="text-base font-black tracking-tight">ELIANA</span>
-                <span className="px-1.5 py-0.5 rounded bg-blue-600 text-[10px] font-bold">ADMIN</span>
+                <span className="text-base font-black tracking-tight text-zinc-950">ELIANA</span>
+                <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">ADMIN</span>
               </div>
-              <span className="text-xs text-zinc-400">
+              <span className="text-xs font-semibold text-zinc-500">
                 {session.name} ({session.role})
               </span>
             </div>
@@ -127,7 +127,7 @@ function DesktopAuthGate() {
               <button
                 type="button"
                 onClick={() => void minimizeDesktopApp()}
-                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-800 text-xs font-semibold cursor-pointer"
               >
                 Minimizar
               </button>
@@ -138,7 +138,7 @@ function DesktopAuthGate() {
                   setViewMode('POS');
                   setSession(null);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-800 text-xs font-semibold cursor-pointer"
               >
                 Cerrar Sesión
               </button>

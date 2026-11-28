@@ -16,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { loadElianaPosConfig } from '@/lib/posConfig';
+import { posFetch } from '@/lib/posApiClient';
 import {
   getDesktopDiagnostics,
   isTauriDesktop,
@@ -101,7 +102,7 @@ export default function PosMonitoringDashboard() {
   const fetchMonitoreo = useCallback(async () => {
     try {
       setError(null);
-      const res = await fetch('/api/admin-pos/monitoreo', { cache: 'no-store' });
+      const res = await posFetch('/api/admin-pos/monitoreo', { cache: 'no-store', timeoutMs: 8000 });
       const json = await res.json();
       if (!res.ok || !json?.success) {
         throw new Error(json?.error || `HTTP ${res.status}`);
@@ -132,7 +133,7 @@ export default function PosMonitoringDashboard() {
 
     // 1. Salud Nube / BD
     try {
-      const res = await fetch('/api/health', { cache: 'no-store' });
+      const res = await posFetch('/api/health', { cache: 'no-store', timeoutMs: 5000 });
       const h = await res.json();
       if (res.ok && h?.ok) {
         checks.push({
