@@ -9,6 +9,8 @@ dist/
 # Environment Variables
 .env*.local
 .env
+src-tauri/*.key
+src-tauri/.*.key
 
 # Logs
 npm-debug.log*

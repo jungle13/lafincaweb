@@ -1,0 +1,93 @@
+{
+  "appVersion": "1.0.0",
+  "publishedAt": "2026-11-28",
+  "releaseNotes": [
+    "Modo kiosco sin controles nativos de cierre accidental",
+    "Archivo automático de imprimibles en PDF en el Escritorio",
+    "Motor modular de Menú del Día / Platos Compuestos",
+    "Mover y Unir Mesas + Asignación de Domiciliario",
+    "ELIANA Hub con auto-actualización en 1 clic"
+  ],
+  "modules": {
+    "VENTAS": {
+      "title": "Punto de Venta (Caja F1)",
+      "category": "OPERACIÓN CAJA",
+      "shortcut": "F1",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28",
+      "description": "Facturación rápida por teclado o táctil, cobro dividido F12 y asistente de Menú del Día.",
+      "changelog": "Asistente paso a paso por teclado y estabilidad de selección en F12.",
+      "adminOnly": false
+    },
+    "MESAS": {
+      "title": "Mapa de Mesas y Salón",
+      "category": "SALÓN",
+      "shortcut": "F2",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28",
+      "description": "Control de zonas, apertura de cuentas, cambio de mesa y unión de pedidos.",
+      "changelog": "Soporte para mover pedidos a mesas libres y unir cuentas ocupadas.",
+      "adminOnly": false
+    },
+    "DOMICILIOS": {
+      "title": "Despacho de Domicilios",
+      "category": "DESPACHO",
+      "shortcut": "Shift+F2",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28",
+      "description": "Gestión de pedidos a domicilio, estados de ruta y asignación de repartidores.",
+      "changelog": "Asignación directa de domiciliario desde la orden y el tablero.",
+      "adminOnly": false
+    },
+    "PRODUCTOS": {
+      "title": "Catálogo y Menú del Día",
+      "category": "CATÁLOGO",
+      "shortcut": "F3",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28",
+      "description": "Administración de precios, categorías y parametrización de platos compuestos.",
+      "changelog": "Configurador modular de platos compuestos con disponibilidad diaria.",
+      "adminOnly": false
+    },
+    "INVENTARIO": {
+      "title": "Inventario en Punto",
+      "category": "STOCK",
+      "shortcut": "F4",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28",
+      "description": "Entradas, mermas, alertas de stock bajo y kardex de bebidas e insumos.",
+      "changelog": "Sincronización local y control de existencias críticas.",
+      "adminOnly": false
+    },
+    "VENTAS_DIA": {
+      "title": "Historial y Devoluciones",
+      "category": "VENTAS",
+      "shortcut": "F5",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28",
+      "description": "Consulta de tickets emitidos, reimpresión térmica/PDF y devoluciones con PIN.",
+      "changelog": "Actualización inmediata de facturas cobradas en modo offline LAN.",
+      "adminOnly": false
+    },
+    "CORTE": {
+      "title": "Arqueo y Corte (X / Z)",
+      "category": "TESORERÍA",
+      "shortcut": "Shift+F4",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28",
+      "description": "Entradas/salidas de efectivo, recibos RC, cierre parcial de turno y cierre total.",
+      "changelog": "Persistencia de turno abierto y sincronización con Libro de Caja.",
+      "adminOnly": false
+    },
+    "MONITOREO": {
+      "title": "Torre de Control",
+      "category": "AUDITORÍA",
+      "shortcut": "ADMIN",
+      "version": "1.0.0",
+      "updatedAt": "2026-11-28",
+      "description": "Monitoreo gerencial en vivo, alertas antifraude y diagnóstico de red/periféricos.",
+      "changelog": "Conexión autenticada desde escritorio y diagnóstico integral.",
+      "adminOnly": true
+    }
+  }
+}

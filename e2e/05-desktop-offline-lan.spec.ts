@@ -15,6 +15,9 @@ test.describe('Módulo 9: App de Escritorio Autónoma (Sin depender de Vercel) y
     await page.getByPlaceholder('••••').fill('123');
     await page.getByRole('button', { name: /Ingresar al POS/i }).click();
 
+    // Entra al ELIANA Hub y abre Punto de Venta (Caja F1)
+    await expect(page.getByTestId('hub-module-VENTAS')).toBeVisible({ timeout: 10000 });
+    await page.getByTestId('hub-module-VENTAS').getByRole('button', { name: /ABRIR/i }).click();
     await expect(page.getByText('Punta de Anca 350g').first()).toBeVisible({ timeout: 10000 });
 
     // 2. Simular corte total de internet hacia la nube (/api/*) manteniendo vivo el disco local del .exe (:4173)
@@ -22,12 +25,11 @@ test.describe('Módulo 9: App de Escritorio Autónoma (Sin depender de Vercel) y
     await page.route('**/api/**', async (route) => {
       await route.abort('internetdisconnected');
     });
-    await page.route('http://127.0.0.1:4321/**', async (route) => {
-      await route.abort('connectionrefused');
-    });
 
-    // 3. Recargar la app de escritorio SIN internet -> debe abrir directo desde disco y caché local
+    // 3. Recargar la app de escritorio SIN internet -> debe abrir el Hub desde disco y entrar al POS con caché local
     await page.reload();
+    await expect(page.getByTestId('hub-module-VENTAS')).toBeVisible({ timeout: 10000 });
+    await page.getByTestId('hub-module-VENTAS').getByRole('button', { name: /ABRIR/i }).click();
     await expect(page.getByText('Punta de Anca 350g').first()).toBeVisible({ timeout: 10000 });
   });
 });

@@ -141,6 +141,8 @@ function getOrdenTabLabel(orden: PosOrden): string {
 
 export interface PosAppShellProps {
   user?: { username: string; name: string; role: string } | null;
+  initialTab?: PosTab;
+  hasPendingUpdate?: boolean;
   onNavigateDashboard?: () => void;
   onOpenAdminPanel?: () => void;
   isStandaloneDesktop?: boolean;
@@ -149,6 +151,8 @@ export interface PosAppShellProps {
 
 export default function PosAppShell({
   user: propUser = null,
+  initialTab = 'VENTAS',
+  hasPendingUpdate = false,
   onNavigateDashboard,
   onOpenAdminPanel,
   isStandaloneDesktop = false,
@@ -170,7 +174,13 @@ export default function PosAppShell({
   const canEditProducts = user?.role !== 'OPERATIVO_POS';
 
   const [posConfig, setPosConfig] = useState<ElianaPosConfig>(DEFAULT_ELIANA_POS_CONFIG);
-  const [activeTab, setActiveTab] = useState<PosTab>('VENTAS');
+  const [activeTab, setActiveTab] = useState<PosTab>(initialTab);
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
   const [touchMode, setTouchMode] = useState(true);
   const [isOnline, setIsOnline] = useState(true);
   const [lanConnected, setLanConnected] = useState(false);
@@ -2569,6 +2579,21 @@ export default function PosAppShell({
               </div>
             )}
           </div>
+
+          {isStandaloneDesktop && onOpenAdminPanel && (
+            <button
+              type="button"
+              onClick={onOpenAdminPanel}
+              title="Volver al Hub de Módulos"
+              className="relative px-2.5 py-1.5 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <Boxes className="w-4 h-4 text-blue-600" />
+              <span className="hidden xl:inline">Módulos</span>
+              {hasPendingUpdate && (
+                <span className="w-2 h-2 rounded-full bg-blue-600 animate-pulse" />
+              )}
+            </button>
+          )}
 
           {isStandaloneDesktop && (
             <button

@@ -1,8 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import './desktop.css';
+import localManifestJson from '@/config/pos-release-manifest.json';
 import PosAppShell from '@/components/pos/PosAppShell';
 import PosMonitoringDashboard from '@/components/pos/PosMonitoringDashboard';
+import ElianaDesktopHub from '@/components/pos/ElianaDesktopHub';
+import ElianaLauncherSettingsModal from '@/components/pos/ElianaLauncherSettingsModal';
+import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
+import type { PosTab } from '@/components/pos/types';
 import {
   authenticateOffline,
   clearDesktopAuthSession,
@@ -15,11 +20,33 @@ import {
   type CachedSessionUser,
   type OfflineUserRecord,
 } from '@/lib/posApiClient';
-import { closeDesktopApp, minimizeDesktopApp } from '@/lib/posHardwareBridge';
+import {
+  DEFAULT_ELIANA_POS_CONFIG,
+  loadElianaPosConfig,
+  saveElianaPosConfig,
+  type ElianaPosConfig,
+} from '@/lib/posConfig';
+import {
+  checkDesktopBinaryUpdate,
+  closeDesktopApp,
+  getDesktopAppVersion,
+  installAndRestartDesktopUpdate,
+  minimizeDesktopApp,
+  type DesktopUpdateProgress,
+} from '@/lib/posHardwareBridge';
+import {
+  computeHubUpdateState,
+  type PosModuleKey,
+  type PosReleaseManifest,
+} from '@/lib/posUpdater';
+
+const LOCAL_MANIFEST = localManifestJson as PosReleaseManifest;
 
 function DesktopAuthGate() {
   const [session, setSession] = useState<CachedSessionUser | null>(null);
-  const [viewMode, setViewMode] = useState<'POS' | 'ADMIN_PANEL'>('POS');
+  const [posConfig, setPosConfig] = useState<ElianaPosConfig>(DEFAULT_ELIANA_POS_CONFIG);
+  const [viewMode, setViewMode] = useState<'HUB' | 'POS' | 'MONITOREO'>('HUB');
+  const [initialPosTab, setInitialPosTab] = useState<PosTab>('VENTAS');
   const [checking, setChecking] = useState(true);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -28,14 +55,108 @@ function DesktopAuthGate() {
   const [serverUrl, setServerUrl] = useState('https://lafincaweb.vercel.app');
   const [showServerCfg, setShowServerCfg] = useState(false);
 
+  // Estado de actualizaciones y modales del Hub
+  const [installedVersion, setInstalledVersion] = useState<string>(LOCAL_MANIFEST.appVersion);
+  const [remoteManifest, setRemoteManifest] = useState<PosReleaseManifest | null>(null);
+  const [binaryUpdateVersion, setBinaryUpdateVersion] = useState<string | null>(null);
+  const [binaryUpdateAvailable, setBinaryUpdateAvailable] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<DesktopUpdateProgress | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState(true);
+  const [showLauncherSettings, setShowLauncherSettings] = useState(false);
+  const [showHardwareSettings, setShowHardwareSettings] = useState(false);
+
   useEffect(() => {
+    const loadedCfg = loadElianaPosConfig();
+    setPosConfig(loadedCfg);
     setServerUrl(getApiBaseUrl());
     const cached = getCachedOfflineSession();
     const token = getStoredDesktopToken();
     if (cached && token) {
       setSession(cached);
+      setViewMode(loadedCfg.startupScreen === 'POS_VENTAS' ? 'POS' : 'HUB');
     }
     setChecking(false);
+    void getDesktopAppVersion().then((v) => {
+      if (v) setInstalledVersion(v);
+    });
+  }, []);
+
+  const checkUpdates = useCallback(async () => {
+    setCheckingUpdates(true);
+    setUpdateError(null);
+    try {
+      const [manifestRes, binaryRes] = await Promise.allSettled([
+        posFetch('/api/pos/version', { cache: 'no-store', timeoutMs: 5000 }).then(async (r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return (await r.json()) as PosReleaseManifest;
+        }),
+        checkDesktopBinaryUpdate(),
+      ]);
+
+      if (manifestRes.status === 'fulfilled' && manifestRes.value?.appVersion) {
+        setRemoteManifest(manifestRes.value);
+        setIsOnline(true);
+      } else {
+        setIsOnline(false);
+      }
+
+      if (binaryRes.status === 'fulfilled' && binaryRes.value) {
+        setBinaryUpdateAvailable(Boolean(binaryRes.value.available));
+        setBinaryUpdateVersion(binaryRes.value.available ? binaryRes.value.latestVersion : null);
+      }
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    if (posConfig.autoCheckUpdates === false) return;
+    void checkUpdates();
+    const timer = setInterval(() => {
+      void checkUpdates();
+    }, 30 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [checkUpdates, posConfig.autoCheckUpdates, session]);
+
+  const hubState = useMemo(
+    () =>
+      computeHubUpdateState(
+        LOCAL_MANIFEST,
+        remoteManifest,
+        binaryUpdateVersion,
+        installedVersion
+      ),
+    [binaryUpdateVersion, installedVersion, remoteManifest]
+  );
+
+  const handleInstallAndRestart = useCallback(async () => {
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    setUpdateProgress({ downloaded: 0, total: null, phase: 'DOWNLOADING' });
+    const res = await installAndRestartDesktopUpdate((prog) => {
+      setUpdateProgress(prog);
+    });
+    if (!res.ok) {
+      setInstallingUpdate(false);
+      setUpdateProgress(null);
+      setUpdateError(
+        res.error ||
+          'El paquete instalador aún se está compilando en GitHub Releases. Reintenta en unos minutos.'
+      );
+    }
+  }, []);
+
+  const handleOpenModule = useCallback((moduleKey: PosModuleKey) => {
+    if (moduleKey === 'MONITOREO') {
+      setViewMode('MONITOREO');
+      return;
+    }
+    setInitialPosTab(moduleKey as PosTab);
+    setViewMode('POS');
   }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -66,23 +187,27 @@ function DesktopAuthGate() {
           data.token,
           data.offlineUsers as OfflineUserRecord[] | undefined
         );
+        const loadedCfg = loadElianaPosConfig();
+        setPosConfig(loadedCfg);
+        setViewMode(loadedCfg.startupScreen === 'POS_VENTAS' ? 'POS' : 'HUB');
         setSession(getCachedOfflineSession());
         return;
       } catch (netErr: unknown) {
-        // Si es error explícito de credenciales (no de red), propagar
         const isNet =
           netErr instanceof TypeError ||
           (netErr instanceof DOMException && netErr.name === 'TimeoutError') ||
           (netErr instanceof Error && /network|fetch|timeout|failed to fetch/i.test(netErr.message));
         if (!isNet) throw netErr;
 
-        // Modo Offline: validar contra hashes locales guardados en este equipo
         const offlineUser = await authenticateOffline(cleanUser, cleanPass);
         if (!offlineUser) {
           throw new Error(
             'Sin internet: usuario/contraseña inválidos o este equipo aún no ha iniciado sesión con internet al menos una vez.'
           );
         }
+        const loadedCfg = loadElianaPosConfig();
+        setPosConfig(loadedCfg);
+        setViewMode(loadedCfg.startupScreen === 'POS_VENTAS' ? 'POS' : 'HUB');
         setSession(offlineUser);
       }
     } catch (err: unknown) {
@@ -103,14 +228,16 @@ function DesktopAuthGate() {
   if (session) {
     const canAdminPanel = session.role === 'ADMIN' || session.role === 'GESTOR';
 
-    if (viewMode === 'ADMIN_PANEL' && canAdminPanel) {
+    if (viewMode === 'MONITOREO' && canAdminPanel) {
       return (
         <div className="min-h-screen bg-zinc-100 flex flex-col">
           <header className="bg-white text-zinc-900 px-4 py-2.5 flex items-center justify-between border-b border-zinc-200 shadow-xs shrink-0">
             <div className="flex items-center gap-3">
               <div className="inline-flex items-center gap-2">
                 <span className="text-base font-black tracking-tight text-zinc-950">ELIANA</span>
-                <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">ADMIN</span>
+                <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">
+                  ADMIN
+                </span>
               </div>
               <span className="text-xs font-semibold text-zinc-500">
                 {session.name} ({session.role})
@@ -119,10 +246,17 @@ function DesktopAuthGate() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setViewMode('POS')}
+                onClick={() => setViewMode('HUB')}
+                className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold cursor-pointer"
+              >
+                ← Volver al Hub
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenModule('VENTAS')}
                 className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
               >
-                Volver al POS
+                Abrir Caja F1
               </button>
               <button
                 type="button"
@@ -130,17 +264,6 @@ function DesktopAuthGate() {
                 className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-800 text-xs font-semibold cursor-pointer"
               >
                 Minimizar
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  clearDesktopAuthSession();
-                  setViewMode('POS');
-                  setSession(null);
-                }}
-                className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-800 text-xs font-semibold cursor-pointer"
-              >
-                Cerrar Sesión
               </button>
               <button
                 type="button"
@@ -158,14 +281,72 @@ function DesktopAuthGate() {
       );
     }
 
+    if (viewMode === 'HUB') {
+      return (
+        <>
+          <ElianaDesktopHub
+            user={session}
+            posConfig={posConfig}
+            hubState={hubState}
+            binaryUpdateAvailable={binaryUpdateAvailable}
+            checkingUpdates={checkingUpdates}
+            installingUpdate={installingUpdate}
+            updateProgress={updateProgress}
+            updateError={updateError}
+            isOnline={isOnline}
+            onCheckUpdates={checkUpdates}
+            onInstallAndRestart={handleInstallAndRestart}
+            onOpenModule={handleOpenModule}
+            onOpenSettings={() => setShowLauncherSettings(true)}
+            onMinimize={() => void minimizeDesktopApp()}
+            onLogout={() => {
+              clearDesktopAuthSession();
+              setViewMode('HUB');
+              setSession(null);
+            }}
+            onCloseApp={() => void closeDesktopApp()}
+          />
+
+          {showLauncherSettings && (
+            <ElianaLauncherSettingsModal
+              config={posConfig}
+              installedVersion={installedVersion}
+              checkingUpdates={checkingUpdates}
+              onCheckUpdatesNow={checkUpdates}
+              onSaveConfig={(next) => {
+                setPosConfig(next);
+                saveElianaPosConfig(next);
+              }}
+              onOpenHardwareSettings={() => setShowHardwareSettings(true)}
+              onClose={() => setShowLauncherSettings(false)}
+            />
+          )}
+
+          {showHardwareSettings && (
+            <PosTerminalSettingsModal
+              config={posConfig}
+              onSave={(next) => {
+                setPosConfig(next);
+                saveElianaPosConfig(next);
+                setShowHardwareSettings(false);
+              }}
+              onClose={() => setShowHardwareSettings(false)}
+            />
+          )}
+        </>
+      );
+    }
+
     return (
       <PosAppShell
         user={session}
+        initialTab={initialPosTab}
+        hasPendingUpdate={hubState.hasAppUpdate || binaryUpdateAvailable}
         isStandaloneDesktop={true}
-        onOpenAdminPanel={canAdminPanel ? () => setViewMode('ADMIN_PANEL') : undefined}
+        onOpenAdminPanel={() => setViewMode('HUB')}
         onDesktopLogout={() => {
           clearDesktopAuthSession();
-          setViewMode('POS');
+          setViewMode('HUB');
           setSession(null);
         }}
       />

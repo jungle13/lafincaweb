@@ -322,6 +322,7 @@ export async function archivePrintableAsPdf(params: {
       y += 4;
     }
 
+    const cfg = loadElianaPosConfig();
     const bytes = Array.from(new Uint8Array(doc.output('arraybuffer')));
     const nowTag = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
     const cleanRef = (params.consecutivo || 'DOC').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -330,6 +331,7 @@ export async function archivePrintableAsPdf(params: {
       categoriaCarpeta: params.categoria,
       nombreArchivo: `${cleanRef}_${nowTag}.pdf`,
       pdfBytes: bytes,
+      customBaseDir: cfg.carpetaImpresionesPdf?.trim() || null,
     });
   } catch (err) {
     console.warn('[ElianaPDF] No se pudo archivar PDF local:', err);
@@ -344,6 +346,87 @@ export async function minimizeDesktopApp(): Promise<void> {
 export async function closeDesktopApp(): Promise<void> {
   if (!isTauriDesktop()) return;
   await invokeTauri('allow_close_app');
+}
+
+export interface DesktopUpdateCheckResult {
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  body?: string | null;
+  date?: string | null;
+}
+
+export interface DesktopUpdateProgress {
+  downloaded: number;
+  total: number | null;
+  phase: 'DOWNLOADING' | 'INSTALLING' | string;
+}
+
+export async function getDesktopAppVersion(): Promise<string> {
+  if (!isTauriDesktop()) return '1.0.0';
+  const res = await invokeTauri<string>('get_app_version');
+  return res.ok && res.data ? res.data : '1.0.0';
+}
+
+export async function checkDesktopBinaryUpdate(): Promise<DesktopUpdateCheckResult | null> {
+  if (!isTauriDesktop()) return null;
+  const res = await invokeTauri<DesktopUpdateCheckResult>('check_app_update');
+  return res.ok ? res.data : null;
+}
+
+export async function installAndRestartDesktopUpdate(
+  onProgress?: (progress: DesktopUpdateProgress) => void
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isTauriDesktop()) {
+    return { ok: false, error: 'Disponible únicamente en la aplicación de escritorio.' };
+  }
+  let unlisten: (() => void) | null = null;
+  try {
+    const tauri = (window as unknown as {
+      __TAURI__?: {
+        event?: {
+          listen?: <T>(
+            event: string,
+            cb: (ev: { payload: T }) => void
+          ) => Promise<() => void>;
+        };
+      };
+    }).__TAURI__;
+    if (onProgress && tauri?.event?.listen) {
+      unlisten = await tauri.event.listen<DesktopUpdateProgress>(
+        'eliana-update-progress',
+        (ev) => {
+          if (ev?.payload) onProgress(ev.payload);
+        }
+      );
+    }
+    const res = await invokeTauri<void>('install_and_restart_update');
+    return res.ok ? { ok: true } : { ok: false, error: res.error };
+  } catch (err: unknown) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Error instalando actualización' };
+  } finally {
+    if (unlisten) {
+      try {
+        unlisten();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export async function getDefaultPrintablesDir(): Promise<string> {
+  if (!isTauriDesktop()) return 'Escritorio\\Impresiones_POS';
+  const res = await invokeTauri<string>('get_default_printables_dir');
+  return res.ok && res.data ? res.data : 'Escritorio\\Impresiones_POS';
+}
+
+export async function openLocalFolder(path: string): Promise<{ ok: boolean; error?: string }> {
+  if (!isTauriDesktop()) {
+    return { ok: false, error: 'Disponible únicamente en la aplicación de escritorio.' };
+  }
+  const res = await invokeTauri<void>('open_local_folder', { path });
+  return res.ok ? { ok: true } : { ok: false, error: res.error };
 }
 
 async function sendRawTicketOutput(

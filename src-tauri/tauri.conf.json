@@ -27,6 +27,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis", "msi"],
     "icon": [
       "icons/32x32.png",
@@ -35,5 +36,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI4RDMwMjk3M0ZFMzAzOTAKUldTUUErTS9sd0xUS09mMHFMb0tTaUorN04zNkpGamsyOUFXeGgwcHo4Y2tXNzRLZzA3T3JiZTkK",
+      "endpoints": [
+        "https://github.com/jungle13/lafincaweb/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

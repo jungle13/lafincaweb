@@ -4,11 +4,13 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State, WindowEvent};
+use tauri_plugin_updater::UpdaterExt;
 
 struct OpenShiftState(Arc<AtomicBool>);
 
@@ -871,18 +873,133 @@ fn sanitize_fs_segment(raw: &str) -> String {
 }
 
 #[tauri::command]
+fn get_default_printables_dir(app: tauri::AppHandle) -> Result<String, String> {
+    let base_dir = app
+        .path()
+        .desktop_dir()
+        .or_else(|_| app.path().document_dir())
+        .map_err(|e| format!("No se pudo localizar el Escritorio: {}", e))?;
+    Ok(base_dir.join("Impresiones_POS").to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn open_local_folder(path: String) -> Result<(), String> {
+    let target = PathBuf::from(path.trim());
+    if !target.exists() {
+        fs::create_dir_all(&target)
+            .map_err(|e| format!("No se pudo crear carpeta {:?}: {}", target, e))?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("No se pudo abrir explorador: {}", e))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = target;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn check_app_update(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let current = app.package_info().version.to_string();
+    let updater = app
+        .updater()
+        .map_err(|e| format!("Updater no inicializado: {}", e))?;
+    match updater.check().await {
+        Ok(Some(update)) => Ok(serde_json::json!({
+            "available": true,
+            "currentVersion": current,
+            "latestVersion": update.version,
+            "body": update.body,
+            "date": update.date.map(|d| d.to_string()),
+        })),
+        Ok(None) => Ok(serde_json::json!({
+            "available": false,
+            "currentVersion": current,
+            "latestVersion": current,
+        })),
+        Err(e) => Err(format!("No se pudo verificar actualización binaria: {}", e)),
+    }
+}
+
+#[tauri::command]
+async fn install_and_restart_update(
+    app: tauri::AppHandle,
+    shift_state: State<'_, OpenShiftState>,
+) -> Result<(), String> {
+    let updater = app
+        .updater()
+        .map_err(|e| format!("Updater no inicializado: {}", e))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("Error consultando actualización: {}", e))?
+        .ok_or_else(|| "No hay una actualización binaria disponible en GitHub Releases todavía.".to_string())?;
+
+    let app_progress = app.clone();
+    let app_finish = app.clone();
+    let mut downloaded_acc: usize = 0;
+
+    update
+        .download_and_install(
+            move |chunk_length, content_length| {
+                downloaded_acc = downloaded_acc.saturating_add(chunk_length);
+                let _ = app_progress.emit(
+                    "eliana-update-progress",
+                    serde_json::json!({
+                        "downloaded": downloaded_acc,
+                        "total": content_length,
+                        "phase": "DOWNLOADING"
+                    }),
+                );
+            },
+            move || {
+                let _ = app_finish.emit(
+                    "eliana-update-progress",
+                    serde_json::json!({
+                        "downloaded": 100,
+                        "total": 100,
+                        "phase": "INSTALLING"
+                    }),
+                );
+            },
+        )
+        .await
+        .map_err(|e| format!("Error descargando o instalando actualización: {}", e))?;
+
+    shift_state.0.store(false, Ordering::SeqCst);
+    app.restart();
+}
+
+#[tauri::command]
 fn save_printable_pdf(
     app: tauri::AppHandle,
     fecha_carpeta: String,
     categoria_carpeta: String,
     nombre_archivo: String,
     pdf_bytes: Vec<u8>,
+    custom_base_dir: Option<String>,
 ) -> Result<String, String> {
-    let base_dir = app
-        .path()
-        .desktop_dir()
-        .or_else(|_| app.path().document_dir())
-        .map_err(|e| format!("No se pudo localizar el Escritorio: {}", e))?;
+    let custom_clean = custom_base_dir.unwrap_or_default().trim().to_string();
+    let root_dir = if !custom_clean.is_empty() {
+        PathBuf::from(custom_clean)
+    } else {
+        let base_dir = app
+            .path()
+            .desktop_dir()
+            .or_else(|_| app.path().document_dir())
+            .map_err(|e| format!("No se pudo localizar el Escritorio: {}", e))?;
+        base_dir.join("Impresiones_POS")
+    };
 
     let fecha_clean = sanitize_fs_segment(&fecha_carpeta);
     let cat_clean = sanitize_fs_segment(&categoria_carpeta);
@@ -893,8 +1010,7 @@ fn save_printable_pdf(
         format!("{}.pdf", file_clean)
     };
 
-    let target_dir = base_dir
-        .join("Impresiones_POS")
+    let target_dir = root_dir
         .join(if fecha_clean.is_empty() { "Sin_Fecha" } else { &fecha_clean })
         .join(if cat_clean.is_empty() { "Otros" } else { &cat_clean });
 
@@ -1039,6 +1155,7 @@ fn main() {
     let shift_flag_for_event = shift_flag.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(OpenShiftState(shift_flag))
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
@@ -1080,6 +1197,11 @@ fn main() {
             allow_close_app,
             minimize_app,
             save_printable_pdf,
+            get_default_printables_dir,
+            open_local_folder,
+            get_app_version,
+            check_app_update,
+            install_and_restart_update,
             test_printer_connection,
             get_desktop_diagnostics
         ])

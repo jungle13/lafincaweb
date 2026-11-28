@@ -36,6 +36,13 @@ export interface ElianaPosConfig {
   modeloCajon: ModeloCajon;
   ipImpresora: string;
   anchoTicketMm: 80 | 58;
+
+  // 5. Preferencias del Launcher y Actualizaciones (Desktop)
+  autoCheckUpdates?: boolean;
+  notifyOnUpdate?: boolean;
+  startupScreen?: 'HUB' | 'POS_VENTAS';
+  themeDesktop?: 'LIGHT' | 'DARK';
+  carpetaImpresionesPdf?: string;
 }
 
 export const POS_CONFIG_STORAGE_KEY = 'eliana_pos_terminal_config_v1';
@@ -69,6 +76,12 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
   modeloCajon: 'EPSON_STD',
   ipImpresora: '127.0.0.1:9100',
   anchoTicketMm: 80,
+
+  autoCheckUpdates: true,
+  notifyOnUpdate: true,
+  startupScreen: 'HUB',
+  themeDesktop: 'LIGHT',
+  carpetaImpresionesPdf: '',
 };
 
 export function getPresetForGiro(giro: GiroNegocio): Partial<ElianaPosConfig> {
