@@ -18,9 +18,9 @@
     "pos:icons": "npx --yes @tauri-apps/cli@^2 icon src-tauri/icons/icon.png --fit contain",
     "pos:build:ui": "vite build --config vite.desktop.config.ts",
     "pos:dev": "npx --yes @tauri-apps/cli@^2 dev",
-    "pos:build": "npm run pos:build:ui && npx --yes @tauri-apps/cli@^2 build",
+    "pos:build": "npm run pos:build:ui && node scripts/tauri-build.mjs",
     "tauri:dev": "npx --yes @tauri-apps/cli@^2 dev",
-    "tauri:build": "npx --yes @tauri-apps/cli@^2 build"
+    "tauri:build": "node scripts/tauri-build.mjs"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",

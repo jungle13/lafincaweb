@@ -62,6 +62,7 @@ scripts/export_*.*
 scripts/*.mjs
 !scripts/telegram-bot-polling.mjs
 !scripts/antigravity-skill-converter.mjs
+!scripts/tauri-build.mjs
 DOCUMENTOS BASE/*.pdf
 DOCUMENTOS BASE/*.xlsx
 !DOCUMENTOS BASE/COSTOS_GASTOS_SEPTIEMBRE_2026.xlsx
