@@ -1,11 +1,9 @@
 {
-  "appVersion": "1.0.0",
+  "appVersion": "1.0.1",
   "publishedAt": "2026-11-29",
   "releaseNotes": [
-    "Nuevo ELIANA Suite Hub con acceso directo a los 16 módulos del sistema",
-    "Apertura automática sin doble inicio de sesión mediante SSO nativo",
-    "Motor offline-first y LAN actualizado con Menú del Día y unión de mesas",
-    "Archivo automático de imprimibles térmicos en PDF por fecha y categoría"
+    "Corrección de apertura de ventanas nativas de módulos web (Libro de Caja, Costeo Diario, Compras) sin congelamiento en Windows",
+    "Auto-actualización firmada en 1 clic desde ELIANA Suite Hub"
   ],
   "modules": {
     "POS": {
@@ -18,10 +16,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "1.0.0",
+      "version": "1.0.1",
       "updatedAt": "2026-11-29",
       "description": "Facturación en caja con operación offline/LAN, mesas, comandas, Menú del Día y corte X/Z.",
-      "changelog": "Asistente de Menú del Día, mover/unir mesas y archivo PDF automático."
+      "changelog": "Motor de escritorio v1.0.1 con auto-actualización firmada y ventanas asíncronas."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",
@@ -33,10 +31,10 @@
       "href": "/libros-apoyo",
       "executionMode": "WEB_SUITE",
       "cashierAllowed": true,
-      "version": "1.0.0",
+      "version": "1.0.1",
       "updatedAt": "2026-11-29",
       "description": "Detalle diario de cobros, salidas de efectivo, recibos RC y cuadre paso a paso.",
-      "changelog": "Sincronización unificada de facturas pagadas, abonos y devoluciones."
+      "changelog": "Apertura instantánea en ventana nativa de Windows sin bloqueo de WebView2."
     },
     "COMPRAS": {
       "title": "Entradas por Compra",
