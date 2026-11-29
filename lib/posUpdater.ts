@@ -1,22 +1,45 @@
+import { hasFullSuiteAccess } from '@/lib/suiteAccess';
+
 export type PosModuleKey =
+  | 'POS'
+  | 'LIBRO_CAJA'
+  | 'COMPRAS'
   | 'VENTAS'
-  | 'MESAS'
-  | 'DOMICILIOS'
-  | 'PRODUCTOS'
-  | 'INVENTARIO'
-  | 'VENTAS_DIA'
-  | 'CORTE'
-  | 'MONITOREO';
+  | 'PROVEEDORES'
+  | 'CATALOGO'
+  | 'PRODUCTOS_VENTA'
+  | 'RECETAS'
+  | 'COSTEO_DIARIO'
+  | 'INVENTARIO_CONSOLIDADO'
+  | 'AUDITORIA_COCINA'
+  | 'OPERARIOS'
+  | 'PERIODOS'
+  | 'ADMIN_POS'
+  | 'CRM'
+  | 'NOTIFICACIONES';
+
+export type SuiteCategoryGroup =
+  | 'OPERACIÓN Y CAJA'
+  | 'COSTOS E INVENTARIO'
+  | 'COMPRAS Y COMERCIAL'
+  | 'ADMINISTRACIÓN';
+
+export type SuiteExecutionMode = 'LOCAL_POS' | 'WEB_SUITE';
 
 export interface PosModuleManifestItem {
   title: string;
-  category: string;
-  shortcut: string;
+  brandPrefix: string;
+  brandAccent: string;
+  subtitle: string;
+  categoryGroup: SuiteCategoryGroup;
+  areaBadge: string;
+  href: string;
+  executionMode: SuiteExecutionMode;
+  cashierAllowed: boolean;
   version: string;
   updatedAt: string;
   description: string;
   changelog: string;
-  adminOnly?: boolean;
 }
 
 export interface PosReleaseManifest {
@@ -29,14 +52,19 @@ export interface PosReleaseManifest {
 export interface ComputedModuleCardState {
   key: PosModuleKey;
   title: string;
-  category: string;
-  shortcut: string;
+  brandPrefix: string;
+  brandAccent: string;
+  subtitle: string;
+  categoryGroup: SuiteCategoryGroup;
+  areaBadge: string;
+  href: string;
+  executionMode: SuiteExecutionMode;
+  cashierAllowed: boolean;
   localVersion: string;
   remoteVersion: string;
   updatedAt: string;
   description: string;
   changelog: string;
-  adminOnly: boolean;
   hasModuleUpdate: boolean;
 }
 
@@ -50,15 +78,23 @@ export interface HubUpdateState {
   modules: ComputedModuleCardState[];
 }
 
-const MODULE_ORDER: PosModuleKey[] = [
+export const SUITE_MODULE_ORDER: PosModuleKey[] = [
+  'POS',
+  'LIBRO_CAJA',
+  'COMPRAS',
   'VENTAS',
-  'MESAS',
-  'DOMICILIOS',
-  'PRODUCTOS',
-  'INVENTARIO',
-  'VENTAS_DIA',
-  'CORTE',
-  'MONITOREO',
+  'PROVEEDORES',
+  'CATALOGO',
+  'PRODUCTOS_VENTA',
+  'RECETAS',
+  'COSTEO_DIARIO',
+  'INVENTARIO_CONSOLIDADO',
+  'AUDITORIA_COCINA',
+  'OPERARIOS',
+  'PERIODOS',
+  'ADMIN_POS',
+  'CRM',
+  'NOTIFICACIONES',
 ];
 
 function parseSemverParts(raw: string): [number, number, number] {
@@ -101,7 +137,7 @@ export function computeHubUpdateState(
     Boolean(nativeUpdateVersion && isRemoteNewer(localAppVersion, nativeUpdateVersion)) ||
     isRemoteNewer(localAppVersion, effectiveRemoteApp);
 
-  const modules: ComputedModuleCardState[] = MODULE_ORDER.map((key) => {
+  const modules: ComputedModuleCardState[] = SUITE_MODULE_ORDER.map((key) => {
     const localMod = localManifest.modules[key];
     const remoteMod = remoteManifest?.modules?.[key];
     const localVer = localMod.version;
@@ -111,14 +147,19 @@ export function computeHubUpdateState(
     return {
       key,
       title: remoteMod?.title || localMod.title,
-      category: remoteMod?.category || localMod.category,
-      shortcut: remoteMod?.shortcut || localMod.shortcut,
+      brandPrefix: remoteMod?.brandPrefix || localMod.brandPrefix,
+      brandAccent: remoteMod?.brandAccent || localMod.brandAccent,
+      subtitle: remoteMod?.subtitle || localMod.subtitle,
+      categoryGroup: remoteMod?.categoryGroup || localMod.categoryGroup,
+      areaBadge: remoteMod?.areaBadge || localMod.areaBadge,
+      href: remoteMod?.href || localMod.href,
+      executionMode: remoteMod?.executionMode || localMod.executionMode,
+      cashierAllowed: Boolean(remoteMod?.cashierAllowed ?? localMod.cashierAllowed),
       localVersion: localVer,
       remoteVersion: hasModuleUpdate ? remoteVer : localVer,
       updatedAt: (hasModuleUpdate ? remoteMod?.updatedAt : localMod.updatedAt) || localMod.updatedAt,
       description: remoteMod?.description || localMod.description,
       changelog: (hasModuleUpdate ? remoteMod?.changelog : localMod.changelog) || localMod.changelog,
-      adminOnly: Boolean(remoteMod?.adminOnly ?? localMod.adminOnly),
       hasModuleUpdate,
     };
   });
@@ -140,4 +181,14 @@ export function computeHubUpdateState(
         : localManifest.publishedAt,
     modules,
   };
+}
+
+export function filterSuiteModulesForUser(
+  modules: ComputedModuleCardState[],
+  user?: { username?: string | null; role?: string | null } | null
+): ComputedModuleCardState[] {
+  if (hasFullSuiteAccess(user)) {
+    return modules;
+  }
+  return modules.filter((m) => m.cashierAllowed);
 }

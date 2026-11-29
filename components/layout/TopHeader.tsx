@@ -9,6 +9,7 @@ import OperationalNotificationBell from '@/components/notifications/OperationalN
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { getTerminalCajaNombre } from '@/lib/empresaConfig';
 import { getColombiaDateStr } from '@/lib/dateUtils';
+import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 
 const VIEW_TITLES: Record<string, string> = {
   '/periodos': 'Gestión de Períodos Contables',
@@ -33,7 +34,7 @@ export default function TopHeader() {
   const router = useRouter();
   const { toggleSidebar } = useSidebar();
   const { user, logout } = useAuth();
-  const isAdmin = user?.role === 'ADMIN' || user?.username?.toLowerCase() === 'admin';
+  const isAdmin = hasFullSuiteAccess(user);
 
   // El Portal Cajero / POS es una interfaz hermética: no muestra header administrativo
   const isCajeroPortal =

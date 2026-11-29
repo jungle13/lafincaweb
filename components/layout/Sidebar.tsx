@@ -28,6 +28,7 @@ import {
 import { useSidebar } from '@/context/SidebarContext';
 import { useAuth } from '@/context/AuthContext';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 
 interface NavSection {
   title: string;
@@ -99,7 +100,7 @@ export default function Sidebar() {
   const pathname = usePathname();
   const { isOpen, closeSidebar } = useSidebar();
   const { user } = useAuth();
-  const isAdmin = user?.role === 'ADMIN' || user?.username?.toLowerCase() === 'admin';
+  const isAdmin = hasFullSuiteAccess(user);
   const [pendingHref, setPendingHref] = useState<string | null>(null);
 
   // Limpiar pendingHref cuando cambia la ruta

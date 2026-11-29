@@ -37,6 +37,7 @@ import {
   isTauriDesktop,
 } from '@/lib/empresaConfig';
 import { getColombiaDateStr } from '@/lib/dateUtils';
+import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 import {
   getLocalIpAddress,
   getOrCreateDeviceId,
@@ -235,8 +236,8 @@ export default function WelcomePage() {
   const [savingEmpresa, setSavingEmpresa] = useState(false);
   const [empresaMsg, setEmpresaMsg] = useState('');
 
-  const userRole = user?.role || (user?.username?.toLowerCase() === 'admin' ? 'ADMIN' : 'OPERATIVO_POS');
-  const isAdmin = userRole === 'ADMIN';
+  const isAdmin = hasFullSuiteAccess(user);
+  const userRole = isAdmin ? 'ADMIN' : (user?.role || 'OPERATIVO_POS');
 
   useEffect(() => {
     setIsDesktop(isTauriDesktop());
@@ -309,8 +310,10 @@ export default function WelcomePage() {
   }, [activeShift?.hora_apertura]);
 
   const visibleModules = useMemo(() => {
-    return ALL_MODULES.filter((m) => m.roles.includes(userRole));
-  }, [userRole]);
+    if (isAdmin) return ALL_MODULES;
+    if (userRole === 'GESTOR') return ALL_MODULES.filter((m) => m.roles.includes('GESTOR'));
+    return ALL_MODULES.filter((m) => m.href === '/pos' || m.href === '/libros-apoyo');
+  }, [isAdmin, userRole]);
 
   const elapsedHMS = useMemo(() => {
     return activeShift?.hora_apertura ? formatDurationHMS(activeShift.hora_apertura, nowMs) : '00:00:00';

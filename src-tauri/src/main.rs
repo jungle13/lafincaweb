@@ -1150,6 +1150,64 @@ fn read_scale_weight(port_name: String, model: Option<String>) -> Result<f64, St
         .map_err(|_| format!("Lectura no numérica desde gramera ({}): {}", model_str, text))
 }
 
+#[tauri::command]
+fn open_suite_module_window(
+    app: tauri::AppHandle,
+    module_key: String,
+    title: String,
+    url: String,
+) -> Result<(), String> {
+    let parsed_url: tauri::Url = url
+        .parse()
+        .map_err(|e| format!("URL inválida ({}): {}", url, e))?;
+    let clean_key: String = module_key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let label = format!("suite_{}", clean_key);
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.navigate(parsed_url);
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(parsed_url))
+        .title(format!("ELIANA — {}", title))
+        .inner_size(1360.0, 860.0)
+        .maximized(true)
+        .resizable(true)
+        .decorations(true)
+        .build()
+        .map_err(|e| format!("No se pudo abrir ventana del módulo: {}", e))?;
+
+    Ok(())
+}
+
+#[tauri::command]
+fn open_external_browser(url: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url.trim()])
+            .spawn()
+            .map_err(|e| format!("No se pudo abrir el navegador: {}", e))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = url;
+    }
+    Ok(())
+}
+
 fn main() {
     let shift_flag = Arc::new(AtomicBool::new(false));
     let shift_flag_for_event = shift_flag.clone();
@@ -1159,7 +1217,7 @@ fn main() {
         .manage(OpenShiftState(shift_flag))
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if shift_flag_for_event.load(Ordering::SeqCst) {
+                if window.label() == "main" && shift_flag_for_event.load(Ordering::SeqCst) {
                     api.prevent_close();
                     let _ = window.emit("eliana-close-requested", ());
                 }
@@ -1199,6 +1257,8 @@ fn main() {
             save_printable_pdf,
             get_default_printables_dir,
             open_local_folder,
+            open_suite_module_window,
+            open_external_browser,
             get_app_version,
             check_app_update,
             install_and_restart_update,

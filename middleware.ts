@@ -11,6 +11,8 @@ const PUBLIC_API_PREFIXES = [
   '/api/auth/login',
   '/api/auth/logout',
   '/api/auth/me',
+  '/api/auth/sso',
+  '/api/pos/version',
   '/api/empresa',
   '/api/health',
   '/api/telemetry/client-error',

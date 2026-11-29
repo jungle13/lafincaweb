@@ -3,11 +3,9 @@ import ReactDOM from 'react-dom/client';
 import './desktop.css';
 import localManifestJson from '@/config/pos-release-manifest.json';
 import PosAppShell from '@/components/pos/PosAppShell';
-import PosMonitoringDashboard from '@/components/pos/PosMonitoringDashboard';
 import ElianaDesktopHub from '@/components/pos/ElianaDesktopHub';
 import ElianaLauncherSettingsModal from '@/components/pos/ElianaLauncherSettingsModal';
 import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
-import type { PosTab } from '@/components/pos/types';
 import {
   authenticateOffline,
   clearDesktopAuthSession,
@@ -32,11 +30,13 @@ import {
   getDesktopAppVersion,
   installAndRestartDesktopUpdate,
   minimizeDesktopApp,
+  openExternalBrowser,
+  openSuiteModuleWindow,
   type DesktopUpdateProgress,
 } from '@/lib/posHardwareBridge';
 import {
   computeHubUpdateState,
-  type PosModuleKey,
+  type ComputedModuleCardState,
   type PosReleaseManifest,
 } from '@/lib/posUpdater';
 
@@ -45,8 +45,7 @@ const LOCAL_MANIFEST = localManifestJson as PosReleaseManifest;
 function DesktopAuthGate() {
   const [session, setSession] = useState<CachedSessionUser | null>(null);
   const [posConfig, setPosConfig] = useState<ElianaPosConfig>(DEFAULT_ELIANA_POS_CONFIG);
-  const [viewMode, setViewMode] = useState<'HUB' | 'POS' | 'MONITOREO'>('HUB');
-  const [initialPosTab, setInitialPosTab] = useState<PosTab>('VENTAS');
+  const [viewMode, setViewMode] = useState<'HUB' | 'POS'>('HUB');
   const [checking, setChecking] = useState(true);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -55,7 +54,6 @@ function DesktopAuthGate() {
   const [serverUrl, setServerUrl] = useState('https://lafincaweb.vercel.app');
   const [showServerCfg, setShowServerCfg] = useState(false);
 
-  // Estado de actualizaciones y modales del Hub
   const [installedVersion, setInstalledVersion] = useState<string>(LOCAL_MANIFEST.appVersion);
   const [remoteManifest, setRemoteManifest] = useState<PosReleaseManifest | null>(null);
   const [binaryUpdateVersion, setBinaryUpdateVersion] = useState<string | null>(null);
@@ -64,6 +62,7 @@ function DesktopAuthGate() {
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<DesktopUpdateProgress | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [isOnline, setIsOnline] = useState(true);
   const [showLauncherSettings, setShowLauncherSettings] = useState(false);
   const [showHardwareSettings, setShowHardwareSettings] = useState(false);
@@ -107,6 +106,7 @@ function DesktopAuthGate() {
         setBinaryUpdateAvailable(Boolean(binaryRes.value.available));
         setBinaryUpdateVersion(binaryRes.value.available ? binaryRes.value.latestVersion : null);
       }
+      setLastCheckedAt(Date.now());
     } finally {
       setCheckingUpdates(false);
     }
@@ -150,13 +150,45 @@ function DesktopAuthGate() {
     }
   }, []);
 
-  const handleOpenModule = useCallback((moduleKey: PosModuleKey) => {
-    if (moduleKey === 'MONITOREO') {
-      setViewMode('MONITOREO');
-      return;
-    }
-    setInitialPosTab(moduleKey as PosTab);
-    setViewMode('POS');
+  const handleOpenModule = useCallback(
+    async (mod: ComputedModuleCardState, mode: 'WINDOW' | 'BROWSER' = 'WINDOW') => {
+      if (mod.executionMode === 'LOCAL_POS') {
+        setViewMode('POS');
+        return;
+      }
+
+      const token = getStoredDesktopToken() || '';
+      const base = getApiBaseUrl() || (typeof window !== 'undefined' ? window.location.origin : '');
+      const ssoUrl = token
+        ? `${base}/api/auth/sso?token=${encodeURIComponent(token)}&next=${encodeURIComponent(mod.href)}`
+        : `${base}${mod.href}`;
+
+      if (mode === 'BROWSER') {
+        await openExternalBrowser(ssoUrl);
+        return;
+      }
+
+      const res = await openSuiteModuleWindow({
+        moduleKey: mod.key,
+        title: mod.title,
+        url: ssoUrl,
+      });
+      if (!res.ok && res.error) {
+        setUpdateError(res.error);
+      }
+    },
+    []
+  );
+
+  const handleToggleTheme = useCallback(() => {
+    setPosConfig((prev) => {
+      const next: ElianaPosConfig = {
+        ...prev,
+        themeDesktop: prev.themeDesktop === 'DARK' ? 'LIGHT' : 'DARK',
+      };
+      saveElianaPosConfig(next);
+      return next;
+    });
   }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -219,68 +251,13 @@ function DesktopAuthGate() {
 
   if (checking) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-zinc-100 text-xs text-zinc-500">
-        Iniciando ELIANA POS...
+      <div className="min-h-screen flex items-center justify-center bg-[#F4F3EF] font-mono text-xs text-[#57554F]">
+        Iniciando ELIANA Suite...
       </div>
     );
   }
 
   if (session) {
-    const canAdminPanel = session.role === 'ADMIN' || session.role === 'GESTOR';
-
-    if (viewMode === 'MONITOREO' && canAdminPanel) {
-      return (
-        <div className="min-h-screen bg-zinc-100 flex flex-col">
-          <header className="bg-white text-zinc-900 px-4 py-2.5 flex items-center justify-between border-b border-zinc-200 shadow-xs shrink-0">
-            <div className="flex items-center gap-3">
-              <div className="inline-flex items-center gap-2">
-                <span className="text-base font-black tracking-tight text-zinc-950">ELIANA</span>
-                <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">
-                  ADMIN
-                </span>
-              </div>
-              <span className="text-xs font-semibold text-zinc-500">
-                {session.name} ({session.role})
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setViewMode('HUB')}
-                className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold cursor-pointer"
-              >
-                ← Volver al Hub
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOpenModule('VENTAS')}
-                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
-              >
-                Abrir Caja F1
-              </button>
-              <button
-                type="button"
-                onClick={() => void minimizeDesktopApp()}
-                className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-800 text-xs font-semibold cursor-pointer"
-              >
-                Minimizar
-              </button>
-              <button
-                type="button"
-                onClick={() => void closeDesktopApp()}
-                className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
-              >
-                Cerrar App
-              </button>
-            </div>
-          </header>
-          <main className="flex-1 overflow-y-auto p-4 max-w-7xl w-full mx-auto">
-            <PosMonitoringDashboard />
-          </main>
-        </div>
-      );
-    }
-
     if (viewMode === 'HUB') {
       return (
         <>
@@ -293,10 +270,12 @@ function DesktopAuthGate() {
             installingUpdate={installingUpdate}
             updateProgress={updateProgress}
             updateError={updateError}
+            lastCheckedAt={lastCheckedAt}
             isOnline={isOnline}
             onCheckUpdates={checkUpdates}
             onInstallAndRestart={handleInstallAndRestart}
-            onOpenModule={handleOpenModule}
+            onOpenModule={(mod, mode) => void handleOpenModule(mod, mode)}
+            onToggleTheme={handleToggleTheme}
             onOpenSettings={() => setShowLauncherSettings(true)}
             onMinimize={() => void minimizeDesktopApp()}
             onLogout={() => {
@@ -340,7 +319,7 @@ function DesktopAuthGate() {
     return (
       <PosAppShell
         user={session}
-        initialTab={initialPosTab}
+        initialTab="VENTAS"
         hasPendingUpdate={hubState.hasAppUpdate || binaryUpdateAvailable}
         isStandaloneDesktop={true}
         onOpenAdminPanel={() => setViewMode('HUB')}
@@ -354,80 +333,84 @@ function DesktopAuthGate() {
   }
 
   return (
-    <div className="min-h-screen bg-zinc-100 flex items-center justify-center p-4 relative">
+    <div className="min-h-screen bg-[#F4F3EF] flex items-center justify-center p-4 relative">
       <div className="fixed top-3 right-3 flex items-center gap-1.5">
         <button
           type="button"
           onClick={() => void minimizeDesktopApp()}
-          className="px-2.5 py-1.5 rounded-lg bg-white border border-zinc-300 hover:bg-zinc-100 text-zinc-700 text-[11px] font-semibold shadow-sm cursor-pointer"
+          className="px-2.5 py-1.5 bg-white border border-[#DAD8D0] hover:bg-zinc-100 text-[#111111] font-mono text-[10px] uppercase tracking-wider cursor-pointer"
         >
           Minimizar
         </button>
         <button
           type="button"
           onClick={() => void closeDesktopApp()}
-          className="px-2.5 py-1.5 rounded-lg bg-white border border-red-200 hover:bg-red-50 text-red-600 text-[11px] font-semibold shadow-sm cursor-pointer"
+          className="px-2.5 py-1.5 bg-white border border-red-300 hover:bg-red-50 text-red-700 font-mono text-[10px] uppercase tracking-wider cursor-pointer"
         >
           Cerrar App
         </button>
       </div>
-      <div className="bg-white border border-zinc-300 rounded-2xl shadow-xl max-w-sm w-full p-6 space-y-4">
+      <div className="bg-white border border-[#DAD8D0] max-w-sm w-full p-6 space-y-4">
         <div className="text-center space-y-1">
           <div className="inline-flex items-center gap-2">
-            <span className="text-xl font-black tracking-tight text-zinc-900">ELIANA</span>
-            <span className="px-2 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-bold">
-              POS
+            <span className="text-xl font-black tracking-[0.14em] text-[#111111]">ELIANA</span>
+            <span className="px-2 py-0.5 bg-[#1D4ED8] text-white font-mono text-[10px] font-bold">
+              SUITE
             </span>
           </div>
-          <p className="text-xs text-zinc-500">
+          <p className="text-xs text-[#57554F]">
             Terminal de Escritorio Autónoma (Online &amp; Red Local LAN)
           </p>
         </div>
 
         {errorMsg && (
-          <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+          <div className="p-2.5 bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
             {errorMsg}
           </div>
         )}
 
         <form onSubmit={handleLogin} className="space-y-3">
           <div>
-            <label className="block text-[11px] font-bold text-zinc-600 mb-1">Usuario</label>
+            <label className="block font-mono text-[10px] uppercase tracking-wider font-bold text-[#57554F] mb-1">
+              Usuario
+            </label>
             <input
               autoFocus
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="Ej: admin, maria"
-              className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm"
+              placeholder="Ej: admin, eliana, arturo"
+              className="w-full px-3 py-2.5 border border-[#DAD8D0] text-sm outline-none focus:border-[#111111]"
             />
           </div>
           <div>
-            <label className="block text-[11px] font-bold text-zinc-600 mb-1">Contraseña</label>
+            <label className="block font-mono text-[10px] uppercase tracking-wider font-bold text-[#57554F] mb-1">
+              Contraseña
+            </label>
             <input
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••"
-              className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm"
+              className="w-full px-3 py-2.5 border border-[#DAD8D0] text-sm outline-none focus:border-[#111111]"
             />
           </div>
           <button
             type="submit"
             disabled={submitting}
-            className="w-full py-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-60 text-white font-bold text-xs cursor-pointer"
+            className="w-full py-3 bg-[#111111] hover:bg-[#27272A] disabled:opacity-60 text-white font-mono font-bold text-xs uppercase tracking-wider cursor-pointer"
           >
-            {submitting ? 'Verificando...' : 'Ingresar al POS'}
+            {submitting ? 'Verificando...' : 'Ingresar a ELIANA'}
           </button>
         </form>
 
-        <div className="pt-2 border-t border-zinc-200 text-center">
+        <div className="pt-2 border-t border-[#DAD8D0] text-center">
           <button
             type="button"
             onClick={() => setShowServerCfg((v) => !v)}
-            className="text-[11px] font-semibold text-zinc-500 hover:text-zinc-800 cursor-pointer"
+            className="font-mono text-[10px] text-[#57554F] hover:text-[#111111] cursor-pointer"
           >
-            Configurar servidor nube ({serverUrl})
+            Servidor nube: {serverUrl}
           </button>
           {showServerCfg && (
             <div className="mt-2 flex gap-1.5">
@@ -435,7 +418,7 @@ function DesktopAuthGate() {
                 type="text"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
-                className="flex-1 px-2.5 py-1.5 border border-zinc-300 rounded-lg text-[11px]"
+                className="flex-1 px-2.5 py-1.5 border border-[#DAD8D0] text-[11px] font-mono"
               />
               <button
                 type="button"
@@ -443,7 +426,7 @@ function DesktopAuthGate() {
                   localStorage.setItem(DESKTOP_SERVER_URL_KEY, serverUrl.trim());
                   setShowServerCfg(false);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-[11px] font-bold cursor-pointer"
+                className="px-3 py-1.5 bg-[#1D4ED8] text-white font-mono text-[10px] font-bold uppercase cursor-pointer"
               >
                 Guardar
               </button>

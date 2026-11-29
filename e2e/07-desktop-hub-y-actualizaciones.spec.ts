@@ -2,8 +2,8 @@ import { test, expect } from '@playwright/test';
 import localManifest from '../config/pos-release-manifest.json';
 import { createInitialMockState, setupPosMocks } from './helpers/mockPosBackend';
 
-test.describe('ELIANA Hub, Actualizaciones por Módulo y Ajustes', () => {
-  test('Muestra banner Actualizar y Reiniciar, badges por módulo, guarda Ajustes y abre módulo directo', async ({
+test.describe('ELIANA Suite Hub Editorial, Módulos Web y Permisos por Usuario', () => {
+  test('eliana/admin ve los 16 módulos web, badges de actualización, vista lista/cuadrícula; cajero ve solo POS y Libro de Caja', async ({
     page,
   }) => {
     const state = createInitialMockState({ sesionAbierta: true });
@@ -16,18 +16,18 @@ test.describe('ELIANA Hub, Actualizaciones por Módulo y Ajustes', () => {
       ...localManifest,
       appVersion: '1.1.0',
       publishedAt: '2026-12-01',
-      releaseNotes: ['Mejoras de velocidad en Caja F1', 'Nuevo importador en Catálogo F3'],
+      releaseNotes: ['Mejoras en Hoja de Costeo Diario y Libro de Caja'],
       modules: {
         ...localManifest.modules,
-        VENTAS: {
-          ...localManifest.modules.VENTAS,
+        COSTEO_DIARIO: {
+          ...localManifest.modules.COSTEO_DIARIO,
           version: '1.1.0',
-          changelog: 'Cobro F12 más rápido y estable',
+          changelog: 'Cierre de cocina optimizado',
         },
-        PRODUCTOS: {
-          ...localManifest.modules.PRODUCTOS,
+        LIBRO_CAJA: {
+          ...localManifest.modules.LIBRO_CAJA,
           version: '1.1.0',
-          changelog: 'Plantillas rápidas de Menú del Día',
+          changelog: 'Cuadre automático con abonos',
         },
       },
     };
@@ -41,35 +41,40 @@ test.describe('ELIANA Hub, Actualizaciones por Módulo y Ajustes', () => {
     });
 
     await page.goto('http://localhost:4173');
-    await page.getByPlaceholder(/Ej: admin/i).fill('admin');
+    await page.getByPlaceholder(/Ej: admin/i).fill('eliana');
     await page.getByPlaceholder('••••').fill('123');
-    await page.getByRole('button', { name: /Ingresar al POS/i }).click();
+    await page.getByRole('button', { name: /Ingresar/i }).click();
 
-    // 1. Verificar banner de actualización global
-    await expect(page.getByText(/ELIANA POS v1\.1\.0/i)).toBeVisible({ timeout: 10000 });
-    await expect(page.getByRole('button', { name: /Actualizar y Reiniciar/i })).toBeVisible();
+    // 1. Verificar banner de actualización global y los 16 módulos
+    await expect(page.getByText(/ELIANA Suite 1\.1\.0/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /ACTUALIZAR Y REINICIAR/i })).toBeVisible();
 
-    // 2. Verificar badges de actualización únicamente en módulos actualizados
-    const ventasCard = page.getByTestId('hub-module-VENTAS');
-    const productosCard = page.getByTestId('hub-module-PRODUCTOS');
-    const mesasCard = page.getByTestId('hub-module-MESAS');
+    const posCard = page.getByTestId('hub-module-POS');
+    const libroCard = page.getByTestId('hub-module-LIBRO_CAJA');
+    const costeoCard = page.getByTestId('hub-module-COSTEO_DIARIO');
+    const comprasCard = page.getByTestId('hub-module-COMPRAS');
 
-    await expect(ventasCard.getByText('ACTUALIZACIÓN DISPONIBLE')).toBeVisible();
-    await expect(productosCard.getByText('ACTUALIZACIÓN DISPONIBLE')).toBeVisible();
-    await expect(mesasCard.getByText('ACTUALIZACIÓN DISPONIBLE')).toHaveCount(0);
+    await expect(posCard).toBeVisible();
+    await expect(libroCard.getByText('ACTUALIZACIÓN DISPONIBLE')).toBeVisible();
+    await expect(costeoCard.getByText('ACTUALIZACIÓN DISPONIBLE')).toBeVisible();
+    await expect(comprasCard.getByText('ACTUALIZACIÓN DISPONIBLE')).toHaveCount(0);
 
-    // 3. Abrir modal Ajustes, cambiar tema a Oscuro y guardar
-    await page.getByRole('button', { name: /Ajustes/i }).click();
-    await expect(page.getByText('Ajustes de ELIANA POS')).toBeVisible();
-    await page.getByRole('button', { name: 'Oscuro', exact: true }).click();
-    await page.getByRole('button', { name: /Guardar Ajustes/i }).click();
-    await expect(page.getByText('Ajustes de ELIANA POS')).not.toBeVisible();
+    // 2. Verificar conmutador Lista / Cuadrícula
+    await page.getByTestId('hub-view-list').click();
+    await expect(costeoCard).toBeVisible();
+    await page.getByTestId('hub-view-grid').click();
+    await expect(costeoCard).toBeVisible();
 
-    // 4. Abrir módulo Catálogo (F3) directo desde su tarjeta y regresar al Hub
-    await productosCard.getByRole('button', { name: /ABRIR/i }).click();
-    await expect(page.getByText('Nuevo Producto')).toBeVisible({ timeout: 10000 });
+    // 3. Cerrar sesión e iniciar como cajero (OPERATIVO_POS) -> solo POS y Libro de Caja
+    await page.getByTitle('Cerrar sesión de usuario').click();
+    state.role = 'OPERATIVO_POS';
+    await page.getByPlaceholder(/Ej: admin/i).fill('maria');
+    await page.getByPlaceholder('••••').fill('123');
+    await page.getByRole('button', { name: /Ingresar/i }).click();
 
-    await page.getByRole('button', { name: /Módulos/i }).click();
-    await expect(page.getByTestId('hub-module-VENTAS')).toBeVisible();
+    await expect(page.getByTestId('hub-module-POS')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId('hub-module-LIBRO_CAJA')).toBeVisible();
+    await expect(page.getByTestId('hub-module-COSTEO_DIARIO')).toHaveCount(0);
+    await expect(page.getByTestId('hub-module-COMPRAS')).toHaveCount(0);
   });
 });

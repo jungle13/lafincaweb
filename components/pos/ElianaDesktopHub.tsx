@@ -2,30 +2,46 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
-  Bike,
-  Boxes,
-  CheckCircle2,
-  Download,
+  Beef,
+  Bell,
+  Briefcase,
+  Building2,
+  CalendarRange,
+  ClipboardCheck,
+  ExternalLink,
+  FileSpreadsheet,
+  Layers,
   LayoutGrid,
-  Lock,
+  List,
   LogOut,
   Minimize2,
-  Package,
-  Power,
-  Receipt,
+  MoreHorizontal,
   RefreshCw,
   Search,
   Settings,
+  Settings2,
   ShoppingCart,
-  Sparkles,
-  Utensils,
+  Store,
+  Sun,
+  Moon,
+  TrendingUp,
+  Users,
+  UtensilsCrossed,
+  Wallet,
+  BookOpen,
   X,
+  ArrowUpRight,
 } from 'lucide-react';
 import type { CachedSessionUser } from '@/lib/posApiClient';
 import type { ElianaPosConfig } from '@/lib/posConfig';
 import type { DesktopUpdateProgress } from '@/lib/posHardwareBridge';
-import type { HubUpdateState, PosModuleKey } from '@/lib/posUpdater';
+import {
+  filterSuiteModulesForUser,
+  type ComputedModuleCardState,
+  type HubUpdateState,
+  type PosModuleKey,
+  type SuiteCategoryGroup,
+} from '@/lib/posUpdater';
 
 interface ElianaDesktopHubProps {
   user: CachedSessionUser;
@@ -36,10 +52,12 @@ interface ElianaDesktopHubProps {
   installingUpdate: boolean;
   updateProgress: DesktopUpdateProgress | null;
   updateError: string | null;
+  lastCheckedAt: number | null;
   isOnline: boolean;
   onCheckUpdates: () => Promise<void>;
   onInstallAndRestart: () => Promise<void>;
-  onOpenModule: (moduleKey: PosModuleKey) => void;
+  onOpenModule: (mod: ComputedModuleCardState, mode?: 'WINDOW' | 'BROWSER') => void;
+  onToggleTheme: () => void;
   onOpenSettings: () => void;
   onMinimize: () => void;
   onLogout: () => void;
@@ -47,26 +65,64 @@ interface ElianaDesktopHubProps {
 }
 
 const MODULE_ICONS: Record<PosModuleKey, React.ComponentType<{ className?: string }>> = {
-  VENTAS: ShoppingCart,
-  MESAS: Utensils,
-  DOMICILIOS: Bike,
-  PRODUCTOS: Package,
-  INVENTARIO: Boxes,
-  VENTAS_DIA: Receipt,
-  CORTE: Lock,
-  MONITOREO: Activity,
+  POS: Store,
+  LIBRO_CAJA: Wallet,
+  COMPRAS: ShoppingCart,
+  VENTAS: TrendingUp,
+  PROVEEDORES: Building2,
+  CATALOGO: Beef,
+  PRODUCTOS_VENTA: UtensilsCrossed,
+  RECETAS: BookOpen,
+  COSTEO_DIARIO: FileSpreadsheet,
+  INVENTARIO_CONSOLIDADO: Layers,
+  AUDITORIA_COCINA: ClipboardCheck,
+  OPERARIOS: Users,
+  PERIODOS: CalendarRange,
+  ADMIN_POS: Settings2,
+  CRM: Briefcase,
+  NOTIFICACIONES: Bell,
 };
 
-const MODULE_ACCENTS: Record<PosModuleKey, string> = {
-  VENTAS: 'text-blue-600 bg-blue-500/10 border-blue-500/25',
-  MESAS: 'text-sky-600 bg-sky-500/10 border-sky-500/25',
-  DOMICILIOS: 'text-emerald-600 bg-emerald-500/10 border-emerald-500/25',
-  PRODUCTOS: 'text-amber-600 bg-amber-500/10 border-amber-500/25',
-  INVENTARIO: 'text-indigo-600 bg-indigo-500/10 border-indigo-500/25',
-  VENTAS_DIA: 'text-violet-600 bg-violet-500/10 border-violet-500/25',
-  CORTE: 'text-rose-600 bg-rose-500/10 border-rose-500/25',
-  MONITOREO: 'text-cyan-600 bg-cyan-500/10 border-cyan-500/25',
+const MODULE_ACCENTS: Record<PosModuleKey, { light: string; dark: string }> = {
+  POS: { light: 'bg-[#E9F0FA] border-[#B8CEE9] text-[#1D4ED8]', dark: 'bg-blue-950/50 border-blue-800/60 text-blue-400' },
+  LIBRO_CAJA: { light: 'bg-[#FBECEE] border-[#E7BDC5] text-[#BE123C]', dark: 'bg-rose-950/50 border-rose-800/60 text-rose-400' },
+  COMPRAS: { light: 'bg-[#EAF3FA] border-[#BED5E8] text-[#0369A1]', dark: 'bg-sky-950/50 border-sky-800/60 text-sky-400' },
+  VENTAS: { light: 'bg-[#EAF6EF] border-[#B9DEC8] text-[#15803D]', dark: 'bg-emerald-950/50 border-emerald-800/60 text-emerald-400' },
+  PROVEEDORES: { light: 'bg-[#EEF0FB] border-[#C5CBEB] text-[#4338CA]', dark: 'bg-indigo-950/50 border-indigo-800/60 text-indigo-400' },
+  CATALOGO: { light: 'bg-[#FCF0E7] border-[#E9CBB3] text-[#C2410C]', dark: 'bg-orange-950/50 border-orange-800/60 text-orange-400' },
+  PRODUCTOS_VENTA: { light: 'bg-[#F2EEFB] border-[#CFC3EA] text-[#6D28D9]', dark: 'bg-violet-950/50 border-violet-800/60 text-violet-400' },
+  RECETAS: { light: 'bg-[#E9F6F4] border-[#B7DDD7] text-[#0F766E]', dark: 'bg-teal-950/50 border-teal-800/60 text-teal-400' },
+  COSTEO_DIARIO: { light: 'bg-[#FBF4E4] border-[#E5D2A6] text-[#9A6700]', dark: 'bg-amber-950/50 border-amber-800/60 text-amber-400' },
+  INVENTARIO_CONSOLIDADO: { light: 'bg-[#E9F6F9] border-[#B6DCE6] text-[#0E7490]', dark: 'bg-cyan-950/50 border-cyan-800/60 text-cyan-400' },
+  AUDITORIA_COCINA: { light: 'bg-[#F6EEFA] border-[#DEC1EB] text-[#7E22CE]', dark: 'bg-purple-950/50 border-purple-800/60 text-purple-400' },
+  OPERARIOS: { light: 'bg-[#EDF2FA] border-[#C4D3EA] text-[#1D4ED8]', dark: 'bg-blue-950/50 border-blue-800/60 text-blue-400' },
+  PERIODOS: { light: 'bg-[#EFEFF2] border-[#CAC9D2] text-[#3F3F46]', dark: 'bg-zinc-900 border-zinc-700 text-zinc-300' },
+  ADMIN_POS: { light: 'bg-[#E9F0FA] border-[#B8CEE9] text-[#1E40AF]', dark: 'bg-blue-950/50 border-blue-800/60 text-blue-400' },
+  CRM: { light: 'bg-[#EFEFF2] border-[#CAC9D2] text-[#3F3F46]', dark: 'bg-zinc-900 border-zinc-700 text-zinc-300' },
+  NOTIFICACIONES: { light: 'bg-[#F5EFE0] border-[#D8C59B] text-[#78591C]', dark: 'bg-amber-950/40 border-amber-800/50 text-amber-300' },
 };
+
+type CategoryFilter = 'TODOS' | SuiteCategoryGroup;
+type SortMode = 'OPERATIVO' | 'NOMBRE_AZ' | 'ACTUALIZACIONES';
+
+function formatEditorialDate(isoDate: string): string {
+  try {
+    const [y, m, d] = isoDate.split('-').map(Number);
+    if (!y || !m || !d) return isoDate;
+    const months = ['ene.', 'feb.', 'mar.', 'abr.', 'may.', 'jun.', 'jul.', 'ago.', 'sep.', 'oct.', 'nov.', 'dic.'];
+    return `${d} ${months[m - 1] || ''} ${y}`;
+  } catch {
+    return isoDate;
+  }
+}
+
+function formatLastCheckedLabel(ts: number | null): string {
+  if (!ts) return 'COMPROBADO RECIENTEMENTE';
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+  if (diffMin === 0) return 'COMPROBADO AHORA MISMO';
+  if (diffMin === 1) return 'COMPROBADO HACE 1 MIN';
+  return `COMPROBADO HACE ${diffMin} MIN`;
+}
 
 export default function ElianaDesktopHub({
   user,
@@ -77,110 +133,92 @@ export default function ElianaDesktopHub({
   installingUpdate,
   updateProgress,
   updateError,
+  lastCheckedAt,
   isOnline,
   onCheckUpdates,
   onInstallAndRestart,
   onOpenModule,
+  onToggleTheme,
   onOpenSettings,
   onMinimize,
   onLogout,
   onCloseApp,
 }: ElianaDesktopHubProps) {
   const [search, setSearch] = useState('');
-  const [filterMode, setFilterMode] = useState<'ALL' | 'UPDATES'>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('TODOS');
+  const [sortMode, setSortMode] = useState<SortMode>('OPERATIVO');
+  const [viewLayout, setViewLayout] = useState<'GRID' | 'LIST'>('GRID');
+  const [bannerDismissed, setBannerDismissed] = useState(false);
   const [showChangelogModal, setShowChangelogModal] = useState(false);
+  const [openMenuKey, setOpenMenuKey] = useState<PosModuleKey | null>(null);
+  const [detailMod, setDetailMod] = useState<ComputedModuleCardState | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   const isDark = posConfig.themeDesktop === 'DARK';
-  const canAdmin = user.role === 'ADMIN' || user.role === 'GESTOR';
   const showUpdateBanner =
-    (hubState.hasAppUpdate || binaryUpdateAvailable) && posConfig.notifyOnUpdate !== false;
+    !bannerDismissed &&
+    (hubState.hasAppUpdate || binaryUpdateAvailable) &&
+    posConfig.notifyOnUpdate !== false;
 
   const permittedModules = useMemo(
-    () => hubState.modules.filter((m) => !m.adminOnly || canAdmin),
-    [canAdmin, hubState.modules]
+    () => filterSuiteModulesForUser(hubState.modules, user),
+    [hubState.modules, user]
   );
-
-  const visibleModules = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return permittedModules.filter((m) => {
-      if (filterMode === 'UPDATES' && !m.hasModuleUpdate) return false;
-      if (!q) return true;
-      return (
-        m.title.toLowerCase().includes(q) ||
-        m.category.toLowerCase().includes(q) ||
-        m.description.toLowerCase().includes(q) ||
-        m.shortcut.toLowerCase().includes(q)
-      );
-    });
-  }, [filterMode, permittedModules, search]);
 
   const updatedVisibleCount = useMemo(
     () => permittedModules.filter((m) => m.hasModuleUpdate).length,
     [permittedModules]
   );
 
+  const visibleModules = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const filtered = permittedModules.filter((m) => {
+      if (categoryFilter !== 'TODOS' && m.categoryGroup !== categoryFilter) return false;
+      if (!q) return true;
+      return (
+        m.title.toLowerCase().includes(q) ||
+        m.subtitle.toLowerCase().includes(q) ||
+        m.areaBadge.toLowerCase().includes(q) ||
+        m.description.toLowerCase().includes(q)
+      );
+    });
+
+    if (sortMode === 'NOMBRE_AZ') {
+      return [...filtered].sort((a, b) => a.title.localeCompare(b.title, 'es'));
+    }
+    if (sortMode === 'ACTUALIZACIONES') {
+      return [...filtered].sort((a, b) => Number(b.hasModuleUpdate) - Number(a.hasModuleUpdate));
+    }
+    return filtered;
+  }, [categoryFilter, permittedModules, search, sortMode]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showChangelogModal) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          setShowChangelogModal(false);
-        }
+      if (e.key === 'Escape') {
+        setOpenMenuKey(null);
+        setShowChangelogModal(false);
+        setDetailMod(null);
         return;
       }
-
-      const target = e.target as HTMLElement | null;
-      const isInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA';
-
       if (e.key === 'F1') {
-        e.preventDefault();
-        onOpenModule('VENTAS');
-        return;
-      }
-      if (e.key === 'F2' && e.shiftKey) {
-        e.preventDefault();
-        onOpenModule('DOMICILIOS');
-        return;
-      }
-      if (e.key === 'F2') {
-        e.preventDefault();
-        onOpenModule('MESAS');
-        return;
-      }
-      if (e.key === 'F3') {
-        e.preventDefault();
-        onOpenModule('PRODUCTOS');
-        return;
-      }
-      if (e.key === 'F4' && e.shiftKey) {
-        e.preventDefault();
-        onOpenModule('CORTE');
-        return;
-      }
-      if (e.key === 'F4') {
-        e.preventDefault();
-        onOpenModule('INVENTARIO');
-        return;
-      }
-      if (e.key === 'F5') {
-        e.preventDefault();
-        onOpenModule('VENTAS_DIA');
-        return;
-      }
-
-      if (!isInput && /^[1-8]$/.test(e.key)) {
-        const mod = visibleModules[Number(e.key) - 1];
-        if (mod) {
+        const posMod = permittedModules.find((m) => m.key === 'POS');
+        if (posMod) {
           e.preventDefault();
-          onOpenModule(mod.key);
+          onOpenModule(posMod, 'WINDOW');
         }
       }
     };
-
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onOpenModule, showChangelogModal, visibleModules]);
+  }, [onOpenModule, permittedModules]);
+
+  useEffect(() => {
+    const closeMenus = () => setOpenMenuKey(null);
+    if (openMenuKey) {
+      window.addEventListener('click', closeMenus);
+      return () => window.removeEventListener('click', closeMenus);
+    }
+  }, [openMenuKey]);
 
   const progressPercent = useMemo(() => {
     if (!updateProgress) return 0;
@@ -189,378 +227,581 @@ export default function ElianaDesktopHub({
     return Math.min(99, Math.round((updateProgress.downloaded / updateProgress.total) * 100));
   }, [updateProgress]);
 
+  const borderCol = isDark ? 'border-[#242429]' : 'border-[#DAD8D0]';
+  const baseBg = isDark ? 'bg-[#0D0D0F] text-[#F4F4F6]' : 'bg-[#F4F3EF] text-[#111111]';
+  const cellBg = isDark
+    ? 'bg-[#121216] hover:bg-[#17171C]'
+    : 'bg-[#F8F7F3] hover:bg-[#FFFFFF]';
+  const mutedTxt = isDark ? 'text-[#9E9EA8]' : 'text-[#57554F]';
+  const microTxt = isDark ? 'text-[#71717A]' : 'text-[#85827A]';
+
+  const categoryTabs: Array<{ id: CategoryFilter; label: string }> = [
+    { id: 'TODOS', label: 'TODOS' },
+    { id: 'OPERACIÓN Y CAJA', label: 'CAJA' },
+    { id: 'COSTOS E INVENTARIO', label: 'COSTOS E INVENTARIO' },
+    { id: 'COMPRAS Y COMERCIAL', label: 'COMPRAS Y VENTAS' },
+    { id: 'ADMINISTRACIÓN', label: 'ADMINISTRACIÓN' },
+  ];
+
   return (
-    <div
-      className={`min-h-screen flex flex-col select-none transition-colors ${
-        isDark ? 'bg-zinc-950 text-zinc-100' : 'bg-zinc-100 text-zinc-950'
-      }`}
-    >
-      {/* Cabecera Superior */}
-      <header
-        className={`px-5 py-3 border-b flex items-center justify-between gap-3 shrink-0 ${
-          isDark ? 'bg-zinc-950 border-zinc-800' : 'bg-white border-zinc-200'
-        }`}
-      >
-        <div className="flex items-center gap-3">
-          <div className="inline-flex items-center gap-2">
-            <span className="text-lg font-black tracking-tight">ELIANA</span>
-            <span className="px-2 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-bold">
-              POS HUB
-            </span>
-          </div>
-          <span
-            className={`px-2 py-0.5 rounded-md border font-mono text-[11px] font-bold ${
-              isDark
-                ? 'bg-zinc-900 border-zinc-800 text-zinc-300'
-                : 'bg-zinc-50 border-zinc-200 text-zinc-700'
-            }`}
-          >
-            v{hubState.localAppVersion}
-          </span>
-          <span
-            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
-              isOnline
-                ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
-                : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25'
-            }`}
-          >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-amber-500'}`}
-            />
-            {isOnline ? 'En línea' : 'Modo Offline LAN'}
+    <div className={`min-h-screen flex flex-col select-none transition-colors ${baseBg}`}>
+      {/* 1. Barra Superior de Ventana (44px editorial) */}
+      <header className={`h-11 border-b flex items-center justify-between shrink-0 ${borderCol}`}>
+        <div className="flex items-center h-full pl-5 gap-4 min-w-0">
+          <span className="text-[15px] font-black tracking-[0.14em] uppercase">ELIANA</span>
+          <span className={`h-4 w-px ${isDark ? 'bg-[#242429]' : 'bg-[#DAD8D0]'}`} />
+          <span className={`font-mono text-[10px] tracking-[0.2em] uppercase truncate ${microTxt}`}>
+            SUITE OPERATIVA Y DE GESTIÓN
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="hidden md:flex flex-col text-right mr-2 leading-tight">
-            <span className="text-xs font-extrabold">{user.name}</span>
-            <span className="text-[10px] font-mono opacity-60">{user.role}</span>
+        <div className="flex items-center h-full">
+          <div className={`hidden md:flex items-center gap-2 pr-4 font-mono text-[10px] uppercase ${mutedTxt}`}>
+            <span
+              className={`w-1.5 h-1.5 ${isOnline ? 'bg-emerald-600' : 'bg-amber-600'}`}
+            />
+            <span>{user.name}</span>
           </div>
+
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            title={isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+            className={`w-11 h-11 border-l flex items-center justify-center cursor-pointer transition-colors ${borderCol} ${
+              isDark ? 'hover:bg-[#1A1A20]' : 'hover:bg-white'
+            }`}
+          >
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
 
           <button
             type="button"
             onClick={onOpenSettings}
             title="Ajustes del aplicativo"
-            className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-              isDark
-                ? 'bg-zinc-900 border-zinc-800 hover:bg-zinc-800 text-zinc-200'
-                : 'bg-zinc-50 border-zinc-300 hover:bg-zinc-100 text-zinc-800'
+            className={`w-11 h-11 border-l flex items-center justify-center cursor-pointer transition-colors ${borderCol} ${
+              isDark ? 'hover:bg-[#1A1A20]' : 'hover:bg-white'
             }`}
           >
-            <Settings className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Ajustes</span>
+            <Settings className="w-4 h-4" />
           </button>
 
           <button
             type="button"
             onClick={onMinimize}
-            title="Minimizar ventana"
-            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer ${
-              isDark
-                ? 'bg-zinc-900 border-zinc-800 hover:bg-zinc-800 text-zinc-300'
-                : 'bg-white border-zinc-300 hover:bg-zinc-100 text-zinc-700'
+            title="Minimizar"
+            className={`w-11 h-11 border-l flex items-center justify-center cursor-pointer transition-colors ${borderCol} ${
+              isDark ? 'hover:bg-[#1A1A20]' : 'hover:bg-white'
             }`}
           >
             <Minimize2 className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Minimizar</span>
           </button>
 
           <button
             type="button"
             onClick={onLogout}
-            title="Cerrar sesión"
-            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer ${
-              isDark
-                ? 'bg-zinc-900 border-zinc-800 hover:bg-zinc-800 text-zinc-300'
-                : 'bg-white border-zinc-300 hover:bg-zinc-100 text-zinc-700'
+            title="Cerrar sesión de usuario"
+            className={`w-11 h-11 border-l flex items-center justify-center cursor-pointer transition-colors ${borderCol} ${
+              isDark ? 'hover:bg-[#1A1A20]' : 'hover:bg-white'
             }`}
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Salir</span>
           </button>
 
           <button
             type="button"
             onClick={onCloseApp}
             title="Cerrar aplicación"
-            className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+            className={`w-11 h-11 border-l flex items-center justify-center cursor-pointer transition-colors ${borderCol} ${
+              isDark ? 'hover:bg-red-950/70 hover:text-red-300' : 'hover:bg-red-600 hover:text-white'
+            }`}
           >
-            <Power className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">Cerrar App</span>
+            <X className="w-4 h-4" />
           </button>
         </div>
       </header>
 
-      <main className="flex-1 overflow-y-auto px-5 py-5 max-w-[1440px] w-full mx-auto space-y-4">
-        {/* Banner Global de Actualización */}
+      <main className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+        {/* 2. Franja de Actualización Rectangular */}
         {showUpdateBanner && (
           <div
-            className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+            className={`border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 rounded-none ${
               isDark
-                ? 'bg-blue-950/40 border-blue-500/40 text-zinc-100'
-                : 'bg-blue-50 border-blue-300 text-zinc-950'
+                ? 'bg-[#121926] border-[#2C4164] text-zinc-100'
+                : 'bg-[#EBF1FA] border-[#BCCAE0] text-[#111111]'
             }`}
           >
             <div className="flex items-center gap-3 min-w-0">
-              <span className="px-2 py-0.5 rounded bg-blue-600 text-white text-[10px] font-black uppercase tracking-wider shrink-0">
+              <span className="px-2 py-0.5 bg-[#1D4ED8] text-white font-mono text-[10px] font-bold tracking-[0.14em] uppercase shrink-0">
                 ACTUALIZAR
               </span>
-              <div className="text-xs font-semibold truncate">
-                <b>ELIANA POS v{hubState.targetVersion}</b> está disponible
-                {hubState.updatedModulesCount > 0
-                  ? ` (${hubState.updatedModulesCount} módulo${
-                      hubState.updatedModulesCount > 1 ? 's' : ''
-                    } con mejoras)`
-                  : ''}
-                .
-              </div>
+              <span className="text-xs font-medium truncate">
+                <b>ELIANA Suite {hubState.targetVersion}</b> está disponible.
+              </span>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowChangelogModal(true)}
-                className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1 cursor-pointer ${
-                  isDark
-                    ? 'border-blue-400/30 bg-zinc-900 hover:bg-zinc-800 text-blue-300'
-                    : 'border-blue-300 bg-white hover:bg-blue-100 text-blue-800'
+                className={`px-2.5 py-1.5 font-mono text-[10px] font-bold tracking-[0.14em] uppercase flex items-center gap-1 cursor-pointer ${
+                  isDark ? 'text-zinc-300 hover:text-white' : 'text-[#57554F] hover:text-[#111111]'
                 }`}
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                Novedades
+                NOVEDADES <ArrowUpRight className="w-3 h-3" />
               </button>
 
               <button
                 type="button"
                 disabled={installingUpdate}
                 onClick={() => void onInstallAndRestart()}
-                className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-70 text-white text-xs font-black uppercase tracking-wide flex items-center gap-1.5 cursor-pointer"
+                className={`px-4 py-1.5 font-mono text-[10px] font-bold tracking-[0.14em] uppercase cursor-pointer disabled:opacity-60 ${
+                  isDark
+                    ? 'bg-[#F4F4F6] text-[#0D0D0F] hover:bg-white'
+                    : 'bg-[#111111] text-white hover:bg-[#27272A]'
+                }`}
               >
-                <Download className="w-3.5 h-3.5" />
                 {installingUpdate
                   ? updateProgress?.phase === 'INSTALLING'
-                    ? 'Instalando y reiniciando...'
-                    : `Descargando ${progressPercent}%...`
-                  : 'Actualizar y Reiniciar'}
+                    ? 'INSTALANDO Y REINICIANDO...'
+                    : `DESCARGANDO ${progressPercent}%...`
+                  : 'ACTUALIZAR Y REINICIAR'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setBannerDismissed(true)}
+                title="Ocultar aviso temporalmente"
+                className={`w-7 h-7 border flex items-center justify-center cursor-pointer ${
+                  isDark ? 'border-[#2C4164] hover:bg-[#1B2538]' : 'border-[#BCCAE0] bg-white/70 hover:bg-white'
+                }`}
+              >
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
         )}
 
         {updateError && (
-          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+          <div className="border border-amber-600/40 bg-amber-500/10 px-3.5 py-2 font-mono text-[11px] text-amber-800 dark:text-amber-300">
             {updateError}
           </div>
         )}
 
-        {/* Barra de Herramientas de la Grilla */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+        {/* 3. Barra Técnica de Herramientas */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
+              data-testid="hub-refresh-btn"
               disabled={checkingUpdates}
               onClick={() => void onCheckUpdates()}
-              title="Buscar actualizaciones ahora"
-              className={`p-2 rounded-lg border cursor-pointer disabled:opacity-50 ${
-                isDark
-                  ? 'bg-zinc-900 border-zinc-800 hover:bg-zinc-800 text-zinc-200'
-                  : 'bg-white border-zinc-300 hover:bg-zinc-50 text-zinc-700'
+              title="Buscar actualizaciones"
+              className={`w-8 h-8 border flex items-center justify-center cursor-pointer disabled:opacity-50 ${borderCol} ${
+                isDark ? 'bg-[#121216] hover:bg-[#1A1A20]' : 'bg-[#F8F7F3] hover:bg-white'
               }`}
             >
-              <RefreshCw className={`w-4 h-4 ${checkingUpdates ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
             </button>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setFilterMode('ALL')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
-                  filterMode === 'ALL'
-                    ? isDark
-                      ? 'bg-white text-zinc-950 border-white'
-                      : 'bg-zinc-900 text-white border-zinc-900'
-                    : isDark
-                      ? 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                      : 'bg-white text-zinc-600 border-zinc-300 hover:bg-zinc-50'
-                }`}
-              >
-                Todos ({permittedModules.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterMode('UPDATES')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
-                  filterMode === 'UPDATES'
-                    ? 'bg-amber-500 text-zinc-950 border-amber-500'
-                    : isDark
-                      ? 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                      : 'bg-white text-zinc-600 border-zinc-300 hover:bg-zinc-50'
-                }`}
-              >
-                Con actualización ({updatedVisibleCount})
-              </button>
-            </div>
+            {permittedModules.length > 2 && (
+              <div className={`hidden xl:flex items-center border ${borderCol}`}>
+                {categoryTabs.map((t, idx) => {
+                  const active = categoryFilter === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setCategoryFilter(t.id)}
+                      className={`px-2.5 h-8 font-mono text-[10px] font-bold tracking-[0.1em] uppercase cursor-pointer transition-colors ${
+                        idx > 0 ? `border-l ${borderCol}` : ''
+                      } ${
+                        active
+                          ? isDark
+                            ? 'bg-[#F4F4F6] text-[#0D0D0F]'
+                            : 'bg-[#111111] text-white'
+                          : isDark
+                            ? 'bg-[#121216] text-[#9E9EA8] hover:text-white'
+                            : 'bg-[#F8F7F3] text-[#57554F] hover:bg-white hover:text-[#111111]'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-2 flex-1 max-w-sm">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 opacity-50 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <div className="flex items-center gap-2 flex-wrap ml-auto">
+            {updatedVisibleCount > 0 && (
+              <button
+                type="button"
+                disabled={installingUpdate}
+                onClick={() => void onInstallAndRestart()}
+                className={`h-8 px-3.5 font-mono text-[10px] font-bold tracking-[0.14em] uppercase cursor-pointer disabled:opacity-60 ${
+                  isDark
+                    ? 'bg-[#F4F4F6] text-[#0D0D0F] hover:bg-white'
+                    : 'bg-[#111111] text-white hover:bg-[#27272A]'
+                }`}
+              >
+                ACTUALIZAR TODAS ({updatedVisibleCount})
+              </button>
+            )}
+
+            <div className="flex items-center gap-1.5">
+              <span className={`font-mono text-[10px] tracking-[0.14em] uppercase ${microTxt}`}>
+                ORDENAR
+              </span>
+              <select
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as SortMode)}
+                className={`h-8 px-2.5 border text-xs font-medium outline-none cursor-pointer ${borderCol} ${
+                  isDark ? 'bg-[#121216] text-zinc-100' : 'bg-white text-[#111111]'
+                }`}
+              >
+                <option value="OPERATIVO">Flujo Operativo</option>
+                <option value="NOMBRE_AZ">Nombre (A-Z)</option>
+                <option value="ACTUALIZACIONES">Actualizaciones</option>
+              </select>
+            </div>
+
+            <div className="relative">
+              <Search className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${microTxt}`} />
               <input
                 ref={searchRef}
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar módulo o atajo (F1-F5)..."
-                className={`w-full pl-9 pr-3 py-2 rounded-lg border text-xs font-medium outline-none ${
+                placeholder="Buscar módulos..."
+                className={`h-8 w-44 sm:w-52 pl-8 pr-2.5 border text-xs outline-none ${borderCol} ${
                   isDark
-                    ? 'bg-zinc-900 border-zinc-800 text-zinc-100 focus:border-blue-500'
-                    : 'bg-white border-zinc-300 text-zinc-900 focus:border-blue-600'
+                    ? 'bg-[#121216] text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500'
+                    : 'bg-white text-[#111111] placeholder:text-[#85827A] focus:border-[#111111]'
                 }`}
               />
             </div>
-            <LayoutGrid className="w-4 h-4 opacity-40 hidden sm:block" />
+
+            <div className={`flex items-center border ${borderCol}`}>
+              <button
+                type="button"
+                data-testid="hub-view-grid"
+                onClick={() => setViewLayout('GRID')}
+                title="Vista en cuadrícula"
+                className={`w-8 h-8 flex items-center justify-center cursor-pointer ${
+                  viewLayout === 'GRID'
+                    ? isDark
+                      ? 'bg-[#F4F4F6] text-[#0D0D0F]'
+                      : 'bg-[#111111] text-white'
+                    : isDark
+                      ? 'bg-[#121216] text-[#9E9EA8]'
+                      : 'bg-white text-[#57554F]'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="hub-view-list"
+                onClick={() => setViewLayout('LIST')}
+                title="Vista en lista"
+                className={`w-8 h-8 border-l flex items-center justify-center cursor-pointer ${borderCol} ${
+                  viewLayout === 'LIST'
+                    ? isDark
+                      ? 'bg-[#F4F4F6] text-[#0D0D0F]'
+                      : 'bg-[#111111] text-white'
+                    : isDark
+                      ? 'bg-[#121216] text-[#9E9EA8]'
+                      : 'bg-white text-[#57554F]'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
 
-        {/* Grilla de Contenedores de Módulos */}
+        {/* 4. Retícula Continua (1px sin huecos) o Lista Editorial */}
         {visibleModules.length === 0 ? (
-          <div
-            className={`rounded-xl border p-10 text-center text-xs ${
-              isDark ? 'bg-zinc-900/50 border-zinc-800 text-zinc-400' : 'bg-white border-zinc-200 text-zinc-500'
-            }`}
-          >
-            No hay módulos que coincidan con tu filtro.
+          <div className={`border p-12 text-center font-mono text-xs ${borderCol} ${cellBg} ${mutedTxt}`}>
+            No hay módulos que coincidan con &ldquo;{search}&rdquo;.
           </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            {visibleModules.map((mod, idx) => {
+        ) : viewLayout === 'GRID' ? (
+          <div className={`border-t border-l grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 ${borderCol}`}>
+            {visibleModules.map((mod) => {
               const Icon = MODULE_ICONS[mod.key];
-              const accent = MODULE_ACCENTS[mod.key];
+              const accent = isDark ? MODULE_ACCENTS[mod.key].dark : MODULE_ACCENTS[mod.key].light;
+              const requiresCloudOffline = !isOnline && mod.executionMode === 'WEB_SUITE';
               return (
                 <div
                   key={mod.key}
                   data-testid={`hub-module-${mod.key}`}
-                  className={`min-h-[224px] flex flex-col justify-between p-4 rounded-xl border transition-all ${
+                  className={`relative min-h-[242px] p-4 border-r border-b flex flex-col justify-between transition-colors ${borderCol} ${cellBg} ${
                     mod.hasModuleUpdate
                       ? isDark
-                        ? 'bg-zinc-900/95 border-amber-500/40 hover:border-amber-400/70'
-                        : 'bg-white border-amber-400/70 hover:border-amber-500 shadow-xs'
-                      : isDark
-                        ? 'bg-zinc-900/80 border-zinc-800 hover:border-zinc-700'
-                        : 'bg-white border-zinc-200 hover:border-zinc-400 shadow-2xs'
+                        ? 'shadow-[inset_0_2px_0_0_#D97706]'
+                        : 'shadow-[inset_0_2px_0_0_#9A6700]'
+                      : ''
                   }`}
                 >
                   <div className="space-y-3">
-                    {/* Fila Superior: Versión + Atajo */}
+                    {/* Fila Superior: Versión + Origen */}
                     <div className="flex items-center justify-between gap-2">
-                      <div className="font-mono text-[11px] tabular-nums">
+                      <span className="font-mono text-[11px] tabular-nums">
                         {mod.hasModuleUpdate ? (
                           <span>
-                            <span className="opacity-60">{mod.localVersion}</span>
-                            <span className="mx-1 opacity-50">→</span>
-                            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                            <span className={microTxt}>{mod.localVersion}</span>
+                            <span className={`mx-1 ${microTxt}`}>→</span>
+                            <span className={isDark ? 'font-bold text-emerald-400' : 'font-bold text-[#15803D]'}>
                               {mod.remoteVersion}
                             </span>
                           </span>
                         ) : (
-                          <span className="opacity-60">v{mod.localVersion}</span>
+                          <span className={isDark ? 'text-sky-400' : 'text-[#245885]'}>
+                            V{mod.localVersion}
+                          </span>
                         )}
-                      </div>
-                      <span
-                        className={`px-1.5 py-0.5 rounded border font-mono text-[10px] font-bold ${
-                          isDark
-                            ? 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                            : 'bg-zinc-50 border-zinc-200 text-zinc-600'
-                        }`}
-                      >
-                        {idx + 1} · {mod.shortcut}
+                      </span>
+
+                      <span className={`font-mono text-[9.5px] tracking-[0.14em] uppercase flex items-center gap-0.5 ${microTxt}`}>
+                        {mod.executionMode === 'LOCAL_POS' ? (
+                          'LOCAL · LAN'
+                        ) : (
+                          <>
+                            SUITE WEB <ArrowUpRight className="w-2.5 h-2.5" />
+                          </>
+                        )}
                       </span>
                     </div>
 
-                    {/* Identidad del Módulo */}
+                    {/* Bloque de Identidad */}
                     <div className="flex items-start gap-3">
-                      <div
-                        className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${accent}`}
-                      >
+                      <div className={`w-10 h-10 border flex items-center justify-center shrink-0 ${accent}`}>
                         <Icon className="w-5 h-5" />
                       </div>
-                      <div className="min-w-0">
-                        <h4 className="text-sm font-extrabold tracking-tight leading-snug truncate">
-                          {mod.title}
-                        </h4>
-                        <div className="text-[10px] font-bold uppercase tracking-wider opacity-55 mt-0.5">
-                          {mod.category}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h4 className="text-[14px] leading-tight tracking-tight truncate">
+                            <span className="font-extrabold">{mod.brandPrefix}</span>{' '}
+                            <span className={isDark ? 'font-semibold text-blue-400' : 'font-semibold text-[#1D4ED8]'}>
+                              {mod.brandAccent}
+                            </span>
+                          </h4>
+                          <span
+                            className={`border px-1.5 py-[1px] font-mono text-[8.5px] font-bold tracking-[0.1em] uppercase ${borderCol} ${microTxt}`}
+                          >
+                            {mod.areaBadge}
+                          </span>
                         </div>
+                        <p className={`text-[11px] leading-snug mt-0.5 line-clamp-1 ${mutedTxt}`}>
+                          {mod.subtitle}
+                        </p>
                       </div>
                     </div>
 
-                    {/* Cuerpo Informativo */}
-                    {mod.hasModuleUpdate ? (
-                      <div className="space-y-1.5">
-                        <span className="inline-block px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px] font-black uppercase tracking-wider">
-                          ACTUALIZACIÓN DISPONIBLE
-                        </span>
-                        <p className="text-xs opacity-80 line-clamp-2 leading-relaxed">
-                          {mod.changelog}
+                    {/* Estado de actualización o descripción */}
+                    <div className="space-y-1.5 pt-0.5">
+                      {mod.hasModuleUpdate ? (
+                        <>
+                          <span
+                            className={`inline-block border px-2 py-0.5 font-mono text-[9.5px] font-bold tracking-[0.12em] uppercase ${
+                              isDark
+                                ? 'border-amber-600/50 bg-amber-950/50 text-amber-300'
+                                : 'border-[#C9B589] bg-[#F5EFE0] text-[#5E4A1E]'
+                            }`}
+                          >
+                            ACTUALIZACIÓN DISPONIBLE
+                          </span>
+                          <p className={`text-[11.5px] leading-relaxed line-clamp-2 ${mutedTxt}`}>
+                            {mod.changelog}
+                          </p>
+                        </>
+                      ) : (
+                        <p className={`text-[11.5px] leading-relaxed line-clamp-2 ${mutedTxt}`}>
+                          {mod.description}
                         </p>
-                      </div>
-                    ) : (
-                      <p className="text-xs opacity-70 line-clamp-2 leading-relaxed">
-                        {mod.description}
-                      </p>
-                    )}
+                      )}
+                    </div>
                   </div>
 
                   {/* Pie: Fecha + Acciones */}
                   <div className="space-y-2.5 pt-3">
-                    <div className="text-[10px] font-mono opacity-50">
-                      Última mejora: {mod.updatedAt}
+                    <div className={`text-[10.5px] ${microTxt}`}>
+                      Última actualización: {formatEditorialDate(mod.updatedAt)}
                     </div>
-                    <div
-                      className={`pt-2.5 border-t ${
-                        isDark ? 'border-zinc-800' : 'border-zinc-100'
-                      }`}
-                    >
+
+                    <div className="flex items-center gap-1.5 h-[34px]">
                       {mod.hasModuleUpdate ? (
-                        <div className="grid grid-cols-2 gap-2">
+                        <>
                           <button
                             type="button"
-                            onClick={() => onOpenModule(mod.key)}
-                            className={`py-2 px-2 rounded-lg border text-[11px] font-bold uppercase tracking-wide cursor-pointer ${
+                            disabled={requiresCloudOffline}
+                            onClick={() => onOpenModule(mod, 'WINDOW')}
+                            className={`flex-1 h-full border font-mono text-[10px] font-bold tracking-[0.12em] uppercase cursor-pointer disabled:opacity-45 transition-colors ${borderCol} ${
                               isDark
-                                ? 'bg-zinc-950 border-zinc-700 hover:bg-zinc-800 text-zinc-200'
-                                : 'bg-zinc-50 border-zinc-300 hover:bg-zinc-100 text-zinc-800'
+                                ? 'bg-[#18181D] hover:bg-[#222229] text-zinc-200'
+                                : 'bg-white hover:bg-[#EFECE6] text-[#111111]'
                             }`}
                           >
-                            ABRIR {mod.localVersion}
+                            {requiresCloudOffline ? 'OFFLINE' : `ABRIR ${mod.localVersion}`}
                           </button>
                           <button
                             type="button"
                             disabled={installingUpdate}
                             onClick={() => void onInstallAndRestart()}
-                            className={`py-2 px-2 rounded-lg text-[11px] font-black uppercase tracking-wide cursor-pointer disabled:opacity-60 ${
+                            className={`flex-1 h-full font-mono text-[10px] font-bold tracking-[0.12em] uppercase cursor-pointer disabled:opacity-60 transition-colors ${
                               isDark
-                                ? 'bg-white text-zinc-950 hover:bg-zinc-200'
-                                : 'bg-zinc-900 text-white hover:bg-zinc-800'
+                                ? 'bg-[#F4F4F6] text-[#0D0D0F] hover:bg-white'
+                                : 'bg-[#111111] text-white hover:bg-[#27272A]'
                             }`}
                           >
                             ACTUALIZAR
                           </button>
-                        </div>
+                        </>
                       ) : (
                         <button
                           type="button"
-                          onClick={() => onOpenModule(mod.key)}
-                          className={`w-full py-2 px-3 rounded-lg text-[11px] font-black uppercase tracking-wide cursor-pointer ${
+                          disabled={requiresCloudOffline}
+                          onClick={() => onOpenModule(mod, 'WINDOW')}
+                          className={`flex-1 h-full border font-mono text-[10px] font-bold tracking-[0.16em] uppercase cursor-pointer disabled:opacity-45 transition-colors ${
                             isDark
-                              ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100'
-                              : 'bg-zinc-900 hover:bg-zinc-800 text-white'
+                              ? 'border-[#2E2E36] bg-[#16161B] hover:bg-[#F4F4F6] hover:text-[#0D0D0F] text-zinc-100'
+                              : 'border-[#C8C6BE] bg-white hover:bg-[#111111] hover:text-white hover:border-[#111111] text-[#111111]'
                           }`}
                         >
-                          ABRIR
+                          {requiresCloudOffline ? 'SIN CONEXIÓN NUBE' : 'ABRIR'}
                         </button>
                       )}
+
+                      <div className="relative h-full">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenMenuKey((prev) => (prev === mod.key ? null : mod.key));
+                          }}
+                          title="Más opciones"
+                          className={`w-[34px] h-full border flex items-center justify-center cursor-pointer ${
+                            isDark
+                              ? 'border-[#2E2E36] bg-[#16161B] hover:bg-[#222229]'
+                              : 'border-[#C8C6BE] bg-white hover:bg-[#EFECE6]'
+                          }`}
+                        >
+                          <MoreHorizontal className="w-3.5 h-3.5" />
+                        </button>
+
+                        {openMenuKey === mod.key && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className={`absolute right-0 bottom-9 w-52 border z-30 py-1 font-mono text-[10.5px] ${
+                              isDark
+                                ? 'bg-[#141418] border-[#2E2E36] text-zinc-200'
+                                : 'bg-white border-[#C8C6BE] text-[#111111]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              disabled={requiresCloudOffline}
+                              onClick={() => {
+                                setOpenMenuKey(null);
+                                onOpenModule(mod, 'WINDOW');
+                              }}
+                              className={`w-full px-3 py-2 text-left uppercase tracking-wider flex items-center justify-between cursor-pointer disabled:opacity-45 ${
+                                isDark ? 'hover:bg-[#1F1F26]' : 'hover:bg-[#F4F3EF]'
+                              }`}
+                            >
+                              <span>Abrir módulo</span>
+                              <ArrowUpRight className="w-3 h-3" />
+                            </button>
+                            {mod.executionMode === 'WEB_SUITE' && (
+                              <button
+                                type="button"
+                                disabled={requiresCloudOffline}
+                                onClick={() => {
+                                  setOpenMenuKey(null);
+                                  onOpenModule(mod, 'BROWSER');
+                                }}
+                                className={`w-full px-3 py-2 text-left uppercase tracking-wider flex items-center justify-between cursor-pointer disabled:opacity-45 ${
+                                  isDark ? 'hover:bg-[#1F1F26]' : 'hover:bg-[#F4F3EF]'
+                                }`}
+                              >
+                                <span>Navegador externo</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuKey(null);
+                                setDetailMod(mod);
+                              }}
+                              className={`w-full px-3 py-2 text-left uppercase tracking-wider border-t cursor-pointer ${borderCol} ${
+                                isDark ? 'hover:bg-[#1F1F26]' : 'hover:bg-[#F4F3EF]'
+                              }`}
+                            >
+                              Detalle y versión
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          /* Vista Lista Editorial Continua */
+          <div className={`border ${borderCol}`}>
+            {visibleModules.map((mod, idx) => {
+              const Icon = MODULE_ICONS[mod.key];
+              const accent = isDark ? MODULE_ACCENTS[mod.key].dark : MODULE_ACCENTS[mod.key].light;
+              const requiresCloudOffline = !isOnline && mod.executionMode === 'WEB_SUITE';
+              return (
+                <div
+                  key={mod.key}
+                  data-testid={`hub-module-${mod.key}`}
+                  className={`px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                    idx > 0 ? `border-t ${borderCol}` : ''
+                  } ${cellBg}`}
+                >
+                  <div className="flex items-center gap-3 min-w-[240px] flex-1">
+                    <div className={`w-9 h-9 border flex items-center justify-center shrink-0 ${accent}`}>
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-extrabold">{mod.title}</span>
+                        <span className={`border px-1.5 py-[1px] font-mono text-[8.5px] uppercase ${borderCol} ${microTxt}`}>
+                          {mod.areaBadge}
+                        </span>
+                        {mod.hasModuleUpdate && (
+                          <span className="border border-[#C9B589] bg-[#F5EFE0] text-[#5E4A1E] px-1.5 py-[1px] font-mono text-[8.5px] font-bold uppercase">
+                            ACTUALIZACIÓN
+                          </span>
+                        )}
+                      </div>
+                      <p className={`text-[11px] truncate ${mutedTxt}`}>{mod.subtitle}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-4">
+                    <span className={`font-mono text-[11px] tabular-nums ${microTxt}`}>
+                      {mod.hasModuleUpdate
+                        ? `${mod.localVersion} → ${mod.remoteVersion}`
+                        : `V${mod.localVersion}`}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={requiresCloudOffline}
+                      onClick={() => onOpenModule(mod, 'WINDOW')}
+                      className={`h-8 px-4 border font-mono text-[10px] font-bold tracking-[0.14em] uppercase cursor-pointer disabled:opacity-45 ${
+                        isDark
+                          ? 'border-[#2E2E36] bg-[#16161B] hover:bg-[#F4F4F6] hover:text-[#0D0D0F]'
+                          : 'border-[#C8C6BE] bg-white hover:bg-[#111111] hover:text-white'
+                      }`}
+                    >
+                      {requiresCloudOffline ? 'SIN NUBE' : 'ABRIR'}
+                    </button>
                   </div>
                 </div>
               );
@@ -569,61 +810,55 @@ export default function ElianaDesktopHub({
         )}
       </main>
 
-      {/* Pie Técnico */}
+      {/* 5. Pie de Telemetría */}
       <footer
-        className={`px-5 py-2 border-t text-[10px] font-mono flex items-center justify-between ${
-          isDark
-            ? 'bg-zinc-950 border-zinc-900 text-zinc-500'
-            : 'bg-white border-zinc-200 text-zinc-500'
-        }`}
+        className={`h-7 px-5 border-t font-mono text-[9.5px] tracking-[0.14em] uppercase flex items-center justify-between shrink-0 ${borderCol} ${microTxt}`}
       >
-        <span>Atajos: F1-F5 o teclas 1-8 para abrir módulo · Actualización atómica firmada</span>
-        <span className="inline-flex items-center gap-1">
-          <CheckCircle2 className="w-3 h-3 text-emerald-500" />
-          ELIANA POS Suite v{hubState.localAppVersion}
+        <span>
+          {formatLastCheckedLabel(lastCheckedAt)} · ELIANA SUITE &amp; GITHUB RELEASES
+        </span>
+        <span>
+          {isOnline ? 'EN LÍNEA' : 'MODO OFFLINE LAN'} · {user.username} · V{hubState.localAppVersion}
         </span>
       </footer>
 
       {/* Modal Novedades */}
       {showChangelogModal && (
-        <div className="fixed inset-0 z-[10006] bg-zinc-950/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[10006] bg-black/50 flex items-center justify-center p-4">
           <div
-            className={`rounded-2xl border max-w-lg w-full p-5 space-y-4 shadow-2xl ${
-              isDark ? 'bg-zinc-950 border-zinc-800 text-zinc-100' : 'bg-white border-zinc-300 text-zinc-950'
+            className={`border max-w-lg w-full p-5 space-y-4 ${
+              isDark ? 'bg-[#121216] border-[#2E2E36] text-zinc-100' : 'bg-[#F8F7F3] border-[#C8C6BE] text-[#111111]'
             }`}
           >
-            <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 pb-3">
+            <div className={`flex items-center justify-between border-b pb-3 ${borderCol}`}>
               <div>
-                <h3 className="text-sm font-black">
-                  Novedades — ELIANA POS v{hubState.targetVersion}
+                <h3 className="text-sm font-black uppercase tracking-wider">
+                  Novedades — ELIANA Suite v{hubState.targetVersion}
                 </h3>
-                <p className="text-[11px] font-mono opacity-60">Publicado: {hubState.publishedAt}</p>
+                <p className={`text-[11px] font-mono ${microTxt}`}>
+                  Publicado: {formatEditorialDate(hubState.publishedAt)}
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowChangelogModal(false)}
-                className="p-1 rounded-lg opacity-60 hover:opacity-100 cursor-pointer"
+                className="p-1 opacity-60 hover:opacity-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="space-y-2 text-xs">
-              <div className="font-bold uppercase text-[10px] tracking-wider text-blue-500">
-                Mejoras incluidas en esta versión
-              </div>
-              <ul className="space-y-1.5 list-disc pl-4">
-                {hubState.releaseNotes.map((note, idx) => (
-                  <li key={idx}>{note}</li>
-                ))}
-              </ul>
-            </div>
+            <ul className="space-y-1.5 list-disc pl-4 text-xs">
+              {hubState.releaseNotes.map((note, idx) => (
+                <li key={idx}>{note}</li>
+              ))}
+            </ul>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-zinc-200 dark:border-zinc-800">
+            <div className={`flex justify-end gap-2 pt-3 border-t ${borderCol}`}>
               <button
                 type="button"
                 onClick={() => setShowChangelogModal(false)}
-                className="px-4 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 text-xs font-semibold cursor-pointer"
+                className={`px-4 py-2 border font-mono text-[10px] font-bold uppercase tracking-wider cursor-pointer ${borderCol}`}
               >
                 Cerrar
               </button>
@@ -634,9 +869,53 @@ export default function ElianaDesktopHub({
                   setShowChangelogModal(false);
                   void onInstallAndRestart();
                 }}
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+                className={`px-4 py-2 font-mono text-[10px] font-bold uppercase tracking-wider cursor-pointer ${
+                  isDark ? 'bg-[#F4F4F6] text-[#0D0D0F]' : 'bg-[#111111] text-white'
+                }`}
               >
                 Actualizar y Reiniciar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Detalle de Módulo */}
+      {detailMod && (
+        <div className="fixed inset-0 z-[10006] bg-black/50 flex items-center justify-center p-4">
+          <div
+            className={`border max-w-md w-full p-5 space-y-3 ${
+              isDark ? 'bg-[#121216] border-[#2E2E36] text-zinc-100' : 'bg-[#F8F7F3] border-[#C8C6BE] text-[#111111]'
+            }`}
+          >
+            <div className={`flex items-center justify-between border-b pb-2.5 ${borderCol}`}>
+              <span className="text-sm font-black">{detailMod.title}</span>
+              <button type="button" onClick={() => setDetailMod(null)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5 text-xs">
+              <div className={`font-mono text-[11px] ${microTxt}`}>
+                Versión instalada: <b>v{detailMod.localVersion}</b> · Ruta: <b>{detailMod.href}</b>
+              </div>
+              <p className={mutedTxt}>{detailMod.description}</p>
+              <div className={`pt-2 font-mono text-[10px] uppercase ${microTxt}`}>
+                Último cambio ({formatEditorialDate(detailMod.updatedAt)}): {detailMod.changelog}
+              </div>
+            </div>
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = detailMod;
+                  setDetailMod(null);
+                  onOpenModule(target, 'WINDOW');
+                }}
+                className={`px-4 py-2 font-mono text-[10px] font-bold uppercase tracking-wider cursor-pointer ${
+                  isDark ? 'bg-[#F4F4F6] text-[#0D0D0F]' : 'bg-[#111111] text-white'
+                }`}
+              >
+                Abrir Módulo
               </button>
             </div>
           </div>

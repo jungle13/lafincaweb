@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Permisos por defecto para La Finca POS",
-  "windows": ["main"],
+  "windows": ["main", "suite_*"],
   "permissions": [
     "core:default",
     "updater:default"

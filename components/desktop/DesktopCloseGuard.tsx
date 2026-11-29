@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { getTerminalCajaNombre, isTauriDesktop } from '@/lib/empresaConfig';
 import { getColombiaDateStr } from '@/lib/dateUtils';
+import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 
 const GESTOR_ALLOWED_PREFIXES = [
   '/',
@@ -49,7 +50,7 @@ export default function DesktopCloseGuard() {
   // 1. Guardia de rutas por rol (OPERATIVO_POS y GESTOR)
   useEffect(() => {
     if (!isAuthenticated || !user || !pathname) return;
-    if (user.role === 'ADMIN' || user.username.toLowerCase() === 'admin') return;
+    if (hasFullSuiteAccess(user)) return;
 
     const allowed = user.role === 'OPERATIVO_POS' ? OPERATIVO_ALLOWED_PREFIXES : GESTOR_ALLOWED_PREFIXES;
     if (!isPathAllowed(pathname, allowed)) {

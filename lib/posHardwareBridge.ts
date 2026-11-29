@@ -429,6 +429,35 @@ export async function openLocalFolder(path: string): Promise<{ ok: boolean; erro
   return res.ok ? { ok: true } : { ok: false, error: res.error };
 }
 
+export async function openSuiteModuleWindow(params: {
+  moduleKey: string;
+  title: string;
+  url: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!isTauriDesktop()) {
+    if (typeof window !== 'undefined') {
+      window.open(params.url, '_blank', 'noopener,noreferrer');
+    }
+    return { ok: true };
+  }
+  const res = await invokeTauri<void>('open_suite_module_window', {
+    moduleKey: params.moduleKey,
+    title: params.title,
+    url: params.url,
+  });
+  return res.ok ? { ok: true } : { ok: false, error: res.error };
+}
+
+export async function openExternalBrowser(url: string): Promise<void> {
+  if (!isTauriDesktop()) {
+    if (typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+    return;
+  }
+  await invokeTauri<void>('open_external_browser', { url });
+}
+
 async function sendRawTicketOutput(
   title: string,
   rawText: string,
