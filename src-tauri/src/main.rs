@@ -1151,7 +1151,7 @@ fn read_scale_weight(port_name: String, model: Option<String>) -> Result<f64, St
 }
 
 #[tauri::command]
-fn open_suite_module_window(
+async fn open_suite_module_window(
     app: tauri::AppHandle,
     module_key: String,
     title: String,
@@ -1180,14 +1180,18 @@ fn open_suite_module_window(
         return Ok(());
     }
 
-    tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(parsed_url))
+    let win = tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(parsed_url))
         .title(format!("ELIANA — {}", title))
-        .inner_size(1360.0, 860.0)
-        .maximized(true)
+        .inner_size(1280.0, 820.0)
+        .center()
         .resizable(true)
         .decorations(true)
+        .visible(true)
         .build()
         .map_err(|e| format!("No se pudo abrir ventana del módulo: {}", e))?;
+
+    let _ = win.maximize();
+    let _ = win.set_focus();
 
     Ok(())
 }
