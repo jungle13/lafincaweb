@@ -1,9 +1,12 @@
 {
-  "appVersion": "1.0.2",
+  "appVersion": "1.0.3",
   "publishedAt": "2026-11-30",
   "releaseNotes": [
-    "Rediseño editorial 1px en todas las vistas de ELIANA POS con selector Claro/Oscuro",
-    "Atajos Alt+Q (desasignar a Mostrador), Alt+V (Mover de Mesa) y Alt+U (Unir con Mesa Contigua sin mesas en medio)"
+    "Devoluciones visibles por ítem en F5 y sincronizadas como Mermas en Hoja de Costeo Diario",
+    "Redondeo legal colombiano a $50 COP, separadores de miles en inputs de dinero y cajón exclusivo para efectivo",
+    "Tab CONSUMO con 4 categorías de personal + navegación con flechas y sincronización a Costeo Diario",
+    "F8 Salidas ampliado con Gastos Generales, multi-ítem, cargos/usuarios, anti-duplicado, ticket térmico y auto-PDF",
+    "Auto-PDF confiable en Comandas F6, aislamiento de teclado en modales, header limpio y contraste Modo Oscuro"
   ],
   "modules": {
     "POS": {
@@ -16,10 +19,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "1.0.2",
+      "version": "1.0.3",
       "updatedAt": "2026-11-30",
       "description": "Facturación en caja con operación offline/LAN, mesas, comandas, Menú del Día y corte X/Z.",
-      "changelog": "Diseño editorial 1px Claro/Oscuro, atajo Alt+Q a Mostrador, Alt+V Mover y Alt+U Unir Mesas Contiguas."
+      "changelog": "Devoluciones a Mermas, redondeo $50 COP, F8 multi-ítem + PDFs automáticos, CONSUMO a Costeo y contraste Oscuro."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",

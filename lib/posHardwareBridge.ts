@@ -185,6 +185,13 @@ export interface ReciboCajaTicketData {
   unidadMedida?: string | null;
   costoUnitario?: number | null;
   valor: number;
+  itemsDetalle?: Array<{
+    concepto: string;
+    cantidad: number;
+    unidad_medida: string;
+    valor_unitario: number;
+    subtotal: number;
+  }>;
 }
 
 function fitLinesToCols(lines: string[], cols: number): string {
@@ -234,11 +241,20 @@ export function formatReciboCajaTicket(
     lines.push(`Benef.: ${recibo.beneficiario}`);
   }
   lines.push(line);
-  lines.push(`Concepto: ${recibo.concepto}`);
-  if (recibo.cantidad && recibo.unidadMedida) {
-    lines.push(`Cant.: ${recibo.cantidad} ${recibo.unidadMedida}`);
-    if (recibo.costoUnitario) {
-      lines.push(`Costo Unit.: $${Math.round(recibo.costoUnitario).toLocaleString('es-CO')}`);
+  if (recibo.itemsDetalle && recibo.itemsDetalle.length > 0) {
+    lines.push('DETALLE DE CONCEPTOS / INSUMOS:');
+    for (const it of recibo.itemsDetalle) {
+      lines.push(
+        `- ${it.cantidad} ${it.unidad_medida} ${it.concepto}: $${Math.round(it.subtotal).toLocaleString('es-CO')}`
+      );
+    }
+  } else {
+    lines.push(`Concepto: ${recibo.concepto}`);
+    if (recibo.cantidad && recibo.unidadMedida) {
+      lines.push(`Cant.: ${recibo.cantidad} ${recibo.unidadMedida}`);
+      if (recibo.costoUnitario) {
+        lines.push(`Costo Unit.: $${Math.round(recibo.costoUnitario).toLocaleString('es-CO')}`);
+      }
     }
   }
   lines.push(line);
@@ -252,6 +268,48 @@ export function formatReciboCajaTicket(
   lines.push('Recibi conforme: ________________');
   lines.push('C.C. / Firma:    ________________');
   lines.push(`Entregado por: ${recibo.cajeroNombre}`);
+
+  return fitLinesToCols(lines, cols);
+}
+
+export function formatSalidaEfectivoThermalTicket(
+  recibo: ReciboCajaTicketData,
+  configOverride?: ElianaPosConfig
+): string {
+  const cfg = configOverride || loadElianaPosConfig();
+  const cols = cfg.anchoTicketMm === 58 ? 32 : 42;
+  const line = '-'.repeat(cols);
+  const center = (txt: string) => {
+    const clean = txt.slice(0, cols);
+    const pad = Math.max(0, Math.floor((cols - clean.length) / 2));
+    return ' '.repeat(pad) + clean;
+  };
+
+  const lines: string[] = [
+    center(cfg.nombreComercial || 'Eliana POS'),
+    center('TICKET SALIDA DE EFECTIVO'),
+    center(`Soporte: ${recibo.consecutivo}`),
+    line,
+    `Fecha: ${recibo.fecha} ${recibo.hora}`,
+    `Caja:  ${recibo.cajaNombre}`,
+    `Cajero:${recibo.cajeroNombre}`,
+    `Clase: ${recibo.clasificacion}`,
+    recibo.categoria ? `Categ: ${recibo.categoria}` : '',
+    recibo.beneficiario ? `Benef: ${recibo.beneficiario}` : '',
+    line,
+  ].filter(Boolean);
+
+  if (recibo.itemsDetalle && recibo.itemsDetalle.length > 0) {
+    for (const it of recibo.itemsDetalle) {
+      lines.push(`${it.cantidad} ${it.unidad_medida} ${it.concepto}`);
+      lines.push(`   $${Math.round(it.valor_unitario).toLocaleString('es-CO')} -> $${Math.round(it.subtotal).toLocaleString('es-CO')}`);
+    }
+  } else {
+    lines.push(`Concepto: ${recibo.concepto}`);
+  }
+  lines.push(line);
+  lines.push(`TOTAL RETIRADO: $${Math.round(recibo.valor).toLocaleString('es-CO')} COP`);
+  lines.push(line);
 
   return fitLinesToCols(lines, cols);
 }
@@ -300,6 +358,7 @@ function getBogotaDateFolder(): string {
 export async function archivePrintableAsPdf(params: {
   categoria: PrintablePdfCategory;
   consecutivo: string;
+  prefix?: string;
   rawText: string;
   anchoMm: 80 | 58;
 }): Promise<void> {
@@ -324,12 +383,21 @@ export async function archivePrintableAsPdf(params: {
 
     const cfg = loadElianaPosConfig();
     const bytes = Array.from(new Uint8Array(doc.output('arraybuffer')));
-    const nowTag = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+    const now = new Date();
+    const nowTag = now.toTimeString().slice(0, 8).replace(/:/g, '');
+    const msTag = String(now.getMilliseconds()).padStart(3, '0');
     const cleanRef = (params.consecutivo || 'DOC').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const cleanPrefix = params.prefix
+      ? params.prefix
+          .replace(/[^a-zA-Z0-9_-]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 32)
+      : '';
+    const filePrefix = cleanPrefix ? `${cleanPrefix}_` : '';
     await invokeTauri<string>('save_printable_pdf', {
       fechaCarpeta: getBogotaDateFolder(),
       categoriaCarpeta: params.categoria,
-      nombreArchivo: `${cleanRef}_${nowTag}.pdf`,
+      nombreArchivo: `${filePrefix}${cleanRef}_${nowTag}_${msTag}.pdf`,
       pdfBytes: bytes,
       customBaseDir: cfg.carpetaImpresionesPdf?.trim() || null,
     });
@@ -463,14 +531,15 @@ async function sendRawTicketOutput(
   rawText: string,
   cfg: ElianaPosConfig,
   printerIpOverride?: string,
-  pdfMeta?: { categoria: PrintablePdfCategory; consecutivo: string }
+  pdfMeta?: { categoria: PrintablePdfCategory; consecutivo: string; prefix?: string }
 ): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string }> {
   const printerIp = printerIpOverride || cfg.ipImpresora || '127.0.0.1:9100';
 
   if (pdfMeta) {
-    void archivePrintableAsPdf({
+    await archivePrintableAsPdf({
       categoria: pdfMeta.categoria,
       consecutivo: pdfMeta.consecutivo,
+      prefix: pdfMeta.prefix || title,
       rawText,
       anchoMm: cfg.anchoTicketMm || 80,
     });
@@ -517,6 +586,33 @@ export async function printReciboCaja(
   return sendRawTicketOutput(`Recibo ${recibo.consecutivo}`, rawText, cfg, printerIpOverride, {
     categoria: 'Recibos_Caja',
     consecutivo: recibo.consecutivo,
+    prefix: 'RECIBO_CAJA',
+  });
+}
+
+/**
+ * Para Salidas de Caja (F8): archiva automáticamente el PDF del Recibo de Caja (RC)
+ * y emite/archiva el ticket térmico de retiro de efectivo.
+ */
+export async function printSalidaEfectivoTicket(
+  recibo: ReciboCajaTicketData,
+  printerIpOverride?: string
+): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string }> {
+  const cfg = loadElianaPosConfig();
+  const reciboRaw = formatReciboCajaTicket(recibo, cfg);
+  await archivePrintableAsPdf({
+    categoria: 'Recibos_Caja',
+    consecutivo: recibo.consecutivo,
+    prefix: 'RECIBO_CAJA',
+    rawText: reciboRaw,
+    anchoMm: cfg.anchoTicketMm || 80,
+  });
+
+  const thermalRaw = formatSalidaEfectivoThermalTicket(recibo, cfg);
+  return sendRawTicketOutput(`Salida ${recibo.consecutivo}`, thermalRaw, cfg, printerIpOverride, {
+    categoria: 'Cierres_y_Tickets',
+    consecutivo: recibo.consecutivo,
+    prefix: 'SALIDA_CAJA',
   });
 }
 

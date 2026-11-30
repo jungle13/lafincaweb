@@ -1828,8 +1828,23 @@ export default function PosAppShell({
         return;
       }
 
-      // PosCheckoutModal maneja su propia navegación por teclado
-      if (showCobroModal && ordenActiva) {
+      // Aislar estrictamente el teclado cuando cualquier modal esté abierto (nada debajo se mueve)
+      if (
+        showCobroModal ||
+        Boolean(cashFlowModal) ||
+        showTableTransferModal ||
+        Boolean(compoundWizardProd) ||
+        Boolean(domiciliarioTargetOrden) ||
+        Boolean(supervisorPrompt) ||
+        showCreditosModal ||
+        showSettingsModal ||
+        showBuscarModal ||
+        showVerificadorModal ||
+        Boolean(notaItemTarget) ||
+        showCancelarTicketModal ||
+        showExitModal ||
+        (typeof document !== 'undefined' && Boolean(document.querySelector('[data-pos-modal="true"]')))
+      ) {
         return;
       }
 
@@ -2564,21 +2579,27 @@ export default function PosAppShell({
           </nav>
         </div>
 
-        <div className="flex items-center gap-2 text-xs relative">
+        <div className="flex items-center gap-1.5 text-xs relative">
           <button
             type="button"
             onClick={() => void syncBidirectionalWithCloud()}
-            title="Estado de sincronización Nube ↔ Red Local LAN (clic para sincronizar)"
-            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+            title={
+              syncingProgress
+                ? `Sincronizando (${syncingProgress.current}/${syncingProgress.total})...`
+                : isOnline && pendingLanCount === 0 && offlineQueue.length === 0
+                  ? `En línea (Nube ↔ LAN) · ${cajaNombre} · ${cajeroNombre} (clic para sincronizar)`
+                  : `Modo Offline LAN (${pendingLanCount + offlineQueue.length} pend.) · ${cajaNombre} · ${cajeroNombre}`
+            }
+            className={`hidden md:inline-flex items-center gap-2 px-2.5 h-8 rounded-lg border text-[11px] font-bold cursor-pointer transition whitespace-nowrap ${
               syncingProgress
                 ? 'bg-blue-50 text-blue-800 border-blue-200'
                 : isOnline && pendingLanCount === 0 && offlineQueue.length === 0
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                  ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                  : 'bg-amber-50 text-amber-900 border-amber-200'
             }`}
           >
             <span
-              className={`w-2 h-2 rounded-full ${
+              className={`w-2 h-2 rounded-full shrink-0 ${
                 syncingProgress
                   ? 'bg-blue-500 animate-pulse'
                   : isOnline && pendingLanCount === 0 && offlineQueue.length === 0
@@ -2586,35 +2607,14 @@ export default function PosAppShell({
                     : 'bg-amber-500'
               }`}
             />
-            {syncingProgress
-              ? `Sincronizando (${syncingProgress.current}/${syncingProgress.total})...`
-              : isOnline && pendingLanCount === 0 && offlineQueue.length === 0
-                ? 'En línea (Nube ↔ LAN)'
-                : `Modo Offline LAN (${pendingLanCount + offlineQueue.length} pend.)`}
-          </button>
-
-          <div className="hidden xl:flex flex-col text-right pr-2 border-r border-zinc-200 leading-tight">
-            <span className="text-[10px] text-zinc-400 flex items-center justify-end gap-1">
-              <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-emerald-500' : lanConnected ? 'bg-blue-500' : 'bg-amber-500'}`} />
-              {cajaNombre}
+            <span className="truncate max-w-[140px]">
+              {cajaNombre.replace(/^CAJA\s+/i, '')} · {cajeroNombre}
             </span>
-            <span className="font-bold text-zinc-900">{cajeroNombre}</span>
-          </div>
-
-          <span
-            title="Tiempo transcurrido desde la apertura de este turno"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-mono font-bold text-xs bg-emerald-50 text-emerald-800 border border-emerald-200"
-          >
-            <Clock className="w-3.5 h-3.5 text-emerald-600" />
-            {shiftElapsedHMS}
-          </span>
-
-          <button
-            onClick={() => setShowCreditosModal(true)}
-            className="px-3 py-1.5 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <UserCheck className="w-4 h-4 text-zinc-600" />
-            <span className="hidden lg:inline">Créditos</span>
+            <span className="text-zinc-400">|</span>
+            <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+              <Clock className="w-3 h-3 shrink-0" />
+              {shiftElapsedHMS}
+            </span>
           </button>
 
           <button
@@ -2624,9 +2624,9 @@ export default function PosAppShell({
               notify('ok', 'Cajón monedero abierto.');
             }}
             title="Abrir Caja Registradora"
-            className="px-3 py-1.5 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-semibold flex items-center gap-1.5 cursor-pointer"
+            className="px-3 h-8 rounded-lg bg-amber-500 hover:bg-amber-400 border border-amber-600 text-zinc-950 font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition"
           >
-            <Unlock className="w-4 h-4 text-zinc-700" />
+            <Unlock className="w-3.5 h-3.5 text-zinc-950" />
             <span className="hidden lg:inline">Cajón</span>
           </button>
 
@@ -2701,10 +2701,10 @@ export default function PosAppShell({
               type="button"
               onClick={() => void minimizeDesktopApp()}
               title="Minimizar ventana"
-              className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-700 font-semibold flex items-center gap-1 cursor-pointer"
+              aria-label="Minimizar ventana"
+              className="w-8 h-8 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-700 flex items-center justify-center cursor-pointer shrink-0"
             >
               <Minimize2 className="w-4 h-4" />
-              <span className="hidden xl:inline">Minimizar</span>
             </button>
           )}
 
@@ -2774,6 +2774,7 @@ export default function PosAppShell({
                 },
                 { key: 'F7', label: 'Entradas', icon: ArrowDownCircle, onClick: () => setCashFlowModal('ENTRADA'), disabled: false },
                 { key: 'F8', label: 'Salidas', icon: ArrowUpCircle, onClick: () => setCashFlowModal('SALIDA'), disabled: false },
+                { key: 'CARTERA', label: 'Créditos', icon: UserCheck, onClick: () => setShowCreditosModal(true), disabled: false },
                 {
                   key: 'DEL',
                   label: 'Borrar Art.',

@@ -251,12 +251,22 @@ export interface DevolucionDia {
   fecha: string;
   orden_id: string;
   orden_consecutivo: string;
+  item_id?: string | null;
   nombre_producto: string;
   cantidad_devuelta: number;
   valor_devuelto: number;
   metodo_reembolso: string;
   motivo: string | null;
   created_at: string;
+}
+
+export interface SalidaCajaItemDetalle {
+  concepto: string;
+  insumo_id?: string | null;
+  cantidad: number;
+  unidad_medida: string;
+  valor_unitario: number;
+  subtotal: number;
 }
 
 export interface CorteDepartamento {

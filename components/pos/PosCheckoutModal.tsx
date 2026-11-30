@@ -3,7 +3,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Plus, Trash2, X } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
+import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { openCashDrawer } from '@/lib/posHardwareBridge';
+import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import type { ClienteCreditoResumen, OperarioPos, PosOrden, PosOrdenItem, PosOrdenPago, ProductoVenta } from './types';
 
 interface PosCheckoutModalProps {
@@ -37,14 +39,22 @@ interface PosCheckoutModalProps {
 }
 
 const BILLETES = [2000, 5000, 10000, 20000, 50000, 100000, 200000];
-const AREAS_CONSUMO = ['Personal Cocina', 'Personal Caja / Servicio', 'Dueño / Gerencia', 'Cortesía / Degustación'] as const;
+const AREAS_CONSUMO = [
+  { id: 'Personal Cocina', label: 'Personal Cocina', match: ['Personal Cocina'] },
+  { id: 'Personal Servicio', label: 'Personal Servicio', match: ['Personal Servicio', 'Personal Caja / Servicio'] },
+  { id: 'Administrativos', label: 'Administrativos', match: ['Administrativos', 'Dueño / Gerencia'] },
+  { id: 'Cortesía', label: 'Cortesía', match: ['Cortesía', 'Cortesía / Degustación'] },
+] as const;
 
 type FocusZone =
+  | 'ITEMS_MASTER_CHECK'
   | 'ITEMS'
   | 'RIGHT_PROPINA'
   | 'RIGHT_METODO'
   | 'RIGHT_EFECTIVO_INPUT'
   | 'RIGHT_BILLETES'
+  | 'CONSUMO_AREA'
+  | 'CONSUMO_EMPLEADO'
   | 'RIGHT_NOTA'
   | 'FINAL_CONFIRM';
 
@@ -97,12 +107,21 @@ export default function PosCheckoutModal({
   const [focusZone, setFocusZone] = useState<FocusZone>('ITEMS');
   const [focusedItemIdx, setFocusedItemIdx] = useState(0);
   const [rightBilleteIdx, setRightBilleteIdx] = useState(0);
+  const [consumoAreaIdx, setConsumoAreaIdx] = useState(0);
+  const [consumoEmpIdx, setConsumoEmpIdx] = useState(0);
 
   const itemRowRefs = useRef<Array<HTMLLabelElement | null>>([]);
+  const masterCheckRef = useRef<HTMLInputElement | null>(null);
   const rightEfInputRef = useRef<HTMLInputElement | null>(null);
   const rightNotaRef = useRef<HTMLInputElement | null>(null);
+  const consumoNoteRef = useRef<HTMLTextAreaElement | null>(null);
   const finalConfirmRef = useRef<HTMLButtonElement | null>(null);
   const submittingRef = useRef(false);
+
+  const operariosConsumoArea = useMemo(() => {
+    const areaObj = AREAS_CONSUMO.find((a) => a.id === areaConsumo) || AREAS_CONSUMO[0];
+    return operarios.filter((op) => (areaObj.match as readonly string[]).includes(op.cargo_area));
+  }, [operarios, areaConsumo]);
 
   const prodTaxMap = useMemo(() => {
     const map = new Map<string, { impo: number; iva: number }>();
@@ -176,7 +195,7 @@ export default function PosCheckoutModal({
 
   const propinaTotalTicket = propinaParcialAcumulada + propinaValor;
 
-  const totalFinalCobro = useMemo(() => {
+  const totalFinalCobroRaw = useMemo(() => {
     if (metodoPago === 'CONSUMO_INTERNO' && !esSeleccionParcial) {
       return Number(ordenActiva.subtotal_bruto || 0);
     }
@@ -189,6 +208,15 @@ export default function PosCheckoutModal({
     );
   }, [ordenActiva, descuentoValor, propinaTotalTicket, metodoPago, esSeleccionParcial]);
 
+  const redondeo50Total = useMemo(() => {
+    if (metodoPago === 'CONSUMO_INTERNO' && !esSeleccionParcial) {
+      return { original: totalFinalCobroRaw, rounded: totalFinalCobroRaw, adjustment: 0 };
+    }
+    return roundToColombianCash50(totalFinalCobroRaw);
+  }, [totalFinalCobroRaw, metodoPago, esSeleccionParcial]);
+
+  const totalFinalCobro = redondeo50Total.rounded;
+
   const totalPagadoMulti = useMemo(
     () => pagosRegistrados.reduce((acc, p) => acc + Number(p.monto_aplicado || 0), 0),
     [pagosRegistrados]
@@ -199,7 +227,7 @@ export default function PosCheckoutModal({
   // Base para calcular % de propina y monto objetivo del panel derecho
   const baseCobroActual = esSeleccionParcial ? sumaSeleccionados : subtotalPendiente;
   const montoACobrarAhora = esSeleccionParcial
-    ? sumaSeleccionados + propinaValor
+    ? roundToColombianCash50(sumaSeleccionados + propinaValor).rounded
     : faltaPorCobrar;
 
   // Faltante en modo MIXTO sobre montoACobrarAhora
@@ -236,7 +264,9 @@ export default function PosCheckoutModal({
 
   // Enfocar automáticamente según focusZone
   useEffect(() => {
-    if (focusZone === 'RIGHT_EFECTIVO_INPUT') {
+    if (focusZone === 'ITEMS_MASTER_CHECK') {
+      setTimeout(() => masterCheckRef.current?.focus(), 15);
+    } else if (focusZone === 'RIGHT_EFECTIVO_INPUT') {
       setTimeout(() => {
         rightEfInputRef.current?.focus();
         rightEfInputRef.current?.select();
@@ -246,12 +276,18 @@ export default function PosCheckoutModal({
     } else if (focusZone === 'FINAL_CONFIRM') {
       setTimeout(() => finalConfirmRef.current?.focus(), 15);
     } else if (focusZone === 'ITEMS') {
-      if (document.activeElement instanceof HTMLElement && document.activeElement.tagName === 'INPUT') {
+      if (document.activeElement instanceof HTMLElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')) {
         document.activeElement.blur();
       }
       itemRowRefs.current[focusedItemIdx]?.scrollIntoView({ block: 'nearest' });
-    } else if (focusZone === 'RIGHT_PROPINA' || focusZone === 'RIGHT_METODO' || focusZone === 'RIGHT_BILLETES') {
-      if (document.activeElement instanceof HTMLElement && document.activeElement.tagName === 'INPUT') {
+    } else if (
+      focusZone === 'RIGHT_PROPINA' ||
+      focusZone === 'RIGHT_METODO' ||
+      focusZone === 'RIGHT_BILLETES' ||
+      focusZone === 'CONSUMO_AREA' ||
+      focusZone === 'CONSUMO_EMPLEADO'
+    ) {
+      if (document.activeElement instanceof HTMLElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')) {
         document.activeElement.blur();
       }
     }
@@ -519,8 +555,8 @@ export default function PosCheckoutModal({
         efectivo_recibido: 0,
         comision_tarjeta: 0,
         cliente_nombre:
-          areaConsumo === 'Cortesía / Degustación'
-            ? consumoNota.trim() || clienteCreditoNombre.trim()
+          areaConsumo === 'Cortesía'
+            ? consumoNota.trim() || clienteCreditoNombre.trim() || 'Cortesía'
             : clienteCreditoNombre.trim() || ordenActiva.cliente_nombre || '',
         cliente_telefono: clienteCreditoTel.trim() || ordenActiva.cliente_telefono || '',
         area_consumo: areaConsumo,
@@ -611,12 +647,10 @@ export default function PosCheckoutModal({
       }
       return;
     }
-    if (!drawerStepReady) {
-      const hayEfectivoSaldo =
-        metodoPago === 'EFECTIVO' || (metodoPago === 'MIXTO' && faltaMixEfectivo > 0);
-      if (hayEfectivoSaldo) {
-        await openCashDrawer();
-      }
+    const hayEfectivoSaldo =
+      metodoPago === 'EFECTIVO' || (metodoPago === 'MIXTO' && faltaMixEfectivo > 0);
+    if (hayEfectivoSaldo && !drawerStepReady) {
+      await openCashDrawer();
       setDrawerStepReady(true);
       return;
     }
@@ -639,7 +673,7 @@ export default function PosCheckoutModal({
     handleFinalConfirm,
   ]);
 
-  // Navegación con flechas entre lista izquierda y controles únicos derechos
+  // Navegación con flechas entre lista izquierda (Checkbox Maestro -> Insumos) y controles derechos
   useEffect(() => {
     const rightMetodos: Array<typeof metodoPago> =
       !esSeleccionParcial && pagosRegistrados.length === 0
@@ -650,33 +684,76 @@ export default function PosCheckoutModal({
       ...BILLETES,
     ];
 
+    const toggleAllItems = () => {
+      if (selectedItemIds.length === itemsPendientes.length && itemsPendientes.length > 0) {
+        setSelectedItemIds([]);
+      } else {
+        setSelectedItemIds(itemsPendientes.map((it) => it.id));
+      }
+    };
+
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
         return;
       }
 
       if (e.ctrlKey && e.key === 'Enter') {
         e.preventDefault();
+        e.stopPropagation();
         void handlePrimaryRightAction();
         return;
+      }
+
+      if (focusZone === 'ITEMS_MASTER_CHECK') {
+        if (e.key === ' ') {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleAllItems();
+          return;
+        }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (itemsActivos.length > 0) {
+            setFocusedItemIdx(0);
+            setFocusZone('ITEMS');
+          }
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          setFocusZone(
+            habilitaPropinas && metodoPago !== 'CONSUMO_INTERNO' ? 'RIGHT_PROPINA' : 'RIGHT_METODO'
+          );
+          return;
+        }
       }
 
       if (focusZone === 'ITEMS') {
         if (itemsActivos.length === 0) return;
         if (e.key === 'ArrowDown') {
           e.preventDefault();
+          e.stopPropagation();
           setFocusedItemIdx((i) => Math.min(itemsActivos.length - 1, i + 1));
           return;
         }
         if (e.key === 'ArrowUp') {
           e.preventDefault();
-          setFocusedItemIdx((i) => Math.max(0, i - 1));
+          e.stopPropagation();
+          if (focusedItemIdx <= 0) {
+            setFocusZone('ITEMS_MASTER_CHECK');
+          } else {
+            setFocusedItemIdx((i) => Math.max(0, i - 1));
+          }
           return;
         }
         if (e.key === ' ') {
           e.preventDefault();
+          e.stopPropagation();
           const it = itemsActivos[focusedItemIdx];
           if (it && !itemPagoMap.has(it.id)) {
             setSelectedItemIds((prev) =>
@@ -687,6 +764,7 @@ export default function PosCheckoutModal({
         }
         if (e.key === 'ArrowRight') {
           e.preventDefault();
+          e.stopPropagation();
           setFocusZone(
             habilitaPropinas && metodoPago !== 'CONSUMO_INTERNO' ? 'RIGHT_PROPINA' : 'RIGHT_METODO'
           );
@@ -697,26 +775,29 @@ export default function PosCheckoutModal({
       if (focusZone === 'RIGHT_PROPINA') {
         const pcts = [0, 0.05, 0.1];
         const curIdx = pcts.findIndex(
-          (p) => Math.round(baseCobroActual * p) === propinaValor
+          (p) => roundToColombianCash50(baseCobroActual * p).rounded === propinaValor
         );
         const effIdx = curIdx < 0 ? 0 : curIdx;
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
+          e.stopPropagation();
           if (effIdx <= 0) {
-            setFocusZone('ITEMS');
+            setFocusZone('ITEMS_MASTER_CHECK');
           } else {
-            setPropinaValor(Math.round(baseCobroActual * pcts[effIdx - 1]));
+            setPropinaValor(roundToColombianCash50(baseCobroActual * pcts[effIdx - 1]).rounded);
           }
           return;
         }
         if (e.key === 'ArrowRight') {
           e.preventDefault();
+          e.stopPropagation();
           const nextIdx = Math.min(pcts.length - 1, effIdx + 1);
-          setPropinaValor(Math.round(baseCobroActual * pcts[nextIdx]));
+          setPropinaValor(roundToColombianCash50(baseCobroActual * pcts[nextIdx]).rounded);
           return;
         }
         if (e.key === 'ArrowDown') {
           e.preventDefault();
+          e.stopPropagation();
           setFocusZone('RIGHT_METODO');
           return;
         }
@@ -726,8 +807,9 @@ export default function PosCheckoutModal({
         const curM = rightMetodos.indexOf(metodoPago);
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
+          e.stopPropagation();
           if (curM <= 0) {
-            setFocusZone('ITEMS');
+            setFocusZone('ITEMS_MASTER_CHECK');
           } else {
             setMetodoPago(rightMetodos[curM - 1]);
           }
@@ -735,21 +817,28 @@ export default function PosCheckoutModal({
         }
         if (e.key === 'ArrowRight') {
           e.preventDefault();
+          e.stopPropagation();
           const nextM = Math.min(rightMetodos.length - 1, curM + 1);
           setMetodoPago(rightMetodos[nextM]);
           return;
         }
         if (e.key === 'ArrowUp') {
           e.preventDefault();
+          e.stopPropagation();
           setFocusZone(
-            habilitaPropinas && metodoPago !== 'CONSUMO_INTERNO' ? 'RIGHT_PROPINA' : 'ITEMS'
+            habilitaPropinas && metodoPago !== 'CONSUMO_INTERNO' ? 'RIGHT_PROPINA' : 'ITEMS_MASTER_CHECK'
           );
           return;
         }
         if (e.key === 'ArrowDown') {
           e.preventDefault();
+          e.stopPropagation();
           if (metodoPago === 'EFECTIVO' || metodoPago === 'MIXTO') {
             setFocusZone('RIGHT_EFECTIVO_INPUT');
+          } else if (metodoPago === 'CONSUMO_INTERNO' && !esSeleccionParcial && pagosRegistrados.length === 0) {
+            const areaIdx = AREAS_CONSUMO.findIndex((a) => a.id === areaConsumo);
+            setConsumoAreaIdx(areaIdx >= 0 ? areaIdx : 0);
+            setFocusZone('CONSUMO_AREA');
           } else {
             setFocusZone('RIGHT_NOTA');
           }
@@ -758,12 +847,15 @@ export default function PosCheckoutModal({
       }
 
       if (focusZone === 'RIGHT_BILLETES') {
+        const cols = 4;
+        const cur = rightBilleteIdx < 0 ? 0 : rightBilleteIdx;
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
-          if (rightBilleteIdx <= 0) {
-            setFocusZone('ITEMS');
+          e.stopPropagation();
+          if (cur % cols === 0) {
+            setFocusZone('ITEMS_MASTER_CHECK');
           } else {
-            const nextIdx = rightBilleteIdx - 1;
+            const nextIdx = cur - 1;
             setRightBilleteIdx(nextIdx);
             setPagoConEfectivo(rightBilletesOpts[nextIdx]);
           }
@@ -771,19 +863,158 @@ export default function PosCheckoutModal({
         }
         if (e.key === 'ArrowRight') {
           e.preventDefault();
-          const nextIdx = Math.min(rightBilletesOpts.length - 1, rightBilleteIdx + 1);
+          e.stopPropagation();
+          const nextIdx = Math.min(rightBilletesOpts.length - 1, cur + 1);
           setRightBilleteIdx(nextIdx);
           setPagoConEfectivo(rightBilletesOpts[nextIdx]);
           return;
         }
         if (e.key === 'ArrowUp') {
           e.preventDefault();
-          setFocusZone('RIGHT_EFECTIVO_INPUT');
+          e.stopPropagation();
+          if (cur < cols) {
+            setFocusZone('RIGHT_EFECTIVO_INPUT');
+          } else {
+            const nextIdx = cur - cols;
+            setRightBilleteIdx(nextIdx);
+            setPagoConEfectivo(rightBilletesOpts[nextIdx]);
+          }
+          return;
+        }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (cur + cols < rightBilletesOpts.length) {
+            const nextIdx = cur + cols;
+            setRightBilleteIdx(nextIdx);
+            setPagoConEfectivo(rightBilletesOpts[nextIdx]);
+          } else {
+            // Desde la fila inferior de denominaciones baja directo al botón Cobrar
+            setFocusZone('FINAL_CONFIRM');
+          }
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          setPagoConEfectivo(rightBilletesOpts[cur]);
+          setFocusZone('FINAL_CONFIRM');
+          return;
+        }
+      }
+
+      if (focusZone === 'CONSUMO_AREA') {
+        const cols = 2;
+        const totalAreas = AREAS_CONSUMO.length;
+        const selectAreaAt = (idx: number) => {
+          const nextArea = AREAS_CONSUMO[idx];
+          if (!nextArea) return;
+          setConsumoAreaIdx(idx);
+          setAreaConsumo(nextArea.id);
+          setClienteCreditoNombre('');
+          setConsumoNota('');
+          setConsumoEmpIdx(0);
+        };
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (consumoAreaIdx % cols === 0) {
+            setFocusZone('ITEMS_MASTER_CHECK');
+          } else {
+            selectAreaAt(consumoAreaIdx - 1);
+          }
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          selectAreaAt(Math.min(totalAreas - 1, consumoAreaIdx + 1));
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (consumoAreaIdx < cols) {
+            setFocusZone('RIGHT_METODO');
+          } else {
+            selectAreaAt(consumoAreaIdx - cols);
+          }
           return;
         }
         if (e.key === 'ArrowDown' || e.key === 'Enter') {
           e.preventDefault();
-          setFocusZone('RIGHT_NOTA');
+          e.stopPropagation();
+          if (e.key === 'ArrowDown' && consumoAreaIdx + cols < totalAreas) {
+            selectAreaAt(consumoAreaIdx + cols);
+            return;
+          }
+          if (areaConsumo === 'Cortesía') {
+            setTimeout(() => consumoNoteRef.current?.focus(), 15);
+          } else if (operariosConsumoArea.length > 0) {
+            setConsumoEmpIdx(0);
+            setFocusZone('CONSUMO_EMPLEADO');
+          } else {
+            setFocusZone('FINAL_CONFIRM');
+          }
+          return;
+        }
+      }
+
+      if (focusZone === 'CONSUMO_EMPLEADO') {
+        const cols = typeof window !== 'undefined' && window.innerWidth >= 640 ? 3 : 2;
+        const totalEmp = operariosConsumoArea.length;
+        if (totalEmp === 0) {
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            e.stopPropagation();
+            setFocusZone('CONSUMO_AREA');
+          }
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (consumoEmpIdx % cols === 0) {
+            setFocusZone('ITEMS_MASTER_CHECK');
+          } else {
+            setConsumoEmpIdx((i) => Math.max(0, i - 1));
+          }
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          setConsumoEmpIdx((i) => Math.min(totalEmp - 1, i + 1));
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (consumoEmpIdx < cols) {
+            setFocusZone('CONSUMO_AREA');
+          } else {
+            setConsumoEmpIdx((i) => Math.max(0, i - cols));
+          }
+          return;
+        }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (consumoEmpIdx + cols < totalEmp) {
+            setConsumoEmpIdx((i) => Math.min(totalEmp - 1, i + cols));
+          } else {
+            setFocusZone('FINAL_CONFIRM');
+          }
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          const chosen = operariosConsumoArea[consumoEmpIdx];
+          if (chosen) {
+            setClienteCreditoNombre(chosen.nombre_cajero);
+          }
+          setFocusZone('FINAL_CONFIRM');
           return;
         }
       }
@@ -791,16 +1022,27 @@ export default function PosCheckoutModal({
       if (focusZone === 'FINAL_CONFIRM') {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
-          setFocusZone('ITEMS');
+          e.stopPropagation();
+          setFocusZone('ITEMS_MASTER_CHECK');
           return;
         }
         if (e.key === 'ArrowUp') {
           e.preventDefault();
-          setFocusZone('RIGHT_NOTA');
+          e.stopPropagation();
+          if (metodoPago === 'CONSUMO_INTERNO') {
+            setFocusZone(
+              areaConsumo !== 'Cortesía' && operariosConsumoArea.length > 0
+                ? 'CONSUMO_EMPLEADO'
+                : 'CONSUMO_AREA'
+            );
+          } else {
+            setFocusZone('RIGHT_NOTA');
+          }
           return;
         }
         if (e.key === 'Enter') {
           e.preventDefault();
+          e.stopPropagation();
           void handlePrimaryRightAction();
           return;
         }
@@ -813,6 +1055,8 @@ export default function PosCheckoutModal({
     focusZone,
     focusedItemIdx,
     itemsActivos,
+    itemsPendientes,
+    selectedItemIds,
     itemPagoMap,
     esSeleccionParcial,
     rightBilleteIdx,
@@ -823,12 +1067,21 @@ export default function PosCheckoutModal({
     baseCobroActual,
     faltaMixEfectivo,
     montoACobrarAhora,
+    consumoAreaIdx,
+    consumoEmpIdx,
+    areaConsumo,
+    operariosConsumoArea,
     onClose,
     handlePrimaryRightAction,
   ]);
 
   return (
-    <div className="fixed inset-0 z-[10000] bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
+    <div
+      data-pos-modal="true"
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-[10000] bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+    >
       <div className="bg-white rounded-2xl border border-zinc-300 max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Cabecera */}
         <div className="px-5 py-3.5 border-b border-zinc-200 bg-zinc-50 flex items-center justify-between shrink-0">
@@ -847,7 +1100,7 @@ export default function PosCheckoutModal({
 
         {/* Cuerpo en 2 Columnas */}
         <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-hidden">
-          {/* COLUMNA IZQUIERDA: Solo lista limpia de insumos */}
+          {/* COLUMNA IZQUIERDA: Checkbox Maestro único + lista limpia de insumos */}
           <div
             onClick={() => setFocusZone('ITEMS')}
             className="lg:col-span-6 border-b lg:border-b-0 lg:border-r border-zinc-200 flex flex-col min-h-0 overflow-hidden bg-white"
@@ -856,22 +1109,41 @@ export default function PosCheckoutModal({
               <span className="text-xs font-bold text-zinc-800">
                 Insumos del Ticket ({itemsActivos.length})
               </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setSelectedItemIds(itemsPendientes.map((it) => it.id))}
-                  className="px-2.5 py-1 rounded-md bg-white border border-zinc-300 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 cursor-pointer"
-                >
-                  Selec. Todos
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedItemIds([])}
-                  className="px-2.5 py-1 rounded-md bg-white border border-zinc-300 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 cursor-pointer"
-                >
-                  Desmarcar Todos
-                </button>
-              </div>
+              <label
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFocusZone('ITEMS_MASTER_CHECK');
+                }}
+                className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-md border text-[11px] font-bold cursor-pointer select-none transition ${
+                  focusZone === 'ITEMS_MASTER_CHECK'
+                    ? 'bg-blue-50 border-blue-500 text-blue-900 ring-2 ring-blue-500/40'
+                    : 'bg-white border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                }`}
+              >
+                <input
+                  ref={masterCheckRef}
+                  type="checkbox"
+                  checked={itemsPendientes.length > 0 && selectedItemIds.length === itemsPendientes.length}
+                  onChange={() => {
+                    if (selectedItemIds.length === itemsPendientes.length && itemsPendientes.length > 0) {
+                      setSelectedItemIds([]);
+                    } else {
+                      setSelectedItemIds(itemsPendientes.map((it) => it.id));
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === ' ') {
+                      e.stopPropagation();
+                    }
+                  }}
+                  className="w-4 h-4 rounded accent-blue-600 cursor-pointer"
+                />
+                <span>
+                  {itemsPendientes.length > 0 && selectedItemIds.length === itemsPendientes.length
+                    ? 'Todos seleccionados'
+                    : `Seleccionar todos (${selectedItemIds.length}/${itemsPendientes.length})`}
+                </span>
+              </label>
             </div>
 
             <div className="flex-1 overflow-y-auto divide-y divide-zinc-100">
@@ -980,6 +1252,12 @@ export default function PosCheckoutModal({
                 <div className="text-base font-extrabold tabular-nums">
                   {metodoPago === 'CONSUMO_INTERNO' && !esSeleccionParcial ? '$0' : formatMoney(faltaPorCobrar)}
                 </div>
+                {redondeo50Total.adjustment !== 0 && !(metodoPago === 'CONSUMO_INTERNO' && !esSeleccionParcial) && (
+                  <div className="text-[10px] font-semibold opacity-80 tabular-nums">
+                    Ajuste $50: {redondeo50Total.adjustment > 0 ? '+' : ''}
+                    {formatMoney(redondeo50Total.adjustment)}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1015,7 +1293,7 @@ export default function PosCheckoutModal({
                   </span>
                   <div className="flex items-center gap-1">
                     {[0, 0.05, 0.1].map((pct) => {
-                      const valPct = Math.round(baseCobroActual * pct);
+                      const valPct = roundToColombianCash50(baseCobroActual * pct).rounded;
                       const isAct = propinaValor === valPct;
                       return (
                         <button
@@ -1035,12 +1313,11 @@ export default function PosCheckoutModal({
                         </button>
                       );
                     })}
-                    <input
-                      type="number"
-                      value={propinaValor || ''}
-                      onChange={(e) => setPropinaValor(Math.max(0, Number(e.target.value || 0)))}
+                    <CurrencyInput
+                      value={propinaValor}
+                      onValueChange={(num) => setPropinaValor(num)}
                       placeholder="$0"
-                      className="w-24 px-2 py-1 border border-zinc-300 rounded-md text-xs font-bold tabular-nums text-right bg-white [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                      className="w-24 px-2 py-1 border border-zinc-300 rounded-md text-xs font-bold tabular-nums text-right bg-white"
                     />
                   </div>
                 </div>
@@ -1056,12 +1333,11 @@ export default function PosCheckoutModal({
             {!esSeleccionParcial && metodoPago !== 'CONSUMO_INTERNO' && (
               <div className="flex items-center justify-between gap-2 text-xs px-1">
                 <label className="font-semibold text-zinc-700">Descuento Global ($):</label>
-                <input
-                  type="number"
-                  value={descuentoValor || ''}
-                  onChange={(e) => setDescuentoValor(Math.max(0, Number(e.target.value || 0)))}
+                <CurrencyInput
+                  value={descuentoValor}
+                  onValueChange={(num) => setDescuentoValor(num)}
                   placeholder="0"
-                  className="w-32 px-2.5 py-1 border border-zinc-300 rounded-lg text-xs font-bold tabular-nums text-right [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                  className="w-32 px-2.5 py-1 border border-zinc-300 rounded-lg text-xs font-bold tabular-nums text-right bg-white"
                 />
               </div>
             )}
@@ -1165,29 +1441,29 @@ export default function PosCheckoutModal({
                         <div className="grid grid-cols-3 gap-2">
                           <div>
                             <label className="font-semibold text-zinc-700">Datáfono</label>
-                            <input
-                              type="number"
+                            <CurrencyInput
                               value={mixDat}
-                              onChange={(e) => setMixDat(Number(e.target.value || 0))}
-                              className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-lg font-bold mt-1 bg-white"
+                              onValueChange={(num) => setMixDat(num)}
+                              placeholder="0"
+                              className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-lg font-bold mt-1 bg-white tabular-nums"
                             />
                           </div>
                           <div>
                             <label className="font-semibold text-zinc-700">Transferencia</label>
-                            <input
-                              type="number"
+                            <CurrencyInput
                               value={mixTrf}
-                              onChange={(e) => setMixTrf(Number(e.target.value || 0))}
-                              className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-lg font-bold mt-1 bg-white"
+                              onValueChange={(num) => setMixTrf(num)}
+                              placeholder="0"
+                              className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-lg font-bold mt-1 bg-white tabular-nums"
                             />
                           </div>
                           <div>
                             <label className="font-semibold text-zinc-700">Crédito</label>
-                            <input
-                              type="number"
+                            <CurrencyInput
                               value={mixCred}
-                              onChange={(e) => setMixCred(Number(e.target.value || 0))}
-                              className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-lg font-bold mt-1 bg-white"
+                              onValueChange={(num) => setMixCred(num)}
+                              placeholder="0"
+                              className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-lg font-bold mt-1 bg-white tabular-nums"
                             />
                           </div>
                         </div>
@@ -1215,38 +1491,41 @@ export default function PosCheckoutModal({
                         </span>
                       )}
                     </div>
-                    <input
+                    <CurrencyInput
                       ref={rightEfInputRef}
-                      type="number"
-                      value={pagoConEfectivo || ''}
+                      value={pagoConEfectivo}
                       onFocus={() => setFocusZone('RIGHT_EFECTIVO_INPUT')}
-                      onChange={(e) => {
-                        setPagoConEfectivo(Number(e.target.value || 0));
+                      onValueChange={(num) => {
+                        setPagoConEfectivo(num);
                         setRightBilleteIdx(-1);
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'ArrowUp') {
                           e.preventDefault();
+                          e.stopPropagation();
                           setFocusZone('RIGHT_METODO');
                         } else if (e.key === 'ArrowDown') {
                           e.preventDefault();
+                          e.stopPropagation();
                           setFocusZone('RIGHT_BILLETES');
                         } else if (e.key === 'ArrowLeft') {
                           const input = e.currentTarget;
                           if ((input.selectionStart ?? 0) === 0) {
                             e.preventDefault();
-                            setFocusZone('ITEMS');
+                            e.stopPropagation();
+                            setFocusZone('ITEMS_MASTER_CHECK');
                           }
                         } else if (e.key === 'Enter') {
                           e.preventDefault();
+                          e.stopPropagation();
                           setFocusZone('FINAL_CONFIRM');
                         }
                       }}
                       placeholder="Ingresa monto entregado..."
-                      className="w-full px-3 py-2 bg-white border border-zinc-300 focus:border-blue-600 rounded-xl text-lg font-extrabold tabular-nums outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                      className="w-full px-3 py-2 bg-white border border-zinc-300 focus:border-blue-600 rounded-xl text-lg font-extrabold tabular-nums outline-none"
                     />
                     <div
-                      className={`flex gap-1.5 flex-wrap p-1 rounded-lg ${
+                      className={`grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-lg ${
                         focusZone === 'RIGHT_BILLETES' ? 'ring-2 ring-blue-500 bg-blue-50/60' : ''
                       }`}
                     >
@@ -1294,11 +1573,11 @@ export default function PosCheckoutModal({
                     <label className="font-semibold text-zinc-700 block mb-1">
                       Comisión Bancaria Datáfono (opcional $)
                     </label>
-                    <input
-                      type="number"
+                    <CurrencyInput
                       value={comisionTarjeta}
-                      onChange={(e) => setComisionTarjeta(Number(e.target.value || 0))}
-                      className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg font-bold"
+                      onValueChange={(num) => setComisionTarjeta(num)}
+                      placeholder="0"
+                      className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-lg font-bold tabular-nums"
                     />
                   </div>
                 )}
@@ -1336,52 +1615,87 @@ export default function PosCheckoutModal({
                     <div className="font-bold text-zinc-900">
                       Consumo Interno — Selecciona Cargo / Área ($0 Caja)
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {AREAS_CONSUMO.map((area) => (
+                    <div
+                      className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl ${
+                        focusZone === 'CONSUMO_AREA' ? 'ring-2 ring-blue-500 bg-blue-50/40' : ''
+                      }`}
+                    >
+                      {AREAS_CONSUMO.map((area, aIdx) => (
                         <button
-                          key={area}
+                          key={area.id}
                           type="button"
                           onClick={() => {
-                            setAreaConsumo(area);
+                            setAreaConsumo(area.id);
+                            setConsumoAreaIdx(aIdx);
+                            setConsumoEmpIdx(0);
                             setClienteCreditoNombre('');
                             setConsumoNota('');
+                            setFocusZone('CONSUMO_AREA');
                           }}
                           className={`py-2 px-2.5 rounded-xl border font-bold text-left cursor-pointer ${
-                            areaConsumo === area
+                            areaConsumo === area.id
                               ? 'bg-zinc-900 text-white border-zinc-900'
                               : 'bg-white text-zinc-700 border-zinc-300'
-                          }`}
+                          } ${focusZone === 'CONSUMO_AREA' && consumoAreaIdx === aIdx ? 'ring-2 ring-blue-500' : ''}`}
                         >
-                          {area}
+                          {area.label}
                         </button>
                       ))}
                     </div>
-                    {areaConsumo === 'Cortesía / Degustación' ? (
+                    {areaConsumo === 'Cortesía' ? (
                       <textarea
+                        ref={consumoNoteRef}
                         rows={3}
                         value={consumoNota}
                         onChange={(e) => setConsumoNota(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowUp' && (e.currentTarget.selectionStart ?? 0) === 0) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setFocusZone('CONSUMO_AREA');
+                          } else if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setFocusZone('FINAL_CONFIRM');
+                          }
+                        }}
                         placeholder="Ej: Cortesía visita ingenieros / degustación..."
                         className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-xl text-xs"
                       />
                     ) : (
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-32 overflow-y-auto">
-                        {operarios
-                          .filter((op) => op.cargo_area === areaConsumo)
-                          .map((op) => (
-                            <button
-                              key={op.id}
-                              type="button"
-                              onClick={() => setClienteCreditoNombre(op.nombre_cajero)}
-                              className={`p-2 rounded-xl border text-left cursor-pointer ${
-                                clienteCreditoNombre === op.nombre_cajero
-                                  ? 'bg-blue-600 text-white border-blue-600'
-                                  : 'bg-white text-zinc-800 border-zinc-300'
-                              }`}
-                            >
-                              <div className="font-bold truncate">{op.nombre_cajero}</div>
-                            </button>
-                          ))}
+                      <div
+                        className={`grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto p-1 rounded-xl ${
+                          focusZone === 'CONSUMO_EMPLEADO' ? 'ring-2 ring-blue-500 bg-blue-50/40' : ''
+                        }`}
+                      >
+                        {operariosConsumoArea.length === 0 ? (
+                          <div className="col-span-full py-3 text-center text-zinc-500 font-medium">
+                            No hay personal registrado en {areaConsumo}.
+                          </div>
+                        ) : (
+                          operariosConsumoArea.map((op, empIdx) => {
+                            const isSelected = clienteCreditoNombre === op.nombre_cajero;
+                            const isFocused = focusZone === 'CONSUMO_EMPLEADO' && consumoEmpIdx === empIdx;
+                            return (
+                              <button
+                                key={op.id}
+                                type="button"
+                                onClick={() => {
+                                  setClienteCreditoNombre(op.nombre_cajero);
+                                  setConsumoEmpIdx(empIdx);
+                                  setFocusZone('FINAL_CONFIRM');
+                                }}
+                                className={`p-2 rounded-xl border text-left cursor-pointer transition ${
+                                  isSelected
+                                    ? 'bg-blue-600 text-white border-blue-600'
+                                    : 'bg-white text-zinc-800 border-zinc-300 hover:bg-zinc-100'
+                                } ${isFocused ? 'ring-2 ring-blue-500 border-blue-500' : ''}`}
+                              >
+                                <div className="font-bold truncate">{op.nombre_cajero}</div>
+                              </button>
+                            );
+                          })
+                        )}
                       </div>
                     )}
                   </div>
@@ -1398,6 +1712,7 @@ export default function PosCheckoutModal({
                     onKeyDown={(e) => {
                       if (e.key === 'ArrowUp') {
                         e.preventDefault();
+                        e.stopPropagation();
                         setFocusZone(
                           metodoPago === 'EFECTIVO' || metodoPago === 'MIXTO'
                             ? 'RIGHT_BILLETES'
@@ -1405,6 +1720,7 @@ export default function PosCheckoutModal({
                         );
                       } else if (e.key === 'ArrowDown' || e.key === 'Enter') {
                         e.preventDefault();
+                        e.stopPropagation();
                         setFocusZone('FINAL_CONFIRM');
                       }
                     }}

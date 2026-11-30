@@ -940,6 +940,12 @@ export async function POST(request: NextRequest) {
       if (!isConsumoInterno && !rpcRes?.already_invoiced) {
         invalidateVentasCache();
         await recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
+      } else if (isConsumoInterno && !rpcRes?.already_invoiced) {
+        try {
+          await supabase.rpc('rpc_sync_costeo_diario', { p_fecha: todayStr });
+        } catch {
+          // ignore sync error
+        }
       }
 
       return NextResponse.json({
@@ -1058,8 +1064,33 @@ export async function POST(request: NextRequest) {
     // 10. Entradas (F7) y Salidas (F8) rápidas de efectivo en caja
     if (action === 'MOVIMIENTO_EFECTIVO_CAJA') {
       const { tipo, monto, concepto } = body;
-      const valor = Math.max(0, Math.round(Number(monto || 0)));
-      if (!valor || !String(concepto || '').trim()) {
+      const rawItemsDetalle = Array.isArray(body.items_detalle) ? body.items_detalle : [];
+      const itemsDetalle = rawItemsDetalle
+        .map((it: any) => {
+          const cant = Math.max(0.01, Number(it?.cantidad || 1));
+          const valUnit = Math.max(0, Math.round(Number(it?.valor_unitario || 0)));
+          const sub = Math.max(0, Math.round(Number(it?.subtotal ?? cant * valUnit)));
+          return {
+            concepto: String(it?.concepto || '').trim(),
+            insumo_id: it?.insumo_id ? String(it.insumo_id).trim() : null,
+            cantidad: cant,
+            unidad_medida: String(it?.unidad_medida || 'Und').trim() || 'Und',
+            valor_unitario: valUnit,
+            subtotal: sub,
+          };
+        })
+        .filter((it: any) => it.concepto && it.subtotal > 0);
+
+      const sumItemsValor = itemsDetalle.reduce((acc: number, it: any) => acc + it.subtotal, 0);
+      const valor = sumItemsValor > 0 ? sumItemsValor : Math.max(0, Math.round(Number(monto || 0)));
+      const conceptoTexto = String(concepto || '').trim() ||
+        (itemsDetalle.length > 0
+          ? itemsDetalle
+              .map((it: any) => `${it.cantidad} ${it.unidad_medida} ${it.concepto} ($${it.subtotal.toLocaleString('es-CO')})`)
+              .join(' · ')
+          : '');
+
+      if (!valor || !conceptoTexto) {
         return NextResponse.json({ success: false, error: 'Monto y concepto son obligatorios' }, { status: 400 });
       }
       const isEntrada = tipo === 'ENTRADA';
@@ -1075,7 +1106,7 @@ export async function POST(request: NextRequest) {
           tipo_alerta: 'ENTRADA_EFECTIVO_CAJA',
           nivel_riesgo: 'BAJO',
           valor_afectado: valor,
-          descripcion: `Entrada de efectivo (+$${valor.toLocaleString('es-CO')}) en ${cajaNombre}: ${String(concepto).trim()} (${cajeroNombre}).`,
+          descripcion: `Entrada de efectivo (+$${valor.toLocaleString('es-CO')}) en ${cajaNombre}: ${conceptoTexto} (${cajeroNombre}).`,
         });
         if (errEnt) throw errEnt;
         return NextResponse.json({ success: true, tipo, monto: valor });
@@ -1083,10 +1114,20 @@ export async function POST(request: NextRequest) {
 
       const clasificacion = String(body.clasificacion || 'Gasto Operativo').trim();
       const beneficiario = String(body.descripcion_beneficiario || body.beneficiario || '').trim();
-      let categoria = String(body.categoria || 'Varios / Otro').trim();
-      const insumoId = body.insumo_id ? String(body.insumo_id).trim() : null;
-      const cantidad = body.cantidad !== undefined && body.cantidad !== null ? Number(body.cantidad) : null;
-      const unidadMedida = body.unidad_medida ? String(body.unidad_medida).trim() : null;
+      let categoria = String(body.categoria || 'Gastos Generales').trim();
+      const insumoId = body.insumo_id ? String(body.insumo_id).trim() : itemsDetalle[0]?.insumo_id || null;
+      const cantidad =
+        itemsDetalle.length > 1
+          ? itemsDetalle.reduce((acc: number, it: any) => acc + it.cantidad, 0)
+          : body.cantidad !== undefined && body.cantidad !== null
+            ? Number(body.cantidad)
+            : itemsDetalle[0]?.cantidad ?? null;
+      const unidadMedida =
+        itemsDetalle.length > 1
+          ? 'Varios'
+          : body.unidad_medida
+            ? String(body.unidad_medida).trim()
+            : itemsDetalle[0]?.unidad_medida ?? null;
 
       if (clasificacion === 'Turno / Nómina' || clasificacion === 'Préstamo / Anticipo') {
         if (!beneficiario) {
@@ -1101,7 +1142,7 @@ export async function POST(request: NextRequest) {
           categoria = 'Pago de Turno';
         }
       } else if (clasificacion === 'Costo / Insumo') {
-        if (!unidadMedida || !cantidad || cantidad <= 0) {
+        if (itemsDetalle.length === 0 && (!unidadMedida || !cantidad || cantidad <= 0)) {
           return NextResponse.json(
             { success: false, error: 'Para compra de insumos debes ingresar unidad de medida y cantidad mayor a 0.' },
             { status: 400 }
@@ -1113,9 +1154,26 @@ export async function POST(request: NextRequest) {
       }
 
       const costoUnitario =
-        clasificacion === 'Costo / Insumo' && cantidad && cantidad > 0
+        clasificacion === 'Costo / Insumo' && itemsDetalle.length <= 1 && cantidad && cantidad > 0
           ? Math.round(valor / cantidad)
           : null;
+
+      const buildReciboFromRow = (row: any) => ({
+        consecutivo: row.soporte_factura || 'RC-00000',
+        fecha: row.fecha,
+        hora: formatColombiaTime(row.created_at),
+        cajaNombre: row.caja_nombre || cajaNombre,
+        cajeroNombre: row.responsable_caja || cajeroNombre,
+        clasificacion: row.clasificacion,
+        categoria: row.categoria,
+        concepto: row.concepto,
+        beneficiario: row.descripcion_beneficiario || '',
+        cantidad: row.cantidad ?? null,
+        unidadMedida: row.unidad_medida ?? null,
+        costoUnitario: row.costo_unitario ?? null,
+        valor: Number(row.valor_pagado || valor),
+        itemsDetalle: itemsDetalle.length > 0 ? itemsDetalle : undefined,
+      });
 
       const idempKey = typeof body.idempotency_key === 'string' && body.idempotency_key.trim() ? body.idempotency_key.trim() : null;
       if (idempKey) {
@@ -1130,23 +1188,33 @@ export async function POST(request: NextRequest) {
             deduplicated: true,
             tipo,
             monto: Number(existingReg.valor_pagado || valor),
-            recibo: {
-              consecutivo: existingReg.soporte_factura || 'RC-00000',
-              fecha: existingReg.fecha,
-              hora: formatColombiaTime(existingReg.created_at),
-              cajaNombre: existingReg.caja_nombre || cajaNombre,
-              cajeroNombre: existingReg.responsable_caja || cajeroNombre,
-              clasificacion: existingReg.clasificacion,
-              categoria: existingReg.categoria,
-              concepto: existingReg.concepto,
-              beneficiario: existingReg.descripcion_beneficiario || '',
-              cantidad: existingReg.cantidad ?? null,
-              unidadMedida: existingReg.unidad_medida ?? null,
-              costoUnitario: existingReg.costo_unitario ?? null,
-              valor: Number(existingReg.valor_pagado || valor),
-            },
+            recibo: buildReciboFromRow(existingReg),
           });
         }
+      }
+
+      // Guardia anti-duplicado temporal (ventana de 15s para evitar doble Enter/clic)
+      const recentWindowIso = new Date(Date.now() - 15000).toISOString();
+      const { data: recentDup } = await supabase
+        .from('libro_caja_registros')
+        .select('*')
+        .eq('fecha', todayStr)
+        .eq('tipo_libro', 'CAJA_MENOR')
+        .eq('caja_nombre', cajaNombre)
+        .eq('valor_pagado', valor)
+        .eq('concepto', conceptoTexto)
+        .gte('created_at', recentWindowIso)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (recentDup) {
+        return NextResponse.json({
+          success: true,
+          deduplicated: true,
+          tipo,
+          monto: Number(recentDup.valor_pagado || valor),
+          recibo: buildReciboFromRow(recentDup),
+        });
       }
 
       const { data: rcCode, error: rpcRcErr } = await supabase.rpc('rpc_siguiente_recibo_caja');
@@ -1173,7 +1241,7 @@ export async function POST(request: NextRequest) {
           responsable_caja: cajeroNombre,
           usuario_registro: cajeroNombre,
           clasificacion,
-          concepto: String(concepto).trim(),
+          concepto: conceptoTexto,
           categoria,
           descripcion_beneficiario: beneficiario,
           valor_pagado: valor,
@@ -1189,12 +1257,24 @@ export async function POST(request: NextRequest) {
         .single();
       if (errSal) throw errSal;
 
-      if (clasificacion === 'Costo / Insumo' && insumoId && costoUnitario && costoUnitario > 0) {
-        await supabase
-          .from('catalogo_insumos')
-          .update({ costo_unitario_kg: costoUnitario })
-          .eq('id', insumoId)
-          .eq('costo_unitario_kg', 0);
+      if (clasificacion === 'Costo / Insumo') {
+        if (itemsDetalle.length > 0) {
+          for (const it of itemsDetalle) {
+            if (it.insumo_id && it.valor_unitario > 0) {
+              await supabase
+                .from('catalogo_insumos')
+                .update({ costo_unitario_kg: it.valor_unitario })
+                .eq('id', it.insumo_id)
+                .eq('costo_unitario_kg', 0);
+            }
+          }
+        } else if (insumoId && costoUnitario && costoUnitario > 0) {
+          await supabase
+            .from('catalogo_insumos')
+            .update({ costo_unitario_kg: costoUnitario })
+            .eq('id', insumoId)
+            .eq('costo_unitario_kg', 0);
+        }
       }
 
       await recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
@@ -1211,12 +1291,13 @@ export async function POST(request: NextRequest) {
           cajeroNombre,
           clasificacion,
           categoria,
-          concepto: String(concepto).trim(),
+          concepto: conceptoTexto,
           beneficiario,
           cantidad,
           unidadMedida,
           costoUnitario,
           valor,
+          itemsDetalle: itemsDetalle.length > 0 ? itemsDetalle : undefined,
         },
       });
     }
@@ -1306,7 +1387,7 @@ export async function POST(request: NextRequest) {
     if (action === 'DEVOLVER_ITEM_FACTURADO') {
       const auth = await requireSupervisor();
       if (!auth.ok) return auth.response;
-      const { orden_id, item_id } = body;
+      const { orden_id, item_id, cantidad_devuelta = 1, motivo = '' } = body;
       if (!orden_id || !item_id) {
         return NextResponse.json({ success: false, error: 'orden_id e item_id son requeridos' }, { status: 400 });
       }
@@ -1320,6 +1401,48 @@ export async function POST(request: NextRequest) {
         },
       });
       if (rpcErr) throw rpcErr;
+
+      // Registrar automáticamente el ítem devuelto como MERMA en la Hoja de Costeo Diario de la misma fecha
+      try {
+        const [{ data: ordRow }, { data: itemRow }] = await Promise.all([
+          supabase.from('pos_ordenes').select('consecutivo').eq('id', orden_id).maybeSingle(),
+          supabase
+            .from('pos_orden_items')
+            .select('producto_id, nombre_producto, categoria, unidad, precio_unitario')
+            .eq('id', item_id)
+            .maybeSingle(),
+        ]);
+        if (itemRow) {
+          let costoUnit = Math.max(0, Math.round(Number(itemRow.precio_unitario || 0)));
+          if (itemRow.producto_id) {
+            const { data: prodRow } = await supabase
+              .from('productos_venta')
+              .select('costo_unitario')
+              .eq('id', itemRow.producto_id)
+              .maybeSingle();
+            if (prodRow && Number(prodRow.costo_unitario || 0) > 0) {
+              costoUnit = Math.round(Number(prodRow.costo_unitario));
+            }
+          }
+          const cantNum = Math.max(0.01, Number(cantidad_devuelta || 1));
+          const consec = ordRow?.consecutivo || String(orden_id).slice(0, 8);
+          await supabase.from('registros_costeo_cocina').insert({
+            fecha: todayStr,
+            tipo: 'MERMA',
+            nombre_insumo: itemRow.nombre_producto,
+            categoria: itemRow.categoria || 'Mermas por Devolución POS',
+            cantidad: cantNum,
+            unidad: itemRow.unidad || 'Und',
+            costo_unitario: costoUnit,
+            valor_total: Math.round(cantNum * costoUnit),
+            observaciones: `Devolución POS (${consec}) · ${String(motivo || '').trim() || 'Devolución en caja'}`,
+          });
+          await supabase.rpc('rpc_sync_costeo_diario', { p_fecha: todayStr });
+        }
+      } catch (mermaErr) {
+        console.warn('[POS->Costeo] Error registrando merma por devolución:', mermaErr);
+      }
+
       invalidateVentasCache();
       return NextResponse.json({ success: true, devolucion: rpcRes?.devolucion || null });
     }
@@ -1441,10 +1564,23 @@ export async function POST(request: NextRequest) {
     if (action === 'DEVOLVER_TICKET_COMPLETO') {
       const auth = await requireSupervisor();
       if (!auth.ok) return auth.response;
-      const { orden_id } = body;
+      const { orden_id, motivo = '' } = body;
       if (!orden_id) {
         return NextResponse.json({ success: false, error: 'orden_id requerido' }, { status: 400 });
       }
+      const [{ data: ordRow }, { data: itemsActivosOrd }, { data: devsPrevias }] = await Promise.all([
+        supabase.from('pos_ordenes').select('consecutivo').eq('id', orden_id).maybeSingle(),
+        supabase
+          .from('pos_orden_items')
+          .select('id, producto_id, nombre_producto, categoria, unidad, cantidad, precio_unitario')
+          .eq('orden_id', orden_id)
+          .neq('estado_comanda', 'ANULADO'),
+        supabase
+          .from('pos_devoluciones')
+          .select('item_id, nombre_producto, cantidad_devuelta')
+          .eq('orden_id', orden_id),
+      ]);
+
       const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_devolver_item_o_ticket', {
         p_payload: {
           ...body,
@@ -1455,6 +1591,57 @@ export async function POST(request: NextRequest) {
         },
       });
       if (rpcErr) throw rpcErr;
+
+      // Registrar todos los ítems restantes devueltos como MERMA en Hoja de Costeo Diario
+      try {
+        const itemsList = itemsActivosOrd || [];
+        if (itemsList.length > 0) {
+          const prodIds = Array.from(new Set(itemsList.map((i: any) => i.producto_id).filter(Boolean)));
+          const costoMap = new Map<string, number>();
+          if (prodIds.length > 0) {
+            const { data: prods } = await supabase
+              .from('productos_venta')
+              .select('id, costo_unitario')
+              .in('id', prodIds);
+            for (const p of prods || []) {
+              if (Number(p.costo_unitario || 0) > 0) costoMap.set(p.id, Math.round(Number(p.costo_unitario)));
+            }
+          }
+          const devByItemId = new Map<string, number>();
+          for (const d of devsPrevias || []) {
+            if (d.item_id) {
+              devByItemId.set(d.item_id, (devByItemId.get(d.item_id) || 0) + Number(d.cantidad_devuelta || 0));
+            }
+          }
+          const consec = ordRow?.consecutivo || String(orden_id).slice(0, 8);
+          const mermaRows = itemsList
+            .map((it: any) => {
+              const yaDev = devByItemId.get(it.id) || 0;
+              const restante = Math.max(0, Number(it.cantidad || 0) - yaDev);
+              if (restante <= 0) return null;
+              const costoUnit = (it.producto_id && costoMap.get(it.producto_id)) || Math.max(0, Math.round(Number(it.precio_unitario || 0)));
+              return {
+                fecha: todayStr,
+                tipo: 'MERMA',
+                nombre_insumo: it.nombre_producto,
+                categoria: it.categoria || 'Mermas por Devolución POS',
+                cantidad: restante,
+                unidad: it.unidad || 'Und',
+                costo_unitario: costoUnit,
+                valor_total: Math.round(restante * costoUnit),
+                observaciones: `Devolución total POS (${consec}) · ${String(motivo || '').trim() || 'Ticket devuelto'}`,
+              };
+            })
+            .filter((r): r is NonNullable<typeof r> => r !== null);
+          if (mermaRows.length > 0) {
+            await supabase.from('registros_costeo_cocina').insert(mermaRows);
+            await supabase.rpc('rpc_sync_costeo_diario', { p_fecha: todayStr });
+          }
+        }
+      } catch (mermaErr) {
+        console.warn('[POS->Costeo] Error registrando merma por devolución total:', mermaErr);
+      }
+
       invalidateVentasCache();
       await recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
       return NextResponse.json({ success: true, totalDevuelto: Number(rpcRes?.totalDevuelto || 0) });
