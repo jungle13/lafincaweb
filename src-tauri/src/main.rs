@@ -436,15 +436,26 @@ impl LanStore {
             }
         } else if action == "CAMBIAR_CANAL_ORDEN" {
             let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            let canal_venta = op_json.get("canal_venta").and_then(|v| v.as_str()).unwrap_or("SALON_MESA");
             let target_mesa = op_json.get("mesa_numero").and_then(|v| v.as_i64());
-            let mut old_mesa: Option<i64> = None;
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
                 if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
-                    old_mesa = ord.get("mesa_numero").and_then(|n| n.as_i64());
                     if let Some(o_obj) = ord.as_object_mut() {
-                        o_obj.insert("canal_venta".to_string(), serde_json::json!("SALON_MESA"));
-                        if let Some(tm) = target_mesa {
-                            o_obj.insert("mesa_numero".to_string(), serde_json::json!(tm));
+                        o_obj.insert("canal_venta".to_string(), serde_json::json!(canal_venta));
+                        if canal_venta == "SALON_MESA" {
+                            if let Some(tm) = target_mesa {
+                                o_obj.insert("mesa_numero".to_string(), serde_json::json!(tm));
+                                o_obj.insert("mesas_unidas".to_string(), serde_json::json!([tm]));
+                            }
+                            o_obj.insert("costo_domicilio".to_string(), serde_json::json!(0));
+                        } else {
+                            o_obj.insert("mesa_numero".to_string(), serde_json::Value::Null);
+                            o_obj.insert("mesas_unidas".to_string(), serde_json::json!([]));
+                            if canal_venta == "MOSTRADOR_LLEVAR" {
+                                o_obj.insert("costo_domicilio".to_string(), serde_json::json!(0));
+                                o_obj.insert("estado_domicilio".to_string(), serde_json::Value::Null);
+                                o_obj.insert("domiciliario_nombre".to_string(), serde_json::Value::Null);
+                            }
                         }
                     }
                 }
@@ -452,16 +463,84 @@ impl LanStore {
             if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
                 for m in mesas.iter_mut() {
                     let num = m.get("numero").and_then(|n| n.as_i64());
-                    if old_mesa.is_some() && num == old_mesa {
+                    let active_ord = m.get("orden_activa_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if active_ord == ord_id && (canal_venta != "SALON_MESA" || num != target_mesa) {
                         if let Some(mo) = m.as_object_mut() {
                             mo.insert("estado".to_string(), serde_json::json!("LIBRE"));
                             mo.insert("orden_activa_id".to_string(), serde_json::Value::Null);
                         }
                     }
-                    if target_mesa.is_some() && num == target_mesa {
+                    if canal_venta == "SALON_MESA" && target_mesa.is_some() && num == target_mesa {
                         if let Some(mo) = m.as_object_mut() {
                             mo.insert("estado".to_string(), serde_json::json!("OCUPADA"));
                             mo.insert("orden_activa_id".to_string(), serde_json::json!(ord_id));
+                        }
+                    }
+                }
+            }
+        } else if action == "UNIR_MESA_CONTIGUA" {
+            let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            let target_num = op_json.get("mesa_contigua_numero").and_then(|v| v.as_i64());
+            if let Some(tn) = target_num {
+                if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
+                    for m in mesas.iter_mut() {
+                        if m.get("numero").and_then(|n| n.as_i64()) == Some(tn) {
+                            if let Some(mo) = m.as_object_mut() {
+                                mo.insert("estado".to_string(), serde_json::json!("OCUPADA"));
+                                mo.insert("orden_activa_id".to_string(), serde_json::json!(ord_id));
+                            }
+                        }
+                    }
+                }
+                if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                    if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
+                        if let Some(o_obj) = ord.as_object_mut() {
+                            let mut nums: Vec<i64> = o_obj
+                                .get("mesas_unidas")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+                                .unwrap_or_default();
+                            if let Some(mn) = o_obj.get("mesa_numero").and_then(|v| v.as_i64()) {
+                                if !nums.contains(&mn) { nums.push(mn); }
+                            }
+                            if !nums.contains(&tn) { nums.push(tn); }
+                            nums.sort();
+                            if let Some(&first_m) = nums.first() {
+                                o_obj.insert("mesa_numero".to_string(), serde_json::json!(first_m));
+                            }
+                            o_obj.insert("mesas_unidas".to_string(), serde_json::json!(nums));
+                        }
+                    }
+                }
+            }
+        } else if action == "SEPARAR_MESA_CONTIGUA" {
+            let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            let detach_num = op_json.get("mesa_numero_separar").and_then(|v| v.as_i64());
+            if let Some(dn) = detach_num {
+                if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
+                    for m in mesas.iter_mut() {
+                        if m.get("numero").and_then(|n| n.as_i64()) == Some(dn) {
+                            if let Some(mo) = m.as_object_mut() {
+                                mo.insert("estado".to_string(), serde_json::json!("LIBRE"));
+                                mo.insert("orden_activa_id".to_string(), serde_json::Value::Null);
+                            }
+                        }
+                    }
+                }
+                if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                    if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
+                        if let Some(o_obj) = ord.as_object_mut() {
+                            let mut nums: Vec<i64> = o_obj
+                                .get("mesas_unidas")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| arr.iter().filter_map(|x| x.as_i64()).collect())
+                                .unwrap_or_default();
+                            nums.retain(|&x| x != dn);
+                            nums.sort();
+                            if let Some(&first_m) = nums.first() {
+                                o_obj.insert("mesa_numero".to_string(), serde_json::json!(first_m));
+                            }
+                            o_obj.insert("mesas_unidas".to_string(), serde_json::json!(nums));
                         }
                     }
                 }

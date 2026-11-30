@@ -6,6 +6,7 @@ import { AUTH_COOKIE_NAME, getAuthEnforcementMode, normalizeSystemRole, validate
 import { verifySupervisorPin } from '@/lib/supervisorAuth';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import { createLogger } from '@/lib/logger';
+import { getContiguousTableAnalysis, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -753,7 +754,7 @@ export async function POST(request: NextRequest) {
             precuenta_impresa_count: nextVeces,
             updated_at: new Date().toISOString(),
           })
-          .eq('numero', ord.mesa_numero);
+          .or(`orden_activa_id.eq.${orden_id},numero.eq.${ord.mesa_numero}`);
       }
 
       if (nextVeces >= 3) {
@@ -922,6 +923,18 @@ export async function POST(request: NextRequest) {
         },
       });
       if (rpcErr) throw rpcErr;
+
+      if (body.orden_id) {
+        await supabase
+          .from('pos_mesas')
+          .update({
+            estado: 'LIBRE',
+            orden_activa_id: null,
+            mesero_actual: null,
+            abierta_at: null,
+          })
+          .eq('orden_activa_id', body.orden_id);
+      }
 
       const isConsumoInterno = body.metodo_pago === 'CONSUMO_INTERNO';
       if (!isConsumoInterno && !rpcRes?.already_invoiced) {
@@ -1231,7 +1244,7 @@ export async function POST(request: NextRequest) {
         .update({ estado_comanda: 'ANULADO' })
         .eq('orden_id', orden_id);
 
-      if (orden.canal_venta === 'SALON_MESA' && orden.mesa_numero) {
+      if (orden.canal_venta === 'SALON_MESA' || orden.mesa_numero) {
         await supabase
           .from('pos_mesas')
           .update({
@@ -1240,7 +1253,7 @@ export async function POST(request: NextRequest) {
             mesero_actual: null,
             abierta_at: null,
           })
-          .eq('numero', orden.mesa_numero);
+          .or(`orden_activa_id.eq.${orden_id}${orden.mesa_numero ? `,numero.eq.${orden.mesa_numero}` : ''}`);
       }
 
       await supabase.from('pos_auditoria_eventos').insert({
@@ -1468,6 +1481,29 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, error: 'Orden no encontrada' }, { status: 404 });
       }
 
+      if (canal_venta === 'MOSTRADOR_LLEVAR') {
+        await supabase
+          .from('pos_mesas')
+          .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
+          .or(`orden_activa_id.eq.${orden_id}${ordActual.mesa_numero ? `,numero.eq.${ordActual.mesa_numero}` : ''}`);
+
+        await supabase
+          .from('pos_ordenes')
+          .update({
+            canal_venta: 'MOSTRADOR_LLEVAR',
+            mesa_numero: null,
+            mesas_unidas: [],
+            costo_domicilio: 0,
+            estado_domicilio: null,
+            domiciliario_nombre: null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', orden_id);
+
+        const updated = await recalcularTotalesOrden(orden_id);
+        return NextResponse.json({ success: true, ...(updated || {}) });
+      }
+
       if (canal_venta === 'SALON_MESA') {
         if (!mesa_numero) {
           return NextResponse.json({ success: false, error: 'Debes seleccionar una mesa' }, { status: 400 });
@@ -1481,7 +1517,12 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ success: false, error: `La mesa ${mesa_numero} ya está ocupada.` }, { status: 400 });
         }
 
-        // Liberar mesa anterior si tenía una diferente
+        // Liberar todas las mesas anteriores vinculadas a esta orden
+        await supabase
+          .from('pos_mesas')
+          .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
+          .eq('orden_activa_id', orden_id)
+          .neq('numero', mesa_numero);
         if (ordActual.mesa_numero && ordActual.mesa_numero !== mesa_numero) {
           await supabase
             .from('pos_mesas')
@@ -1494,6 +1535,7 @@ export async function POST(request: NextRequest) {
           .update({
             canal_venta: 'SALON_MESA',
             mesa_numero,
+            mesas_unidas: [mesa_numero],
             costo_domicilio: 0,
             estado_domicilio: null,
             updated_at: new Date().toISOString(),
@@ -1515,18 +1557,17 @@ export async function POST(request: NextRequest) {
       }
 
       if (canal_venta === 'DOMICILIO') {
-        if (ordActual.mesa_numero) {
-          await supabase
-            .from('pos_mesas')
-            .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
-            .eq('numero', ordActual.mesa_numero);
-        }
+        await supabase
+          .from('pos_mesas')
+          .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
+          .or(`orden_activa_id.eq.${orden_id}${ordActual.mesa_numero ? `,numero.eq.${ordActual.mesa_numero}` : ''}`);
 
         await supabase
           .from('pos_ordenes')
           .update({
             canal_venta: 'DOMICILIO',
             mesa_numero: null,
+            mesas_unidas: [],
             cliente_nombre: String(cliente_nombre || '').trim() || ordActual.cliente_nombre,
             cliente_telefono: String(cliente_telefono || '').trim() || ordActual.cliente_telefono,
             cliente_direccion: String(cliente_direccion || '').trim() || ordActual.cliente_direccion,
@@ -1745,6 +1786,159 @@ export async function POST(request: NextRequest) {
       });
 
       const recalc = await recalcularTotalesOrden(orden_destino_id);
+      return NextResponse.json({ success: true, ...(recalc || {}) });
+    }
+
+    // 19B. Unir una mesa contigua al mismo ticket (ambas quedan ocupadas por el mismo ticket sin mesas en medio)
+    if (action === 'UNIR_MESA_CONTIGUA') {
+      const { orden_id, mesa_contigua_numero } = body;
+      const targetNum = Number(mesa_contigua_numero);
+      if (!orden_id || !targetNum) {
+        return NextResponse.json(
+          { success: false, error: 'orden_id y mesa_contigua_numero requeridos.' },
+          { status: 400 }
+        );
+      }
+
+      const [{ data: ord }, { data: allMesas }] = await Promise.all([
+        supabase.from('pos_ordenes').select('*').eq('id', orden_id).single(),
+        supabase.from('pos_mesas').select('*').order('numero', { ascending: true }),
+      ]);
+
+      if (!ord || ord.estado === 'FACTURADA' || ord.estado === 'ANULADA') {
+        return NextResponse.json({ success: false, error: 'La cuenta debe estar abierta.' }, { status: 400 });
+      }
+      if (!ord.mesa_numero) {
+        return NextResponse.json({ success: false, error: 'El ticket debe tener una mesa asignada primero.' }, { status: 400 });
+      }
+
+      const analysis = getContiguousTableAnalysis(ord as any, (allMesas || []) as any);
+      const candidate = analysis.contiguousCandidates.find((c) => c.mesa.numero === targetNum);
+      if (!candidate) {
+        return NextResponse.json(
+          { success: false, error: `La Mesa ${targetNum} no es contigua inmediata en ${analysis.currentZone || 'la zona actual'}.` },
+          { status: 400 }
+        );
+      }
+
+      // Si la mesa contigua tenía otra orden abierta, fusionar ítems/pagos hacia orden_id
+      if (candidate.occupiedByOtherOrder && candidate.mesa.orden_activa_id) {
+        const otherOrdId = candidate.mesa.orden_activa_id;
+        const { data: otherOrd } = await supabase.from('pos_ordenes').select('*').eq('id', otherOrdId).single();
+        if (otherOrd && otherOrd.estado !== 'FACTURADA' && otherOrd.estado !== 'ANULADA') {
+          await supabase
+            .from('pos_orden_items')
+            .update({ orden_id })
+            .eq('orden_id', otherOrdId)
+            .neq('estado_comanda', 'ANULADO');
+
+          const [{ data: pagosDest }, { data: pagosOrig }] = await Promise.all([
+            supabase.from('pos_orden_pagos').select('id, numero_pago').eq('orden_id', orden_id).order('numero_pago', { ascending: true }),
+            supabase.from('pos_orden_pagos').select('id').eq('orden_id', otherOrdId).order('numero_pago', { ascending: true }),
+          ]);
+          let nextPagoNum = (pagosDest?.length || 0) + 1;
+          for (const po of pagosOrig || []) {
+            await supabase
+              .from('pos_orden_pagos')
+              .update({ orden_id, numero_pago: nextPagoNum++ })
+              .eq('id', po.id);
+          }
+
+          await supabase
+            .from('pos_ordenes')
+            .update({
+              estado: 'ANULADA',
+              cancelado_motivo: `Unida contigua con ${ord.consecutivo} (Mesa ${ord.mesa_numero})`,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', otherOrdId);
+        }
+      }
+
+      const currentNums = getOrdenMesaNumeros(ord as any, (allMesas || []) as any);
+      const nextNums = Array.from(new Set([...currentNums, targetNum])).sort((a, b) => a - b);
+
+      await supabase
+        .from('pos_ordenes')
+        .update({
+          canal_venta: 'SALON_MESA',
+          mesa_numero: nextNums[0],
+          mesas_unidas: nextNums,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', orden_id);
+
+      await supabase
+        .from('pos_mesas')
+        .update({
+          estado: ord.estado === 'PRECUENTA' ? 'PRECUENTA_IMPRESA' : 'OCUPADA',
+          orden_activa_id: orden_id,
+          mesero_actual: ord.mesero_nombre || cajeroNombre,
+          abierta_at: ord.created_at || new Date().toISOString(),
+        })
+        .in('numero', nextNums);
+
+      await supabase.from('pos_auditoria_eventos').insert({
+        fecha: todayStr,
+        caja_nombre: cajaNombre,
+        caja_id: body.caja_id || null,
+        sesion_caja_id: body.sesion_caja_id || body.sesion_id || null,
+        usuario_cajero: cajeroNombre,
+        tipo_alerta: 'UNION_MESA_CONTIGUA',
+        nivel_riesgo: 'BAJO',
+        orden_consecutivo: ord.consecutivo,
+        mesa_numero: nextNums[0],
+        valor_afectado: Number(ord.gran_total || 0),
+        descripcion: `${cajeroNombre} unió la Mesa ${targetNum} al ticket ${ord.consecutivo} (Mesas: ${nextNums.join(' + ')}).`,
+      });
+
+      const recalc = await recalcularTotalesOrden(orden_id);
+      return NextResponse.json({ success: true, ...(recalc || {}) });
+    }
+
+    // 19C. Separar una mesa extrema de un bloque de mesas contiguas unidas
+    if (action === 'SEPARAR_MESA_CONTIGUA') {
+      const { orden_id, mesa_numero_separar } = body;
+      const detachNum = Number(mesa_numero_separar);
+      if (!orden_id || !detachNum) {
+        return NextResponse.json({ success: false, error: 'orden_id y mesa_numero_separar requeridos.' }, { status: 400 });
+      }
+
+      const [{ data: ord }, { data: allMesas }] = await Promise.all([
+        supabase.from('pos_ordenes').select('*').eq('id', orden_id).single(),
+        supabase.from('pos_mesas').select('*').order('numero', { ascending: true }),
+      ]);
+      if (!ord) {
+        return NextResponse.json({ success: false, error: 'Orden no encontrada.' }, { status: 404 });
+      }
+
+      const analysis = getContiguousTableAnalysis(ord as any, (allMesas || []) as any);
+      const isEdge = analysis.detachableEdgeMesas.some((m) => m.numero === detachNum);
+      if (!isEdge) {
+        return NextResponse.json(
+          { success: false, error: 'Solo se puede separar una mesa de los extremos para mantener contigüidad.' },
+          { status: 400 }
+        );
+      }
+
+      const currentNums = getOrdenMesaNumeros(ord as any, (allMesas || []) as any);
+      const remainingNums = currentNums.filter((n) => n !== detachNum);
+
+      await supabase
+        .from('pos_mesas')
+        .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
+        .eq('numero', detachNum);
+
+      await supabase
+        .from('pos_ordenes')
+        .update({
+          mesa_numero: remainingNums[0] || null,
+          mesas_unidas: remainingNums,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', orden_id);
+
+      const recalc = await recalcularTotalesOrden(orden_id);
       return NextResponse.json({ success: true, ...(recalc || {}) });
     }
 

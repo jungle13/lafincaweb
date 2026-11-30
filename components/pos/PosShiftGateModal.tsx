@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Lock, LogOut, Minimize2, Monitor, Power, ShieldAlert, ShieldCheck, Unlock, X } from 'lucide-react';
+import { Lock, LogOut, Minimize2, Monitor, Moon, Power, ShieldAlert, ShieldCheck, Sun, Unlock, X } from 'lucide-react';
 import type { PosCaja, SesionCaja } from './types';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 
@@ -15,6 +15,8 @@ interface PosOpenShiftGateProps {
   errorMsg?: string | null;
   busyAction: boolean;
   isStandaloneDesktop?: boolean;
+  themeMode?: 'LIGHT' | 'DARK';
+  onToggleTheme?: () => void;
   onMinimizeDesktop?: () => void;
   onCloseDesktop?: () => void;
   onOpenShift: (payload: {
@@ -38,6 +40,8 @@ export function PosOpenShiftGate({
   errorMsg,
   busyAction,
   isStandaloneDesktop = false,
+  themeMode = 'LIGHT',
+  onToggleTheme,
   onMinimizeDesktop,
   onCloseDesktop,
   onOpenShift,
@@ -71,14 +75,17 @@ export function PosOpenShiftGate({
   };
 
   return (
-    <div className="fixed inset-0 z-[10000] w-screen h-screen bg-zinc-100 flex items-center justify-center p-4 select-none">
+    <div
+      data-pos-theme={themeMode}
+      className="eliana-pos-editorial fixed inset-0 z-[10000] w-screen h-screen bg-zinc-100 flex items-center justify-center p-4 select-none"
+    >
       <form
         onSubmit={handleSubmit}
-        className="bg-white rounded-2xl border border-zinc-300 max-w-md w-full p-6 space-y-4 shadow-xl"
+        className="bg-white border border-zinc-300 max-w-md w-full p-6 space-y-4"
       >
         <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
           <div className="space-y-1">
-            <ElianaBrandLogo variant="pos" theme="light" size="sm" />
+            <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
             <p className="text-[11px] text-zinc-500">
               {boundCaja ? (
                 <>
@@ -91,6 +98,16 @@ export function PosOpenShiftGate({
             </p>
           </div>
           <div className="flex items-center gap-1.5">
+            {onToggleTheme && (
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                title={themeMode === 'DARK' ? 'Modo Claro' : 'Modo Oscuro'}
+                className="p-1.5 border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-700 cursor-pointer"
+              >
+                {themeMode === 'DARK' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+            )}
             {isStandaloneDesktop && onMinimizeDesktop && (
               <button
                 type="button"

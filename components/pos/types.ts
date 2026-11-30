@@ -97,6 +97,7 @@ export interface PosOrden {
   mesero_nombre: string | null;
   canal_venta: 'SALON_MESA' | 'DOMICILIO' | 'MOSTRADOR_LLEVAR';
   mesa_numero: number | null;
+  mesas_unidas?: number[] | null;
   cliente_nombre: string | null;
   cliente_telefono: string | null;
   cliente_direccion: string | null;

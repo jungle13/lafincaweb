@@ -18,9 +18,11 @@ import {
   Lock,
   LogOut,
   Maximize2,
+  Merge,
   Minimize2,
   Minus,
   MonitorSmartphone,
+  Moon,
   MoreVertical,
   Package,
   Pencil,
@@ -34,8 +36,10 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Sun,
   Tag,
   Trash2,
+  Unlink,
   Unlock,
   UserCheck,
   UserPlus,
@@ -70,6 +74,10 @@ import {
 import PosBusyIndicator from '@/components/ui/PosBusyIndicator';
 import PosTableTransferModal from '@/components/pos/PosTableTransferModal';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
+import {
+  formatOrdenMesasLabel,
+  getOrdenMesaNumeros,
+} from '@/lib/posContiguousTables';
 import {
   BOUND_CAJA_CACHE_KEY,
   posFetch,
@@ -128,10 +136,11 @@ interface LastPaymentMemory {
 
 const OFFLINE_QUEUE_KEY = 'eliana_pos_offline_queue_v1';
 const LAST_PAYMENT_KEY = 'eliana_pos_last_payment_v1';
+const POS_THEME_STORAGE_KEY = 'eliana_costeo_pos_theme_v1';
 
 function getOrdenTabLabel(orden: PosOrden): string {
-  if (orden.canal_venta === 'SALON_MESA' && orden.mesa_numero) {
-    return `Mesa ${orden.mesa_numero}`;
+  if (orden.canal_venta === 'SALON_MESA' && (orden.mesa_numero || (orden.mesas_unidas?.length || 0) > 0)) {
+    return formatOrdenMesasLabel(orden);
   }
   if (orden.canal_venta === 'DOMICILIO') {
     return `Dom. ${orden.cliente_nombre?.split(' ')[0] || orden.consecutivo}`;
@@ -305,7 +314,37 @@ export default function PosAppShell({
   const [notaItemTarget, setNotaItemTarget] = useState<PosOrdenItem | null>(null);
   const [notaItemText, setNotaItemText] = useState('');
   const [showTableTransferModal, setShowTableTransferModal] = useState(false);
+  const [tableTransferInitialTab, setTableTransferInitialTab] = useState<'MOVER' | 'UNIR'>('MOVER');
+  const [themeMode, setThemeMode] = useState<'LIGHT' | 'DARK'>('LIGHT');
   const [compoundWizardProd, setCompoundWizardProd] = useState<ProductoVenta | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(POS_THEME_STORAGE_KEY);
+      if (saved === 'DARK' || saved === 'LIGHT') {
+        setThemeMode(saved);
+      } else {
+        const cfg = loadElianaPosConfig();
+        if (cfg.themeDesktop === 'DARK') setThemeMode('DARK');
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleThemeMode = useCallback(() => {
+    setThemeMode((prev) => {
+      const next = prev === 'DARK' ? 'LIGHT' : 'DARK';
+      try {
+        localStorage.setItem(POS_THEME_STORAGE_KEY, next);
+        const cfg = loadElianaPosConfig();
+        saveElianaPosConfig({ ...cfg, themeDesktop: next });
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
   const [domiciliarioTargetOrden, setDomiciliarioTargetOrden] = useState<PosOrden | null>(null);
   const [domiciliarioDraftName, setDomiciliarioDraftName] = useState('');
 
@@ -1448,6 +1487,34 @@ export default function PosAppShell({
     [ordenActiva, busyAction, executePosAction, fetchPosState, focusCapture, notify]
   );
 
+  const handleDesasignarAMostrador = useCallback(async () => {
+    if (!ordenActiva || busyAction) return;
+    if (ordenActiva.canal_venta === 'MOSTRADOR_LLEVAR') {
+      notify('ok', 'El ticket ya se encuentra en Mostrador.');
+      return;
+    }
+    const eraDom = ordenActiva.canal_venta === 'DOMICILIO';
+    setBusyAction(true);
+    try {
+      await executePosAction('CAMBIAR_CANAL_ORDEN', {
+        orden_id: ordenActiva.id,
+        canal_venta: 'MOSTRADOR_LLEVAR',
+      });
+      await fetchPosState();
+      focusCapture();
+      notify(
+        'ok',
+        eraDom
+          ? 'Domicilio desasignado: el ticket pasó a Mostrador.'
+          : 'Mesa desasignada: el ticket pasó a Mostrador.'
+      );
+    } catch (err: unknown) {
+      notify('err', err instanceof Error ? err.message : 'Error desasignando a Mostrador');
+    } finally {
+      setBusyAction(false);
+    }
+  }, [ordenActiva, busyAction, executePosAction, fetchPosState, focusCapture, notify]);
+
   const handleAsignarCliente = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ordenActiva) return;
@@ -1858,6 +1925,29 @@ export default function PosAppShell({
         return;
       }
 
+      // Alt+Q: Desasignar Mesa o Domicilio -> vuelve por defecto a Mostrador
+      if (!isAnyModalOpen && ordenActiva && e.altKey && e.key.toLowerCase() === 'q') {
+        e.preventDefault();
+        void handleDesasignarAMostrador();
+        return;
+      }
+
+      // Alt+V: Mover de Mesa un ticket
+      if (!isAnyModalOpen && ordenActiva && e.altKey && e.key.toLowerCase() === 'v' && posConfig.habilitaMesas) {
+        e.preventDefault();
+        setTableTransferInitialTab('MOVER');
+        setShowTableTransferModal(true);
+        return;
+      }
+
+      // Alt+U: Unir con Mesa contigua
+      if (!isAnyModalOpen && ordenActiva && e.altKey && e.key.toLowerCase() === 'u' && posConfig.habilitaMesas) {
+        e.preventDefault();
+        setTableTransferInitialTab('UNIR');
+        setShowTableTransferModal(true);
+        return;
+      }
+
       // Navegación por teclado exclusiva en módulo F2: MESAS
       if (activeTab === 'MESAS' && posConfig.habilitaMesas && !isAnyModalOpen && !isTextArea && !isOtherInput) {
         const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -2195,7 +2285,7 @@ export default function PosAppShell({
     reenviarComandaFocusBtn, focusedMeseroIdx, focusedAsignarMesaIdx, mesas, operarios,
     notaItemTarget, cashFlowModal, abrirModalCobro, openAsignarMesaModal, handleAsignarMesaSeleccionada, focusCapture, handleAbrirMayoreo, executePosAction, fetchPosState, notify,
     handleAbrirMesa, handleAgregarProducto, handleAnularItem, handleCambiarCantidadItem,
-    handleCambiarSiguienteTicket, handleCambiarTicketDireccion, handleEnviarComanda, handleNuevaVentaMostrador,
+    handleCambiarSiguienteTicket, handleCambiarTicketDireccion, handleDesasignarAMostrador, handleEnviarComanda, handleNuevaVentaMostrador,
   ]);
 
   const handleCaptureSubmit = (e: React.FormEvent) => {
@@ -2280,9 +2370,12 @@ export default function PosAppShell({
   // Acceso 100% hermético: nunca renderiza la interfaz del POS hasta validar turno abierto
   if (loading) {
     return (
-      <div className="fixed inset-0 z-[10000] w-screen h-screen bg-zinc-100 flex flex-col items-center justify-center gap-3 select-none">
-        <ElianaBrandLogo variant="pos" theme="light" size="md" />
-        <div className="text-xs text-zinc-500">Verificando estado del turno...</div>
+      <div
+        data-pos-theme={themeMode}
+        className="eliana-pos-editorial fixed inset-0 z-[10000] w-screen h-screen bg-zinc-100 flex flex-col items-center justify-center gap-3 select-none"
+      >
+        <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="md" />
+        <div className="font-mono text-xs text-zinc-500 uppercase tracking-wider">Verificando estado del turno...</div>
       </div>
     );
   }
@@ -2299,6 +2392,8 @@ export default function PosAppShell({
         errorMsg={shiftError}
         busyAction={busyAction}
         isStandaloneDesktop={isStandaloneDesktop}
+        themeMode={themeMode}
+        onToggleTheme={toggleThemeMode}
         onMinimizeDesktop={() => void minimizeDesktopApp()}
         onCloseDesktop={() => void closeDesktopApp()}
         onExitWithoutOpen={goDashboard}
@@ -2344,7 +2439,10 @@ export default function PosAppShell({
   const shiftElapsedHMS = formatDurationHMS(sesionActiva.hora_apertura, shiftNowMs);
 
   return (
-    <div className="fixed inset-0 z-[9999] w-screen h-screen bg-zinc-100 text-zinc-900 flex flex-col overflow-hidden select-none font-sans">
+    <div
+      data-pos-theme={themeMode}
+      className="eliana-pos-editorial fixed inset-0 z-[9999] w-screen h-screen bg-zinc-100 text-zinc-900 flex flex-col overflow-hidden select-none font-sans"
+    >
       <PosBusyIndicator visible={busyAction || loading} />
 
       {failedPrints.length > 0 && (
@@ -2425,32 +2523,35 @@ export default function PosAppShell({
         </div>
       )}
 
-      {/* 1. BARRA SUPERIOR WINDOWS 11 ENTERPRISE */}
+      {/* 1. BARRA SUPERIOR EDITORIAL 1PX (ESTILO HUB / INGRESO RÁPIDO) */}
       <header className="bg-white text-zinc-900 px-3 py-2 flex items-center justify-between gap-2 shrink-0 border-b border-zinc-200">
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2.5 flex-wrap">
           <div className="flex items-center gap-2 pr-3 border-r border-zinc-200">
-            <ElianaBrandLogo variant="pos" theme="light" size="sm" />
+            <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
           </div>
 
-          <nav className="flex items-center gap-1 flex-wrap">
+          <nav className="flex items-center border border-zinc-300 divide-x divide-zinc-300 bg-white overflow-x-auto">
             {navModules.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.key;
               return (
                 <button
                   key={tab.key}
+                  data-testid={`pos-nav-${tab.key}`}
                   onClick={() => setActiveTab(tab.key)}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer border ${
+                  className={`h-8 px-2.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-zinc-900 text-white border-zinc-900'
-                      : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200 hover:text-zinc-950'
+                      ? 'bg-zinc-900 text-white'
+                      : 'bg-white text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   {tab.fKey && (
                     <span
-                      className={`px-1 py-0.5 rounded text-[10px] font-mono font-bold ${
-                        active ? 'bg-zinc-700 text-zinc-100' : 'bg-white text-zinc-600 border border-zinc-200'
+                      className={`px-1 py-0.5 text-[9.5px] font-mono font-bold border ${
+                        active
+                          ? 'bg-white/15 text-white border-white/25'
+                          : 'bg-zinc-50 text-zinc-600 border-zinc-200'
                       }`}
                     >
                       {tab.fKey}
@@ -2606,6 +2707,16 @@ export default function PosAppShell({
               <span className="hidden xl:inline">Minimizar</span>
             </button>
           )}
+
+          <button
+            type="button"
+            data-testid="pos-theme-toggle"
+            onClick={toggleThemeMode}
+            title={themeMode === 'DARK' ? 'Cambiar a Modo Claro' : 'Cambiar a Modo Oscuro'}
+            className="w-8 h-8 border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 flex items-center justify-center cursor-pointer shrink-0"
+          >
+            {themeMode === 'DARK' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+          </button>
 
           <button
             onClick={() => setShowExitModal(true)}
@@ -2794,27 +2905,60 @@ export default function PosAppShell({
                         );
                       })()}
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       {posConfig.habilitaMesas && (
                         <>
                           <button
                             type="button"
+                            data-testid="pos-btn-asignar-mesa"
                             onClick={openAsignarMesaModal}
-                            className="px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
                           >
                             <Utensils className="w-3.5 h-3.5 text-sky-700" />
                             <span>{ordenActiva.mesa_numero ? 'Cambiar Mesa' : 'Asignar Mesa'}</span>
-                            <span className="text-[10px] font-mono text-zinc-500">ALT+S</span>
+                            <span className="text-[9.5px] font-mono text-zinc-500">ALT+S</span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => setShowTableTransferModal(true)}
-                            className="px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                            data-testid="pos-btn-mover-mesa"
+                            onClick={() => {
+                              setTableTransferInitialTab('MOVER');
+                              setShowTableTransferModal(true);
+                            }}
+                            className="px-2.5 py-1 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
                           >
                             <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-700" />
-                            <span>Mover / Unir</span>
+                            <span>Mover</span>
+                            <span className="text-[9.5px] font-mono text-zinc-500">ALT+V</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="pos-btn-unir-mesa"
+                            onClick={() => {
+                              setTableTransferInitialTab('UNIR');
+                              setShowTableTransferModal(true);
+                            }}
+                            className="px-2.5 py-1 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Merge className="w-3.5 h-3.5 text-indigo-700" />
+                            <span>Unir Mesa</span>
+                            <span className="text-[9.5px] font-mono text-zinc-500">ALT+U</span>
                           </button>
                         </>
+                      )}
+                      {ordenActiva.canal_venta !== 'MOSTRADOR_LLEVAR' && (
+                        <button
+                          type="button"
+                          data-testid="pos-btn-desasignar-mostrador"
+                          onClick={() => void handleDesasignarAMostrador()}
+                          className="px-2.5 py-1 bg-white/90 hover:bg-red-50 border border-black/15 text-xs font-bold text-red-700 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Unlink className="w-3.5 h-3.5" />
+                          <span>
+                            {ordenActiva.canal_venta === 'DOMICILIO' ? 'Desasignar Dom.' : 'Desasignar Mesa'}
+                          </span>
+                          <span className="text-[9.5px] font-mono opacity-75">ALT+Q</span>
+                        </button>
                       )}
                       {ordenActiva.canal_venta === 'DOMICILIO' && (
                         <button
@@ -2971,63 +3115,67 @@ export default function PosAppShell({
 
             {touchMode && (
               <div className="w-[40%] max-w-[520px] min-w-[320px] bg-zinc-50 flex flex-col min-h-0 overflow-hidden">
-                <div className="p-2 border-b border-zinc-200 bg-white flex items-center gap-1.5 overflow-x-auto shrink-0">
-                  {categoriasProductos.map((c, cIdx) => {
-                    const isCatActive = catFiltro === c;
-                    const isCatFocused = navZone === 'CATEGORIES' && isCatActive;
-                    return (
-                      <button
-                        key={c}
-                        ref={(el) => {
-                          categoryBtnRefs.current[cIdx] = el;
-                        }}
-                        onClick={() => {
-                          setCatFiltro(c);
-                          setFocusedProductIndex(0);
-                          setNavZone('CATEGORIES');
-                        }}
-                        className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer border transition-all ${
-                          isCatActive
-                            ? isCatFocused
-                              ? 'bg-blue-600 text-white border-blue-600 ring-2 ring-blue-400 ring-offset-1 shadow-sm'
-                              : 'bg-zinc-900 text-white border-zinc-900'
-                            : 'bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200'
-                        }`}
-                      >
-                        {c}
-                      </button>
-                    );
-                  })}
+                <div className="p-2 border-b border-zinc-200 bg-white overflow-x-auto shrink-0">
+                  <div className="inline-flex min-w-full items-center border border-zinc-300 divide-x divide-zinc-300 bg-white">
+                    {categoriasProductos.map((c, cIdx) => {
+                      const isCatActive = catFiltro === c;
+                      const isCatFocused = navZone === 'CATEGORIES' && isCatActive;
+                      return (
+                        <button
+                          key={c}
+                          ref={(el) => {
+                            categoryBtnRefs.current[cIdx] = el;
+                          }}
+                          onClick={() => {
+                            setCatFiltro(c);
+                            setFocusedProductIndex(0);
+                            setNavZone('CATEGORIES');
+                          }}
+                          className={`flex-1 h-8 px-3 font-mono text-[10px] font-bold uppercase tracking-[0.06em] whitespace-nowrap cursor-pointer transition-colors ${
+                            isCatActive
+                              ? isCatFocused
+                                ? 'bg-blue-600 text-white shadow-[inset_0_0_0_2px_#2563EB]'
+                                : 'bg-zinc-900 text-white'
+                              : 'bg-white text-zinc-700 hover:bg-zinc-100'
+                          }`}
+                        >
+                          {c}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="flex-1 overflow-y-auto p-2.5 grid grid-cols-2 xl:grid-cols-3 gap-2 content-start">
-                  {productosFiltrados.map((p, pIdx) => {
-                    const isProdFocused = navZone === 'PRODUCTS' && focusedProductIndex === pIdx;
-                    return (
-                      <button
-                        key={p.id}
-                        ref={(el) => {
-                          productCardRefs.current[pIdx] = el;
-                        }}
-                        disabled={busyAction}
-                        onClick={() => {
-                          setFocusedProductIndex(pIdx);
-                          setNavZone('PRODUCTS');
-                          void handleAgregarProducto(p, 1);
-                        }}
-                        className={`p-2.5 rounded-lg border text-left flex flex-col justify-between min-h-[76px] cursor-pointer transition-all ${
-                          isProdFocused
-                            ? 'border-blue-500 bg-blue-50/70 ring-2 ring-blue-500 shadow-xs'
-                            : 'border-zinc-200 bg-white hover:border-zinc-400 hover:bg-zinc-50 active:bg-zinc-100'
-                        }`}
-                      >
-                        <span className="font-semibold text-xs text-zinc-900 leading-snug line-clamp-2">{p.nombre}</span>
-                        <div className="flex items-center justify-between mt-2">
-                          <span className="text-[10px] font-mono text-zinc-400">{p.codigo}</span>
-                          <span className="text-xs font-bold tabular-nums text-zinc-900 bg-zinc-100 px-1.5 py-0.5 rounded border border-zinc-200">{formatMoney(p.precio_total)}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
+                <div className="flex-1 overflow-y-auto p-2.5">
+                  <div className="border-t border-l border-zinc-300 grid grid-cols-2 xl:grid-cols-3">
+                    {productosFiltrados.map((p, pIdx) => {
+                      const isProdFocused = navZone === 'PRODUCTS' && focusedProductIndex === pIdx;
+                      return (
+                        <button
+                          key={p.id}
+                          ref={(el) => {
+                            productCardRefs.current[pIdx] = el;
+                          }}
+                          disabled={busyAction}
+                          onClick={() => {
+                            setFocusedProductIndex(pIdx);
+                            setNavZone('PRODUCTS');
+                            void handleAgregarProducto(p, 1);
+                          }}
+                          className={`p-2.5 border-r border-b border-zinc-300 text-left flex flex-col justify-between min-h-[78px] cursor-pointer transition-colors ${
+                            isProdFocused
+                              ? 'bg-blue-50/70 shadow-[inset_0_0_0_2px_#2563EB]'
+                              : 'bg-white hover:bg-zinc-50 active:bg-zinc-100'
+                          }`}
+                        >
+                          <span className="font-semibold text-xs text-zinc-900 leading-snug line-clamp-2">{p.nombre}</span>
+                          <div className="flex items-center justify-between mt-2 gap-1">
+                            <span className="text-[10px] font-mono text-zinc-400 truncate">{p.codigo}</span>
+                            <span className="text-xs font-mono font-bold tabular-nums text-zinc-900 bg-zinc-100 px-1.5 py-0.5 border border-zinc-200">{formatMoney(p.precio_total)}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}
@@ -3127,7 +3275,7 @@ export default function PosAppShell({
       {activeTab === 'MESAS' && posConfig.habilitaMesas && (
         <div className="flex-1 flex flex-col p-4 overflow-y-auto bg-zinc-100">
           <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex items-center border border-zinc-300 divide-x divide-zinc-300 bg-white flex-wrap">
               {zonasDisponibles.map((z, zIdx) => {
                 const isZoneActive = zonaFiltro === z;
                 const isZoneFocused = mesasNavZone === 'ZONES' && isZoneActive;
@@ -3142,12 +3290,12 @@ export default function PosAppShell({
                       setFocusedMesaIndex(0);
                       setMesasNavZone('ZONES');
                     }}
-                    className={`px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer border transition-all ${
+                    className={`h-8 px-3.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] cursor-pointer transition-colors ${
                       isZoneActive
                         ? isZoneFocused
-                          ? 'bg-blue-600 text-white border-blue-600 ring-2 ring-blue-400 ring-offset-1 shadow-sm'
-                          : 'bg-zinc-900 text-white border-zinc-900'
-                        : 'bg-white border-zinc-300 text-zinc-700 hover:bg-zinc-50'
+                          ? 'bg-blue-600 text-white shadow-[inset_0_0_0_2px_#2563EB]'
+                          : 'bg-zinc-900 text-white'
+                        : 'bg-white text-zinc-700 hover:bg-zinc-50'
                     }`}
                   >
                     {z}
@@ -3158,44 +3306,54 @@ export default function PosAppShell({
             <button
               ref={ventaMostradorBtnRef}
               onClick={handleNuevaVentaMostrador}
-              className="px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-400 focus:ring-offset-2"
+              className="h-8 px-4 bg-blue-600 hover:bg-blue-700 text-white font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" /> Venta Mostrador / Para Llevar
             </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 xl:grid-cols-6 gap-3">
+          <div className="border-t border-l border-zinc-300 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 xl:grid-cols-6">
             {mesasFiltradas.map((m, mIdx) => {
               const ocupada = m.estado !== 'LIBRE';
               const isMesaFocused = mesasNavZone === 'TABLES' && focusedMesaIndex === mIdx;
+              const unitedNums = m.orden_activa ? getOrdenMesaNumeros(m.orden_activa, mesas) : [];
+              const isUnited = unitedNums.length > 1;
               return (
                 <button
                   key={m.id}
                   ref={(el) => {
                     mesaCardRefs.current[mIdx] = el;
                   }}
+                  data-testid={`pos-mesa-card-${m.numero}`}
                   onClick={() => {
                     setFocusedMesaIndex(mIdx);
                     setMesasNavZone('TABLES');
                     void handleAbrirMesa(m);
                   }}
-                  className={`p-4 rounded-lg border text-left cursor-pointer flex flex-col justify-between min-h-[120px] transition-all ${
+                  className={`p-4 border-r border-b border-zinc-300 text-left cursor-pointer flex flex-col justify-between min-h-[126px] transition-colors ${
                     isMesaFocused
-                      ? 'bg-blue-50/70 border-blue-500 ring-2 ring-blue-500 shadow-sm'
+                      ? 'bg-blue-50/70 shadow-[inset_0_0_0_2px_#2563EB]'
                       : m.estado === 'PRECUENTA_IMPRESA'
-                        ? 'bg-white border-blue-500 ring-1 ring-blue-500'
+                        ? 'bg-white shadow-[inset_0_0_0_2px_#2563EB]'
                         : ocupada
-                          ? 'bg-white border-zinc-900 ring-1 ring-zinc-900'
-                          : 'bg-white border-zinc-200 hover:border-zinc-400'
+                          ? 'bg-white shadow-[inset_0_0_0_2px_#111111]'
+                          : 'bg-white hover:bg-zinc-50'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-1">
                     <span className="font-bold text-base text-zinc-900">{m.nombre}</span>
-                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${m.estado === 'PRECUENTA_IMPRESA' ? 'bg-blue-50 text-blue-700 border-blue-200' : ocupada ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-zinc-100 text-zinc-600 border-zinc-200'}`}>
+                    <span className={`font-mono text-[9.5px] font-bold px-1.5 py-0.5 border uppercase ${m.estado === 'PRECUENTA_IMPRESA' ? 'bg-blue-50 text-blue-700 border-blue-200' : ocupada ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-zinc-100 text-zinc-600 border-zinc-200'}`}>
                       {m.estado}
                     </span>
                   </div>
-                  <div className="text-[11px] text-zinc-500">{m.zona}</div>
+                  <div className="flex items-center justify-between gap-1 mt-0.5">
+                    <span className="font-mono text-[10px] text-zinc-500">{m.zona}</span>
+                    {isUnited && (
+                      <span className="font-mono text-[9.5px] font-bold px-1.5 py-0.5 bg-sky-50 border border-sky-300 text-sky-900 uppercase">
+                        UNIDA · M{unitedNums.join('+')}
+                      </span>
+                    )}
+                  </div>
                   {ocupada && m.orden_activa ? (
                     <div className="mt-2 pt-2 border-t border-zinc-200">
                       <div className="flex items-center justify-between gap-2">
@@ -4123,6 +4281,7 @@ export default function PosAppShell({
           ordenActiva={ordenActiva}
           mesas={mesas}
           ordenesAbiertas={ordenesAbiertas}
+          initialTab={tableTransferInitialTab}
           busyAction={busyAction}
           onClose={() => setShowTableTransferModal(false)}
           onMoverMesa={async (mesaDestino) => {
@@ -4143,22 +4302,33 @@ export default function PosAppShell({
               setBusyAction(false);
             }
           }}
-          onUnirMesas={async (ordenDestino) => {
+          onUnirMesaContigua={async (mesaContigua) => {
             setBusyAction(true);
             try {
-              await executePosAction('UNIR_MESAS', {
-                orden_origen_id: ordenActiva.id,
-                orden_destino_id: ordenDestino.id,
+              await executePosAction('UNIR_MESA_CONTIGUA', {
+                orden_id: ordenActiva.id,
+                mesa_contigua_numero: mesaContigua.numero,
               });
               await fetchPosState();
-              setOrdenActivaId(ordenDestino.id);
               setShowTableTransferModal(false);
-              notify(
-                'ok',
-                `Mesas unidas en ${ordenDestino.mesa_numero ? `Mesa ${ordenDestino.mesa_numero}` : ordenDestino.consecutivo}.`
-              );
+              notify('ok', `Mesa ${mesaContigua.numero} unida al ticket.`);
             } catch (e: unknown) {
-              notify('err', e instanceof Error ? e.message : 'Error uniendo mesas');
+              notify('err', e instanceof Error ? e.message : 'Error uniendo mesa contigua');
+            } finally {
+              setBusyAction(false);
+            }
+          }}
+          onSepararMesaContigua={async (mesaSeparar) => {
+            setBusyAction(true);
+            try {
+              await executePosAction('SEPARAR_MESA_CONTIGUA', {
+                orden_id: ordenActiva.id,
+                mesa_numero_separar: mesaSeparar.numero,
+              });
+              await fetchPosState();
+              notify('ok', `${mesaSeparar.nombre} separada y liberada.`);
+            } catch (e: unknown) {
+              notify('err', e instanceof Error ? e.message : 'Error separando mesa');
             } finally {
               setBusyAction(false);
             }

@@ -1,0 +1,227 @@
+/* ============================================================================
+   ELIANA POS — Sistema Editorial Arquitectónico 1px (Claro / Oscuro)
+   Alineado con ELIANA Suite Hub e Ingreso Rápido (/costeo-diario/pos)
+   ============================================================================ */
+
+.eliana-pos-editorial {
+  --pos-bg-canvas: #F4F3EF;
+  --pos-bg-panel: #F8F7F3;
+  --pos-bg-surface: #FFFFFF;
+  --pos-bg-elevated: #EFECE6;
+  --pos-border: #DAD8D0;
+  --pos-border-strong: #C2BFB5;
+  --pos-text: #111111;
+  --pos-text-muted: #57554F;
+  --pos-text-micro: #85827A;
+  --pos-accent-bg: #111111;
+  --pos-accent-fg: #FFFFFF;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] {
+  --pos-bg-canvas: #0D0D0F;
+  --pos-bg-panel: #121216;
+  --pos-bg-surface: #121216;
+  --pos-bg-elevated: #18181E;
+  --pos-border: #242429;
+  --pos-border-strong: #32323A;
+  --pos-text: #F4F4F6;
+  --pos-text-muted: #9E9EA8;
+  --pos-text-micro: #71717A;
+  --pos-accent-bg: #F4F4F6;
+  --pos-accent-fg: #0D0D0F;
+  color-scheme: dark;
+}
+
+/* Geometría 1px recta en todos los controles, cards, modales y tablas */
+.eliana-pos-editorial button,
+.eliana-pos-editorial input,
+.eliana-pos-editorial select,
+.eliana-pos-editorial textarea,
+.eliana-pos-editorial table,
+.eliana-pos-editorial [class*="rounded-"] {
+  border-radius: 0px !important;
+}
+
+/* Mantener únicamente los micro-puntos circulares de estado en línea */
+.eliana-pos-editorial .eliana-status-dot {
+  border-radius: 9999px !important;
+}
+
+/* Sombras planas editoriales */
+.eliana-pos-editorial .shadow-sm,
+.eliana-pos-editorial .shadow-md,
+.eliana-pos-editorial .shadow-lg,
+.eliana-pos-editorial .shadow-xl,
+.eliana-pos-editorial .shadow-xs,
+.eliana-pos-editorial .shadow-2xs {
+  box-shadow: none !important;
+}
+
+/* ============================================================================
+   MODO CLARO: Superficies cálidas #F4F3EF / #F8F7F3 / #FFFFFF
+   ============================================================================ */
+.eliana-pos-editorial[data-pos-theme="LIGHT"] {
+  background-color: var(--pos-bg-canvas);
+  color: var(--pos-text);
+}
+
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .bg-zinc-100 {
+  background-color: #F4F3EF;
+}
+
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .bg-zinc-50 {
+  background-color: #F8F7F3;
+}
+
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .border-zinc-200,
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .border-zinc-300 {
+  border-color: #DAD8D0;
+}
+
+/* ============================================================================
+   MODO OSCURO: Superficies #0D0D0F / #121216 / #18181E + contraste garantizado
+   ============================================================================ */
+.eliana-pos-editorial[data-pos-theme="DARK"] {
+  background-color: #0D0D0F !important;
+  color: #F4F4F6 !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-white,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-white\/90,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-white\/80 {
+  background-color: #121216 !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-zinc-50,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-zinc-50\/70,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-zinc-100,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-zinc-100\/90 {
+  background-color: #16161B !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-zinc-900,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-zinc-950 {
+  background-color: #F4F4F6 !important;
+  color: #0D0D0F !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-zinc-900.text-white,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-zinc-900 .text-white {
+  color: #0D0D0F !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-zinc-900 .text-zinc-100 {
+  color: #0D0D0F !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-zinc-950,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-zinc-900,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-zinc-800 {
+  color: #F4F4F6 !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-zinc-700,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-zinc-600 {
+  color: #B4B4BE !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-zinc-500,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-zinc-400 {
+  color: #888894 !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .border-zinc-200,
+.eliana-pos-editorial[data-pos-theme="DARK"] .border-zinc-300,
+.eliana-pos-editorial[data-pos-theme="DARK"] .border-zinc-100,
+.eliana-pos-editorial[data-pos-theme="DARK"] .divide-zinc-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #242429 !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] input,
+.eliana-pos-editorial[data-pos-theme="DARK"] select,
+.eliana-pos-editorial[data-pos-theme="DARK"] textarea {
+  background-color: #09090B !important;
+  color: #F4F4F6 !important;
+  border-color: #2E2E36 !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] input::placeholder,
+.eliana-pos-editorial[data-pos-theme="DARK"] textarea::placeholder {
+  color: #6B6B76 !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .hover\:bg-zinc-100:hover,
+.eliana-pos-editorial[data-pos-theme="DARK"] .hover\:bg-zinc-200:hover,
+.eliana-pos-editorial[data-pos-theme="DARK"] .hover\:bg-zinc-50:hover {
+  background-color: #1D1D24 !important;
+}
+
+/* Tintes semánticos suaves en modo oscuro */
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-sky-50,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-sky-50\/70,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-sky-50\/45,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-sky-100\/90 {
+  background-color: rgba(14, 165, 233, 0.14) !important;
+  color: #BAE6FD !important;
+  border-color: rgba(56, 189, 248, 0.35) !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-emerald-50,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-emerald-50\/70,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-emerald-50\/50,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-emerald-100,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-emerald-100\/90 {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+  color: #A7F3D0 !important;
+  border-color: rgba(52, 211, 153, 0.35) !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-amber-50,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-amber-100\/90 {
+  background-color: rgba(245, 158, 11, 0.15) !important;
+  color: #FDE68A !important;
+  border-color: rgba(251, 191, 36, 0.35) !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-blue-50,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-blue-50\/70,
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-blue-100\/80 {
+  background-color: rgba(37, 99, 235, 0.18) !important;
+  color: #BFDBFE !important;
+  border-color: rgba(96, 165, 250, 0.45) !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .bg-red-50 {
+  background-color: rgba(239, 68, 68, 0.15) !important;
+  color: #FECACA !important;
+  border-color: rgba(248, 113, 113, 0.35) !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-sky-950,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-sky-900,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-sky-700 {
+  color: #7DD3FC !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-emerald-950,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-emerald-900,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-emerald-800,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-emerald-700 {
+  color: #6EE7B7 !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-amber-950,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-amber-900,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-amber-800 {
+  color: #FCD34D !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-blue-700,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-blue-800 {
+  color: #93C5FD !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-red-700,
+.eliana-pos-editorial[data-pos-theme="DARK"] .text-red-600 {
+  color: #FCA5A5 !important;
+}

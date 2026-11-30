@@ -1,9 +1,9 @@
 {
-  "appVersion": "1.0.1",
-  "publishedAt": "2026-11-29",
+  "appVersion": "1.0.2",
+  "publishedAt": "2026-11-30",
   "releaseNotes": [
-    "Corrección de apertura de ventanas nativas de módulos web (Libro de Caja, Costeo Diario, Compras) sin congelamiento en Windows",
-    "Auto-actualización firmada en 1 clic desde ELIANA Suite Hub"
+    "Rediseño editorial 1px en todas las vistas de ELIANA POS con selector Claro/Oscuro",
+    "Atajos Alt+Q (desasignar a Mostrador), Alt+V (Mover de Mesa) y Alt+U (Unir con Mesa Contigua sin mesas en medio)"
   ],
   "modules": {
     "POS": {
@@ -16,10 +16,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "1.0.1",
-      "updatedAt": "2026-11-29",
+      "version": "1.0.2",
+      "updatedAt": "2026-11-30",
       "description": "Facturación en caja con operación offline/LAN, mesas, comandas, Menú del Día y corte X/Z.",
-      "changelog": "Motor de escritorio v1.0.1 con auto-actualización firmada y ventanas asíncronas."
+      "changelog": "Diseño editorial 1px Claro/Oscuro, atajo Alt+Q a Mostrador, Alt+V Mover y Alt+U Unir Mesas Contiguas."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",
