@@ -764,8 +764,14 @@ export default function CosteoDiarioPosPage() {
       if (isSearchInput) {
         if (e.key === 'Escape') {
           e.preventDefault();
-          setSearchText('');
           searchInputRef.current?.blur();
+          if (selectedItem) {
+            setSelectedItem(null);
+            setExpr('');
+            setEditingPrice(false);
+          } else {
+            setSearchText('');
+          }
           setFocusZone('GRID');
           return;
         }
@@ -780,6 +786,43 @@ export default function CosteoDiarioPosPage() {
           }
           return;
         }
+        return;
+      }
+
+      const inCalculator =
+        focusZone === 'CALC_UNITS' ||
+        focusZone === 'CALC_ADD_PARTIAL' ||
+        focusZone === 'CALC_COMMIT';
+
+      // Borrar texto del buscador con Backspace / Delete cuando no estamos editando dígitos en calculadora
+      if (!inCalculator && (e.key === 'Backspace' || e.key === 'Delete')) {
+        if (searchText.length > 0) {
+          e.preventDefault();
+          setSearchText((prev) => prev.slice(0, -1));
+          setGridIdx(0);
+          setFocusZone('GRID');
+          searchInputRef.current?.focus();
+          return;
+        }
+      }
+
+      // Escape en 2 pasos: 1) deselecciona insumo (oculta teclado), 2) limpia el buscador por completo
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (selectedItem) {
+          setSelectedItem(null);
+          setExpr('');
+          setEditingPrice(false);
+          setFocusZone('GRID');
+          return;
+        }
+        if (searchText.length > 0) {
+          setSearchText('');
+          setGridIdx(0);
+          setFocusZone('GRID');
+          return;
+        }
+        setFocusZone('GRID');
         return;
       }
 
@@ -1016,7 +1059,9 @@ export default function CosteoDiarioPosPage() {
     handleAppendPartialToDraft,
     handleCommitPosEntry,
     handleSelectInsumo,
+    searchText,
     selectedEq?.id,
+    selectedItem,
     setActiveView,
     topBarIdx,
   ]);

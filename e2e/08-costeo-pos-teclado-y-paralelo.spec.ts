@@ -127,9 +127,11 @@ test.describe('Costeo POS (/costeo-diario/pos): Teclado, Paralelo y Lote Multi-M
     await page.keyboard.press('F4');
     await expect(page.getByTestId('costeo-parallel-panel')).toBeVisible();
 
-    // 2. Auto-escritura inmediata en el buscador sin clic previo
+    // 2. Auto-escritura inmediata en el buscador sin clic previo + Backspace/Escape en 2 pasos
     await page.keyboard.type('chi');
     await expect(page.getByPlaceholder(/Empieza a escribir/i)).toHaveValue('chi');
+    await page.keyboard.press('Backspace');
+    await expect(page.getByPlaceholder(/Empieza a escribir/i)).toHaveValue('ch');
     await page.keyboard.press('Escape');
     await expect(page.getByPlaceholder(/Empieza a escribir/i)).toHaveValue('');
 
@@ -148,6 +150,17 @@ test.describe('Costeo POS (/costeo-diario/pos): Teclado, Paralelo y Lote Multi-M
 
     await expect.poll(() => batchPayloads.length).toBe(1);
     expect(batchPayloads[0].movimientos).toHaveLength(2);
+
+    // Verificar Escape deseleccionando insumo y limpiando búsqueda en 2 pasos
+    await page.keyboard.type('ch');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press(' ');
+    await expect(page.getByTestId('costeo-commit-btn')).toBeVisible();
+    await page.keyboard.press('Escape'); // 1er Escape: deselecciona insumo (oculta calculadora)
+    await expect(page.getByTestId('costeo-commit-btn')).toHaveCount(0);
+    await expect(page.getByPlaceholder(/Empieza a escribir/i)).toHaveValue('ch');
+    await page.keyboard.press('Escape'); // 2do Escape: limpia el buscador por completo
+    await expect(page.getByPlaceholder(/Empieza a escribir/i)).toHaveValue('');
 
     // 4. F5 alterna Contados hoy sin recargar la página
     await page.keyboard.press('F5');
