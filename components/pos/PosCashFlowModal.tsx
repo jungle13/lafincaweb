@@ -153,13 +153,38 @@ export default function PosCashFlowModal({
   const conceptoRef = useRef<HTMLInputElement | null>(null);
   const beneficiarioRef = useRef<HTMLInputElement | null>(null);
   const insumoInputRef = useRef<HTMLInputElement | null>(null);
+  const unidadRef = useRef<HTMLSelectElement | null>(null);
   const cantidadRef = useRef<HTMLInputElement | null>(null);
+  const addItemBtnRef = useRef<HTMLButtonElement | null>(null);
+  const submitBtnRef = useRef<HTMLButtonElement | null>(null);
   const printBtnRef = useRef<HTMLButtonElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const clasifRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const catBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const cargoBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const empCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const isCaretAtStart = (el: HTMLInputElement) => {
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    return (start === 0 && end === 0) || (start === 0 && end === el.value.length);
+  };
+
+  const isCaretAtEnd = (el: HTMLInputElement) => {
+    const len = el.value.length;
+    const start = el.selectionStart ?? len;
+    const end = el.selectionEnd ?? len;
+    return (start === len && end === len) || (start === 0 && end === len);
+  };
+
+  useEffect(() => {
+    if (mode === 'SALIDA' && !reciboGenerado) {
+      const idx = Math.max(0, CLASIFICACIONES.findIndex((c) => c.id === clasif));
+      const timer = setTimeout(() => clasifRefs.current[idx]?.focus(), 25);
+      return () => clearTimeout(timer);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, reciboGenerado]);
 
   useEffect(() => {
     if (mode !== 'SALIDA') return;
@@ -843,14 +868,24 @@ export default function PosCashFlowModal({
                           e.preventDefault();
                           e.stopPropagation();
                           focusTopSectionFromInput();
-                        } else if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                        } else if (e.key === 'ArrowRight' && isCaretAtEnd(e.currentTarget)) {
                           e.preventDefault();
                           e.stopPropagation();
                           montoRef.current?.focus();
+                          montoRef.current?.select();
+                        } else if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          beneficiarioRef.current?.focus();
+                        } else if (e.key === 'Enter') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          montoRef.current?.focus();
+                          montoRef.current?.select();
                         }
                       }}
                       placeholder="Ej. Recibo agua, bolsa hielo, papelería..."
-                      className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm bg-white"
+                      className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     />
                     <datalist id="pos-conceptos-gasto">
                       {conceptosRecientes.map((c) => (
@@ -870,7 +905,19 @@ export default function PosCashFlowModal({
                         if (e.key === 'ArrowUp') {
                           e.preventDefault();
                           e.stopPropagation();
+                          focusTopSectionFromInput();
+                        } else if (e.key === 'ArrowLeft' && isCaretAtStart(e.currentTarget)) {
+                          e.preventDefault();
+                          e.stopPropagation();
                           conceptoRef.current?.focus();
+                        } else if (e.key === 'ArrowRight' && isCaretAtEnd(e.currentTarget)) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          addItemBtnRef.current?.focus();
+                        } else if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          beneficiarioRef.current?.focus();
                         } else if (e.key === 'Enter') {
                           e.preventDefault();
                           e.stopPropagation();
@@ -878,15 +925,32 @@ export default function PosCashFlowModal({
                         }
                       }}
                       placeholder="0"
-                      className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-bold tabular-nums bg-white"
+                      className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-bold tabular-nums bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     />
                   </div>
                   <div className="sm:col-span-2">
                     <button
+                      ref={addItemBtnRef}
                       type="button"
                       onClick={handleAddLineItem}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowLeft') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          montoRef.current?.focus();
+                          montoRef.current?.select();
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          focusTopSectionFromInput();
+                        } else if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          beneficiarioRef.current?.focus();
+                        }
+                      }}
                       title="Agregar este concepto y seguir añadiendo otro con distinto precio"
-                      className="w-full py-2.5 px-2.5 rounded-xl border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                      className="w-full py-2.5 px-2.5 rounded-xl border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
                     >
                       <Plus className="w-3.5 h-3.5" /> Añadir
                     </button>
@@ -903,14 +967,14 @@ export default function PosCashFlowModal({
                       e.preventDefault();
                       e.stopPropagation();
                       conceptoRef.current?.focus();
-                    } else if (e.key === 'Enter') {
+                    } else if (e.key === 'ArrowDown' || e.key === 'Enter') {
                       e.preventDefault();
                       e.stopPropagation();
-                      montoRef.current?.focus();
+                      submitBtnRef.current?.focus();
                     }
                   }}
                   placeholder="Beneficiario / Proveedor (opcional)"
-                  className="w-full px-3 py-2 border border-zinc-300 rounded-xl text-xs bg-white"
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-xl text-xs bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 />
               </div>
             )}
@@ -939,6 +1003,11 @@ export default function PosCashFlowModal({
                         if (e.key === 'ArrowDown') {
                           e.preventDefault();
                           e.stopPropagation();
+                          if (selectedInsumo && insumoQuery === selectedInsumo.nombre && !showInsumoDrop) {
+                            cantidadRef.current?.focus();
+                            cantidadRef.current?.select();
+                            return;
+                          }
                           setShowInsumoDrop(true);
                           if (totalOpts > 0) {
                             setInsumoHighlight((h) => (h + 1) % totalOpts);
@@ -964,11 +1033,12 @@ export default function PosCashFlowModal({
                             }
                           } else {
                             cantidadRef.current?.focus();
+                            cantidadRef.current?.select();
                           }
                         }
                       }}
                       placeholder="Buscar insumo existente o escribir producto nuevo..."
-                      className="w-full pl-9 pr-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-medium bg-white"
+                      className="w-full pl-9 pr-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-medium bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     />
                   </div>
 
@@ -1060,9 +1130,26 @@ export default function PosCashFlowModal({
                       Unidad Medida
                     </label>
                     <select
+                      ref={unidadRef}
                       value={unidadMedida}
                       onChange={(e) => setUnidadMedida(e.target.value)}
-                      className="w-full px-2.5 py-2 border border-zinc-300 rounded-xl text-xs font-semibold bg-white"
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowRight') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cantidadRef.current?.focus();
+                          cantidadRef.current?.select();
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          insumoInputRef.current?.focus();
+                        } else if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          submitBtnRef.current?.focus();
+                        }
+                      }}
+                      className="w-full px-2.5 py-2 border border-zinc-300 rounded-xl text-xs font-semibold bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     >
                       {UNIDADES_INSUMO.map((u) => (
                         <option key={u} value={u}>
@@ -1077,23 +1164,42 @@ export default function PosCashFlowModal({
                     </label>
                     <input
                       ref={cantidadRef}
-                      type="number"
-                      step="0.01"
+                      type="text"
+                      inputMode="decimal"
                       value={cantidadInsumo}
-                      onChange={(e) => setCantidadInsumo(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value.replace(',', '.');
+                        if (/^\d*\.?\d*$/.test(val)) {
+                          setCantidadInsumo(val);
+                        }
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'ArrowUp') {
                           e.preventDefault();
                           e.stopPropagation();
                           insumoInputRef.current?.focus();
+                        } else if (e.key === 'ArrowLeft' && isCaretAtStart(e.currentTarget)) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          unidadRef.current?.focus();
+                        } else if (e.key === 'ArrowRight' && isCaretAtEnd(e.currentTarget)) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          montoRef.current?.focus();
+                          montoRef.current?.select();
+                        } else if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          submitBtnRef.current?.focus();
                         } else if (e.key === 'Enter') {
                           e.preventDefault();
                           e.stopPropagation();
                           montoRef.current?.focus();
+                          montoRef.current?.select();
                         }
                       }}
                       placeholder="Ej: 5"
-                      className="w-full px-3 py-2 border border-zinc-300 rounded-xl text-sm font-bold bg-white"
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-xl text-sm font-bold bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     />
                   </div>
                   <div className="sm:col-span-4">
@@ -1108,7 +1214,20 @@ export default function PosCashFlowModal({
                         if (e.key === 'ArrowUp') {
                           e.preventDefault();
                           e.stopPropagation();
+                          insumoInputRef.current?.focus();
+                        } else if (e.key === 'ArrowLeft' && isCaretAtStart(e.currentTarget)) {
+                          e.preventDefault();
+                          e.stopPropagation();
                           cantidadRef.current?.focus();
+                          cantidadRef.current?.select();
+                        } else if (e.key === 'ArrowRight' && isCaretAtEnd(e.currentTarget)) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          addItemBtnRef.current?.focus();
+                        } else if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          submitBtnRef.current?.focus();
                         } else if (e.key === 'Enter') {
                           e.preventDefault();
                           e.stopPropagation();
@@ -1116,15 +1235,32 @@ export default function PosCashFlowModal({
                         }
                       }}
                       placeholder="0"
-                      className="w-full px-3 py-2 border border-zinc-300 rounded-xl text-sm font-bold tabular-nums bg-white"
+                      className="w-full px-3 py-2 border border-zinc-300 rounded-xl text-sm font-bold tabular-nums bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     />
                   </div>
                   <div className="sm:col-span-2">
                     <button
+                      ref={addItemBtnRef}
                       type="button"
                       onClick={handleAddLineItem}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowLeft') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          montoRef.current?.focus();
+                          montoRef.current?.select();
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          insumoInputRef.current?.focus();
+                        } else if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          submitBtnRef.current?.focus();
+                        }
+                      }}
                       title="Agregar producto y seguir ingresando otro"
-                      className="w-full py-2.5 px-2 rounded-xl border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                      className="w-full py-2.5 px-2 rounded-xl border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
                     >
                       <Plus className="w-3.5 h-3.5" /> Otro
                     </button>
@@ -1390,10 +1526,20 @@ export default function PosCashFlowModal({
                           } else {
                             focusTopSectionFromInput();
                           }
-                        } else if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                        } else if (e.key === 'ArrowRight' && isCaretAtEnd(e.currentTarget)) {
                           e.preventDefault();
                           e.stopPropagation();
                           montoRef.current?.focus();
+                          montoRef.current?.select();
+                        } else if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          submitBtnRef.current?.focus();
+                        } else if (e.key === 'Enter') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          montoRef.current?.focus();
+                          montoRef.current?.select();
                         }
                       }}
                       placeholder={
@@ -1401,7 +1547,7 @@ export default function PosCashFlowModal({
                           ? 'Descripción del pago de turno (ej. Turno sábado parrilla)'
                           : 'Descripción / motivo del préstamo o anticipo'
                       }
-                      className="sm:col-span-8 px-3 py-2.5 border border-zinc-300 rounded-xl text-sm bg-white"
+                      className="sm:col-span-8 px-3 py-2.5 border border-zinc-300 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     />
                     <CurrencyInput
                       ref={montoRef}
@@ -1411,7 +1557,19 @@ export default function PosCashFlowModal({
                         if (e.key === 'ArrowUp') {
                           e.preventDefault();
                           e.stopPropagation();
+                          if (empleadosPorCargo.length > 0 && !showOtroBeneficiario) {
+                            empCardRefs.current[0]?.focus();
+                          } else {
+                            focusTopSectionFromInput();
+                          }
+                        } else if (e.key === 'ArrowLeft' && isCaretAtStart(e.currentTarget)) {
+                          e.preventDefault();
+                          e.stopPropagation();
                           conceptoRef.current?.focus();
+                        } else if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          submitBtnRef.current?.focus();
                         } else if (e.key === 'Enter') {
                           e.preventDefault();
                           e.stopPropagation();
@@ -1419,7 +1577,7 @@ export default function PosCashFlowModal({
                         }
                       }}
                       placeholder="Monto ($ COP)"
-                      className="sm:col-span-4 px-3 py-2.5 border border-zinc-300 rounded-xl text-base font-bold tabular-nums bg-white"
+                      className="sm:col-span-4 px-3 py-2.5 border border-zinc-300 rounded-xl text-base font-bold tabular-nums bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     />
                   </div>
                 </div>
@@ -1435,35 +1593,66 @@ export default function PosCashFlowModal({
                   value={concepto}
                   onChange={(e) => setConcepto(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' || e.key === 'ArrowDown') {
                       e.preventDefault();
+                      e.stopPropagation();
                       montoRef.current?.focus();
+                      montoRef.current?.select();
                     }
                   }}
                   placeholder="Concepto de la entrada de efectivo"
-                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm bg-white"
+                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 />
                 <CurrencyInput
                   ref={montoRef}
                   value={montoNum}
                   onValueChange={(num) => setMontoNum(num)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'ArrowUp') {
                       e.preventDefault();
+                      e.stopPropagation();
+                      conceptoRef.current?.focus();
+                    } else if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      submitBtnRef.current?.focus();
+                    } else if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
                       void handleSubmit();
                     }
                   }}
                   placeholder="Monto ($ COP)"
-                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-base font-bold tabular-nums bg-white"
+                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-base font-bold tabular-nums bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 />
               </div>
             )}
 
             <button
+              ref={submitBtnRef}
               type="button"
               onClick={handleSubmit}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (mode === 'ENTRADA') {
+                    montoRef.current?.focus();
+                    montoRef.current?.select();
+                  } else if (clasif === 'Gasto Operativo') {
+                    beneficiarioRef.current?.focus();
+                  } else {
+                    montoRef.current?.focus();
+                    montoRef.current?.select();
+                  }
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void handleSubmit();
+                }
+              }}
               disabled={isDisabled}
-              className="w-full py-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-60 text-white font-bold text-xs cursor-pointer"
+              className="w-full py-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-60 text-white font-bold text-xs cursor-pointer focus:outline-none focus:ring-4 focus:ring-blue-500/60"
             >
               {isDisabled
                 ? 'Registrando...'

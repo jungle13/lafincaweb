@@ -1,6 +1,6 @@
 [package]
 name = "la-finca-pos"
-version = "1.0.3"
+version = "1.0.4"
 description = "Punto de Venta Restaurante La Finca (Offline-First + Periféricos ESC/POS y Serial)"
 authors = ["La Finca Choclos y Asados"]
 edition = "2021"
