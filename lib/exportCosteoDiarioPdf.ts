@@ -56,6 +56,7 @@ export interface CosteoPdfSelection {
   devoluciones: boolean;
   cierre: boolean;
   consumos: boolean;
+  mermas?: boolean;
   bodegaCierre: boolean;
 }
 
@@ -188,20 +189,23 @@ export function generateCosteoDiarioPdf({
   const devolucionesData = extractSectionData(sheet, ['DEVOLUCION_COCINA']);
   const cierreData = extractSectionData(sheet, ['COCINA_CIERRE']);
   const consumosData = extractSectionData(sheet, ['CONSUMO']);
-  const bodegaCierreData = extractSectionData(sheet, ['BODEGA_CIERRE']);
+  const mermasData = extractSectionData(sheet, ['MERMA']);
+  const bodegaCierreData = extractSectionData(sheet, ['BODEGA_CIERRE', 'BODEGA_APERTURA']);
 
   const costoApertura = aperturaData.grandTotal;
   const costoTraslados = trasladosData.grandTotal;
   const totalDevoluciones = devolucionesData.grandTotal;
   const costoCierre = cierreData.grandTotal;
   const costoConsumos = consumosData.grandTotal;
+  const costoMermas = mermasData.grandTotal;
 
   const costoCocinaSinConsumos = Math.max(
     0,
     costoApertura + costoTraslados - totalDevoluciones - costoCierre
   );
   const consumosAplicados = selection.consumos ? costoConsumos : 0;
-  const costeoRealTotal = costoCocinaSinConsumos + consumosAplicados;
+  const mermasAplicadas = selection.mermas !== false ? costoMermas : 0;
+  const costeoRealTotal = costoCocinaSinConsumos + consumosAplicados + mermasAplicadas;
 
   const ventasDia = Math.round(Number(sheet.posSales || 0));
   const rendimientoDia = ventasDia - costeoRealTotal;
@@ -249,6 +253,9 @@ export function generateCosteoDiarioPdf({
   if (selection.consumos) {
     leftRows.push(['(+) Consumos Internos', formatMoneyCOP(costoConsumos)]);
   }
+  if (selection.mermas !== false && costoMermas > 0) {
+    leftRows.push(['(+) Mermas y Bajas', formatMoneyCOP(costoMermas)]);
+  }
   leftRows.push([
     {
       content: '(=) COSTEO REAL TOTAL',
@@ -269,6 +276,9 @@ export function generateCosteoDiarioPdf({
   ];
   if (selection.consumos) {
     rightRows.push(['(-) Consumos Internos', `-${formatMoneyCOP(costoConsumos)}`]);
+  }
+  if (selection.mermas !== false && costoMermas > 0) {
+    rightRows.push(['(-) Mermas y Bajas', `-${formatMoneyCOP(costoMermas)}`]);
   }
   const rendColor: [number, number, number] = rendimientoDia >= 0 ? [22, 101, 52] : [185, 28, 28];
   const rendBg: [number, number, number] = rendimientoDia >= 0 ? [240, 253, 244] : [254, 242, 242];
@@ -559,12 +569,21 @@ export function generateCosteoDiarioPdf({
     );
   }
 
+  if (selection.mermas !== false && mermasData.grandTotal > 0) {
+    renderSectionBlock(
+      'Mermas y Bajas',
+      'Insumos dañados, vencidos o deteriorados dados de baja durante la jornada.',
+      mermasData,
+      'Total Mermas y Bajas'
+    );
+  }
+
   if (selection.bodegaCierre) {
     renderSectionBlock(
-      'Bodega (Cierre)',
-      'Inventario físico disponible en bodega general al finalizar la jornada.',
+      'Bodega General',
+      'Inventario físico disponible en bodega general al corte de la jornada.',
       bodegaCierreData,
-      'Total Bodega Cierre'
+      'Total Bodega General'
     );
   }
 

@@ -625,6 +625,10 @@ export async function GET(request: Request) {
           uiTipo = 'CONSUMO';
           uiOrigen = 'Cocina Principal';
           uiDestino = 'Consumos';
+        } else if (reg.tipo === 'MERMA') {
+          uiTipo = 'MERMA';
+          uiOrigen = 'Cocina / Bodega';
+          uiDestino = 'Merma / Baja (Dañado o Vencido)';
         }
 
         const itemReg = {
@@ -722,6 +726,7 @@ export async function GET(request: Request) {
         devoluciones: Number(header.devoluciones || 0),
         costoCierre: Number(header.costo_cierre || 0),
         costoConsumos: Number(header.costo_consumos || 0),
+        costoMermas: Number(header.costo_mermas || 0),
         consumoReal: Number(header.consumo_real || 0),
         foodCostPorcentaje: Number(header.food_cost_porcentaje || 0),
         categories
@@ -1015,10 +1020,14 @@ export async function POST(request: Request) {
             dbTipos.push('DEVOLUCION');
           } else if (upper === 'CIERRE' || upper === 'COCINA_CIERRE') {
             dbTipos.push('CIERRE');
+          } else if (upper === 'BODEGA') {
+            dbTipos.push('BODEGA_CIERRE', 'BODEGA_APERTURA');
           } else if (upper === 'BODEGA_APERTURA' || upper === 'BODEGA_INICIAL') {
             dbTipos.push('BODEGA_APERTURA');
           } else if (upper === 'BODEGA_CIERRE' || upper === 'CIERRE_BODEGA') {
             dbTipos.push('BODEGA_CIERRE');
+          } else if (upper === 'MERMA' || upper === 'MERMAS') {
+            dbTipos.push('MERMA');
           } else {
             dbTipos.push(upper);
           }
@@ -1127,10 +1136,12 @@ export async function POST(request: Request) {
         targetTipo = 'CIERRE';
       } else if (rawTarget === 'BODEGA_APERTURA') {
         targetTipo = 'BODEGA_APERTURA';
-      } else if (rawTarget === 'BODEGA_CIERRE') {
+      } else if (rawTarget === 'BODEGA_CIERRE' || rawTarget === 'BODEGA') {
         targetTipo = 'BODEGA_CIERRE';
       } else if (rawTarget === 'CONSUMOS' || rawTarget === 'CONSUMO') {
         targetTipo = 'CONSUMO';
+      } else if (rawTarget === 'MERMAS' || rawTarget === 'MERMA') {
+        targetTipo = 'MERMA';
       }
 
       const rowsToInsert = itemsList.map((it: any) => {
@@ -1197,8 +1208,9 @@ export async function POST(request: Request) {
         if (upper === 'DEVOLUCION_COCINA' || upper === 'DEVOLUCIONES' || upper === 'DEVOLUCION') return 'DEVOLUCION';
         if (upper === 'COCINA_CIERRE' || upper === 'CIERRE') return 'CIERRE';
         if (upper === 'BODEGA_APERTURA') return 'BODEGA_APERTURA';
-        if (upper === 'BODEGA_CIERRE') return 'BODEGA_CIERRE';
+        if (upper === 'BODEGA_CIERRE' || upper === 'BODEGA') return 'BODEGA_CIERRE';
         if (upper === 'CONSUMO' || upper === 'CONSUMOS') return 'CONSUMO';
+        if (upper === 'MERMA' || upper === 'MERMAS') return 'MERMA';
         return 'TRASLADO';
       };
 
@@ -1268,10 +1280,12 @@ export async function POST(request: Request) {
         targetTipo = 'CIERRE';
       } else if (rawTipo === 'BODEGA_APERTURA') {
         targetTipo = 'BODEGA_APERTURA';
-      } else if (rawTipo === 'BODEGA_CIERRE') {
+      } else if (rawTipo === 'BODEGA_CIERRE' || rawTipo === 'BODEGA') {
         targetTipo = 'BODEGA_CIERRE';
       } else if (rawTipo === 'CONSUMO' || rawTipo === 'CONSUMOS') {
         targetTipo = 'CONSUMO';
+      } else if (rawTipo === 'MERMA' || rawTipo === 'MERMAS') {
+        targetTipo = 'MERMA';
       }
 
       let canonicalName = movimiento.nombre_insumo;

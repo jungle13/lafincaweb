@@ -45,12 +45,13 @@ import {
   ChevronDown,
   Settings
 } from 'lucide-react';
+import { formatSpanishWeekday } from '@/lib/costeoPosKeyboardEngine';
 
 interface InsumoRegistro {
   id: string;
   hora: string;
   usuario: string;
-  tipo: 'BODEGA_A_COCINA' | 'INVENTARIO_INICIAL_COCINA' | 'DEVOLUCION_COCINA' | 'COCINA_CIERRE' | 'CONSUMO' | 'BODEGA_APERTURA' | 'BODEGA_CIERRE';
+  tipo: 'BODEGA_A_COCINA' | 'INVENTARIO_INICIAL_COCINA' | 'DEVOLUCION_COCINA' | 'COCINA_CIERRE' | 'CONSUMO' | 'MERMA' | 'BODEGA_APERTURA' | 'BODEGA_CIERRE';
   presentacion?: 'Entero' | 'Porcion';
   origen: string;
   destino: string;
@@ -1587,6 +1588,7 @@ export default function CosteoDiarioPage() {
     devoluciones: false,
     cierre: true,
     consumos: true,
+    mermas: true,
     bodegaCierre: true,
   });
 
@@ -1615,8 +1617,14 @@ export default function CosteoDiarioPage() {
   const [productosVentaList, setProductosVentaList] = useState<any[]>([]);
   const [consumoResponsable, setConsumoResponsable] = useState<string>('');
   const [activeOperationalView, setActiveOperationalView] = usePersistedState<
-    'TRASLADOS' | 'COCINA_APERTURA' | 'DEVOLUCIONES' | 'COCINA_CIERRE' | 'CONSUMOS' | 'BODEGA_APERTURA' | 'BODEGA_CIERRE'
+    'TRASLADOS' | 'COCINA_APERTURA' | 'DEVOLUCIONES' | 'COCINA_CIERRE' | 'CONSUMOS' | 'MERMAS' | 'BODEGA'
   >('costeo_operational_view', 'TRASLADOS');
+
+  useEffect(() => {
+    if ((activeOperationalView as string) === 'BODEGA_APERTURA' || (activeOperationalView as string) === 'BODEGA_CIERRE') {
+      setActiveOperationalView('BODEGA');
+    }
+  }, [activeOperationalView, setActiveOperationalView]);
   const [incluirCocinaApertura, setIncluirCocinaApertura] = usePersistedState<boolean>('costeo_incluir_apertura', true);
   const [incluirDevoluciones, setIncluirDevoluciones] = usePersistedState<boolean>('costeo_incluir_devoluciones', false);
   const [openInvoiceTooltipId, setOpenInvoiceTooltipId] = useState<string | null>(null);
@@ -1657,7 +1665,7 @@ export default function CosteoDiarioPage() {
   // Estado del Slide-over para Añadir Conteos Masivos por Texto
   const [isConteosDrawerOpen, setIsConteosDrawerOpen] = useState(false);
   const [conteosTargetView, setConteosTargetView] = useState<
-    'COCINA_APERTURA' | 'TRASLADOS' | 'DEVOLUCIONES' | 'COCINA_CIERRE' | 'BODEGA_APERTURA' | 'BODEGA_CIERRE'
+    'COCINA_APERTURA' | 'TRASLADOS' | 'DEVOLUCIONES' | 'COCINA_CIERRE' | 'MERMAS' | 'BODEGA' | 'BODEGA_APERTURA' | 'BODEGA_CIERRE'
   >('COCINA_CIERRE');
   const [conteosActionMode, setConteosActionMode] = useState<'SUMAR' | 'REEMPLAZAR'>('SUMAR');
   const [conteosRawText, setConteosRawText] = useState('');
@@ -1673,12 +1681,13 @@ export default function CosteoDiarioPage() {
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      const section = params.get('section');
+      const rawSec = params.get('section')?.toUpperCase();
+      const normalizedSec = (rawSec === 'BODEGA_APERTURA' || rawSec === 'BODEGA_CIERRE') ? 'BODEGA' : rawSec;
       if (
-        section &&
-        ['TRASLADOS', 'COCINA_APERTURA', 'DEVOLUCIONES', 'COCINA_CIERRE', 'CONSUMOS', 'BODEGA_APERTURA', 'BODEGA_CIERRE'].includes(section)
+        normalizedSec &&
+        ['TRASLADOS', 'COCINA_APERTURA', 'DEVOLUCIONES', 'COCINA_CIERRE', 'CONSUMOS', 'MERMAS', 'BODEGA'].includes(normalizedSec)
       ) {
-        setActiveOperationalView(section as any);
+        setActiveOperationalView(normalizedSec as any);
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1952,13 +1961,13 @@ export default function CosteoDiarioPage() {
     e.preventDefault();
     if (!activeDrawerInsumo || !activeSheet) return;
 
-    const operationalType: 'BODEGA_A_COCINA' | 'INVENTARIO_INICIAL_COCINA' | 'DEVOLUCION_COCINA' | 'COCINA_CIERRE' | 'BODEGA_APERTURA' | 'BODEGA_CIERRE' | 'CONSUMO' = 
+    const operationalType: 'BODEGA_A_COCINA' | 'INVENTARIO_INICIAL_COCINA' | 'DEVOLUCION_COCINA' | 'COCINA_CIERRE' | 'BODEGA_APERTURA' | 'BODEGA_CIERRE' | 'CONSUMO' | 'MERMA' = 
       activeOperationalView === 'COCINA_APERTURA' ? 'INVENTARIO_INICIAL_COCINA' :
       activeOperationalView === 'DEVOLUCIONES' ? 'DEVOLUCION_COCINA' :
       activeOperationalView === 'COCINA_CIERRE' ? 'COCINA_CIERRE' :
       activeOperationalView === 'CONSUMOS' ? 'CONSUMO' :
-      activeOperationalView === 'BODEGA_APERTURA' ? 'BODEGA_APERTURA' :
-      activeOperationalView === 'BODEGA_CIERRE' ? 'BODEGA_CIERRE' : 'BODEGA_A_COCINA';
+      activeOperationalView === 'MERMAS' ? 'MERMA' :
+      activeOperationalView === 'BODEGA' ? 'BODEGA_CIERRE' : 'BODEGA_A_COCINA';
 
     const evalResult = evaluateQtyFormula(drawerQtyFormula);
     const typedUnitPrice = parseFloat(drawerUnitPrice);
@@ -2077,8 +2086,8 @@ export default function CosteoDiarioPage() {
       activeOperationalView === 'DEVOLUCIONES' ? { origen: 'Cocina Principal', destino: 'Bodega General' } :
       activeOperationalView === 'COCINA_CIERRE' ? { origen: 'Cocina Principal', destino: 'Inventario Cierre Cocina' } :
       activeOperationalView === 'COCINA_APERTURA' ? { origen: 'Inventario Cocina (Amanece)', destino: 'Cocina Principal' } :
-      activeOperationalView === 'BODEGA_APERTURA' ? { origen: 'Inventario Bodega', destino: 'Bodega General' } :
-      activeOperationalView === 'BODEGA_CIERRE' ? { origen: 'Bodega General', destino: 'Inventario Cierre Bodega' } :
+      activeOperationalView === 'MERMAS' ? { origen: 'Cocina / Bodega', destino: 'Merma / Baja' } :
+      activeOperationalView === 'BODEGA' ? { origen: 'Bodega General', destino: 'Inventario Bodega' } :
       { origen: 'Bodega General', destino: 'Cocina Principal' };
 
     let updatedRegistros: InsumoRegistro[] = [];
@@ -2322,10 +2331,10 @@ export default function CosteoDiarioPage() {
       filteredRegs = regs.filter(r => r.tipo === 'COCINA_CIERRE');
     } else if (activeOperationalView === 'CONSUMOS') {
       filteredRegs = regs.filter(r => r.tipo === 'CONSUMO');
-    } else if (activeOperationalView === 'BODEGA_APERTURA') {
-      filteredRegs = regs.filter(r => r.tipo === 'BODEGA_APERTURA');
-    } else if (activeOperationalView === 'BODEGA_CIERRE') {
-      filteredRegs = regs.filter(r => r.tipo === 'BODEGA_CIERRE');
+    } else if (activeOperationalView === 'MERMAS') {
+      filteredRegs = regs.filter(r => r.tipo === 'MERMA');
+    } else if (activeOperationalView === 'BODEGA') {
+      filteredRegs = regs.filter(r => r.tipo === 'BODEGA_CIERRE' || r.tipo === 'BODEGA_APERTURA');
     } else {
       // activeOperationalView === 'TRASLADOS'
       filteredRegs = regs.filter(r => {
@@ -2434,6 +2443,17 @@ export default function CosteoDiarioPage() {
     }, 0);
   };
 
+  const calculateCostoMermas = (sheet?: CosteoSheet): number => {
+    if (!sheet) return 0;
+    return sheet.categories.reduce((acc, cat) => {
+      return acc + cat.items.reduce((cAcc, it) => {
+        const regs = it.registros || [];
+        const sum = regs.filter(r => r.tipo === 'MERMA').reduce((s, r) => s + r.total, 0);
+        return cAcc + sum;
+      }, 0);
+    }, 0);
+  };
+
   const calculateCostoBodegaApertura = (sheet?: CosteoSheet): number => {
     if (!sheet) return 0;
     return sheet.categories.reduce((acc, cat) => {
@@ -2461,9 +2481,11 @@ export default function CosteoDiarioPage() {
   const totalDevoluciones = calculateTotalDevoluciones(activeSheet);
   const costoCierre = calculateCostoCierre(activeSheet);
   const costoConsumos = calculateCostoConsumos(activeSheet);
+  const costoMermas = calculateCostoMermas(activeSheet);
   const costoBodegaApertura = calculateCostoBodegaApertura(activeSheet);
   const costoBodegaCierre = calculateCostoBodegaCierre(activeSheet);
-  const consumoReal = Math.max(0, costoApertura + costoTraslados - totalDevoluciones - costoCierre + costoConsumos);
+  const costoBodegaTotal = costoBodegaCierre + costoBodegaApertura;
+  const consumoReal = Math.max(0, costoApertura + costoTraslados - totalDevoluciones - costoCierre + costoConsumos + costoMermas);
   const ventasDia = activeSheet?.posSales || 0;
   const rendimientoDia = ventasDia - consumoReal;
   const foodCostPct = ventasDia > 0 ? (consumoReal / ventasDia) * 100 : 0;
@@ -2500,6 +2522,8 @@ export default function CosteoDiarioPage() {
         devoluciones: { count: 0, total: 0 },
         cierre: { count: 0, total: 0 },
         consumos: { count: 0, total: 0 },
+        mermas: { count: 0, total: 0 },
+        bodega: { count: 0, total: 0 },
         bodegaApertura: { count: 0, total: 0 },
         bodegaCierre: { count: 0, total: 0 },
       };
@@ -2512,6 +2536,7 @@ export default function CosteoDiarioPage() {
     let bodApCount = 0, bodApTotal = 0;
     let bodCieCount = 0, bodCieTotal = 0;
     let consumosCount = 0, consumosTotal = 0;
+    let mermasCount = 0, mermasTotal = 0;
 
     activeSheet.categories.forEach(cat => {
       cat.items.forEach(it => {
@@ -2537,6 +2562,9 @@ export default function CosteoDiarioPage() {
           } else if (r.tipo === 'CONSUMO') {
             consumosCount++;
             consumosTotal += Number(r.total || 0);
+          } else if (r.tipo === 'MERMA') {
+            mermasCount++;
+            mermasTotal += Number(r.total || 0);
           }
         });
       });
@@ -2548,6 +2576,8 @@ export default function CosteoDiarioPage() {
       devoluciones: { count: devCount, total: Math.round(devTotal) },
       cierre: { count: cieCount, total: Math.round(cieTotal) },
       consumos: { count: consumosCount, total: Math.round(consumosTotal) },
+      mermas: { count: mermasCount, total: Math.round(mermasTotal) },
+      bodega: { count: bodCieCount + bodApCount, total: Math.round(bodCieTotal + bodApTotal) },
       bodegaApertura: { count: bodApCount, total: Math.round(bodApTotal) },
       bodegaCierre: { count: bodCieCount, total: Math.round(bodCieTotal) },
     };
@@ -2717,13 +2747,13 @@ export default function CosteoDiarioPage() {
     const finalUnit = unitOption.baseUnit;
     const finalTotal = Math.round(finalQty * price);
 
-    const operationalType: 'BODEGA_A_COCINA' | 'INVENTARIO_INICIAL_COCINA' | 'DEVOLUCION_COCINA' | 'COCINA_CIERRE' | 'BODEGA_APERTURA' | 'BODEGA_CIERRE' | 'CONSUMO' = 
+    const operationalType: 'BODEGA_A_COCINA' | 'INVENTARIO_INICIAL_COCINA' | 'DEVOLUCION_COCINA' | 'COCINA_CIERRE' | 'BODEGA_APERTURA' | 'BODEGA_CIERRE' | 'CONSUMO' | 'MERMA' = 
       activeOperationalView === 'COCINA_APERTURA' ? 'INVENTARIO_INICIAL_COCINA' :
       activeOperationalView === 'DEVOLUCIONES' ? 'DEVOLUCION_COCINA' :
       activeOperationalView === 'COCINA_CIERRE' ? 'COCINA_CIERRE' :
       activeOperationalView === 'CONSUMOS' ? 'CONSUMO' :
-      activeOperationalView === 'BODEGA_APERTURA' ? 'BODEGA_APERTURA' :
-      activeOperationalView === 'BODEGA_CIERRE' ? 'BODEGA_CIERRE' : 'BODEGA_A_COCINA';
+      activeOperationalView === 'MERMAS' ? 'MERMA' :
+      activeOperationalView === 'BODEGA' ? 'BODEGA_CIERRE' : 'BODEGA_A_COCINA';
 
     const now = new Date();
     const horaAuto = now.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', hour12: true });
@@ -3444,7 +3474,11 @@ Trucha 8`;
     };
 
     setSheets(sheets.map(s => s.id === activeSheet.id ? updatedSheet : s));
-    setActiveOperationalView(conteosTargetView);
+    setActiveOperationalView(
+      conteosTargetView === 'BODEGA_APERTURA' || conteosTargetView === 'BODEGA_CIERRE'
+        ? 'BODEGA'
+        : conteosTargetView
+    );
     setIsConteosDrawerOpen(false);
     setConteosSuccessToast(`✓ ${parsedConteosList.length} conteos guardados (${conteosActionMode === 'SUMAR' ? 'adicionados +' : 'reemplazados ='})`);
     setTimeout(() => setConteosSuccessToast(''), 4000);
@@ -3532,22 +3566,22 @@ Trucha 8`;
       {/* SECCIÓN SUPERIOR STICKY / FIJA: PESTAÑAS + SUBHEADER ACCIONES*/}
       {/* Toda esta sección se queda quieta al hacer scroll down       */}
       {/* ============================================================ */}
-      <div className="shrink-0 bg-white border-b border-slate-200 z-20 shadow-2xs">
+      <div className="shrink-0 bg-white border-b border-zinc-300 z-20">
         
-        {/* 1. BARRA DE PESTAÑAS (TABS) */}
-        <div className="bg-slate-100/90 border-b border-slate-200 px-3 pt-2 flex items-center justify-between overflow-x-auto select-none">
-          <div className="flex items-center gap-1 min-w-0">
+        {/* 1. BARRA DE PESTAÑAS (TABS) - Estilo Editorial 1px Blanco */}
+        <div className="bg-white border-b border-zinc-200 px-3 pt-2 flex items-center justify-between overflow-x-auto select-none">
+          <div className="flex items-center gap-0 min-w-0">
             
             {/* Tab principal: Vistas de Costeo */}
             <button
               onClick={() => setActiveTabId(null)}
-              className={`flex items-center gap-2 px-3 py-2 text-xs rounded-t-md transition-colors border-t-2 ${
+              className={`flex items-center gap-2 px-3.5 py-2 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] rounded-none transition-colors border-t-2 border-r border-l border-zinc-200 cursor-pointer ${
                 activeTabId === null
-                  ? 'bg-white text-slate-900 border-orange-600 font-semibold shadow-2xs border-x border-slate-200'
-                  : 'text-slate-600 hover:text-slate-900 border-transparent hover:bg-slate-200/60 font-medium'
+                  ? 'bg-[#111111] text-white border-t-[#111111]'
+                  : 'bg-white text-zinc-600 hover:text-[#111111] border-t-transparent hover:bg-zinc-50'
               }`}
             >
-              <TableProperties className="w-3.5 h-3.5 text-slate-500" />
+              <TableProperties className="w-3.5 h-3.5" />
               <span>Vistas de Costeo</span>
             </button>
 
@@ -3556,22 +3590,23 @@ Trucha 8`;
               const sh = sheets.find(s => s.id === tabId);
               if (!sh) return null;
               const isActive = activeTabId === tabId;
+              const dayShort = formatSpanishWeekday(sh.dateStr, 'short').toUpperCase();
 
               return (
                 <div
                   key={tabId}
                   onClick={() => setActiveTabId(tabId)}
-                  className={`group flex items-center gap-2 px-3 py-2 text-xs rounded-t-md cursor-pointer transition-all border-t-2 max-w-[240px] ${
+                  className={`group flex items-center gap-2 px-3 py-2 font-mono text-[10.5px] rounded-none cursor-pointer transition-all border-t-2 border-r border-zinc-200 max-w-[260px] ${
                     isActive
-                      ? 'bg-white text-slate-900 border-orange-600 font-semibold shadow-2xs border-x border-slate-200'
-                      : 'text-slate-600 hover:text-slate-900 border-transparent hover:bg-slate-200/60 font-medium'
+                      ? 'bg-[#111111] text-white border-t-[#111111] font-bold'
+                      : 'bg-white text-zinc-600 hover:text-[#111111] border-t-transparent hover:bg-zinc-50 font-medium'
                   }`}
                 >
-                  <FileSpreadsheet className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-orange-600' : 'text-slate-400'}`} />
-                  <span className="truncate">{sh.title.split(' - ')[0]}</span>
+                  <FileSpreadsheet className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-emerald-400' : 'text-zinc-400'}`} />
+                  <span className="truncate">{sh.dateStr}{dayShort ? ` · ${dayShort}` : ''}</span>
                   <button
                     onClick={(e) => handleCloseTab(e, tabId)}
-                    className="opacity-60 hover:opacity-100 hover:bg-slate-200 p-0.5 rounded text-slate-400 hover:text-slate-700"
+                    className={`p-0.5 rounded-none ${isActive ? 'text-zinc-300 hover:text-white hover:bg-white/15' : 'text-zinc-400 hover:text-zinc-800 hover:bg-zinc-200'}`}
                     title="Cerrar pestaña"
                   >
                     <X className="w-3 h-3" />
@@ -3585,7 +3620,7 @@ Trucha 8`;
             <button
               type="button"
               onClick={() => setIsModalOpen(true)}
-              className="p-1.5 ml-1 text-slate-500 hover:text-slate-900 hover:bg-slate-200 rounded-md transition-colors cursor-pointer flex items-center justify-center"
+              className="p-2 ml-1 border border-zinc-200 bg-white text-zinc-600 hover:text-[#111111] hover:bg-zinc-50 rounded-none transition-colors cursor-pointer flex items-center justify-center"
               title="Crear nueva hoja de costeo"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -3601,33 +3636,40 @@ Trucha 8`;
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setActiveTabId(null)}
-                  className="text-xs text-slate-600 hover:text-slate-900 flex items-center gap-1 font-medium bg-slate-100 hover:bg-slate-200 px-2 py-1 rounded transition-colors"
+                  className="font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-zinc-700 hover:text-[#111111] flex items-center gap-1.5 bg-white hover:bg-zinc-50 border border-zinc-300 px-2.5 py-1 rounded-none transition-colors cursor-pointer"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <ArrowLeft className="w-3 h-3" />
                   <span>Volver a Hojas de Costeo</span>
                 </button>
               </div>
-              <h1 className="text-base md:text-lg font-bold text-slate-900 mt-1">
-                {activeSheet.title}
+              <h1 className="text-base md:text-lg font-extrabold text-[#111111] mt-1 tracking-tight flex items-center gap-2 flex-wrap">
+                <span>{activeSheet.title}</span>
+                {formatSpanishWeekday(activeSheet.dateStr, 'long') && (
+                  <span
+                    data-testid="costeo-sheet-weekday-badge"
+                    className="px-2 py-0.5 border border-zinc-300 bg-white font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-zinc-800 rounded-none"
+                  >
+                    {formatSpanishWeekday(activeSheet.dateStr, 'long')}
+                  </span>
+                )}
               </h1>
-              <p className="text-xs text-slate-500">
-                Fecha: <span className="font-medium text-slate-700">{activeSheet.dateStr}</span> · {activeSheet.categories.reduce((acc, c) => acc + c.items.length, 0)} insumos registrados
+              <p className="font-mono text-[11px] text-zinc-500">
+                Fecha: <span className="font-bold text-zinc-800 capitalize">{formatSpanishWeekday(activeSheet.dateStr, 'long')}</span>, <span className="font-bold text-zinc-800">{activeSheet.dateStr}</span> · {activeSheet.categories.reduce((acc, c) => acc + c.items.length, 0)} insumos registrados
               </p>
             </div>
 
-            {/* Botones en el subheader para Acciones de la Hoja (Móvil nativo: 2 columnas completas) */}
+            {/* Botones en el subheader para Acciones de la Hoja */}
             <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 w-full sm:w-auto shrink-0 mt-1 sm:mt-0">
               {conteosSuccessToast && (
-                <div className="col-span-2 sm:col-span-1 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md animate-fade-in text-center">
+                <div className="col-span-2 sm:col-span-1 text-xs font-mono font-bold text-emerald-800 bg-emerald-50 border border-emerald-300 px-2.5 py-1 rounded-none animate-fade-in text-center">
                   {conteosSuccessToast}
                 </div>
               )}
-              {/* Botón Principal: Añadir Conteos (Se mantiene visible) */}
               {!isSheetCerrado && (
                 <>
                   <Link
                     href={`/costeo-diario/pos?fecha=${encodeURIComponent(activeSheet.dateStr)}&vista=${encodeURIComponent(activeOperationalView)}`}
-                    className="flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 border border-slate-900 rounded-lg sm:rounded-md transition-all shadow-2xs cursor-pointer touch-manipulation active:scale-95 whitespace-nowrap"
+                    className="flex items-center justify-center gap-1.5 h-8 px-3 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] text-white bg-[#111111] hover:bg-zinc-800 border border-[#111111] rounded-none transition-all cursor-pointer touch-manipulation whitespace-nowrap"
                     title="Abrir interfaz táctil de Ingreso Rápido"
                   >
                     <Calculator className="w-3.5 h-3.5 text-emerald-400" />
@@ -3641,30 +3683,30 @@ Trucha 8`;
                       setConteosTargetView(activeOperationalView === 'CONSUMOS' ? 'COCINA_CIERRE' : activeOperationalView);
                       refreshCatalog(conteosRawText);
                     }}
-                    className="flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 hover:text-slate-900 border border-slate-300 rounded-lg sm:rounded-md transition-all shadow-2xs cursor-pointer group touch-manipulation active:scale-95 whitespace-nowrap"
+                    className="flex items-center justify-center gap-1.5 h-8 px-3 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] text-[#111111] bg-white hover:bg-zinc-50 border border-zinc-300 rounded-none transition-all cursor-pointer group touch-manipulation whitespace-nowrap"
                     title="Añadir conteos de texto rápido"
                   >
-                    <ClipboardList className="w-3.5 h-3.5 text-slate-500 group-hover:text-slate-900" />
+                    <ClipboardList className="w-3.5 h-3.5 text-zinc-600 group-hover:text-[#111111]" />
                     <span>Añadir Conteos</span>
                   </button>
                 </>
               )}
 
-              {/* Botón Desplegable Único de Utilidades (Exportar informe, Importar conteos, Limpiar hoja) */}
+              {/* Botón Desplegable Único de Utilidades */}
               <div className="relative" ref={utilidadesMenuRef}>
                 <button
                   type="button"
                   onClick={() => setIsUtilidadesOpen(!isUtilidadesOpen)}
-                  className="flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 hover:text-slate-900 border border-slate-300 rounded-lg sm:rounded-md transition-all shadow-2xs cursor-pointer group touch-manipulation active:scale-95 whitespace-nowrap"
+                  className="w-full flex items-center justify-center gap-1.5 h-8 px-3 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] text-[#111111] bg-white hover:bg-zinc-50 border border-zinc-300 rounded-none transition-all cursor-pointer group touch-manipulation whitespace-nowrap"
                   title="Utilidades (Exportar informe, importar conteos, limpiar hoja)"
                 >
-                  <Settings className="w-3.5 h-3.5 text-slate-500 group-hover:text-slate-900" />
+                  <Settings className="w-3.5 h-3.5 text-zinc-600 group-hover:text-[#111111]" />
                   <span>Utilidades</span>
-                  <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform duration-150 ${isUtilidadesOpen ? 'rotate-180' : ''}`} />
+                  <ChevronDown className={`w-3 h-3 text-zinc-400 transition-transform duration-150 ${isUtilidadesOpen ? 'rotate-180' : ''}`} />
                 </button>
 
                 {isUtilidadesOpen && (
-                  <div className="absolute right-0 mt-1.5 w-48 bg-white border border-slate-200 rounded-xl shadow-xl z-50 py-1 divide-y divide-slate-100 animate-fade-in ring-1 ring-slate-900/5">
+                  <div className="absolute right-0 mt-1 w-52 bg-white border border-zinc-300 rounded-none shadow-xl z-50 py-1 divide-y divide-zinc-200 animate-fade-in">
                     <div className="py-1">
                       <button
                         type="button"
@@ -3804,43 +3846,49 @@ Trucha 8`;
               {filteredSheets.length} {filteredSheets.length === 1 ? 'hoja registrada' : 'hojas registradas'}
             </p>
 
-            {/* Listado de Tarjetas Minimalistas */}
-            <div className="space-y-2">
+            {/* Listado de Tarjetas Editoriales 1px Blanco Puro */}
+            <div className="border-t border-l border-zinc-300 bg-white">
               {filteredSheets.map(sh => {
                 const totalCOP = calculateSheetTotal(sh);
                 const isOpen = openTabs.includes(sh.id);
+                const dayLong = formatSpanishWeekday(sh.dateStr, 'long');
 
                 return (
                   <div
                     key={sh.id}
                     onClick={() => handleOpenSheet(sh.id)}
-                    className="group flex flex-col sm:flex-row sm:items-center justify-between p-3.5 px-4 bg-white border border-slate-200 hover:border-slate-300 hover:bg-slate-50/70 rounded-lg cursor-pointer transition-all gap-2"
+                    className="group flex flex-col sm:flex-row sm:items-center justify-between p-3.5 px-4 bg-white border-r border-b border-zinc-300 hover:bg-zinc-50 rounded-none cursor-pointer transition-all gap-2"
                   >
                     <div className="flex items-start gap-3">
-                      <div className="p-2 rounded-md bg-slate-100 text-slate-600 group-hover:text-slate-900 transition-colors mt-0.5 sm:mt-0">
+                      <div className="p-2 rounded-none border border-zinc-200 bg-white text-zinc-700 group-hover:text-[#111111] transition-colors mt-0.5 sm:mt-0">
                         <FileSpreadsheet className="w-4 h-4" />
                       </div>
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="text-sm font-semibold text-slate-900 group-hover:text-orange-600 transition-colors">
+                          <h3 className="text-sm font-bold text-[#111111] group-hover:text-blue-700 transition-colors">
                             {sh.title}
                           </h3>
+                          {dayLong && (
+                            <span className="font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-zinc-700 bg-white px-1.5 py-0.5 border border-zinc-300 rounded-none">
+                              {dayLong}
+                            </span>
+                          )}
                           {isOpen && (
-                            <span className="text-[10px] text-slate-600 bg-slate-100 px-1.5 py-0.2 rounded border border-slate-200">
-                              Abierta en pestaña
+                            <span className="font-mono text-[10px] text-zinc-700 bg-zinc-100 px-1.5 py-0.5 rounded-none border border-zinc-300 uppercase">
+                              Abierta
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-2 flex-wrap">
-                          <span>{sh.categories.reduce((acc, c) => acc + c.items.length, 0)} insumos registrados</span>
-                          <span>•</span>
-                          <span className="font-medium text-slate-700">
+                        <p className="font-mono text-[11px] text-zinc-500 mt-1 flex items-center gap-2 flex-wrap">
+                          <span>{sh.categories.reduce((acc, c) => acc + c.items.length, 0)} insumos</span>
+                          <span>·</span>
+                          <span className="font-bold text-zinc-800 tabular-nums">
                             Costo total: ${totalCOP.toLocaleString('es-CO')} COP
                           </span>
                           {sh.posSales > 0 && (
                             <>
-                              <span>•</span>
-                              <span>Venta POS: ${sh.posSales.toLocaleString('es-CO')}</span>
+                              <span>·</span>
+                              <span className="tabular-nums">Venta POS: ${sh.posSales.toLocaleString('es-CO')}</span>
                             </>
                           )}
                         </p>
@@ -3853,7 +3901,7 @@ Trucha 8`;
                           e.stopPropagation();
                           handleOpenSheet(sh.id);
                         }}
-                        className="text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-md transition-colors"
+                        className="font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] text-[#111111] bg-white hover:bg-[#111111] hover:text-white border border-zinc-300 px-3 py-1.5 rounded-none transition-colors cursor-pointer"
                       >
                         Abrir
                       </button>
@@ -3877,132 +3925,57 @@ Trucha 8`;
             <div className="flex-1 w-full min-w-0 space-y-3.5">
 
               {/* -------------------------------------------------------- */}
-              {/* SELECTOR DE VISTAS OPERATIVAS (Scroll horizontal estilizado) */}
-              {/* Permite alternar rápidamente entre Cocina, Consumos y Bodega */}
+              {/* SELECTOR DE VISTAS OPERATIVAS (Tira Segmentada 1px Blanca) */}
               {/* -------------------------------------------------------- */}
-              <div className="bg-slate-100 p-1 rounded-xl flex items-center gap-1 overflow-x-auto select-none shadow-inner border border-slate-200/80 scrollbar-none">
-                <button
-                  type="button"
-                  onClick={() => setActiveOperationalView('COCINA_APERTURA')}
-                  className={`shrink-0 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation ${
-                    activeOperationalView === 'COCINA_APERTURA'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                  }`}
-                >
-                  <span>Apertura</span>
-                  {clearSheetStats.apertura.count > 0 && (
-                    <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.2 rounded-full font-mono">
-                      {clearSheetStats.apertura.count}
-                    </span>
-                  )}
-                </button>
+              <div className="overflow-x-auto select-none scrollbar-none">
+                <div className="inline-flex min-w-full sm:min-w-0 items-center border border-zinc-300 bg-white rounded-none divide-x divide-zinc-300">
+                  {[
+                    { key: 'COCINA_APERTURA' as const, label: 'Apertura', count: clearSheetStats.apertura.count },
+                    { key: 'TRASLADOS' as const, label: 'Traslados', count: clearSheetStats.movimientos.count },
+                    { key: 'DEVOLUCIONES' as const, label: 'Devoluciones', count: clearSheetStats.devoluciones.count },
+                    { key: 'COCINA_CIERRE' as const, label: 'Cierre', count: clearSheetStats.cierre.count },
+                    { key: 'CONSUMOS' as const, label: 'Consumos', count: clearSheetStats.consumos.count, accent: 'purple' as const },
+                    { key: 'MERMAS' as const, label: 'Mermas', count: clearSheetStats.mermas.count, accent: 'rose' as const },
+                    { key: 'BODEGA' as const, label: 'Bodega', count: clearSheetStats.bodega.count },
+                  ].map((tab) => {
+                    const active = activeOperationalView === tab.key;
+                    const activeCls =
+                      tab.accent === 'purple'
+                        ? 'bg-purple-800 text-white'
+                        : tab.accent === 'rose'
+                          ? 'bg-rose-700 text-white'
+                          : 'bg-[#111111] text-white';
+                    const idleCls =
+                      tab.accent === 'purple'
+                        ? 'bg-white text-purple-800 hover:bg-purple-50'
+                        : tab.accent === 'rose'
+                          ? 'bg-white text-rose-700 hover:bg-rose-50'
+                          : 'bg-white text-zinc-700 hover:bg-zinc-50 hover:text-[#111111]';
 
-                <button
-                  type="button"
-                  onClick={() => setActiveOperationalView('TRASLADOS')}
-                  className={`shrink-0 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation ${
-                    activeOperationalView === 'TRASLADOS'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                  }`}
-                >
-                  <span>Traslados</span>
-                  {clearSheetStats.movimientos.count > 0 && (
-                    <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.2 rounded-full font-mono">
-                      {clearSheetStats.movimientos.count}
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveOperationalView('DEVOLUCIONES')}
-                  className={`shrink-0 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation ${
-                    activeOperationalView === 'DEVOLUCIONES'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                  }`}
-                >
-                  <span>Devoluciones</span>
-                  {clearSheetStats.devoluciones.count > 0 && (
-                    <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.2 rounded-full font-mono">
-                      {clearSheetStats.devoluciones.count}
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveOperationalView('COCINA_CIERRE')}
-                  className={`shrink-0 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation ${
-                    activeOperationalView === 'COCINA_CIERRE'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                  }`}
-                >
-                  <span>Cierre</span>
-                  {clearSheetStats.cierre.count > 0 && (
-                    <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.2 rounded-full font-mono">
-                      {clearSheetStats.cierre.count}
-                    </span>
-                  )}
-                </button>
-
-                <span className="h-4 w-px bg-slate-300 mx-0.5 shrink-0" />
-
-                <button
-                  type="button"
-                  onClick={() => setActiveOperationalView('CONSUMOS')}
-                  className={`shrink-0 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation ${
-                    activeOperationalView === 'CONSUMOS'
-                      ? 'bg-white text-purple-900 shadow-xs ring-1 ring-purple-200'
-                      : 'text-purple-700 hover:text-purple-900 hover:bg-purple-50/60'
-                  }`}
-                >
-                  <span>Consumos</span>
-                  {clearSheetStats.consumos.count > 0 && (
-                    <span className="text-[10px] bg-purple-100 text-purple-800 px-1.5 py-0.2 rounded-full font-mono font-bold">
-                      {clearSheetStats.consumos.count}
-                    </span>
-                  )}
-                </button>
-
-                <span className="h-4 w-px bg-slate-300 mx-0.5 shrink-0" />
-
-                <button
-                  type="button"
-                  onClick={() => setActiveOperationalView('BODEGA_APERTURA')}
-                  className={`shrink-0 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation ${
-                    activeOperationalView === 'BODEGA_APERTURA'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                  }`}
-                >
-                  <span>Bodega Apertura</span>
-                  {clearSheetStats.bodegaApertura.count > 0 && (
-                    <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.2 rounded-full font-mono">
-                      {clearSheetStats.bodegaApertura.count}
-                    </span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveOperationalView('BODEGA_CIERRE')}
-                  className={`shrink-0 py-2 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer touch-manipulation ${
-                    activeOperationalView === 'BODEGA_CIERRE'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-                  }`}
-                >
-                  <span>Bodega Cierre</span>
-                  {clearSheetStats.bodegaCierre.count > 0 && (
-                    <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.2 rounded-full font-mono">
-                      {clearSheetStats.bodegaCierre.count}
-                    </span>
-                  )}
-                </button>
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        data-testid={`costeo-sheet-tab-${tab.key}`}
+                        onClick={() => setActiveOperationalView(tab.key)}
+                        className={`shrink-0 h-9 px-3.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] transition-colors flex items-center justify-center gap-2 cursor-pointer touch-manipulation rounded-none ${
+                          active ? activeCls : idleCls
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        {tab.count > 0 && (
+                          <span
+                            className={`text-[10px] px-1.5 py-0.2 font-mono font-bold rounded-none ${
+                              active ? 'bg-white/20 text-white' : 'bg-zinc-100 text-zinc-700 border border-zinc-200'
+                            }`}
+                          >
+                            {tab.count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* -------------------------------------------------------- */}
@@ -4059,18 +4032,18 @@ Trucha 8`;
               {/* -------------------------------------------------------- */}
               {/* BARRA SUPERIOR DE VISTA OPERATIVA Y SWITCHES MINIMALISTAS */}
               {/* -------------------------------------------------------- */}
-              <div className="bg-white border border-slate-200 rounded-lg p-3 px-4 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="bg-white border border-zinc-300 rounded-none p-3 px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <span className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                  <span className="font-mono text-xs font-bold text-[#111111] uppercase tracking-[0.08em]">
                     {activeOperationalView === 'TRASLADOS' && 'Traslados Bodega a Cocina'}
                     {activeOperationalView === 'COCINA_APERTURA' && 'Cocina Apertura (Inventario Inicial)'}
                     {activeOperationalView === 'DEVOLUCIONES' && 'Devoluciones Cocina a Bodega'}
                     {activeOperationalView === 'COCINA_CIERRE' && 'Cocina Cierre'}
                     {activeOperationalView === 'CONSUMOS' && 'Consumos (Insumos y Productos de Venta)'}
-                    {activeOperationalView === 'BODEGA_APERTURA' && 'Bodega Apertura'}
-                    {activeOperationalView === 'BODEGA_CIERRE' && 'Bodega Cierre'}
+                    {activeOperationalView === 'MERMAS' && 'Mermas (Dañados, Vencidos y Deteriorados)'}
+                    {activeOperationalView === 'BODEGA' && 'Bodega General (Existencias)'}
                   </span>
-                  <span className="text-[10px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full font-medium border border-slate-200">
+                  <span className="font-mono text-[10px] bg-white text-zinc-700 px-2 py-0.5 rounded-none font-bold border border-zinc-300 uppercase">
                     Operación Activa
                   </span>
                 </div>
@@ -4151,8 +4124,8 @@ Trucha 8`;
                       {activeOperationalView === 'DEVOLUCIONES' && 'Devoluciones'}
                       {activeOperationalView === 'COCINA_CIERRE' && 'Cierre'}
                       {activeOperationalView === 'CONSUMOS' && 'Consumos'}
-                      {activeOperationalView === 'BODEGA_APERTURA' && 'Bodega Apertura'}
-                      {activeOperationalView === 'BODEGA_CIERRE' && 'Bodega Cierre'}
+                      {activeOperationalView === 'MERMAS' && 'Mermas'}
+                      {activeOperationalView === 'BODEGA' && 'Bodega'}
                     </span>
                   </button>
                   {generalAddSuccessMsg && (
@@ -4163,30 +4136,30 @@ Trucha 8`;
                   )}
                 </div>
               ) : (
-              <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 shadow-2xs space-y-3 relative z-30 transition-all">
+              <div className="bg-white border border-zinc-300 rounded-none p-3.5 sm:p-4 space-y-3 relative z-30 transition-all">
                 {/* Encabezado estético de la barra desplegada */}
-                <div className="flex items-start sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                <div className="flex items-start sm:items-center justify-between gap-2 border-b border-zinc-200 pb-2.5">
                   <div className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center shadow-xs shrink-0">
+                    <div className="w-7 h-7 rounded-none bg-[#111111] text-white flex items-center justify-center shrink-0">
                       <Plus className="w-4 h-4" />
                     </div>
                     <div>
-                      <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide flex items-center gap-2 flex-wrap">
+                      <h3 className="text-xs font-bold text-[#111111] uppercase tracking-wide flex items-center gap-2 flex-wrap">
                         <span>Añadir Insumo</span>
-                        <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full normal-case">
+                        <span className="text-[10px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-none normal-case">
                           ✓ Auto-clasifica categoría
                         </span>
                       </h3>
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-[11px] text-zinc-500">
                         Registrando en:{' '}
-                        <strong className="text-slate-800">
+                        <strong className="text-[#111111]">
                           {activeOperationalView === 'TRASLADOS' && 'Traslados Bodega a Cocina'}
                           {activeOperationalView === 'COCINA_APERTURA' && 'Cocina Apertura'}
                           {activeOperationalView === 'DEVOLUCIONES' && 'Devoluciones Cocina a Bodega'}
                           {activeOperationalView === 'COCINA_CIERRE' && 'Cocina Cierre'}
                           {activeOperationalView === 'CONSUMOS' && 'Consumos'}
-                          {activeOperationalView === 'BODEGA_APERTURA' && 'Bodega Apertura'}
-                          {activeOperationalView === 'BODEGA_CIERRE' && 'Bodega Cierre'}
+                          {activeOperationalView === 'MERMAS' && 'Mermas'}
+                          {activeOperationalView === 'BODEGA' && 'Bodega General'}
                         </strong>
                       </p>
                     </div>
@@ -4573,19 +4546,19 @@ Trucha 8`;
                 return (
                   <div
                     key={cat.id}
-                    className="bg-white border border-slate-200 rounded-lg shadow-2xs transition-all relative z-0 overflow-hidden"
+                    className="bg-white border border-zinc-300 rounded-none transition-all relative z-0 overflow-hidden"
                   >
                     
                     {/* Encabezado de Categoría Interactivo con Expandir/Contraer */}
                     <div 
                       onClick={() => toggleCategoryCollapse(cat.id)}
-                      className="p-2.5 px-4 flex items-center justify-between border-b border-slate-200 bg-slate-50/80 hover:bg-slate-100/70 transition-colors cursor-pointer select-none"
+                      className="p-2.5 px-4 flex items-center justify-between border-b border-zinc-200 bg-white hover:bg-zinc-50 transition-colors cursor-pointer select-none"
                     >
                       <div className="flex items-center gap-2">
-                        <span className={`text-[10px] text-slate-500 transition-transform duration-200 inline-block ${isCollapsed ? '-rotate-90' : 'rotate-0'}`}>
+                        <span className={`text-[10px] text-zinc-500 transition-transform duration-200 inline-block ${isCollapsed ? '-rotate-90' : 'rotate-0'}`}>
                           ▼
                         </span>
-                        <h2 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                        <h2 className="font-mono text-xs font-bold text-[#111111] uppercase tracking-[0.08em]">
                           {cat.name}
                         </h2>
                         <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.2 rounded-full font-medium">
@@ -4861,11 +4834,11 @@ Trucha 8`;
 
             {/* Columna Derecha: Contenedor de Liquidaciones y Enlaces de Navegación */}
             <aside className="w-full lg:w-80 xl:w-88 shrink-0 space-y-4 lg:sticky lg:top-4">
-              <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-2xs space-y-4">
+              <div className="bg-white border border-zinc-300 rounded-none p-4 space-y-4">
                 {/* Encabezado: LIQUIDACIÓN COCINA DEL DIA */}
-                <div className="border-b border-slate-100 pb-2.5">
-                  <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                    LIQUIDACIÓN COCINA DEL DIA
+                <div className="border-b border-zinc-200 pb-2.5">
+                  <h3 className="font-mono text-xs font-bold text-[#111111] uppercase tracking-[0.08em]">
+                    LIQUIDACIÓN COCINA DEL DÍA
                   </h3>
                 </div>
 
@@ -4967,109 +4940,111 @@ Trucha 8`;
                   <button
                     type="button"
                     onClick={() => setActiveOperationalView('CONSUMOS')}
-                    className={`w-full text-left py-1.5 px-2 rounded transition-colors flex items-center justify-between cursor-pointer ${
+                    className={`w-full text-left py-1.5 px-2 rounded-none transition-colors flex items-center justify-between cursor-pointer ${
                       activeOperationalView === 'CONSUMOS'
-                        ? 'bg-slate-100 text-slate-950 font-bold'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                        ? 'bg-zinc-100 text-[#111111] font-bold'
+                        : 'text-zinc-600 hover:text-[#111111] hover:bg-zinc-50'
                     }`}
                   >
                     <span className={activeOperationalView === 'CONSUMOS' ? 'underline' : ''}>
                       Costo Consumos :
                     </span>
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono font-medium text-purple-700">
+                      <span className="font-mono font-medium text-purple-700 tabular-nums">
                         +${costoConsumos.toLocaleString('es-CO')}
                       </span>
                       {activeOperationalView === 'CONSUMOS' && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-slate-900" />
+                        <span className="w-1.5 h-1.5 bg-[#111111]" />
+                      )}
+                    </div>
+                  </button>
+
+                  {/* 6. Costo Mermas (suma al costo) (Linkeado) */}
+                  <button
+                    type="button"
+                    data-testid="liquidacion-mermas-btn"
+                    onClick={() => setActiveOperationalView('MERMAS')}
+                    className={`w-full text-left py-1.5 px-2 rounded-none transition-colors flex items-center justify-between cursor-pointer ${
+                      activeOperationalView === 'MERMAS'
+                        ? 'bg-zinc-100 text-[#111111] font-bold'
+                        : 'text-zinc-600 hover:text-[#111111] hover:bg-zinc-50'
+                    }`}
+                  >
+                    <span className={activeOperationalView === 'MERMAS' ? 'underline' : ''}>
+                      Costo Mermas :
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-medium text-rose-700 tabular-nums">
+                        +${costoMermas.toLocaleString('es-CO')}
+                      </span>
+                      {activeOperationalView === 'MERMAS' && (
+                        <span className="w-1.5 h-1.5 bg-[#111111]" />
                       )}
                     </div>
                   </button>
 
                   {/* Costo Consumo Real Total */}
-                  <div className="flex items-center justify-between pt-2.5 pb-2.5 border-t border-b border-slate-200 bg-slate-50/80 -mx-4 px-4 my-2">
-                    <span className="font-bold text-slate-900">Costo Consumo Real :</span>
-                    <span className="font-mono font-black text-slate-900 text-sm">
-                      ${consumoReal.toLocaleString('es-CO')} <span className="text-[10px] text-slate-500 font-sans font-normal">(Total)</span>
+                  <div className="flex items-center justify-between pt-2.5 pb-2.5 border-t border-b border-zinc-300 bg-white -mx-4 px-4 my-2">
+                    <span className="font-bold text-[#111111]">Costo Consumo Real :</span>
+                    <span className="font-mono font-black text-[#111111] text-sm tabular-nums">
+                      ${consumoReal.toLocaleString('es-CO')} <span className="text-[10px] text-zinc-500 font-sans font-normal">(Total)</span>
                     </span>
                   </div>
 
                   {/* Ventas del Día */}
                   <div className="flex items-center justify-between pt-1">
-                    <span className="text-slate-600">Total de Ventas del día :</span>
-                    <span className="font-mono font-medium text-slate-900">
+                    <span className="text-zinc-600">Total de Ventas del día :</span>
+                    <span className="font-mono font-medium text-[#111111] tabular-nums">
                       ${ventasDia.toLocaleString('es-CO')}
                     </span>
                   </div>
 
                   {/* Rendimiento */}
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-200">
-                    <span className="font-bold text-slate-900">Rendimiento :</span>
-                    <span className={`font-mono font-bold ${rendimientoDia >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                  <div className="flex items-center justify-between pt-2 border-t border-zinc-200">
+                    <span className="font-bold text-[#111111]">Rendimiento :</span>
+                    <span className={`font-mono font-bold tabular-nums ${rendimientoDia >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
                       {rendimientoDia >= 0 ? '+$' : '-$'}{Math.abs(rendimientoDia).toLocaleString('es-CO')} COP
                     </span>
                   </div>
 
                   {/* Food Cost */}
                   <div className="flex items-center justify-between pt-1">
-                    <span className="text-slate-600">Food Cost :</span>
-                    <span className={`font-mono font-semibold ${foodCostPct <= 35 ? 'text-emerald-700' : foodCostPct <= 45 ? 'text-amber-700' : 'text-rose-600'}`}>
+                    <span className="text-zinc-600">Food Cost :</span>
+                    <span className={`font-mono font-semibold tabular-nums ${foodCostPct <= 35 ? 'text-emerald-700' : foodCostPct <= 45 ? 'text-amber-700' : 'text-rose-600'}`}>
                       {foodCostPct.toFixed(1)}%
                     </span>
                   </div>
                 </div>
 
                 {/* LIQUIDACIÓN BODEGA DEL DIA */}
-                <div className="border-t border-slate-200 pt-3">
-                  <div className="border-b border-slate-100 pb-2 mb-2">
-                    <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                      LIQUIDACIÓN BODEGA DEL DIA
+                <div className="border-t border-zinc-300 pt-3">
+                  <div className="border-b border-zinc-200 pb-2 mb-2">
+                    <h3 className="font-mono text-xs font-bold text-[#111111] uppercase tracking-[0.08em]">
+                      LIQUIDACIÓN BODEGA DEL DÍA
                     </h3>
                   </div>
 
                   <div className="space-y-1.5 text-xs">
-                    {/* Bodega Apertura con total liquidado */}
+                    {/* Bodega General unificada */}
                     <button
                       type="button"
-                      onClick={() => setActiveOperationalView('BODEGA_APERTURA')}
-                      className={`w-full text-left py-1.5 px-2 rounded transition-colors flex items-center justify-between cursor-pointer ${
-                        activeOperationalView === 'BODEGA_APERTURA'
-                          ? 'bg-slate-100 text-slate-950 font-bold'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                      data-testid="liquidacion-bodega-btn"
+                      onClick={() => setActiveOperationalView('BODEGA')}
+                      className={`w-full text-left py-1.5 px-2 rounded-none transition-colors flex items-center justify-between cursor-pointer ${
+                        activeOperationalView === 'BODEGA'
+                          ? 'bg-zinc-100 text-[#111111] font-bold'
+                          : 'text-zinc-600 hover:text-[#111111] hover:bg-zinc-50'
                       }`}
                     >
-                      <span className={activeOperationalView === 'BODEGA_APERTURA' ? 'underline' : ''}>
-                        Bodega Apertura :
+                      <span className={activeOperationalView === 'BODEGA' ? 'underline' : ''}>
+                        Existencias Bodega :
                       </span>
                       <div className="flex items-center gap-1.5">
-                        <span className="font-mono font-medium text-slate-900">
-                          ${costoBodegaApertura.toLocaleString('es-CO')}
+                        <span className="font-mono font-bold text-[#111111] tabular-nums">
+                          ${costoBodegaTotal.toLocaleString('es-CO')}
                         </span>
-                        {activeOperationalView === 'BODEGA_APERTURA' && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-slate-900" />
-                        )}
-                      </div>
-                    </button>
-
-                    {/* Bodega Cierre con total liquidado */}
-                    <button
-                      type="button"
-                      onClick={() => setActiveOperationalView('BODEGA_CIERRE')}
-                      className={`w-full text-left py-1.5 px-2 rounded transition-colors flex items-center justify-between cursor-pointer ${
-                        activeOperationalView === 'BODEGA_CIERRE'
-                          ? 'bg-slate-100 text-slate-950 font-bold'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                      }`}
-                    >
-                      <span className={activeOperationalView === 'BODEGA_CIERRE' ? 'underline' : ''}>
-                        Bodega Cierre :
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono font-medium text-slate-900">
-                          ${costoBodegaCierre.toLocaleString('es-CO')}
-                        </span>
-                        {activeOperationalView === 'BODEGA_CIERRE' && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-slate-900" />
+                        {activeOperationalView === 'BODEGA' && (
+                          <span className="w-1.5 h-1.5 bg-[#111111]" />
                         )}
                       </div>
                     </button>
@@ -5774,10 +5749,11 @@ Trucha 8`;
             {(() => {
               const costoCocinaBase = Math.max(0, costoApertura + costoTraslados - totalDevoluciones - costoCierre);
               const consumosInc = exportPdfSelection.consumos ? costoConsumos : 0;
-              const costeoTotalPdf = costoCocinaBase + consumosInc;
+              const mermasInc = exportPdfSelection.mermas !== false ? costoMermas : 0;
+              const costeoTotalPdf = costoCocinaBase + consumosInc + mermasInc;
               const rendimientoPdf = ventasDia - costeoTotalPdf;
               return (
-                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs space-y-1">
+                <div className="bg-white border border-zinc-300 rounded-none p-3 text-xs space-y-1">
                   <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
                     Resumen Liquidación en PDF
                   </div>
@@ -5793,6 +5769,12 @@ Trucha 8`;
                     <div className="flex justify-between text-slate-700">
                       <span>(-) Consumos Internos:</span>
                       <span className="font-mono">-${costoConsumos.toLocaleString('es-CO')}</span>
+                    </div>
+                  )}
+                  {exportPdfSelection.mermas !== false && costoMermas > 0 && (
+                    <div className="flex justify-between text-rose-700">
+                      <span>(-) Mermas y Bajas:</span>
+                      <span className="font-mono">-${costoMermas.toLocaleString('es-CO')}</span>
                     </div>
                   )}
                   <div className="flex justify-between pt-1.5 border-t border-slate-200 font-bold">

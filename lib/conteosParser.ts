@@ -6,6 +6,8 @@ export type SeccionConteoKey =
   | 'DEVOLUCIONES' 
   | 'COCINA_CIERRE' 
   | 'CONSUMOS' 
+  | 'MERMAS'
+  | 'BODEGA'
   | 'BODEGA_APERTURA' 
   | 'BODEGA_CIERRE';
 
@@ -41,17 +43,29 @@ export const SECCIONES_CONTEO_CONFIG: Record<
     label: 'Consumos Internos',
     operationalView: 'CONSUMOS',
     color: 'purple',
-    description: 'Consumos del personal, cortesías o mermas operativas'
+    description: 'Consumos del personal o cortesías'
+  },
+  MERMAS: {
+    label: 'Mermas y Bajas',
+    operationalView: 'MERMAS',
+    color: 'rose',
+    description: 'Insumos dañados, vencidos o deteriorados dados de baja'
+  },
+  BODEGA: {
+    label: 'Bodega General',
+    operationalView: 'BODEGA',
+    color: 'slate',
+    description: 'Conteo de existencias físicas en bodega general'
   },
   BODEGA_APERTURA: {
     label: 'Bodega Apertura',
-    operationalView: 'BODEGA_APERTURA',
+    operationalView: 'BODEGA',
     color: 'teal',
     description: 'Inventario inicial en bodega general'
   },
   BODEGA_CIERRE: {
     label: 'Bodega Cierre (Bebidas)',
-    operationalView: 'BODEGA_CIERRE',
+    operationalView: 'BODEGA',
     color: 'slate',
     description: 'Conteo final de bodega general y bebidas'
   }
@@ -200,6 +214,8 @@ export function parseConteosTxt(
       DEVOLUCIONES: { key: 'DEVOLUCIONES', label: SECCIONES_CONTEO_CONFIG.DEVOLUCIONES.label, items: [] },
       COCINA_CIERRE: { key: 'COCINA_CIERRE', label: SECCIONES_CONTEO_CONFIG.COCINA_CIERRE.label, items: [] },
       CONSUMOS: { key: 'CONSUMOS', label: SECCIONES_CONTEO_CONFIG.CONSUMOS.label, items: [] },
+      MERMAS: { key: 'MERMAS', label: SECCIONES_CONTEO_CONFIG.MERMAS.label, items: [] },
+      BODEGA: { key: 'BODEGA', label: SECCIONES_CONTEO_CONFIG.BODEGA.label, items: [] },
       BODEGA_APERTURA: { key: 'BODEGA_APERTURA', label: SECCIONES_CONTEO_CONFIG.BODEGA_APERTURA.label, items: [] },
       BODEGA_CIERRE: { key: 'BODEGA_CIERRE', label: SECCIONES_CONTEO_CONFIG.BODEGA_CIERRE.label, items: [] }
     },

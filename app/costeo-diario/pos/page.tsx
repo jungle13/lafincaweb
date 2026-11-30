@@ -28,12 +28,17 @@ import {
   resolveOfficialBaseUnit,
 } from '@/lib/posInsumosHelper';
 import {
+  buildCountedTodayBoard,
   buildDraftPartialFromInput,
   computeGridNavigation,
+  computeParallelListNavigation,
+  formatSpanishWeekday,
   isPrintableSearchKey,
+  removeLastDraftPartial,
   summarizeDraftPartials,
   type CosteoFocusZone,
   type DraftPartialCount,
+  type ParallelListAction,
 } from '@/lib/costeoPosKeyboardEngine';
 import { usePersistedState, hasPersistedValue } from '@/lib/usePersistedState';
 import { getCachedData, setCachedData } from '@/lib/dataCache';
@@ -43,10 +48,10 @@ type OperationalViewKey =
   | 'TRASLADOS'
   | 'COCINA_APERTURA'
   | 'COCINA_CIERRE'
-  | 'BODEGA_APERTURA'
-  | 'BODEGA_CIERRE'
+  | 'BODEGA'
   | 'DEVOLUCIONES'
-  | 'CONSUMOS';
+  | 'CONSUMOS'
+  | 'MERMAS';
 
 interface VistaOption {
   key: OperationalViewKey;
@@ -54,16 +59,17 @@ interface VistaOption {
   shortLabel: string;
   dbTipo: string;
   uiTipo: string;
+  matchUiTipos: string[];
 }
 
 const VISTAS_OPERATIVAS: VistaOption[] = [
-  { key: 'TRASLADOS', label: 'Traslados a Cocina', shortLabel: 'Traslados', dbTipo: 'TRASLADO', uiTipo: 'BODEGA_A_COCINA' },
-  { key: 'COCINA_APERTURA', label: 'Cocina Apertura', shortLabel: 'Cocina Ap.', dbTipo: 'APERTURA', uiTipo: 'INVENTARIO_INICIAL_COCINA' },
-  { key: 'COCINA_CIERRE', label: 'Cocina Cierre', shortLabel: 'Cocina Cie.', dbTipo: 'CIERRE', uiTipo: 'COCINA_CIERRE' },
-  { key: 'BODEGA_APERTURA', label: 'Bodega Apertura', shortLabel: 'Bodega Ap.', dbTipo: 'BODEGA_APERTURA', uiTipo: 'BODEGA_APERTURA' },
-  { key: 'BODEGA_CIERRE', label: 'Bodega Cierre', shortLabel: 'Bodega Cie.', dbTipo: 'BODEGA_CIERRE', uiTipo: 'BODEGA_CIERRE' },
-  { key: 'DEVOLUCIONES', label: 'Devoluciones', shortLabel: 'Devoluc.', dbTipo: 'DEVOLUCION', uiTipo: 'DEVOLUCION_COCINA' },
-  { key: 'CONSUMOS', label: 'Consumos (Insumos y Platos)', shortLabel: 'Consumos', dbTipo: 'CONSUMO', uiTipo: 'CONSUMO' },
+  { key: 'TRASLADOS', label: 'Traslados a Cocina', shortLabel: 'Traslados', dbTipo: 'TRASLADO', uiTipo: 'BODEGA_A_COCINA', matchUiTipos: ['BODEGA_A_COCINA'] },
+  { key: 'COCINA_APERTURA', label: 'Cocina Apertura', shortLabel: 'Cocina Ap.', dbTipo: 'APERTURA', uiTipo: 'INVENTARIO_INICIAL_COCINA', matchUiTipos: ['INVENTARIO_INICIAL_COCINA'] },
+  { key: 'COCINA_CIERRE', label: 'Cocina Cierre', shortLabel: 'Cocina Cie.', dbTipo: 'CIERRE', uiTipo: 'COCINA_CIERRE', matchUiTipos: ['COCINA_CIERRE'] },
+  { key: 'BODEGA', label: 'Bodega General', shortLabel: 'Bodega', dbTipo: 'BODEGA_CIERRE', uiTipo: 'BODEGA_CIERRE', matchUiTipos: ['BODEGA_CIERRE', 'BODEGA_APERTURA'] },
+  { key: 'DEVOLUCIONES', label: 'Devoluciones', shortLabel: 'Devoluc.', dbTipo: 'DEVOLUCION', uiTipo: 'DEVOLUCION_COCINA', matchUiTipos: ['DEVOLUCION_COCINA'] },
+  { key: 'CONSUMOS', label: 'Consumos (Insumos y Platos)', shortLabel: 'Consumos', dbTipo: 'CONSUMO', uiTipo: 'CONSUMO', matchUiTipos: ['CONSUMO'] },
+  { key: 'MERMAS', label: 'Mermas (Dañado / Vencido)', shortLabel: 'Mermas', dbTipo: 'MERMA', uiTipo: 'MERMA', matchUiTipos: ['MERMA'] },
 ];
 
 const CATEGORIAS_BASE: Array<{ key: PosMacroCategory; label: string; emoji: string }> = [
@@ -147,6 +153,7 @@ export default function CosteoDiarioPosPage() {
   const [searchText, setSearchText] = useState<string>('');
   const [onlyCounted, setOnlyCounted] = useState<boolean>(false);
   const [consumoResponsable, setConsumoResponsable] = useState<string>('');
+  const [mermaMotivo, setMermaMotivo] = useState<string>('Dañado');
 
   const [selectedItem, setSelectedItem] = useState<PosCatalogItem | null>(null);
   const [selectedEq, setSelectedEq] = useState<PosEquivalenceOption | null>(null);
@@ -167,6 +174,8 @@ export default function CosteoDiarioPosPage() {
   const [catIdx, setCatIdx] = useState<number>(0);
   const [gridIdx, setGridIdx] = useState<number>(0);
   const [gridCols, setGridCols] = useState<number>(4);
+  const [parallelIdx, setParallelIdx] = useState<number>(0);
+  const [parallelAction, setParallelAction] = useState<ParallelListAction>('EDIT');
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const dateInputRef = useRef<HTMLInputElement | null>(null);
@@ -203,16 +212,23 @@ export default function CosteoDiarioPosPage() {
   };
 
   useEffect(() => {
+    if ((activeView as string) === 'BODEGA_APERTURA' || (activeView as string) === 'BODEGA_CIERRE') {
+      setActiveView('BODEGA');
+    }
+  }, [activeView, setActiveView]);
+
+  useEffect(() => {
     if (typeof window === 'undefined') return;
     const sp = new URLSearchParams(window.location.search);
     const f = sp.get('fecha');
-    const v = sp.get('vista')?.toUpperCase() as OperationalViewKey | undefined;
+    const rawV = sp.get('vista')?.toUpperCase();
+    const normalizedV = (rawV === 'BODEGA_APERTURA' || rawV === 'BODEGA_CIERRE' ? 'BODEGA' : rawV) as OperationalViewKey | undefined;
     if (f && /^\d{4}-\d{2}-\d{2}$/.test(f)) {
       setSelectedDate(f);
     }
-    if (v && VISTAS_OPERATIVAS.some((opt) => opt.key === v)) {
-      setActiveView(v);
-      const idx = VISTAS_OPERATIVAS.findIndex((opt) => opt.key === v);
+    if (normalizedV && VISTAS_OPERATIVAS.some((opt) => opt.key === normalizedV)) {
+      setActiveView(normalizedV);
+      const idx = VISTAS_OPERATIVAS.findIndex((opt) => opt.key === normalizedV);
       if (idx >= 0) setTopBarIdx(idx + 2);
     }
   }, [setActiveView, setSelectedDate]);
@@ -303,7 +319,7 @@ export default function CosteoDiarioPosPage() {
     if (!activeSheet) return map;
     for (const cat of activeSheet.categories || []) {
       for (const it of cat.items || []) {
-        const regs = (it.registros || []).filter((r) => r.tipo === activeVistaMeta.uiTipo);
+        const regs = (it.registros || []).filter((r) => activeVistaMeta.matchUiTipos.includes(r.tipo));
         if (regs.length > 0) {
           const sum = regs.reduce((acc, r) => acc + Number(r.cantidad || 0), 0);
           map[it.name.toLowerCase().trim()] = { qty: Number(sum.toFixed(2)), unit: it.unit };
@@ -311,7 +327,7 @@ export default function CosteoDiarioPosPage() {
       }
     }
     return map;
-  }, [activeSheet, activeVistaMeta.uiTipo]);
+  }, [activeSheet, activeVistaMeta.matchUiTipos]);
 
   const savedRegistrosActiveView = useMemo<SavedRegistroView[]>(() => {
     if (!activeSheet) return [];
@@ -319,7 +335,7 @@ export default function CosteoDiarioPosPage() {
     for (const cat of activeSheet.categories || []) {
       for (const it of cat.items || []) {
         for (const reg of it.registros || []) {
-          if (reg.tipo === activeVistaMeta.uiTipo) {
+          if (activeVistaMeta.matchUiTipos.includes(reg.tipo)) {
             list.push({
               id: reg.id,
               itemName: it.name,
@@ -342,7 +358,12 @@ export default function CosteoDiarioPosPage() {
       const bMatch = b.itemName.toLowerCase().trim() === selName ? 0 : 1;
       return aMatch - bMatch;
     });
-  }, [activeSheet, activeVistaMeta.uiTipo, selectedItem?.nombre]);
+  }, [activeSheet, activeVistaMeta.matchUiTipos, selectedItem?.nombre]);
+
+  const f5Board = useMemo(
+    () => buildCountedTodayBoard(activeSheet, [...catalog, ...platosVenta]),
+    [activeSheet, catalog, platosVenta]
+  );
 
   const getEffectivePriceInfo = useCallback(
     (item: PosCatalogItem) => {
@@ -466,6 +487,14 @@ export default function CosteoDiarioPosPage() {
     [activeDraftPartials]
   );
 
+  const parallelNavEntries = useMemo(
+    () => [
+      ...activeDraftPartials.map((draft) => ({ kind: 'DRAFT' as const, draft })),
+      ...savedRegistrosActiveView.map((reg) => ({ kind: 'SAVED' as const, reg })),
+    ],
+    [activeDraftPartials, savedRegistrosActiveView]
+  );
+
   const showToastMsg = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
     setTimeout(() => setToast(null), 2800);
@@ -510,6 +539,8 @@ export default function CosteoDiarioPosPage() {
       unitPrice: Number(customUnitPrice) || 0,
       isConsumosView: activeView === 'CONSUMOS',
       consumoResponsable,
+      isMermasView: activeView === 'MERMAS',
+      mermaMotivo,
     });
     setDraftsByInsumoId((prev) => ({
       ...prev,
@@ -526,6 +557,7 @@ export default function CosteoDiarioPosPage() {
     customUnitPrice,
     evalResult.sum,
     evalResult.valid,
+    mermaMotivo,
     selectedEq,
     selectedItem,
     showToastMsg,
@@ -572,6 +604,8 @@ export default function CosteoDiarioPosPage() {
           unitPrice: Number(customUnitPrice) || 0,
           isConsumosView: activeView === 'CONSUMOS',
           consumoResponsable,
+          isMermasView: activeView === 'MERMAS',
+          mermaMotivo,
         })
       );
     }
@@ -794,8 +828,24 @@ export default function CosteoDiarioPosPage() {
         focusZone === 'CALC_ADD_PARTIAL' ||
         focusZone === 'CALC_COMMIT';
 
+      // Tecla Supr (Delete): si hay un lote activo con medidas anexadas para el insumo seleccionado, elimina la última medida del lote
+      if (
+        e.key === 'Delete' &&
+        focusZone !== 'PARALLEL_LIST' &&
+        selectedItem &&
+        activeDraftPartials.length > 0
+      ) {
+        e.preventDefault();
+        const { nextMap, removed } = removeLastDraftPartial(draftsByInsumoId, selectedItem.id);
+        setDraftsByInsumoId(nextMap);
+        if (removed) {
+          showToastMsg('ok', `Eliminado del lote: ${removed.qtyInput} ${removed.eqShortLabel}`);
+        }
+        return;
+      }
+
       // Borrar texto del buscador con Backspace / Delete cuando no estamos editando dígitos en calculadora
-      if (!inCalculator && (e.key === 'Backspace' || e.key === 'Delete')) {
+      if (!inCalculator && focusZone !== 'PARALLEL_LIST' && (e.key === 'Backspace' || e.key === 'Delete')) {
         if (searchText.length > 0) {
           e.preventDefault();
           setSearchText((prev) => prev.slice(0, -1));
@@ -922,9 +972,15 @@ export default function CosteoDiarioPosPage() {
             totalItems: filteredCatalog.length,
             columns: gridCols,
             key: e.key,
+            hasParallelItems: parallelNavEntries.length > 0,
           });
           if (nav.zone === 'CATEGORIES') {
             setFocusZone('CATEGORIES');
+          } else if (nav.zone === 'PARALLEL_LIST') {
+            setShowParallelPanel(true);
+            setParallelIdx(0);
+            setParallelAction('EDIT');
+            setFocusZone('PARALLEL_LIST');
           } else {
             setFocusZone('GRID');
             setGridIdx(nav.index);
@@ -938,6 +994,71 @@ export default function CosteoDiarioPosPage() {
           if (item) {
             handleSelectInsumo(item, true);
           }
+          return;
+        }
+      }
+
+      // ZONA 3B: PANEL PARALELO IZQUIERDO (LOTE + CONTADOS)
+      if (focusZone === 'PARALLEL_LIST') {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setFocusZone('GRID');
+          return;
+        }
+        if (
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight'
+        ) {
+          e.preventDefault();
+          const nav = computeParallelListNavigation({
+            currentIndex: parallelIdx,
+            totalItems: parallelNavEntries.length,
+            currentAction: parallelAction,
+            key: e.key,
+          });
+          if (nav.zone === 'GRID') {
+            setFocusZone('GRID');
+          } else {
+            setFocusZone('PARALLEL_LIST');
+            setParallelIdx(nav.index);
+            setParallelAction(nav.action);
+          }
+          return;
+        }
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          const entry = parallelNavEntries[parallelIdx];
+          if (!entry) return;
+          if (entry.kind === 'DRAFT') {
+            if (parallelAction === 'EDIT') {
+              handleEditDraftPartial(entry.draft);
+            } else {
+              handleRemoveDraftPartial(entry.draft);
+              setParallelIdx((p) => Math.max(0, Math.min(p, parallelNavEntries.length - 2)));
+            }
+          } else {
+            if (parallelAction === 'EDIT') {
+              setEditingSavedId(entry.reg.id);
+              setEditingSavedQty(String(entry.reg.cantidad));
+            } else {
+              void handleDeleteSavedRegistro(entry.reg);
+              setParallelIdx((p) => Math.max(0, Math.min(p, parallelNavEntries.length - 2)));
+            }
+          }
+          return;
+        }
+        if (e.key === 'Delete') {
+          e.preventDefault();
+          const entry = parallelNavEntries[parallelIdx];
+          if (!entry) return;
+          if (entry.kind === 'DRAFT') {
+            handleRemoveDraftPartial(entry.draft);
+          } else {
+            void handleDeleteSavedRegistro(entry.reg);
+          }
+          setParallelIdx((p) => Math.max(0, Math.min(p, parallelNavEntries.length - 2)));
           return;
         }
       }
@@ -1048,9 +1169,11 @@ export default function CosteoDiarioPosPage() {
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
+    activeDraftPartials.length,
     appendKey,
     catIdx,
     categoriasVisibles,
+    draftsByInsumoId,
     eqOptionsForSelected,
     filteredCatalog,
     focusZone,
@@ -1058,11 +1181,18 @@ export default function CosteoDiarioPosPage() {
     gridIdx,
     handleAppendPartialToDraft,
     handleCommitPosEntry,
+    handleDeleteSavedRegistro,
+    handleEditDraftPartial,
+    handleRemoveDraftPartial,
     handleSelectInsumo,
+    parallelAction,
+    parallelIdx,
+    parallelNavEntries,
     searchText,
     selectedEq?.id,
     selectedItem,
     setActiveView,
+    showToastMsg,
     topBarIdx,
   ]);
 
@@ -1101,6 +1231,14 @@ export default function CosteoDiarioPosPage() {
           <div className={`flex items-center border h-8 ${borderCol} ${focusZone === 'TOP_BAR' && topBarIdx === 1 ? keyFocusRing : ''}`}>
             <span className={`px-2 font-mono text-[9.5px] tracking-[0.14em] uppercase hidden md:inline ${microTxt}`}>
               FECHA
+            </span>
+            <span
+              data-testid="costeo-pos-weekday"
+              className={`px-2 h-full flex items-center border-r font-mono text-[10px] font-bold tracking-[0.1em] uppercase ${borderCol} ${
+                isDark ? 'bg-[#18181D] text-zinc-200' : 'bg-[#EFECE6] text-[#111111]'
+              }`}
+            >
+              {formatSpanishWeekday(selectedDate, 'long')}
             </span>
             <input
               ref={dateInputRef}
@@ -1207,11 +1345,15 @@ export default function CosteoDiarioPosPage() {
                     Sin medidas anexadas aún. Digita una cantidad y usa <b>Anexar Medida</b> para combinar unidades (ej. porciones + Kg entero).
                   </div>
                 ) : (
-                  activeDraftPartials.map((part) => (
+                  activeDraftPartials.map((part, dIdx) => {
+                    const rowFocused = focusZone === 'PARALLEL_LIST' && parallelIdx === dIdx;
+                    return (
                     <div
                       key={part.draftId}
                       data-testid={`draft-partial-${part.eqId}`}
-                      className={`px-3 py-2 flex items-center justify-between gap-2 border-b ${borderCol}`}
+                      className={`px-3 py-2 flex items-center justify-between gap-2 border-b ${borderCol} ${
+                        rowFocused ? (isDark ? 'bg-blue-950/35' : 'bg-blue-50') : ''
+                      }`}
                     >
                       <div className="min-w-0">
                         <div className="font-mono text-xs font-bold truncate">
@@ -1224,27 +1366,30 @@ export default function CosteoDiarioPosPage() {
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
+                          data-testid={`parallel-edit-${dIdx}`}
                           onClick={() => handleEditDraftPartial(part)}
                           title="Editar esta medida"
                           className={`w-7 h-7 border flex items-center justify-center cursor-pointer ${borderCol} ${
-                            isDark ? 'hover:bg-[#222229]' : 'hover:bg-white'
-                          }`}
+                            rowFocused && parallelAction === 'EDIT' ? keyFocusRing : ''
+                          } ${isDark ? 'hover:bg-[#222229]' : 'hover:bg-white'}`}
                         >
                           <Pencil className="w-3 h-3" />
                         </button>
                         <button
                           type="button"
+                          data-testid={`parallel-delete-${dIdx}`}
                           onClick={() => handleRemoveDraftPartial(part)}
                           title="Quitar del lote"
                           className={`w-7 h-7 border flex items-center justify-center text-red-500 cursor-pointer ${borderCol} ${
-                            isDark ? 'hover:bg-red-950/50' : 'hover:bg-red-50'
-                          }`}
+                            rowFocused && parallelAction === 'DELETE' ? keyFocusRing : ''
+                          } ${isDark ? 'hover:bg-red-950/50' : 'hover:bg-red-50'}`}
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
-                  ))
+                  );
+                  })
                 )}
               </div>
             </div>
@@ -1263,7 +1408,9 @@ export default function CosteoDiarioPosPage() {
                     Aún no hay conteos guardados hoy en {activeVistaMeta.shortLabel}.
                   </div>
                 ) : (
-                  savedRegistrosActiveView.map((reg) => {
+                  savedRegistrosActiveView.map((reg, sIdx) => {
+                    const globalIdx = activeDraftPartials.length + sIdx;
+                    const rowFocused = focusZone === 'PARALLEL_LIST' && parallelIdx === globalIdx;
                     const isEditing = editingSavedId === reg.id;
                     const isCurrentItem =
                       selectedItem &&
@@ -1271,12 +1418,17 @@ export default function CosteoDiarioPosPage() {
                     return (
                       <div
                         key={reg.id}
+                        data-testid={`parallel-saved-row-${sIdx}`}
                         className={`px-3 py-2 border-b flex items-center justify-between gap-2 ${borderCol} ${
-                          isCurrentItem
+                          rowFocused
                             ? isDark
-                              ? 'bg-emerald-950/25'
-                              : 'bg-emerald-50/70'
-                            : ''
+                              ? 'bg-blue-950/35'
+                              : 'bg-blue-50'
+                            : isCurrentItem
+                              ? isDark
+                                ? 'bg-emerald-950/25'
+                                : 'bg-emerald-50/70'
+                              : ''
                         }`}
                       >
                         <div className="min-w-0 flex-1">
@@ -1318,24 +1470,26 @@ export default function CosteoDiarioPosPage() {
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
+                            data-testid={`parallel-saved-edit-${sIdx}`}
                             onClick={() => {
                               setEditingSavedId(reg.id);
                               setEditingSavedQty(String(reg.cantidad));
                             }}
                             title="Editar cantidad"
                             className={`w-7 h-7 border flex items-center justify-center cursor-pointer ${borderCol} ${
-                              isDark ? 'hover:bg-[#222229]' : 'hover:bg-white'
-                            }`}
+                              rowFocused && parallelAction === 'EDIT' ? keyFocusRing : ''
+                            } ${isDark ? 'hover:bg-[#222229]' : 'hover:bg-white'}`}
                           >
                             <Pencil className="w-3 h-3" />
                           </button>
                           <button
                             type="button"
+                            data-testid={`parallel-saved-delete-${sIdx}`}
                             onClick={() => void handleDeleteSavedRegistro(reg)}
                             title="Eliminar registro"
                             className={`w-7 h-7 border flex items-center justify-center text-red-500 cursor-pointer ${borderCol} ${
-                              isDark ? 'hover:bg-red-950/50' : 'hover:bg-red-50'
-                            }`}
+                              rowFocused && parallelAction === 'DELETE' ? keyFocusRing : ''
+                            } ${isDark ? 'hover:bg-red-950/50' : 'hover:bg-red-50'}`}
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
@@ -1420,6 +1574,139 @@ export default function CosteoDiarioPosPage() {
             </button>
           </div>
 
+          {onlyCounted ? (
+            /* TABLERO MULTICOLUMNA F5: CONTADOS HOY EN TODAS LAS CATEGORÍAS */
+            <div data-testid="costeo-f5-board" className="flex-1 flex flex-col min-h-0 gap-3 overflow-hidden">
+              {/* Resumen Global del Día */}
+              <div className={`border p-3 shrink-0 flex flex-wrap items-center justify-between gap-3 ${borderCol} ${isDark ? 'bg-[#121216]' : 'bg-white'}`}>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <div>
+                    <div className={`font-mono text-[9.5px] tracking-[0.14em] uppercase ${microTxt}`}>
+                      RESUMEN CONTADOS HOY · {formatSpanishWeekday(selectedDate, 'long').toUpperCase()} {selectedDate}
+                    </div>
+                    <div className="font-mono text-lg font-black tabular-nums">
+                      ${f5Board.totalMovedCost.toLocaleString('es-CO')} COP
+                      <span className={`ml-2 text-xs font-normal ${mutedTxt}`}>
+                        ({f5Board.totalMovements} {f5Board.totalMovements === 1 ? 'registro' : 'registros'})
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap font-mono text-[10.5px]">
+                  <div className={`px-2.5 py-1 border ${borderCol} ${panelBg}`}>
+                    <span className={microTxt}>TRASLADOS: </span>
+                    <b className="tabular-nums">${f5Board.costoTraslados.toLocaleString('es-CO')}</b>
+                  </div>
+                  <div className={`px-2.5 py-1 border ${borderCol} ${panelBg}`}>
+                    <span className={microTxt}>BODEGA: </span>
+                    <b className="tabular-nums">${f5Board.costoBodega.toLocaleString('es-CO')}</b>
+                  </div>
+                  <div className={`px-2.5 py-1 border ${borderCol} ${panelBg}`}>
+                    <span className={microTxt}>CONSUMOS: </span>
+                    <b className="tabular-nums text-purple-600 dark:text-purple-400">${f5Board.costoConsumos.toLocaleString('es-CO')}</b>
+                  </div>
+                  <div className={`px-2.5 py-1 border ${borderCol} ${panelBg}`}>
+                    <span className={microTxt}>MERMAS: </span>
+                    <b className="tabular-nums text-rose-600 dark:text-rose-400">${f5Board.costoMermas.toLocaleString('es-CO')}</b>
+                  </div>
+                </div>
+              </div>
+
+              {/* Columnas por Categoría Operativa */}
+              <div className={`flex-1 overflow-auto border-t border-l ${borderCol}`}>
+                <div className="grid grid-cols-1 md:grid-flow-col md:auto-cols-[minmax(230px,1fr)] min-h-full">
+                  {f5Board.columns
+                    .filter((col) => {
+                      const q = searchText.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        col.title.toLowerCase().includes(q) ||
+                        col.items.some((it) => it.itemName.toLowerCase().includes(q))
+                      );
+                    })
+                    .map((col) => {
+                      const q = searchText.trim().toLowerCase();
+                      const visibleItems = q
+                        ? col.items.filter(
+                            (it) =>
+                              it.itemName.toLowerCase().includes(q) ||
+                              col.title.toLowerCase().includes(q)
+                          )
+                        : col.items;
+                      return (
+                        <div
+                          key={col.key}
+                          data-testid={`f5-col-${col.key}`}
+                          className={`border-r border-b flex flex-col min-h-[240px] ${borderCol} ${
+                            isDark ? 'bg-[#121216]' : 'bg-white'
+                          }`}
+                        >
+                          {/* Cabecera de Columna */}
+                          <div className={`p-2.5 border-b sticky top-0 z-10 ${borderCol} ${isDark ? 'bg-[#18181D]' : 'bg-[#F8F7F3]'}`}>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[10px] font-black tracking-[0.1em] uppercase truncate">
+                                {col.title}
+                              </span>
+                              <span className={`px-1.5 py-0.5 border font-mono text-[9.5px] font-bold ${borderCol}`}>
+                                {visibleItems.length}
+                              </span>
+                            </div>
+                            <div className="font-mono text-sm font-black tabular-nums mt-1">
+                              ${col.subtotalCost.toLocaleString('es-CO')}
+                            </div>
+                          </div>
+
+                          {/* Movimientos de la Columna */}
+                          <div className="flex-1 divide-y divide-current/10 overflow-y-auto">
+                            {visibleItems.length === 0 ? (
+                              <div className={`p-3 font-mono text-[10.5px] ${microTxt}`}>
+                                Sin registros hoy.
+                              </div>
+                            ) : (
+                              visibleItems.map((it) => (
+                                <div
+                                  key={it.id}
+                                  className={`p-2.5 border-b transition-colors ${borderCol} ${
+                                    isDark ? 'hover:bg-[#191920]' : 'hover:bg-zinc-50'
+                                  }`}
+                                >
+                                  <div className="flex items-start justify-between gap-1.5">
+                                    <span className="text-xs font-bold leading-snug line-clamp-2">
+                                      {it.itemName}
+                                    </span>
+                                    <span className="font-mono text-xs font-extrabold tabular-nums shrink-0">
+                                      ${it.total.toLocaleString('es-CO')}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 mt-1 font-mono text-[10px]">
+                                    {it.unitsLabel && (
+                                      <span className={`px-1.5 py-0.2 border font-bold ${borderCol} ${
+                                        isDark ? 'bg-[#1D2432] text-blue-300' : 'bg-blue-50 text-blue-800 border-blue-200'
+                                      }`}>
+                                        {it.unitsLabel}
+                                      </span>
+                                    )}
+                                    <span className={`font-bold ${mutedTxt}`}>{it.baseLabel}</span>
+                                    <span className={microTxt}>· ${Math.round(it.unitPrice).toLocaleString('es-CO')}/{it.baseUnit}</span>
+                                  </div>
+                                  {it.observaciones && (
+                                    <div className={`text-[10px] mt-1 truncate ${microTxt}`} title={it.observaciones}>
+                                      {it.observaciones}
+                                    </div>
+                                  )}
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
           {/* Tira de Categorías estilo ELIANA Hub */}
           <div className="flex items-center overflow-x-auto shrink-0">
             <div className={`flex items-center border ${borderCol}`}>
@@ -1560,9 +1847,12 @@ export default function CosteoDiarioPosPage() {
               </div>
             )}
           </div>
+            </>
+          )}
         </section>
 
         {/* COLUMNA DERECHA: CALCULADORA OPERABLE POR TECLADO */}
+        {(!onlyCounted || selectedItem) && (
         <aside
           className={`w-full lg:w-[360px] xl:w-[390px] border-t lg:border-t-0 lg:border-l shrink-0 flex flex-col justify-between ${borderCol} ${panelBg} ${
             selectedItem ? 'max-h-[60dvh] lg:max-h-none' : 'hidden lg:flex'
@@ -1692,6 +1982,37 @@ export default function CosteoDiarioPosPage() {
                 />
               )}
 
+              {activeView === 'MERMAS' && (
+                <div className="space-y-1 shrink-0">
+                  <div className={`font-mono text-[9px] tracking-[0.14em] uppercase ${microTxt}`}>
+                    MOTIVO DE MERMA (BAJA)
+                  </div>
+                  <div className={`flex items-center border ${borderCol}`}>
+                    {['Dañado', 'Vencido', 'Deteriorado'].map((mot, idx) => {
+                      const active = mermaMotivo === mot;
+                      return (
+                        <button
+                          key={mot}
+                          type="button"
+                          onClick={() => setMermaMotivo(mot)}
+                          className={`flex-1 h-7 font-mono text-[10px] font-bold uppercase cursor-pointer transition-colors ${
+                            idx > 0 ? `border-l ${borderCol}` : ''
+                          } ${
+                            active
+                              ? 'bg-rose-700 text-white'
+                              : isDark
+                                ? 'bg-[#121216] text-zinc-300 hover:bg-[#1C1C22]'
+                                : 'bg-white text-[#57554F] hover:bg-[#EFECE6]'
+                          }`}
+                        >
+                          {mot}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Display Digital */}
               <div className={`border p-3 space-y-1 shrink-0 ${isDark ? 'bg-[#09090B] border-[#2E2E36]' : 'bg-[#111111] border-[#111111] text-white'}`}>
                 <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
@@ -1807,12 +2128,13 @@ export default function CosteoDiarioPosPage() {
             </div>
           )}
         </aside>
+        )}
       </div>
 
       {/* Pie de Atajos Rápidos */}
       <footer className={`h-7 px-3 border-t font-mono text-[9.5px] tracking-[0.12em] uppercase flex items-center justify-between shrink-0 ${borderCol} ${microTxt}`}>
         <span className="truncate">
-          ↑↓←→ NAVEGAR SECCIONES · LETRAS BUSCAR · ESPACIO CONTAR · F4 PARALELO · F5 CONTADOS HOY · ESC VOLVER
+          ↑↓←→ NAVEGAR · ← BORDE IZQ PARALELO · SUPR QUITAR LOTE · ESPACIO CONTAR · F4 PARALELO · F5 TABLERO HOY · ESC VOLVER
         </span>
         <span className="hidden md:inline shrink-0">ZONA: {focusZone}</span>
       </footer>
