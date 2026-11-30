@@ -1,17 +1,20 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Columns2,
   Delete,
   Layers,
   Loader2,
-  RotateCcw,
+  Moon,
+  Pencil,
+  Plus,
   Search,
-  Sparkles,
+  Sun,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,16 +27,25 @@ import {
   getPosEquivalenceOptions,
   resolveOfficialBaseUnit,
 } from '@/lib/posInsumosHelper';
+import {
+  buildDraftPartialFromInput,
+  computeGridNavigation,
+  isPrintableSearchKey,
+  summarizeDraftPartials,
+  type CosteoFocusZone,
+  type DraftPartialCount,
+} from '@/lib/costeoPosKeyboardEngine';
 import { usePersistedState, hasPersistedValue } from '@/lib/usePersistedState';
 import { getCachedData, setCachedData } from '@/lib/dataCache';
+import { loadElianaPosConfig } from '@/lib/posConfig';
 
 type OperationalViewKey =
   | 'TRASLADOS'
   | 'COCINA_APERTURA'
   | 'COCINA_CIERRE'
-  | 'DEVOLUCIONES'
   | 'BODEGA_APERTURA'
   | 'BODEGA_CIERRE'
+  | 'DEVOLUCIONES'
   | 'CONSUMOS';
 
 interface VistaOption {
@@ -62,6 +74,17 @@ const CATEGORIAS_BASE: Array<{ key: PosMacroCategory; label: string; emoji: stri
   { key: 'DESECHABLES', label: 'Desechables', emoji: '🥡' },
 ];
 
+interface SheetRegistro {
+  id: string;
+  hora?: string;
+  tipo: string;
+  cantidad: number;
+  unidad?: string;
+  costoUnitario?: number;
+  total: number;
+  observaciones?: string;
+}
+
 interface SheetSummary {
   id: string;
   dateStr: string;
@@ -87,26 +110,24 @@ interface SheetSummary {
       unit: string;
       unitPrice: number;
       total: number;
-      registros?: Array<{
-        id: string;
-        tipo: string;
-        cantidad: number;
-        total: number;
-      }>;
+      registros?: SheetRegistro[];
     }>;
   }>;
 }
 
-interface SessionEntryLog {
-  localId: string;
-  dbRegistroId?: string;
+interface SavedRegistroView {
+  id: string;
   itemName: string;
-  qtyBase: number;
-  unit: string;
+  categoria: string;
+  cantidad: number;
+  unidad: string;
   unitPrice: number;
   total: number;
-  vistaLabel: string;
+  hora: string;
+  observaciones?: string;
 }
+
+const COSTEO_THEME_KEY = 'eliana_costeo_pos_theme_v1';
 
 export default function CosteoDiarioPosPage() {
   const cachedCat = getCachedData<PosCatalogItem[]>('catalogo_insumos_list');
@@ -117,9 +138,12 @@ export default function CosteoDiarioPosPage() {
   const [sheets, setSheets] = useState<SheetSummary[]>(() => cachedSheets || []);
   const [loading, setLoading] = useState(() => !(cachedCat && cachedSheets));
 
+  const [themeMode, setThemeMode] = useState<'LIGHT' | 'DARK'>('LIGHT');
+  const [showParallelPanel, setShowParallelPanel] = useState(true);
+
   const [selectedDate, setSelectedDate] = usePersistedState<string>('pos_selected_date', new Date().toISOString().slice(0, 10));
   const [activeView, setActiveView] = usePersistedState<OperationalViewKey>('pos_active_view', 'TRASLADOS');
-  const [activeCategory, setActiveCategory] = useState<PosMacroCategory | null>(null);
+  const [activeCategory, setActiveCategory] = useState<PosMacroCategory | null>('CARNES');
   const [searchText, setSearchText] = useState<string>('');
   const [onlyCounted, setOnlyCounted] = useState<boolean>(false);
   const [consumoResponsable, setConsumoResponsable] = useState<string>('');
@@ -131,9 +155,53 @@ export default function CosteoDiarioPosPage() {
   const [editingPrice, setEditingPrice] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [sessionLogs, setSessionLogs] = useState<SessionEntryLog[]>([]);
 
-  // Leer ?fecha= y ?vista= de la URL al montar
+  // Lotes parciales multi-medida por insumo (ej. 10 Porc + 2.5 Kg entero)
+  const [draftsByInsumoId, setDraftsByInsumoId] = useState<Record<string, DraftPartialCount[]>>({});
+  const [editingSavedId, setEditingSavedId] = useState<string | null>(null);
+  const [editingSavedQty, setEditingSavedQty] = useState<string>('');
+
+  // Máquina de foco espacial por teclado
+  const [focusZone, setFocusZone] = useState<CosteoFocusZone>('GRID');
+  const [topBarIdx, setTopBarIdx] = useState<number>(2);
+  const [catIdx, setCatIdx] = useState<number>(0);
+  const [gridIdx, setGridIdx] = useState<number>(0);
+  const [gridCols, setGridCols] = useState<number>(4);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const dateInputRef = useRef<HTMLInputElement | null>(null);
+  const backLinkRef = useRef<HTMLAnchorElement | null>(null);
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const addPartialBtnRef = useRef<HTMLButtonElement | null>(null);
+  const commitBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(COSTEO_THEME_KEY);
+      if (saved === 'DARK' || saved === 'LIGHT') {
+        setThemeMode(saved);
+      } else {
+        const hubCfg = loadElianaPosConfig();
+        if (hubCfg.themeDesktop === 'DARK') setThemeMode('DARK');
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleTheme = () => {
+    setThemeMode((prev) => {
+      const next = prev === 'DARK' ? 'LIGHT' : 'DARK';
+      try {
+        localStorage.setItem(COSTEO_THEME_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const sp = new URLSearchParams(window.location.search);
@@ -144,8 +212,25 @@ export default function CosteoDiarioPosPage() {
     }
     if (v && VISTAS_OPERATIVAS.some((opt) => opt.key === v)) {
       setActiveView(v);
+      const idx = VISTAS_OPERATIVAS.findIndex((opt) => opt.key === v);
+      if (idx >= 0) setTopBarIdx(idx + 2);
     }
-  }, []);
+  }, [setActiveView, setSelectedDate]);
+
+  useEffect(() => {
+    const el = gridContainerRef.current;
+    if (!el) return;
+    const updateCols = () => {
+      const w = el.clientWidth;
+      if (w >= 960) setGridCols(4);
+      else if (w >= 640) setGridCols(3);
+      else setGridCols(2);
+    };
+    updateCols();
+    const ro = new ResizeObserver(updateCols);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [showParallelPanel]);
 
   const loadData = useCallback(async () => {
     if (!getCachedData('catalogo_insumos_list') || !getCachedData('costeo_diario_sheets_v1')) {
@@ -197,10 +282,10 @@ export default function CosteoDiarioPosPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setSelectedDate]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
 
   const activeSheet = useMemo(
@@ -213,7 +298,6 @@ export default function CosteoDiarioPosPage() {
     [activeView]
   );
 
-  // Mapa de cantidades actuales por nombre normalizado en la hoja y vista activas
   const currentQtyByInsumoName = useMemo(() => {
     const map: Record<string, { qty: number; unit: string }> = {};
     if (!activeSheet) return map;
@@ -228,6 +312,37 @@ export default function CosteoDiarioPosPage() {
     }
     return map;
   }, [activeSheet, activeVistaMeta.uiTipo]);
+
+  const savedRegistrosActiveView = useMemo<SavedRegistroView[]>(() => {
+    if (!activeSheet) return [];
+    const list: SavedRegistroView[] = [];
+    for (const cat of activeSheet.categories || []) {
+      for (const it of cat.items || []) {
+        for (const reg of it.registros || []) {
+          if (reg.tipo === activeVistaMeta.uiTipo) {
+            list.push({
+              id: reg.id,
+              itemName: it.name,
+              categoria: cat.name,
+              cantidad: Number(reg.cantidad || 0),
+              unidad: reg.unidad || it.unit,
+              unitPrice: Number(reg.costoUnitario || it.unitPrice || 0),
+              total: Number(reg.total || 0),
+              hora: reg.hora || '',
+              observaciones: reg.observaciones,
+            });
+          }
+        }
+      }
+    }
+    const selName = selectedItem?.nombre?.toLowerCase().trim();
+    if (!selName) return list;
+    return [...list].sort((a, b) => {
+      const aMatch = a.itemName.toLowerCase().trim() === selName ? 0 : 1;
+      const bMatch = b.itemName.toLowerCase().trim() === selName ? 0 : 1;
+      return aMatch - bMatch;
+    });
+  }, [activeSheet, activeVistaMeta.uiTipo, selectedItem?.nombre]);
 
   const getEffectivePriceInfo = useCallback(
     (item: PosCatalogItem) => {
@@ -247,7 +362,7 @@ export default function CosteoDiarioPosPage() {
   );
 
   const handleSelectInsumo = useCallback(
-    (item: PosCatalogItem) => {
+    (item: PosCatalogItem, enterCalculator = false) => {
       setSelectedItem(item);
       const eqOptions = getPosEquivalenceOptions(item);
       setSelectedEq(eqOptions[0] || null);
@@ -255,11 +370,13 @@ export default function CosteoDiarioPosPage() {
       setEditingPrice(false);
       const { price } = getEffectivePriceInfo(item);
       setCustomUnitPrice(String(price));
+      if (enterCalculator) {
+        setFocusZone('CALC_UNITS');
+      }
     },
     [getEffectivePriceInfo]
   );
 
-  // Actualizar precio sugerido si cambia la fecha de hoja con un insumo seleccionado
   useEffect(() => {
     if (!selectedItem || editingPrice) return;
     const { price } = getEffectivePriceInfo(selectedItem);
@@ -268,7 +385,8 @@ export default function CosteoDiarioPosPage() {
 
   useEffect(() => {
     if (activeView !== 'CONSUMOS' && activeCategory === 'PLATOS_VENTA') {
-      setActiveCategory(null);
+      setActiveCategory('CARNES');
+      setCatIdx(0);
     }
   }, [activeView, activeCategory]);
 
@@ -289,16 +407,11 @@ export default function CosteoDiarioPosPage() {
     return catalog;
   }, [activeView, platosVenta, catalog]);
 
-  const isEmptyInitialState = !activeCategory && !searchText.trim() && !onlyCounted;
-
   const filteredCatalog = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    if (!activeCategory && !q && !onlyCounted) {
-      return [];
-    }
     return effectiveCatalogPool.filter((item) => {
       const meta = getInsumoVisualMeta(item);
-      if (activeCategory && meta.macroCategory !== activeCategory) {
+      if (!q && !onlyCounted && activeCategory && meta.macroCategory !== activeCategory) {
         return false;
       }
       if (onlyCounted) {
@@ -313,6 +426,20 @@ export default function CosteoDiarioPosPage() {
       return true;
     });
   }, [effectiveCatalogPool, activeCategory, onlyCounted, searchText, currentQtyByInsumoName]);
+
+  useEffect(() => {
+    if (filteredCatalog.length === 0) {
+      setGridIdx(0);
+    } else if (gridIdx >= filteredCatalog.length) {
+      setGridIdx(filteredCatalog.length - 1);
+    }
+  }, [filteredCatalog.length, gridIdx]);
+
+  useEffect(() => {
+    if (focusZone === 'GRID' && cardRefs.current[gridIdx]) {
+      cardRefs.current[gridIdx]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [focusZone, gridIdx]);
 
   const evalResult = useMemo(() => evaluatePosExpression(expr), [expr]);
 
@@ -329,12 +456,21 @@ export default function CosteoDiarioPosPage() {
     return { baseQty, baseUnit, unitPrice, total };
   }, [selectedItem, selectedEq, evalResult, customUnitPrice]);
 
-  const showToastMsg = (type: 'ok' | 'err', text: string) => {
+  const activeDraftPartials = useMemo(() => {
+    if (!selectedItem) return [];
+    return draftsByInsumoId[selectedItem.id] || [];
+  }, [draftsByInsumoId, selectedItem]);
+
+  const activeDraftSummary = useMemo(
+    () => summarizeDraftPartials(activeDraftPartials),
+    [activeDraftPartials]
+  );
+
+  const showToastMsg = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
     setTimeout(() => setToast(null), 2800);
-  };
+  }, []);
 
-  // Teclado POS interno
   const appendKey = useCallback((key: string) => {
     setExpr((prev) => {
       if (key === 'C') return '';
@@ -361,83 +497,133 @@ export default function CosteoDiarioPosPage() {
     });
   }, []);
 
+  const handleAppendPartialToDraft = useCallback(() => {
+    if (!selectedItem || !selectedEq) return;
+    if (!evalResult.valid || calculatedPreview.baseQty <= 0) {
+      showToastMsg('err', 'Ingresa una cantidad mayor a 0 para anexar al listado.');
+      return;
+    }
+    const partial = buildDraftPartialFromInput({
+      item: selectedItem,
+      eq: selectedEq,
+      qtyInput: evalResult.sum,
+      unitPrice: Number(customUnitPrice) || 0,
+      isConsumosView: activeView === 'CONSUMOS',
+      consumoResponsable,
+    });
+    setDraftsByInsumoId((prev) => ({
+      ...prev,
+      [selectedItem.id]: [...(prev[selectedItem.id] || []), partial],
+    }));
+    setExpr('');
+    setShowParallelPanel(true);
+    setFocusZone('CALC_UNITS');
+    showToastMsg('ok', `+ Anexado al lote: ${partial.qtyInput} ${partial.eqShortLabel} (${partial.baseQty} ${partial.baseUnit})`);
+  }, [
+    activeView,
+    calculatedPreview.baseQty,
+    consumoResponsable,
+    customUnitPrice,
+    evalResult.sum,
+    evalResult.valid,
+    selectedEq,
+    selectedItem,
+    showToastMsg,
+  ]);
+
+  const handleEditDraftPartial = useCallback(
+    (partial: DraftPartialCount) => {
+      if (!selectedItem) return;
+      const eqOptions = getPosEquivalenceOptions(selectedItem);
+      const matchEq = eqOptions.find((e) => e.id === partial.eqId) || eqOptions[0] || null;
+      setSelectedEq(matchEq);
+      setExpr(String(partial.qtyInput));
+      setCustomUnitPrice(String(partial.unitPrice));
+      setDraftsByInsumoId((prev) => ({
+        ...prev,
+        [selectedItem.id]: (prev[selectedItem.id] || []).filter((d) => d.draftId !== partial.draftId),
+      }));
+      setFocusZone('CALC_UNITS');
+    },
+    [selectedItem]
+  );
+
+  const handleRemoveDraftPartial = useCallback(
+    (partial: DraftPartialCount) => {
+      if (!selectedItem) return;
+      setDraftsByInsumoId((prev) => ({
+        ...prev,
+        [selectedItem.id]: (prev[selectedItem.id] || []).filter((d) => d.draftId !== partial.draftId),
+      }));
+    },
+    [selectedItem]
+  );
+
   const handleCommitPosEntry = useCallback(async () => {
     if (!selectedItem || !selectedEq || saving) return;
-    if (!evalResult.valid || calculatedPreview.baseQty <= 0) {
-      showToastMsg('err', 'Ingresa una cantidad mayor a 0 en el teclado.');
+
+    const entriesToSave: DraftPartialCount[] = [...activeDraftPartials];
+    if (evalResult.valid && calculatedPreview.baseQty > 0) {
+      entriesToSave.push(
+        buildDraftPartialFromInput({
+          item: selectedItem,
+          eq: selectedEq,
+          qtyInput: evalResult.sum,
+          unitPrice: Number(customUnitPrice) || 0,
+          isConsumosView: activeView === 'CONSUMOS',
+          consumoResponsable,
+        })
+      );
+    }
+
+    if (entriesToSave.length === 0) {
+      showToastMsg('err', 'Ingresa una cantidad mayor a 0 o anexa medidas al listado.');
       return;
     }
 
     setSaving(true);
-    const itemToSave = selectedItem;
-    const eqUsed = selectedEq;
-    const qtyInput = evalResult.sum;
-    const baseQty = calculatedPreview.baseQty;
-    const baseUnit = calculatedPreview.baseUnit;
-    const unitPrice = calculatedPreview.unitPrice;
-    const total = calculatedPreview.total;
-
-    const obsParts: string[] = [];
-    if (activeView === 'CONSUMOS' && consumoResponsable.trim()) {
-      obsParts.push(`Resp: ${consumoResponsable.trim()}`);
-    }
-    if (eqUsed.isPortion) {
-      obsParts.push(`${itemToSave.nombre} (${qtyInput} Und · ${Math.round(eqUsed.factorToBase * 1000)}g/und)`);
-    } else if (eqUsed.factorToBase !== 1) {
-      obsParts.push(`${qtyInput} ${eqUsed.shortLabel} = ${baseQty} ${baseUnit}`);
-    }
-    const obsNote = obsParts.join(' · ');
-
-    const targetCategoria =
-      activeView === 'CONSUMOS'
-        ? itemToSave.esPlatoVenta
-          ? 'Consumido de Productos para la Venta'
-          : 'Consumido del Catálogo de Insumos y Carne'
-        : itemToSave.categoria || 'Verduras e Insumos';
-
     try {
       const res = await fetch('/api/costeo-diario', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          action: 'BATCH_INSERT_POS',
           fecha: selectedDate,
           titulo: activeSheet?.title || `${selectedDate} - Hoja Costeo Cocina`,
           pos_sales: activeSheet?.posSales || 0,
           targetView: activeView,
-          movimiento: {
+          movimientos: entriesToSave.map((entry) => ({
             tipo: activeVistaMeta.uiTipo,
-            insumo_id: itemToSave.esPlatoVenta ? null : itemToSave.id,
-            nombre_insumo: itemToSave.nombre,
-            categoria: targetCategoria,
-            cantidad: baseQty,
-            unidad: baseUnit,
-            costo_unitario: unitPrice,
-            total,
-            observaciones: obsNote || undefined,
-          },
+            insumo_id: entry.esPlatoVenta ? null : entry.insumoId,
+            nombre_insumo: entry.insumoNombre,
+            categoria: entry.categoria,
+            cantidad: entry.baseQty,
+            unidad: entry.baseUnit,
+            costo_unitario: entry.unitPrice,
+            total: entry.total,
+            observaciones: entry.observaciones || undefined,
+          })),
         }),
       });
 
       const data = await res.json();
       if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Error guardando el conteo.');
+        throw new Error(data.error || 'Error guardando el lote de conteos.');
       }
 
-      const logEntry: SessionEntryLog = {
-        localId: `log-${Date.now()}`,
-        dbRegistroId: data.movimiento?.id,
-        itemName: itemToSave.nombre,
-        qtyBase: baseQty,
-        unit: baseUnit,
-        unitPrice,
-        total,
-        vistaLabel: activeVistaMeta.shortLabel,
-      };
-      setSessionLogs((prev) => [logEntry, ...prev].slice(0, 6));
+      const sumTotal = summarizeDraftPartials(entriesToSave);
+      setDraftsByInsumoId((prev) => {
+        const next = { ...prev };
+        delete next[selectedItem.id];
+        return next;
+      });
       setExpr('');
-      showToastMsg('ok', `✓ ${itemToSave.nombre}: +${baseQty} ${baseUnit} ($${total.toLocaleString('es-CO')})`);
+      setFocusZone('GRID');
+      showToastMsg(
+        'ok',
+        `✓ ${selectedItem.nombre}: +${sumTotal.totalBaseQty} ${sumTotal.baseUnit} (${entriesToSave.length} reg.)`
+      );
 
-      // Refrescar hojas en segundo plano para actualizar badges de conteo
       fetch('/api/costeo-diario', { cache: 'no-store' })
         .then((r) => r.json())
         .then((d) => {
@@ -450,130 +636,494 @@ export default function CosteoDiarioPosPage() {
       setSaving(false);
     }
   }, [
-    selectedItem,
-    selectedEq,
-    saving,
-    evalResult,
-    calculatedPreview,
-    selectedDate,
-    activeSheet,
+    activeDraftPartials,
+    activeSheet?.posSales,
+    activeSheet?.title,
     activeView,
-    activeVistaMeta,
+    activeVistaMeta.uiTipo,
+    calculatedPreview.baseQty,
     consumoResponsable,
+    customUnitPrice,
+    evalResult.sum,
+    evalResult.valid,
+    saving,
+    selectedDate,
+    selectedEq,
+    selectedItem,
+    showToastMsg,
   ]);
 
-  const handleUndoLog = async (log: SessionEntryLog) => {
-    if (!log.dbRegistroId) return;
-    try {
-      const res = await fetch('/api/costeo-diario', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'DELETE_ITEM',
-          fecha: selectedDate,
-          registroIds: [log.dbRegistroId],
-        }),
-      });
-      if (res.ok) {
-        setSessionLogs((prev) => prev.filter((l) => l.localId !== log.localId));
-        showToastMsg('ok', `Registro eliminado: ${log.itemName}`);
-        const r = await fetch('/api/costeo-diario', { cache: 'no-store' });
-        const d = await r.json();
-        if (Array.isArray(d?.sheets)) setSheets(d.sheets);
+  const handleDeleteSavedRegistro = useCallback(
+    async (reg: SavedRegistroView) => {
+      try {
+        const res = await fetch('/api/costeo-diario', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'DELETE_ITEM',
+            fecha: selectedDate,
+            registroIds: [reg.id],
+          }),
+        });
+        if (res.ok) {
+          showToastMsg('ok', `Eliminado: ${reg.itemName}`);
+          const r = await fetch('/api/costeo-diario', { cache: 'no-store' });
+          const d = await r.json();
+          if (Array.isArray(d?.sheets)) setSheets(d.sheets);
+        }
+      } catch (err) {
+        console.error('Error eliminando registro:', err);
       }
-    } catch (err) {
-      console.error('Error deshaciendo registro POS:', err);
-    }
-  };
+    },
+    [selectedDate, showToastMsg]
+  );
 
-  // Atajos con teclado físico en PC cuando no hay input enfocado
+  const handleSaveEditedRegistro = useCallback(
+    async (reg: SavedRegistroView) => {
+      const nextQty = Number(editingSavedQty);
+      if (!Number.isFinite(nextQty) || nextQty <= 0) {
+        showToastMsg('err', 'La cantidad debe ser mayor a 0.');
+        return;
+      }
+      try {
+        const res = await fetch('/api/costeo-diario', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fecha: selectedDate,
+            movimiento: {
+              id: reg.id,
+              tipo: activeVistaMeta.uiTipo,
+              nombre_insumo: reg.itemName,
+              categoria: reg.categoria,
+              cantidad: nextQty,
+              unidad: reg.unidad,
+              costo_unitario: reg.unitPrice,
+              total: Math.round(nextQty * reg.unitPrice),
+              observaciones: reg.observaciones || '',
+            },
+          }),
+        });
+        if (res.ok) {
+          setEditingSavedId(null);
+          showToastMsg('ok', `Actualizado ${reg.itemName}: ${nextQty} ${reg.unidad}`);
+          const r = await fetch('/api/costeo-diario', { cache: 'no-store' });
+          const d = await r.json();
+          if (Array.isArray(d?.sheets)) setSheets(d.sheets);
+        }
+      } catch {
+        showToastMsg('err', 'Error actualizando registro.');
+      }
+    },
+    [activeVistaMeta.uiTipo, editingSavedQty, selectedDate, showToastMsg]
+  );
+
+  const eqOptionsForSelected = useMemo(
+    () => (selectedItem ? getPosEquivalenceOptions(selectedItem) : []),
+    [selectedItem]
+  );
+
+  // Máquina global de teclado (Capture Phase)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-      if (!selectedItem) return;
+      const target = e.target as HTMLElement | null;
+      const isSearchInput = target === searchInputRef.current;
+      const isOtherInput =
+        (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT') &&
+        !isSearchInput;
 
-      if (/^[0-9]$/.test(e.key)) {
+      // F5: Contados hoy (siempre activo, evita recarga del navegador)
+      if (e.key === 'F5') {
         e.preventDefault();
-        appendKey(e.key);
-      } else if (e.key === '.' || e.key === ',') {
+        e.stopPropagation();
+        setOnlyCounted((v) => !v);
+        setFocusZone('GRID');
+        setGridIdx(0);
+        return;
+      }
+
+      // F4: Mostrar / ocultar Panel Paralelo izquierdo
+      if (e.key === 'F4') {
         e.preventDefault();
-        appendKey('.');
-      } else if (e.key === '+') {
+        e.stopPropagation();
+        setShowParallelPanel((v) => !v);
+        return;
+      }
+
+      if (isOtherInput) {
+        if (e.key === 'Escape') {
+          (target as HTMLElement).blur();
+          setEditingPrice(false);
+          setEditingSavedId(null);
+          setFocusZone('GRID');
+        }
+        return;
+      }
+
+      // Estando dentro del buscador
+      if (isSearchInput) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setSearchText('');
+          searchInputRef.current?.blur();
+          setFocusZone('GRID');
+          return;
+        }
+        if (e.key === 'ArrowDown' || e.key === 'Enter') {
+          e.preventDefault();
+          searchInputRef.current?.blur();
+          if (filteredCatalog.length > 0) {
+            setFocusZone('GRID');
+            setGridIdx(0);
+          } else {
+            setFocusZone('CATEGORIES');
+          }
+          return;
+        }
+        return;
+      }
+
+      // Auto-escritura inmediata en el buscador cuando se teclea cualquier letra
+      if (isPrintableSearchKey(e)) {
         e.preventDefault();
-        appendKey('+');
-      } else if (e.key === 'Backspace') {
-        e.preventDefault();
-        appendKey('BACK');
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        setSelectedItem(null);
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        handleCommitPosEntry();
+        setSearchText((prev) => `${prev}${e.key}`);
+        setGridIdx(0);
+        setFocusZone('GRID');
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      // ZONA 1: TOP_BAR (Hoja Normal, Fecha, Vistas Operativas)
+      if (focusZone === 'TOP_BAR') {
+        const maxTopIdx = 1 + VISTAS_OPERATIVAS.length;
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          const next = Math.min(maxTopIdx, topBarIdx + 1);
+          setTopBarIdx(next);
+          if (next >= 2) {
+            setActiveView(VISTAS_OPERATIVAS[next - 2].key);
+          }
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const prev = Math.max(0, topBarIdx - 1);
+          setTopBarIdx(prev);
+          if (prev >= 2) {
+            setActiveView(VISTAS_OPERATIVAS[prev - 2].key);
+          }
+          return;
+        }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setFocusZone('CATEGORIES');
+          return;
+        }
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          if (topBarIdx === 0) {
+            backLinkRef.current?.click();
+          } else if (topBarIdx === 1) {
+            dateInputRef.current?.focus();
+          } else {
+            setActiveView(VISTAS_OPERATIVAS[topBarIdx - 2].key);
+          }
+          return;
+        }
+      }
+
+      // ZONA 2: CATEGORIES
+      if (focusZone === 'CATEGORIES') {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          const next = Math.min(categoriasVisibles.length - 1, catIdx + 1);
+          setCatIdx(next);
+          setActiveCategory(categoriasVisibles[next].key);
+          setGridIdx(0);
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const prev = Math.max(0, catIdx - 1);
+          setCatIdx(prev);
+          setActiveCategory(categoriasVisibles[prev].key);
+          setGridIdx(0);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setFocusZone('TOP_BAR');
+          return;
+        }
+        if (e.key === 'ArrowDown' || e.key === 'Enter') {
+          e.preventDefault();
+          if (filteredCatalog.length > 0) {
+            setFocusZone('GRID');
+            setGridIdx(0);
+          }
+          return;
+        }
+      }
+
+      // ZONA 3: GRID DE INSUMOS
+      if (focusZone === 'GRID') {
+        if (
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown'
+        ) {
+          e.preventDefault();
+          const nav = computeGridNavigation({
+            currentIndex: gridIdx,
+            totalItems: filteredCatalog.length,
+            columns: gridCols,
+            key: e.key,
+          });
+          if (nav.zone === 'CATEGORIES') {
+            setFocusZone('CATEGORIES');
+          } else {
+            setFocusZone('GRID');
+            setGridIdx(nav.index);
+          }
+          return;
+        }
+
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          const item = filteredCatalog[gridIdx];
+          if (item) {
+            handleSelectInsumo(item, true);
+          }
+          return;
+        }
+      }
+
+      // ZONA 4: CALCULADORA (CALC_UNITS, CALC_ADD_PARTIAL, CALC_COMMIT)
+      if (
+        focusZone === 'CALC_UNITS' ||
+        focusZone === 'CALC_ADD_PARTIAL' ||
+        focusZone === 'CALC_COMMIT'
+      ) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setFocusZone('GRID');
+          return;
+        }
+
+        // Atajos directos numéricos y operadores en cualquier parte de la calculadora
+        if (/^[0-9]$/.test(e.key)) {
+          e.preventDefault();
+          appendKey(e.key);
+          return;
+        }
+        if (e.key === '.' || e.key === ',') {
+          e.preventDefault();
+          appendKey('.');
+          return;
+        }
+        if (e.key === '+') {
+          e.preventDefault();
+          appendKey('+');
+          return;
+        }
+        if (e.key === 'Backspace') {
+          e.preventDefault();
+          appendKey('BACK');
+          return;
+        }
+        if (e.key === 'Enter' && e.ctrlKey) {
+          e.preventDefault();
+          void handleCommitPosEntry();
+          return;
+        }
+        if (e.key === 'Enter' && e.shiftKey) {
+          e.preventDefault();
+          handleAppendPartialToDraft();
+          return;
+        }
+
+        if (focusZone === 'CALC_UNITS') {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            if (eqOptionsForSelected.length > 0) {
+              const cur = Math.max(
+                0,
+                eqOptionsForSelected.findIndex((o) => o.id === selectedEq?.id)
+              );
+              const delta = e.key === 'ArrowRight' ? 1 : -1;
+              const nextIdx = (cur + delta + eqOptionsForSelected.length) % eqOptionsForSelected.length;
+              setSelectedEq(eqOptionsForSelected[nextIdx]);
+            }
+            return;
+          }
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setFocusZone('CALC_ADD_PARTIAL');
+            return;
+          }
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            void handleCommitPosEntry();
+            return;
+          }
+        }
+
+        if (focusZone === 'CALC_ADD_PARTIAL') {
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setFocusZone('CALC_UNITS');
+            return;
+          }
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setFocusZone('CALC_COMMIT');
+            return;
+          }
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handleAppendPartialToDraft();
+            return;
+          }
+        }
+
+        if (focusZone === 'CALC_COMMIT') {
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setFocusZone('CALC_ADD_PARTIAL');
+            return;
+          }
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            void handleCommitPosEntry();
+            return;
+          }
+        }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedItem, appendKey, handleCommitPosEntry]);
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [
+    appendKey,
+    catIdx,
+    categoriasVisibles,
+    eqOptionsForSelected,
+    filteredCatalog,
+    focusZone,
+    gridCols,
+    gridIdx,
+    handleAppendPartialToDraft,
+    handleCommitPosEntry,
+    handleSelectInsumo,
+    selectedEq?.id,
+    setActiveView,
+    topBarIdx,
+  ]);
+
+  const isDark = themeMode === 'DARK';
+  const baseBg = isDark ? 'bg-[#0D0D0F] text-[#F4F4F6]' : 'bg-[#F4F3EF] text-[#111111]';
+  const borderCol = isDark ? 'border-[#242429]' : 'border-[#DAD8D0]';
+  const panelBg = isDark ? 'bg-[#121216]' : 'bg-[#F8F7F3]';
+  const cardBg = isDark ? 'bg-[#121216] hover:bg-[#17171C]' : 'bg-[#F8F7F3] hover:bg-[#FFFFFF]';
+  const mutedTxt = isDark ? 'text-[#9E9EA8]' : 'text-[#57554F]';
+  const microTxt = isDark ? 'text-[#71717A]' : 'text-[#85827A]';
+  const keyFocusRing = 'shadow-[inset_0_0_0_2px_#2563EB]';
 
   const selectedVisual = selectedItem ? getInsumoVisualMeta(selectedItem) : null;
   const selectedPriceInfo = selectedItem ? getEffectivePriceInfo(selectedItem) : null;
-  const eqOptionsForSelected = selectedItem ? getPosEquivalenceOptions(selectedItem) : [];
+
+  const canCommitNow =
+    Boolean(selectedItem && selectedEq) &&
+    (activeDraftPartials.length > 0 || (evalResult.valid && calculatedPreview.baseQty > 0));
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-56px)] bg-slate-100 overflow-hidden select-none">
-      {/* Barra Superior Operativa */}
-      <header className="bg-white border-b border-slate-200 px-3 sm:px-4 py-2.5 shrink-0 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
-        <div className="flex items-center gap-2 sm:gap-3">
+    <div className={`flex flex-col h-full w-full overflow-hidden select-none transition-colors ${baseBg}`}>
+      {/* Barra Superior Editorial (Tags estilo ELIANA Hub) */}
+      <header className={`h-12 border-b px-3 flex items-center justify-between gap-2 shrink-0 ${borderCol} ${isDark ? 'bg-[#0D0D0F]' : 'bg-[#F4F3EF]'}`}>
+        <div className="flex items-center gap-2 shrink-0">
           <Link
+            ref={backLinkRef}
             href="/costeo-diario"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition-colors"
+            className={`h-8 px-3 border font-mono text-[10px] font-bold tracking-[0.12em] uppercase inline-flex items-center gap-1.5 transition-colors ${borderCol} ${
+              focusZone === 'TOP_BAR' && topBarIdx === 0 ? keyFocusRing : ''
+            } ${isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#EFECE6] text-[#111111]'}`}
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Hoja Normal</span>
           </Link>
 
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-slate-500 hidden md:inline">FECHA:</span>
+          <div className={`flex items-center border h-8 ${borderCol} ${focusZone === 'TOP_BAR' && topBarIdx === 1 ? keyFocusRing : ''}`}>
+            <span className={`px-2 font-mono text-[9.5px] tracking-[0.14em] uppercase hidden md:inline ${microTxt}`}>
+              FECHA
+            </span>
             <input
+              ref={dateInputRef}
               type="date"
               value={selectedDate}
               onChange={(e) => setSelectedDate(e.target.value)}
-              className="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:border-slate-900"
+              className={`h-full px-2 text-xs font-mono font-bold outline-none ${
+                isDark ? 'bg-[#121216] text-zinc-100' : 'bg-white text-[#111111]'
+              }`}
             />
           </div>
         </div>
 
-        {/* Selector Táctil de Sección Operativa */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 max-w-full">
-          {VISTAS_OPERATIVAS.map((v) => {
-            const active = activeView === v.key;
-            return (
-              <button
-                key={v.key}
-                type="button"
-                onClick={() => setActiveView(v.key)}
-                className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer active:scale-95 ${
-                  active
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {v.shortLabel}
-              </button>
-            );
-          })}
+        {/* Tira Segmentada de Secciones Operativas (Estilo ELIANA Hub) */}
+        <div className="flex items-center gap-2 overflow-x-auto max-w-full">
+          <div className={`flex items-center border ${borderCol}`}>
+            {VISTAS_OPERATIVAS.map((v, idx) => {
+              const active = activeView === v.key;
+              const focused = focusZone === 'TOP_BAR' && topBarIdx === idx + 2;
+              return (
+                <button
+                  key={v.key}
+                  type="button"
+                  data-testid={`costeo-vista-${v.key}`}
+                  onClick={() => {
+                    setActiveView(v.key);
+                    setTopBarIdx(idx + 2);
+                    setFocusZone('TOP_BAR');
+                  }}
+                  className={`h-8 px-2.5 font-mono text-[10px] font-bold tracking-[0.1em] uppercase whitespace-nowrap cursor-pointer transition-colors ${
+                    idx > 0 ? `border-l ${borderCol}` : ''
+                  } ${focused ? keyFocusRing : ''} ${
+                    active
+                      ? isDark
+                        ? 'bg-[#F4F4F6] text-[#0D0D0F]'
+                        : 'bg-[#111111] text-white'
+                      : isDark
+                        ? 'bg-[#121216] text-[#9E9EA8] hover:text-white'
+                        : 'bg-[#F8F7F3] text-[#57554F] hover:bg-white hover:text-[#111111]'
+                  }`}
+                >
+                  {v.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            data-testid="costeo-theme-toggle"
+            onClick={toggleTheme}
+            title={isDark ? 'Modo Claro' : 'Modo Oscuro'}
+            className={`w-8 h-8 border flex items-center justify-center shrink-0 cursor-pointer ${borderCol} ${
+              isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#EFECE6] text-[#111111]'
+            }`}
+          >
+            {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
         </div>
       </header>
 
       {/* Toast flotante */}
       {toast && (
         <div
-          className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl shadow-lg text-xs sm:text-sm font-bold flex items-center gap-2 ${
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 border font-mono text-xs font-bold flex items-center gap-2 ${
             toast.type === 'ok'
-              ? 'bg-emerald-600 text-white'
-              : 'bg-red-600 text-white'
+              ? 'bg-emerald-700 border-emerald-500 text-white'
+              : 'bg-red-700 border-red-500 text-white'
           }`}
         >
           {toast.type === 'ok' && <CheckCircle2 className="w-4 h-4 shrink-0" />}
@@ -581,157 +1131,381 @@ export default function CosteoDiarioPosPage() {
         </div>
       )}
 
-      {/* Cuerpo Principal: Split 2 columnas en Tablet Horizontal/Desktop, apilado en Vertical/Móvil */}
+      {/* Cuerpo 3 Columnas: [Izquierda: Paralelo Colapsable] | [Centro: Catálogo] | [Derecha: Calculadora] */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
-        {/* COLUMNA IZQUIERDA: Buscador + Categorías + Cuadrícula Grande de Insumos */}
-        <section className="flex-1 flex flex-col min-h-0 overflow-hidden p-3 sm:p-4 gap-3">
-          {/* Buscador + Filtro Rápido */}
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        {/* COLUMNA IZQUIERDA: PANEL PARALELO (Lote en Curso + Ya Contados Hoy) */}
+        {showParallelPanel && (
+          <aside
+            data-testid="costeo-parallel-panel"
+            className={`w-full lg:w-[300px] xl:w-[330px] border-b lg:border-b-0 lg:border-r flex flex-col min-h-0 max-h-[32vh] lg:max-h-none shrink-0 ${borderCol} ${panelBg}`}
+          >
+            {/* Bloque 1: Lote Multi-Medida en Curso */}
+            <div className={`border-b flex flex-col max-h-[45%] ${borderCol}`}>
+              <div className={`px-3 py-2 border-b flex items-center justify-between ${borderCol} ${isDark ? 'bg-[#16161B]' : 'bg-[#EFECE6]'}`}>
+                <span className="font-mono text-[10px] font-bold tracking-[0.12em] uppercase truncate">
+                  {selectedItem ? `LOTE: ${selectedItem.nombre}` : 'LOTE EN CURSO'}
+                </span>
+                {activeDraftPartials.length > 0 && (
+                  <span className="px-1.5 py-0.5 bg-blue-600 text-white font-mono text-[9.5px] font-bold">
+                    {activeDraftSummary.totalBaseQty} {activeDraftSummary.baseUnit}
+                  </span>
+                )}
+              </div>
+
+              <div className="overflow-y-auto flex-1 divide-y divide-current/10">
+                {!selectedItem ? (
+                  <div className={`p-3 text-[11px] font-mono ${microTxt}`}>
+                    Selecciona un insumo (Espacio) para ir sumando porciones, Kg o gramos aquí.
+                  </div>
+                ) : activeDraftPartials.length === 0 ? (
+                  <div className={`p-3 text-[11px] ${mutedTxt}`}>
+                    Sin medidas anexadas aún. Digita una cantidad y usa <b>Anexar Medida</b> para combinar unidades (ej. porciones + Kg entero).
+                  </div>
+                ) : (
+                  activeDraftPartials.map((part) => (
+                    <div
+                      key={part.draftId}
+                      data-testid={`draft-partial-${part.eqId}`}
+                      className={`px-3 py-2 flex items-center justify-between gap-2 border-b ${borderCol}`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono text-xs font-bold truncate">
+                          {part.qtyInput} {part.eqShortLabel} → {part.baseQty} {part.baseUnit}
+                        </div>
+                        <div className={`font-mono text-[10px] ${microTxt}`}>
+                          ${part.total.toLocaleString('es-CO')} COP
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleEditDraftPartial(part)}
+                          title="Editar esta medida"
+                          className={`w-7 h-7 border flex items-center justify-center cursor-pointer ${borderCol} ${
+                            isDark ? 'hover:bg-[#222229]' : 'hover:bg-white'
+                          }`}
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDraftPartial(part)}
+                          title="Quitar del lote"
+                          className={`w-7 h-7 border flex items-center justify-center text-red-500 cursor-pointer ${borderCol} ${
+                            isDark ? 'hover:bg-red-950/50' : 'hover:bg-red-50'
+                          }`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Bloque 2: Contados Hoy en la Sección Activa */}
+            <div className="flex-1 flex flex-col min-h-0">
+              <div className={`px-3 py-2 border-b flex items-center justify-between shrink-0 ${borderCol} ${isDark ? 'bg-[#16161B]' : 'bg-[#EFECE6]'}`}>
+                <span className="font-mono text-[10px] font-bold tracking-[0.12em] uppercase truncate">
+                  CONTADOS: {activeVistaMeta.shortLabel} ({savedRegistrosActiveView.length})
+                </span>
+              </div>
+
+              <div className="flex-1 overflow-y-auto">
+                {savedRegistrosActiveView.length === 0 ? (
+                  <div className={`p-3 text-[11px] font-mono ${microTxt}`}>
+                    Aún no hay conteos guardados hoy en {activeVistaMeta.shortLabel}.
+                  </div>
+                ) : (
+                  savedRegistrosActiveView.map((reg) => {
+                    const isEditing = editingSavedId === reg.id;
+                    const isCurrentItem =
+                      selectedItem &&
+                      reg.itemName.toLowerCase().trim() === selectedItem.nombre.toLowerCase().trim();
+                    return (
+                      <div
+                        key={reg.id}
+                        className={`px-3 py-2 border-b flex items-center justify-between gap-2 ${borderCol} ${
+                          isCurrentItem
+                            ? isDark
+                              ? 'bg-emerald-950/25'
+                              : 'bg-emerald-50/70'
+                            : ''
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold truncate">{reg.itemName}</div>
+                          {isEditing ? (
+                            <div className="flex items-center gap-1 mt-1">
+                              <input
+                                autoFocus
+                                type="number"
+                                step="0.01"
+                                value={editingSavedQty}
+                                onChange={(e) => setEditingSavedQty(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleSaveEditedRegistro(reg);
+                                  }
+                                }}
+                                className={`w-20 px-1.5 py-0.5 border font-mono text-xs font-bold outline-none ${borderCol} ${
+                                  isDark ? 'bg-[#0D0D0F] text-white' : 'bg-white text-black'
+                                }`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveEditedRegistro(reg)}
+                                className="px-2 py-0.5 bg-emerald-600 text-white font-mono text-[10px] font-bold cursor-pointer"
+                              >
+                                OK
+                              </button>
+                            </div>
+                          ) : (
+                            <div className={`font-mono text-[10.5px] ${mutedTxt}`}>
+                              <b>{reg.cantidad} {reg.unidad}</b> · ${reg.total.toLocaleString('es-CO')}
+                              {reg.hora ? ` · ${reg.hora}` : ''}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSavedId(reg.id);
+                              setEditingSavedQty(String(reg.cantidad));
+                            }}
+                            title="Editar cantidad"
+                            className={`w-7 h-7 border flex items-center justify-center cursor-pointer ${borderCol} ${
+                              isDark ? 'hover:bg-[#222229]' : 'hover:bg-white'
+                            }`}
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteSavedRegistro(reg)}
+                            title="Eliminar registro"
+                            className={`w-7 h-7 border flex items-center justify-center text-red-500 cursor-pointer ${borderCol} ${
+                              isDark ? 'hover:bg-red-950/50' : 'hover:bg-red-50'
+                            }`}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </aside>
+        )}
+
+        {/* COLUMNA CENTRAL: BUSCADOR + CATEGORÍAS + RETÍCULA 1PX DE INSUMOS */}
+        <section className="flex-1 flex flex-col min-h-0 min-w-0 overflow-hidden p-3 gap-3">
+          {/* Buscador + Botones Rápidos (Paralelo F4 & Contados Hoy F5) */}
+          <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${microTxt}`} />
               <input
+                ref={searchInputRef}
                 type="text"
                 value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
-                placeholder="Buscar insumo por nombre (ej. punta, papa, chorizo, vaso)..."
-                className="w-full bg-white border border-slate-300 rounded-xl pl-10 pr-10 py-2.5 text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 shadow-2xs"
+                onChange={(e) => {
+                  setSearchText(e.target.value);
+                  setGridIdx(0);
+                }}
+                placeholder="Empieza a escribir para buscar insumo (sin clic)..."
+                className={`w-full h-9 border pl-9 pr-8 text-xs font-medium outline-none ${borderCol} ${
+                  isDark
+                    ? 'bg-[#121216] text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-400'
+                    : 'bg-white text-[#111111] placeholder:text-[#85827A] focus:border-[#111111]'
+                }`}
               />
               {searchText && (
                 <button
                   type="button"
                   onClick={() => setSearchText('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg bg-slate-100 text-slate-500 hover:text-slate-800 cursor-pointer"
+                  className={`absolute right-2 top-1/2 -translate-y-1/2 p-1 cursor-pointer ${microTxt}`}
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
             <button
               type="button"
-              onClick={() => setOnlyCounted((v) => !v)}
-              className={`px-3 py-2.5 rounded-xl border text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
-                onlyCounted
-                  ? 'bg-emerald-600 text-white border-emerald-600'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              data-testid="costeo-toggle-parallel"
+              onClick={() => setShowParallelPanel((v) => !v)}
+              className={`h-9 px-3 border font-mono text-[10px] font-bold tracking-[0.12em] uppercase inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${borderCol} ${
+                showParallelPanel
+                  ? isDark
+                    ? 'bg-[#F4F4F6] text-[#0D0D0F]'
+                    : 'bg-[#111111] text-white'
+                  : isDark
+                    ? 'bg-[#121216] text-zinc-200 hover:bg-[#1C1C22]'
+                    : 'bg-white text-[#111111] hover:bg-[#EFECE6]'
               }`}
             >
-              ✓ Contados hoy
+              <Columns2 className="w-3.5 h-3.5" />
+              <span>Paralelo</span>
+              <span className="opacity-65">F4</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="costeo-toggle-counted"
+              onClick={() => {
+                setOnlyCounted((v) => !v);
+                setGridIdx(0);
+              }}
+              className={`h-9 px-3 border font-mono text-[10px] font-bold tracking-[0.12em] uppercase inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${borderCol} ${
+                onlyCounted
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : isDark
+                    ? 'bg-[#121216] text-zinc-200 hover:bg-[#1C1C22]'
+                    : 'bg-white text-[#111111] hover:bg-[#EFECE6]'
+              }`}
+            >
+              <span>✓ Contados hoy</span>
+              <span className="opacity-65">F5</span>
             </button>
           </div>
 
-          {/* Pestañas Gigantes de Categoría */}
-          <div className="flex items-center gap-2 overflow-x-auto shrink-0 pb-1">
-            {categoriasVisibles.map((cat) => {
-              const active = activeCategory === cat.key;
-              return (
-                <button
-                  key={cat.key}
-                  type="button"
-                  onClick={() => setActiveCategory(active ? null : cat.key)}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap border transition-all cursor-pointer active:scale-95 ${
-                    active
-                      ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                      : 'bg-white text-slate-700 border-slate-200 hover:border-slate-400'
-                  }`}
-                >
-                  <span className="text-base">{cat.emoji}</span>
-                  <span>{cat.label}</span>
-                </button>
-              );
-            })}
+          {/* Tira de Categorías estilo ELIANA Hub */}
+          <div className="flex items-center overflow-x-auto shrink-0">
+            <div className={`flex items-center border ${borderCol}`}>
+              {categoriasVisibles.map((cat, idx) => {
+                const active = activeCategory === cat.key && !searchText.trim();
+                const focused = focusZone === 'CATEGORIES' && catIdx === idx;
+                return (
+                  <button
+                    key={cat.key}
+                    type="button"
+                    data-testid={`costeo-cat-${cat.key}`}
+                    onClick={() => {
+                      setActiveCategory(cat.key);
+                      setCatIdx(idx);
+                      setSearchText('');
+                      setGridIdx(0);
+                      setFocusZone('CATEGORIES');
+                    }}
+                    className={`h-8 px-3 font-mono text-[10px] font-bold tracking-[0.1em] uppercase whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      idx > 0 ? `border-l ${borderCol}` : ''
+                    } ${focused ? keyFocusRing : ''} ${
+                      active
+                        ? isDark
+                          ? 'bg-[#F4F4F6] text-[#0D0D0F]'
+                          : 'bg-[#111111] text-white'
+                        : isDark
+                          ? 'bg-[#121216] text-[#9E9EA8] hover:text-white'
+                          : 'bg-[#F8F7F3] text-[#57554F] hover:bg-white hover:text-[#111111]'
+                    }`}
+                  >
+                    <span>{cat.emoji}</span>
+                    <span>{cat.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Cuadrícula Visual de Insumos */}
-          <div className="flex-1 overflow-y-auto pr-1 pb-4">
+          {/* Retícula Continua 1px de Insumos */}
+          <div ref={gridContainerRef} className="flex-1 overflow-y-auto pr-0.5 pb-2">
             {loading ? (
-              <div className="h-full flex items-center justify-center text-slate-500 text-sm gap-2">
-                <Loader2 className="w-5 h-5 animate-spin" />
-                Cargando catálogo de insumos...
-              </div>
-            ) : isEmptyInitialState ? (
-              <div className="h-56 flex flex-col items-center justify-center bg-white rounded-2xl border border-dashed border-slate-300 text-slate-500 text-center px-6 gap-2">
-                <Search className="w-7 h-7 text-slate-400" />
-                <span className="text-sm font-bold text-slate-700">
-                  Escoge la categoría o ingresa el nombre del insumo
-                </span>
-                <span className="text-xs text-slate-400 max-w-md">
-                  {activeView === 'CONSUMOS'
-                    ? 'Selecciona una categoría de insumos o "Platos para la Venta", o escribe en el buscador.'
-                    : 'Selecciona una categoría arriba o escribe en el buscador para iniciar el ingreso rápido.'}
-                </span>
+              <div className={`h-full flex items-center justify-center font-mono text-xs gap-2 ${mutedTxt}`}>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                CARGANDO CATÁLOGO DE INSUMOS...
               </div>
             ) : filteredCatalog.length === 0 ? (
-              <div className="h-48 flex flex-col items-center justify-center bg-white rounded-2xl border border-slate-200 text-slate-400 text-sm gap-2">
-                <Layers className="w-6 h-6" />
-                <span>No se encontraron registros con ese filtro.</span>
+              <div className={`h-48 flex flex-col items-center justify-center border ${borderCol} ${panelBg} ${microTxt} text-xs gap-2`}>
+                <Layers className="w-5 h-5" />
+                <span>No se encontraron insumos con ese filtro.</span>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3">
-                {filteredCatalog.map((item) => {
+              <div className={`border-t border-l grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 ${borderCol}`}>
+                {filteredCatalog.map((item, idx) => {
                   const visual = getInsumoVisualMeta(item);
                   const baseUnit = resolveOfficialBaseUnit(item);
                   const { price } = getEffectivePriceInfo(item);
                   const isSelected = selectedItem?.id === item.id;
+                  const isFocused = focusZone === 'GRID' && gridIdx === idx;
                   const counted = currentQtyByInsumoName[item.nombre.toLowerCase().trim()];
+                  const draftCount = (draftsByInsumoId[item.id] || []).length;
 
                   return (
                     <button
                       key={item.id}
+                      ref={(el) => {
+                        cardRefs.current[idx] = el;
+                      }}
                       type="button"
-                      onClick={() => handleSelectInsumo(item)}
-                      className={`relative text-left p-3 sm:p-3.5 rounded-2xl border-2 transition-all cursor-pointer active:scale-[0.98] flex flex-col justify-between min-h-[122px] ${
+                      data-testid={`costeo-item-${idx}`}
+                      onClick={() => {
+                        setGridIdx(idx);
+                        handleSelectInsumo(item, true);
+                      }}
+                      className={`relative text-left p-3 border-r border-b transition-colors cursor-pointer flex flex-col justify-between min-h-[116px] ${borderCol} ${
+                        isFocused ? keyFocusRing : ''
+                      } ${
                         isSelected
-                          ? 'bg-slate-900 text-white border-slate-900 shadow-lg ring-2 ring-slate-900/20'
-                          : 'bg-white text-slate-900 border-slate-200 hover:border-slate-400 shadow-2xs'
+                          ? isDark
+                            ? 'bg-[#1D2432] text-white'
+                            : 'bg-[#111111] text-white'
+                          : `${cardBg}`
                       }`}
                     >
-                      {/* Badge cantidad ya registrada hoy */}
-                      {counted && counted.qty > 0 && (
+                      <div className="flex items-start justify-between gap-2">
                         <span
-                          className={`absolute top-2 right-2 px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                            isSelected
-                              ? 'bg-emerald-400 text-slate-950'
-                              : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                          }`}
-                        >
-                          ✓ {counted.qty} {counted.unit}
-                        </span>
-                      )}
-
-                      <div className="flex items-start gap-2.5 pr-12">
-                        <span
-                          className={`w-10 h-10 rounded-xl flex items-center justify-center text-xl shrink-0 border ${
+                          className={`w-9 h-9 border flex items-center justify-center text-lg shrink-0 ${
                             isSelected
                               ? 'bg-white/10 border-white/20'
-                              : `${visual.accentBg} ${visual.accentBorder}`
+                              : isDark
+                                ? 'bg-[#18181D] border-[#2C2C34]'
+                                : `${visual.accentBg} ${visual.accentBorder}`
                           }`}
                         >
                           {visual.emoji}
                         </span>
+
+                        <div className="flex flex-col items-end gap-1">
+                          {counted && counted.qty > 0 && (
+                            <span
+                              className={`px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                isSelected
+                                  ? 'bg-emerald-400 text-black'
+                                  : isDark
+                                    ? 'bg-emerald-950/70 border border-emerald-700 text-emerald-300'
+                                    : 'bg-emerald-100 border border-emerald-300 text-emerald-900'
+                              }`}
+                            >
+                              ✓ {counted.qty} {counted.unit}
+                            </span>
+                          )}
+                          {draftCount > 0 && (
+                            <span className="px-1.5 py-0.5 bg-blue-600 text-white font-mono text-[9.5px] font-bold">
+                              +{draftCount} LOTE
+                            </span>
+                          )}
+                        </div>
                       </div>
 
-                      <div className="mt-2 space-y-1">
-                        <div className="text-xs sm:text-sm font-bold leading-snug line-clamp-2">
+                      <div className="mt-2.5 space-y-1">
+                        <div className="text-xs font-bold leading-snug line-clamp-2">
                           {item.nombre}
                         </div>
-                        <div className="flex items-center justify-between gap-1 pt-0.5">
-                          <span
-                            className={`text-[11px] font-semibold truncate ${
-                              isSelected ? 'text-slate-300' : 'text-slate-500'
-                            }`}
-                          >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className={`font-mono text-[10px] truncate ${isSelected ? 'text-zinc-300' : microTxt}`}>
                             {item.peso_estandar_porcion_kg && visual.macroCategory === 'CARNES'
                               ? `Porc: ${Math.round(Number(item.peso_estandar_porcion_kg) * 1000)}g`
                               : item.categoria || baseUnit}
                           </span>
-                          <span
-                            className={`text-xs font-extrabold whitespace-nowrap ${
-                              isSelected ? 'text-emerald-300' : 'text-slate-900'
-                            }`}
-                          >
+                          <span className={`font-mono text-[11px] font-extrabold tabular-nums ${isSelected ? 'text-emerald-300' : ''}`}>
                             ${Math.round(price).toLocaleString('es-CO')}
-                            <span className="text-[10px] font-normal opacity-75">/{baseUnit}</span>
+                            <span className="text-[9.5px] font-normal opacity-70">/{baseUnit}</span>
                           </span>
                         </div>
                       </div>
@@ -743,92 +1517,62 @@ export default function CosteoDiarioPosPage() {
           </div>
         </section>
 
-        {/* COLUMNA DERECHA (Horizontal) / PANEL INFERIOR (Vertical/Móvil): TECLADO POS */}
+        {/* COLUMNA DERECHA: CALCULADORA OPERABLE POR TECLADO */}
         <aside
-          className={`bg-white border-t lg:border-t-0 lg:border-l border-slate-200 shrink-0 flex flex-col justify-between shadow-2xl transition-all ${
-            selectedItem
-              ? 'w-full lg:w-[400px] xl:w-[430px] max-h-[68dvh] lg:max-h-none'
-              : 'hidden lg:flex lg:w-[380px] xl:w-[410px]'
+          className={`w-full lg:w-[360px] xl:w-[390px] border-t lg:border-t-0 lg:border-l shrink-0 flex flex-col justify-between ${borderCol} ${panelBg} ${
+            selectedItem ? 'max-h-[60dvh] lg:max-h-none' : 'hidden lg:flex'
           }`}
         >
           {!selectedItem ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3 text-slate-400">
-              <div className="w-16 h-16 rounded-2xl bg-slate-100 flex items-center justify-center text-3xl">
-                👆
+            <div className={`flex-1 flex flex-col items-center justify-center p-8 text-center space-y-2 ${microTxt}`}>
+              <div className="font-mono text-xs font-bold uppercase tracking-wider">
+                Calculadora de Conteo
               </div>
-              <div className="text-sm font-bold text-slate-700">
-                Toca un insumo de la izquierda
-              </div>
-              <p className="text-xs text-slate-500 max-w-xs">
-                Selecciona cualquier tarjeta para abrir el teclado táctil, elegir porciones o Kg y registrar el conteo en un toque.
+              <p className="text-xs max-w-xs leading-relaxed">
+                Muévete con las flechas hasta un insumo y presiona <b>Barra Espaciadora</b> para ingresar cantidades en Porciones, Kg, Libras o Gramos.
               </p>
-
-              {sessionLogs.length > 0 && (
-                <div className="w-full pt-4 border-t border-slate-100 text-left space-y-2">
-                  <div className="text-[11px] font-bold text-slate-500 uppercase">
-                    Últimos registros de esta sesión
-                  </div>
-                  {sessionLogs.map((log) => (
-                    <div
-                      key={log.localId}
-                      className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0 pr-2">
-                        <div className="font-bold text-slate-800 truncate">{log.itemName}</div>
-                        <div className="text-[11px] text-slate-500">
-                          +{log.qtyBase} {log.unit} · ${log.total.toLocaleString('es-CO')} ({log.vistaLabel})
-                        </div>
-                      </div>
-                      {log.dbRegistroId && (
-                        <button
-                          type="button"
-                          onClick={() => handleUndoLog(log)}
-                          title="Eliminar registro"
-                          className="p-1.5 rounded-lg text-red-500 hover:bg-red-50 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           ) : (
-            <div className="flex flex-col h-full overflow-y-auto p-3 sm:p-4 gap-2.5">
-              {/* Cabecera del Insumo Seleccionado */}
-              <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100">
+            <div className="flex flex-col h-full overflow-y-auto p-3.5 gap-2.5">
+              {/* Cabecera del Insumo */}
+              <div className={`flex items-start justify-between gap-2 pb-2.5 border-b ${borderCol}`}>
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center text-xl shrink-0">
+                  <span className={`w-10 h-10 border flex items-center justify-center text-xl shrink-0 ${borderCol} ${isDark ? 'bg-[#18181D]' : 'bg-white'}`}>
                     {selectedVisual?.emoji}
                   </span>
                   <div className="min-w-0">
-                    <h2 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
-                      {selectedItem.nombre}
-                    </h2>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                      <span className="font-semibold text-slate-700">{activeVistaMeta.label}</span>
+                    <h2 className="text-sm font-black truncate">{selectedItem.nombre}</h2>
+                    <div className={`flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] ${mutedTxt}`}>
+                      <span>{activeVistaMeta.label}</span>
                       <span>·</span>
                       {!editingPrice ? (
                         <button
                           type="button"
                           onClick={() => setEditingPrice(true)}
-                          className="font-bold text-blue-700 hover:underline cursor-pointer"
+                          className="font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                         >
-                          ${Math.round(Number(customUnitPrice || 0)).toLocaleString('es-CO')}/{calculatedPreview.baseUnit} (Editar $)
+                          ${Math.round(Number(customUnitPrice || 0)).toLocaleString('es-CO')}/{calculatedPreview.baseUnit} [Editar $]
                         </button>
                       ) : (
                         <div className="inline-flex items-center gap-1">
                           <input
+                            autoFocus
                             type="number"
                             value={customUnitPrice}
                             onChange={(e) => setCustomUnitPrice(e.target.value)}
-                            className="w-24 border border-slate-300 rounded px-1.5 py-0.5 text-xs font-bold text-slate-900"
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                setEditingPrice(false);
+                                setFocusZone('CALC_UNITS');
+                              }
+                            }}
+                            className={`w-24 border px-1.5 py-0.5 text-xs font-mono font-bold ${borderCol} ${isDark ? 'bg-[#0D0D0F] text-white' : 'bg-white text-black'}`}
                           />
                           <button
                             type="button"
                             onClick={() => setEditingPrice(false)}
-                            className="px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-bold cursor-pointer"
+                            className="px-2 py-0.5 bg-blue-600 text-white text-[10px] font-bold cursor-pointer"
                           >
                             OK
                           </button>
@@ -836,7 +1580,7 @@ export default function CosteoDiarioPosPage() {
                       )}
                     </div>
                     {selectedPriceInfo?.invoice && (
-                      <div className="text-[10px] text-emerald-700 font-medium truncate">
+                      <div className="font-mono text-[9.5px] text-emerald-600 dark:text-emerald-400 truncate">
                         Factura #{selectedPriceInfo.invoice.numeroFactura} ({selectedPriceInfo.invoice.fecha})
                       </div>
                     )}
@@ -845,32 +1589,50 @@ export default function CosteoDiarioPosPage() {
 
                 <button
                   type="button"
-                  onClick={() => setSelectedItem(null)}
-                  className="p-1.5 rounded-xl bg-slate-100 text-slate-500 hover:text-slate-900 cursor-pointer lg:hidden"
+                  onClick={() => {
+                    setSelectedItem(null);
+                    setFocusZone('GRID');
+                  }}
+                  className={`w-7 h-7 border flex items-center justify-center cursor-pointer lg:hidden ${borderCol}`}
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Pills de Equivalencia en 1 Toque */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 shrink-0">
-                {eqOptionsForSelected.map((opt) => {
-                  const active = selectedEq?.id === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setSelectedEq(opt)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap border transition-all cursor-pointer ${
-                        active
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      {opt.shortLabel}
-                    </button>
-                  );
-                })}
+              {/* Tira de Tags de Unidad (←/→ en CALC_UNITS) */}
+              <div className="space-y-1 shrink-0">
+                <div className={`font-mono text-[9px] tracking-[0.14em] uppercase ${microTxt}`}>
+                  UNIDAD DE MEDIDA (←/→)
+                </div>
+                <div className={`flex items-center border overflow-x-auto ${borderCol} ${focusZone === 'CALC_UNITS' ? keyFocusRing : ''}`}>
+                  {eqOptionsForSelected.map((opt, idx) => {
+                    const active = selectedEq?.id === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`costeo-unit-${opt.id}`}
+                        onClick={() => {
+                          setSelectedEq(opt);
+                          setFocusZone('CALC_UNITS');
+                        }}
+                        className={`flex-1 h-8 px-2.5 font-mono text-[10px] font-bold uppercase whitespace-nowrap cursor-pointer transition-colors ${
+                          idx > 0 ? `border-l ${borderCol}` : ''
+                        } ${
+                          active
+                            ? isDark
+                              ? 'bg-[#F4F4F6] text-[#0D0D0F]'
+                              : 'bg-[#111111] text-white'
+                            : isDark
+                              ? 'bg-[#121216] text-[#9E9EA8] hover:text-white'
+                              : 'bg-white text-[#57554F] hover:bg-[#EFECE6]'
+                        }`}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {activeView === 'CONSUMOS' && (
@@ -878,21 +1640,23 @@ export default function CosteoDiarioPosPage() {
                   type="text"
                   value={consumoResponsable}
                   onChange={(e) => setConsumoResponsable(e.target.value)}
-                  placeholder="Responsable del consumo (opcional, ej: Personal / Turno)"
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900 shrink-0"
+                  placeholder="Responsable del consumo (opcional)..."
+                  className={`w-full border px-3 py-1.5 text-xs outline-none shrink-0 ${borderCol} ${
+                    isDark ? 'bg-[#0D0D0F] text-white' : 'bg-white text-black'
+                  }`}
                 />
               )}
 
               {/* Display Digital */}
-              <div className="bg-slate-950 text-white rounded-2xl p-3 sm:p-3.5 space-y-1 shrink-0">
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <div className={`border p-3 space-y-1 shrink-0 ${isDark ? 'bg-[#09090B] border-[#2E2E36]' : 'bg-[#111111] border-[#111111] text-white'}`}>
+                <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
                   <span>Ingreso en {selectedEq?.label}</span>
                   <span>{evalResult.partsCount > 1 ? `${evalResult.partsCount} sumandos` : 'Listo'}</span>
                 </div>
-                <div className="text-xl sm:text-2xl font-mono font-extrabold tracking-tight text-right min-h-[32px] truncate">
+                <div className="text-2xl font-mono font-extrabold tracking-tight text-right min-h-[32px] truncate text-white">
                   {expr || '0'}
                 </div>
-                <div className="flex items-center justify-between pt-1 border-t border-slate-800 text-xs">
+                <div className="flex items-center justify-between pt-1.5 border-t border-zinc-800 font-mono text-xs">
                   <span className="text-emerald-400 font-bold">
                     = {calculatedPreview.baseQty} {calculatedPreview.baseUnit}
                   </span>
@@ -902,95 +1666,111 @@ export default function CosteoDiarioPosPage() {
                 </div>
               </div>
 
-              {/* Teclado POS Numérico 4x4 (Botones Grandes, SIN teclado nativo) */}
-              <div className="grid grid-cols-4 gap-2 shrink-0">
+              {/* Teclado 4x4 Retícula 1px */}
+              <div className={`border-t border-l grid grid-cols-4 shrink-0 ${borderCol}`}>
                 {[
-                  { label: '7', val: '7', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900' },
-                  { label: '8', val: '8', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900' },
-                  { label: '9', val: '9', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900' },
-                  { label: '⌫', val: 'BACK', cls: 'bg-amber-100 hover:bg-amber-200 text-amber-900' },
-
-                  { label: '4', val: '4', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900' },
-                  { label: '5', val: '5', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900' },
-                  { label: '6', val: '6', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900' },
-                  { label: '+', val: '+', cls: 'bg-blue-100 hover:bg-blue-200 text-blue-900 text-xl' },
-
-                  { label: '1', val: '1', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900' },
-                  { label: '2', val: '2', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900' },
-                  { label: '3', val: '3', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900' },
-                  { label: 'C', val: 'C', cls: 'bg-rose-100 hover:bg-rose-200 text-rose-900' },
-
-                  { label: '0', val: '0', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900' },
-                  { label: '00', val: '00', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900' },
-                  { label: '.', val: '.', cls: 'bg-slate-100 hover:bg-slate-200 text-slate-900 text-xl' },
-                  { label: '+0.5', val: '+0.5', cls: 'bg-slate-200 hover:bg-slate-300 text-slate-900 text-xs' },
+                  { label: '7', val: '7', tone: 'NUM' },
+                  { label: '8', val: '8', tone: 'NUM' },
+                  { label: '9', val: '9', tone: 'NUM' },
+                  { label: '⌫', val: 'BACK', tone: 'WARN' },
+                  { label: '4', val: '4', tone: 'NUM' },
+                  { label: '5', val: '5', tone: 'NUM' },
+                  { label: '6', val: '6', tone: 'NUM' },
+                  { label: '+', val: '+', tone: 'OP' },
+                  { label: '1', val: '1', tone: 'NUM' },
+                  { label: '2', val: '2', tone: 'NUM' },
+                  { label: '3', val: '3', tone: 'NUM' },
+                  { label: 'C', val: 'C', tone: 'CLR' },
+                  { label: '0', val: '0', tone: 'NUM' },
+                  { label: '00', val: '00', tone: 'NUM' },
+                  { label: '.', val: '.', tone: 'NUM' },
+                  { label: '+0.5', val: '+0.5', tone: 'OP' },
                 ].map((btn) => (
                   <button
                     key={btn.label}
                     type="button"
                     onClick={() => appendKey(btn.val)}
-                    className={`h-12 sm:h-13 rounded-xl font-extrabold text-base sm:text-lg transition-all cursor-pointer active:scale-95 flex items-center justify-center ${btn.cls}`}
+                    className={`h-11 border-r border-b font-mono font-extrabold text-sm cursor-pointer active:opacity-75 flex items-center justify-center transition-colors ${borderCol} ${
+                      btn.tone === 'WARN'
+                        ? isDark
+                          ? 'bg-amber-950/50 text-amber-300 hover:bg-amber-900/60'
+                          : 'bg-[#F5EFE0] text-[#5E4A1E] hover:bg-[#EDE2C6]'
+                        : btn.tone === 'CLR'
+                          ? isDark
+                            ? 'bg-rose-950/50 text-rose-300 hover:bg-rose-900/60'
+                            : 'bg-[#FBECEE] text-[#9F1239] hover:bg-[#F5D6DC]'
+                          : btn.tone === 'OP'
+                            ? isDark
+                              ? 'bg-blue-950/50 text-blue-300 hover:bg-blue-900/60'
+                              : 'bg-[#EBF1FA] text-[#1D4ED8] hover:bg-[#DCE7F7]'
+                            : isDark
+                              ? 'bg-[#121216] text-zinc-100 hover:bg-[#1E1E24]'
+                              : 'bg-white text-[#111111] hover:bg-[#EFECE6]'
+                    }`}
                   >
-                    {btn.val === 'BACK' ? <Delete className="w-5 h-5" /> : btn.label}
+                    {btn.val === 'BACK' ? <Delete className="w-4 h-4" /> : btn.label}
                   </button>
                 ))}
               </div>
 
-              {/* Botón Principal Gigante: Guardar y Seguir */}
+              {/* Botón Anexar Medida al Lote */}
               <button
+                ref={addPartialBtnRef}
                 type="button"
-                disabled={saving || !evalResult.valid}
-                onClick={handleCommitPosEntry}
-                className="w-full h-13 sm:h-14 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 text-white font-extrabold text-sm sm:text-base shadow-md transition-all cursor-pointer active:scale-[0.99] flex items-center justify-center gap-2 shrink-0"
+                data-testid="costeo-add-partial-btn"
+                onClick={handleAppendPartialToDraft}
+                disabled={!evalResult.valid || calculatedPreview.baseQty <= 0}
+                className={`w-full h-10 border font-mono text-[10.5px] font-bold tracking-[0.12em] uppercase flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 shrink-0 transition-colors ${borderCol} ${
+                  focusZone === 'CALC_ADD_PARTIAL' ? keyFocusRing : ''
+                } ${
+                  isDark
+                    ? 'bg-[#18181D] hover:bg-[#23232A] text-zinc-100'
+                    : 'bg-white hover:bg-[#EFECE6] text-[#111111]'
+                }`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>ANEXAR MEDIDA AL LISTADO</span>
+              </button>
+
+              {/* Botón Final: Agregar y Seguir */}
+              <button
+                ref={commitBtnRef}
+                type="button"
+                data-testid="costeo-commit-btn"
+                disabled={saving || !canCommitNow}
+                onClick={() => void handleCommitPosEntry()}
+                className={`w-full h-12 font-mono font-black text-xs tracking-[0.14em] uppercase flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 shrink-0 transition-colors ${
+                  focusZone === 'CALC_COMMIT' ? keyFocusRing : ''
+                } bg-emerald-600 hover:bg-emerald-700 text-white`}
               >
                 {saving ? (
                   <>
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                    Guardando...
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    GUARDANDO LOTE...
                   </>
                 ) : (
                   <>
-                    <Check className="w-5 h-5" />
-                    AGREGAR Y SEGUIR
+                    <Check className="w-4 h-4" />
+                    <span>
+                      {activeDraftPartials.length > 0
+                        ? `AGREGAR Y SEGUIR (${activeDraftPartials.length + (calculatedPreview.baseQty > 0 ? 1 : 0)})`
+                        : 'AGREGAR Y SEGUIR'}
+                    </span>
                   </>
                 )}
               </button>
-
-              {/* Últimos registros de sesión (compacto) */}
-              {sessionLogs.length > 0 && (
-                <div className="pt-1 border-t border-slate-100 space-y-1.5">
-                  <div className="flex items-center justify-between text-[10px] font-bold text-slate-400 uppercase">
-                    <span>Últimos ingresos</span>
-                    <span>{sessionLogs.length}</span>
-                  </div>
-                  <div className="space-y-1 max-h-24 overflow-y-auto">
-                    {sessionLogs.slice(0, 3).map((log) => (
-                      <div
-                        key={log.localId}
-                        className="flex items-center justify-between bg-slate-50 rounded-lg px-2.5 py-1 text-[11px]"
-                      >
-                        <span className="truncate font-semibold text-slate-700">
-                          {log.itemName}: +{log.qtyBase} {log.unit}
-                        </span>
-                        {log.dbRegistroId && (
-                          <button
-                            type="button"
-                            onClick={() => handleUndoLog(log)}
-                            className="text-red-500 hover:text-red-700 ml-2 shrink-0 cursor-pointer"
-                            title="Deshacer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </aside>
       </div>
+
+      {/* Pie de Atajos Rápidos */}
+      <footer className={`h-7 px-3 border-t font-mono text-[9.5px] tracking-[0.12em] uppercase flex items-center justify-between shrink-0 ${borderCol} ${microTxt}`}>
+        <span className="truncate">
+          ↑↓←→ NAVEGAR SECCIONES · LETRAS BUSCAR · ESPACIO CONTAR · F4 PARALELO · F5 CONTADOS HOY · ESC VOLVER
+        </span>
+        <span className="hidden md:inline shrink-0">ZONA: {focusZone}</span>
+      </footer>
     </div>
   );
 }

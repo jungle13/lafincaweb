@@ -1190,6 +1190,72 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true, count: itemsList.length });
     }
 
+    if (action === 'BATCH_INSERT_POS' && Array.isArray(body?.movimientos) && body.movimientos.length > 0) {
+      const resolveTipo = (raw: string) => {
+        const upper = (raw || 'TRASLADO').toUpperCase();
+        if (upper === 'INVENTARIO_INICIAL_COCINA' || upper === 'COCINA_APERTURA' || upper === 'APERTURA') return 'APERTURA';
+        if (upper === 'DEVOLUCION_COCINA' || upper === 'DEVOLUCIONES' || upper === 'DEVOLUCION') return 'DEVOLUCION';
+        if (upper === 'COCINA_CIERRE' || upper === 'CIERRE') return 'CIERRE';
+        if (upper === 'BODEGA_APERTURA') return 'BODEGA_APERTURA';
+        if (upper === 'BODEGA_CIERRE') return 'BODEGA_CIERRE';
+        if (upper === 'CONSUMO' || upper === 'CONSUMOS') return 'CONSUMO';
+        return 'TRASLADO';
+      };
+
+      const rows = body.movimientos.map((m: any) => {
+        const targetTipo = resolveTipo(m.tipo || 'TRASLADO');
+        const catItem = catalog.find(
+          (c: any) => c.nombre.toLowerCase() === String(m.nombre_insumo || '').toLowerCase()
+        );
+        const canonicalName =
+          targetTipo === 'CONSUMO'
+            ? String(m.nombre_insumo || '').trim()
+            : getCanonicalName(m.nombre_insumo, catalog);
+        const targetCategoria =
+          targetTipo === 'CONSUMO'
+            ? String(m.categoria || '').includes('Producto')
+              ? 'Consumido de Productos para la Venta'
+              : 'Consumido del Catálogo de Insumos y Carne'
+            : catItem?.categoria || m.categoria || 'Verduras e Insumos';
+        const qty = Number(m.cantidad || 0);
+        const explicitUnitPrice = Number(m.costo_unitario || 0);
+        const unitPrice = explicitUnitPrice > 0 ? explicitUnitPrice : Number(catItem?.costo_unitario_kg || 0);
+        const total = Number(m.total || Math.round(qty * unitPrice));
+        const safeInsumoId = catItem?.id || (targetTipo === 'CONSUMO' ? null : (m.insumo_id || null));
+
+        return {
+          fecha: targetDate,
+          tipo: targetTipo,
+          insumo_id: safeInsumoId,
+          nombre_insumo: canonicalName,
+          categoria: targetCategoria,
+          cantidad: qty,
+          unidad: m.unidad || 'Kg',
+          costo_unitario: unitPrice,
+          valor_total: total,
+          observaciones: m.observaciones || '',
+          ...(targetTipo !== 'CONSUMO' && catItem?.ultima_factura_numero
+            ? {
+                factura_origen_numero: catItem.ultima_factura_numero,
+                factura_origen_fecha: catItem.ultima_factura_fecha || null,
+                factura_origen_proveedor: catItem.ultima_factura_proveedor || null,
+              }
+            : {}),
+        };
+      });
+
+      const { data: insertedRows, error: batchErr } = await supabase
+        .from('registros_costeo_cocina')
+        .insert(rows)
+        .select();
+
+      if (batchErr) throw batchErr;
+
+      await syncCosteoDiarioSummary(targetDate, pos_sales, titulo);
+
+      return NextResponse.json({ success: true, movimientos: insertedRows || [] });
+    }
+
     // 4. Manejo de registro individual
     if (movimiento) {
       const rawTipo = (movimiento.tipo || 'TRASLADO').toUpperCase();

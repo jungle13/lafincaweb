@@ -11,11 +11,12 @@ export default function MainLayoutWrapper({ children }: { children: React.ReactN
     pathname?.startsWith('/libros-apoyo/cajero') ||
     pathname?.startsWith('/pos');
   const isLibrosApoyoAdmin = pathname === '/libros-apoyo';
+  const isCosteoPos = pathname?.startsWith('/costeo-diario/pos');
 
-  // Bloquear completamente el scroll del body y html cuando estamos en el chat-bot o en el portal cajero
+  // Bloquear completamente el scroll del body y html cuando estamos en el chat-bot, portal cajero o costeo pos
   // para que la interfaz quede 100% encajada en pantalla sin salirse del marco
   useEffect(() => {
-    if (isChatBot || isCajeroPortal) {
+    if (isChatBot || isCajeroPortal || isCosteoPos) {
       window.scrollTo(0, 0);
       const originalHtmlOverflow = document.documentElement.style.overflow;
       const originalHtmlHeight = document.documentElement.style.height;
@@ -62,10 +63,10 @@ export default function MainLayoutWrapper({ children }: { children: React.ReactN
     );
   }
 
-  // 3. Libro de Caja Menor (Admin): pantalla completa bajo TopHeader sin padding para encaje perfecto
-  if (isLibrosApoyoAdmin) {
+  // 3. Libro de Caja Menor (Admin) y Costeo POS: pantalla completa bajo TopHeader sin padding para encaje perfecto
+  if (isLibrosApoyoAdmin || isCosteoPos) {
     return (
-      <main className="w-full flex-1 h-[calc(100vh-56px)] h-[calc(100dvh-56px)] max-h-[calc(100dvh-56px)] overflow-hidden bg-slate-50 p-0 m-0 flex flex-col min-w-0">
+      <main className="w-full flex-1 h-[calc(100vh-56px)] h-[calc(100dvh-56px)] max-h-[calc(100dvh-56px)] overflow-hidden p-0 m-0 flex flex-col min-w-0">
         {children}
       </main>
     );
