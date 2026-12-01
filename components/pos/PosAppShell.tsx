@@ -99,6 +99,11 @@ import PosCheckoutModal from '@/components/pos/PosCheckoutModal';
 import PosSupervisorPinModal from '@/components/pos/PosSupervisorPinModal';
 import PosWaiterPinGate from '@/components/pos/PosWaiterPinGate';
 import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
+import {
+  getMenuDelDiaItems,
+  MENU_DEL_DIA_STEPS,
+  type MenuDelDiaStep,
+} from '@/lib/menuDelDiaClassifier';
 import { PosExitConfirmModal, PosOpenShiftGate } from '@/components/pos/PosShiftGateModal';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { evaluateCheckoutLock, isComanderoActionAllowed } from '@/lib/posMultiTerminal';
@@ -256,8 +261,13 @@ export default function PosAppShell({
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [captureInput, setCaptureInput] = useState('');
   const [catFiltro, setCatFiltro] = useState('TODAS');
-  const [navZone, setNavZone] = useState<'SEARCH' | 'CATEGORIES' | 'PRODUCTS' | 'TICKET'>('SEARCH');
+  const [navZone, setNavZone] = useState<'SEARCH' | 'CATEGORIES' | 'MENU_STEPS' | 'PRODUCTS' | 'TICKET'>('SEARCH');
   const [focusedProductIndex, setFocusedProductIndex] = useState(0);
+  const [menuDiaStep, setMenuDiaStep] = useState<MenuDelDiaStep>('PROTEINA');
+  const [menuDiaCompleted, setMenuDiaCompleted] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
+  const [menuDiaBanner, setMenuDiaBanner] = useState<string | null>(null);
+  const menuDiaBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const menuDiaCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [mesasNavZone, setMesasNavZone] = useState<'NONE' | 'ZONES' | 'TABLES' | 'MOSTRADOR'>('NONE');
   const [focusedMesaIndex, setFocusedMesaIndex] = useState(0);
   const [mobilePosPane, setMobilePosPane] = useState<'CATALOG' | 'TICKET'>('CATALOG');
@@ -1105,6 +1115,11 @@ export default function PosAppShell({
       return okCat && okQ;
     });
   }, [productos, catFiltro, captureInput]);
+
+  const menuDiaFlatItems = useMemo(() => {
+    const { suggestions, extraMatches } = getMenuDelDiaItems(productos, menuDiaStep, captureInput);
+    return [...suggestions, ...extraMatches];
+  }, [productos, menuDiaStep, captureInput]);
 
   const productosBusquedaModal = useMemo(() => {
     const q = buscarQuery.trim().toLowerCase();
@@ -2038,12 +2053,42 @@ export default function PosAppShell({
     }
   });
 
+  const handlePickMenuDiaProduct = useCallback(
+    (prod: ProductoVenta) => {
+      void handleAgregarProducto(prod, 1);
+      setCaptureInput('');
+      setFocusedProductIndex(0);
+      setMenuDiaCompleted((prev) => ({ ...prev, [menuDiaStep]: prod.nombre }));
+      if (menuDiaStep === 'PROTEINA') {
+        setMenuDiaStep('PRINCIPIO');
+      } else if (menuDiaStep === 'PRINCIPIO') {
+        setMenuDiaStep('SOPA');
+      } else {
+        setMenuDiaBanner(`Menú del Día armado (+ ${prod.nombre}). Listo para otro menú.`);
+        if (menuDiaBannerTimerRef.current) clearTimeout(menuDiaBannerTimerRef.current);
+        menuDiaBannerTimerRef.current = setTimeout(() => setMenuDiaBanner(null), 3200);
+        setMenuDiaStep('PROTEINA');
+        setMenuDiaCompleted({});
+      }
+    },
+    [handleAgregarProducto, menuDiaStep]
+  );
+
+  const handleResetMenuDia = useCallback(() => {
+    setMenuDiaStep('PROTEINA');
+    setMenuDiaCompleted({});
+    setMenuDiaBanner(null);
+    setCaptureInput('');
+    setFocusedProductIndex(0);
+  }, []);
+
   useEffect(() => {
+    const activeLen = catFiltro === 'MENÚ DEL DÍA' ? menuDiaFlatItems.length : productosFiltrados.length;
     setFocusedProductIndex((prev) => {
-      if (productosFiltrados.length === 0) return 0;
-      return Math.min(prev, productosFiltrados.length - 1);
+      if (activeLen === 0) return 0;
+      return Math.min(prev, activeLen - 1);
     });
-  }, [productosFiltrados.length]);
+  }, [catFiltro, menuDiaFlatItems.length, productosFiltrados.length]);
 
   useEffect(() => {
     if (itemsActivos.length === 0 && navZone === 'TICKET') {
@@ -2475,6 +2520,21 @@ export default function PosAppShell({
       const caretAtEnd = !isTypingInCapture || ((inputEl?.selectionEnd ?? captureInput.length) >= captureInput.length);
       const gridCols = typeof window !== 'undefined' && window.innerWidth >= 1280 ? 3 : 2;
       const catIdx = Math.max(0, categoriasProductos.indexOf(catFiltro));
+      const isMenuDia = catFiltro === 'MENÚ DEL DÍA';
+      const activeGridItems = isMenuDia ? menuDiaFlatItems : productosFiltrados;
+      const activeGridRefs = isMenuDia ? menuDiaCardRefs : productCardRefs;
+
+      // Esc en MENÚ DEL DÍA limpia filtro y regresa a la categoría TODAS
+      if (e.key === 'Escape' && isMenuDia) {
+        e.preventDefault();
+        captureInputRef.current?.blur();
+        setCaptureInput('');
+        setCatFiltro('TODAS');
+        setFocusedProductIndex(0);
+        setNavZone('CATEGORIES');
+        categoryBtnRefs.current[0]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+        return;
+      }
 
       // Auto-escritura global: cualquier carácter imprimible fuera del input escribe directo en Código/Producto
       if (
@@ -2489,6 +2549,7 @@ export default function PosAppShell({
       ) {
         e.preventDefault();
         setNavZone('SEARCH');
+        setFocusedProductIndex(0);
         setCaptureInput((prev) => prev + e.key);
         captureInputRef.current?.focus();
         return;
@@ -2497,6 +2558,7 @@ export default function PosAppShell({
       if (!isTypingInCapture && e.key === 'Backspace') {
         e.preventDefault();
         setNavZone('SEARCH');
+        setFocusedProductIndex(0);
         setCaptureInput((prev) => prev.slice(0, -1));
         captureInputRef.current?.focus();
         return;
@@ -2535,12 +2597,27 @@ export default function PosAppShell({
         if (selected) { e.preventDefault(); void handleCambiarCantidadItem(selected, -1); return; }
       }
 
+      // Enter en pasos de MENÚ DEL DÍA baja directo a las sugerencias del paso actual
+      if (e.key === 'Enter' && navZone === 'MENU_STEPS' && isMenuDia) {
+        if (menuDiaFlatItems.length > 0) {
+          e.preventDefault();
+          setFocusedProductIndex(0);
+          setNavZone('PRODUCTS');
+          menuDiaCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+
       // Enter en grilla derecha de productos agrega el producto enfocado
       if (e.key === 'Enter' && navZone === 'PRODUCTS') {
-        const prod = productosFiltrados[focusedProductIndex];
+        const prod = activeGridItems[focusedProductIndex];
         if (prod) {
           e.preventDefault();
-          void handleAgregarProducto(prod, 1);
+          if (isMenuDia) {
+            handlePickMenuDiaProduct(prod);
+          } else {
+            void handleAgregarProducto(prod, 1);
+          }
         }
         return;
       }
@@ -2556,7 +2633,7 @@ export default function PosAppShell({
         return;
       }
 
-      // Flecha Derecha: entra a categorías / avanza categorías / avanza en grilla / vuelve de ticket a categorías
+      // Flecha Derecha: entra a categorías / avanza categorías / avanza pasos Menú del Día / avanza en grilla / vuelve de ticket a categorías
       if (e.key === 'ArrowRight') {
         if (navZone === 'SEARCH' && caretAtEnd && touchMode && categoriasProductos.length > 0) {
           e.preventDefault();
@@ -2573,11 +2650,19 @@ export default function PosAppShell({
           categoryBtnRefs.current[nextCatIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
           return;
         }
-        if (navZone === 'PRODUCTS' && productosFiltrados.length > 0) {
+        if (navZone === 'MENU_STEPS' && isMenuDia) {
           e.preventDefault();
-          const nextIdx = Math.min(productosFiltrados.length - 1, focusedProductIndex + 1);
+          const stepIdx = MENU_DEL_DIA_STEPS.findIndex((s) => s.id === menuDiaStep);
+          const nextStepIdx = Math.min(MENU_DEL_DIA_STEPS.length - 1, Math.max(0, stepIdx) + 1);
+          setMenuDiaStep(MENU_DEL_DIA_STEPS[nextStepIdx].id);
+          setFocusedProductIndex(0);
+          return;
+        }
+        if (navZone === 'PRODUCTS' && activeGridItems.length > 0) {
+          e.preventDefault();
+          const nextIdx = Math.min(activeGridItems.length - 1, focusedProductIndex + 1);
           setFocusedProductIndex(nextIdx);
-          productCardRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
+          activeGridRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
           return;
         }
         if (navZone === 'TICKET' && touchMode && categoriasProductos.length > 0) {
@@ -2588,7 +2673,7 @@ export default function PosAppShell({
         }
       }
 
-      // Flecha Izquierda: retrocede categorías o salta al listado de productos del ticket
+      // Flecha Izquierda: retrocede categorías, pasos de Menú del Día o salta al listado de productos del ticket
       if (e.key === 'ArrowLeft') {
         if (navZone === 'SEARCH' && caretAtStart && itemsActivos.length > 0) {
           e.preventDefault();
@@ -2614,6 +2699,20 @@ export default function PosAppShell({
           }
           return;
         }
+        if (navZone === 'MENU_STEPS' && isMenuDia) {
+          e.preventDefault();
+          const stepIdx = MENU_DEL_DIA_STEPS.findIndex((s) => s.id === menuDiaStep);
+          if (stepIdx > 0) {
+            setMenuDiaStep(MENU_DEL_DIA_STEPS[stepIdx - 1].id);
+            setFocusedProductIndex(0);
+          } else if (itemsActivos.length > 0) {
+            const targetId = itemsActivos.some((i) => i.id === selectedItemId) ? selectedItemId! : itemsActivos[0].id;
+            setSelectedItemId(targetId);
+            setNavZone('TICKET');
+            ticketRowRefs.current[targetId]?.scrollIntoView({ block: 'nearest' });
+          }
+          return;
+        }
         if (navZone === 'PRODUCTS') {
           e.preventDefault();
           if (focusedProductIndex % gridCols === 0 && itemsActivos.length > 0) {
@@ -2624,27 +2723,48 @@ export default function PosAppShell({
           } else if (focusedProductIndex > 0) {
             const prevIdx = focusedProductIndex - 1;
             setFocusedProductIndex(prevIdx);
-            productCardRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
+            activeGridRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
           }
           return;
         }
       }
 
-      // Flecha Abajo: entra al contenedor derecho desde Search/Categorías o navega filas
+      // Flecha Abajo: entra al contenedor derecho desde Search/Categorías/Pasos Menú del Día o navega filas
       if (e.key === 'ArrowDown') {
-        if ((navZone === 'SEARCH' || navZone === 'CATEGORIES') && touchMode && productosFiltrados.length > 0) {
+        if ((navZone === 'SEARCH' || navZone === 'CATEGORIES') && touchMode) {
+          if (isMenuDia) {
+            e.preventDefault();
+            captureInputRef.current?.blur();
+            if (captureInput.trim() && menuDiaFlatItems.length > 0) {
+              setFocusedProductIndex(0);
+              setNavZone('PRODUCTS');
+              menuDiaCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
+            } else {
+              setNavZone('MENU_STEPS');
+            }
+            return;
+          }
+          if (productosFiltrados.length > 0) {
+            e.preventDefault();
+            captureInputRef.current?.blur();
+            setFocusedProductIndex(0);
+            setNavZone('PRODUCTS');
+            productCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
+            return;
+          }
+        }
+        if (navZone === 'MENU_STEPS' && isMenuDia && menuDiaFlatItems.length > 0) {
           e.preventDefault();
-          captureInputRef.current?.blur();
           setFocusedProductIndex(0);
           setNavZone('PRODUCTS');
-          productCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
+          menuDiaCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
           return;
         }
-        if (navZone === 'PRODUCTS' && productosFiltrados.length > 0) {
+        if (navZone === 'PRODUCTS' && activeGridItems.length > 0) {
           e.preventDefault();
-          const nextIdx = Math.min(productosFiltrados.length - 1, focusedProductIndex + gridCols);
+          const nextIdx = Math.min(activeGridItems.length - 1, focusedProductIndex + gridCols);
           setFocusedProductIndex(nextIdx);
-          productCardRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
+          activeGridRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
           return;
         }
         if (navZone === 'TICKET' && itemsActivos.length > 0) {
@@ -2657,18 +2777,28 @@ export default function PosAppShell({
         }
       }
 
-      // Flecha Arriba: navega hacia arriba en productos o ticket
+      // Flecha Arriba: navega hacia arriba en productos, pasos de Menú del Día o ticket
       if (e.key === 'ArrowUp') {
         if (navZone === 'PRODUCTS') {
           e.preventDefault();
           if (focusedProductIndex < gridCols) {
-            setNavZone('CATEGORIES');
-            categoryBtnRefs.current[catIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+            if (isMenuDia) {
+              setNavZone('MENU_STEPS');
+            } else {
+              setNavZone('CATEGORIES');
+              categoryBtnRefs.current[catIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+            }
           } else {
             const prevIdx = focusedProductIndex - gridCols;
             setFocusedProductIndex(prevIdx);
-            productCardRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
+            activeGridRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
           }
+          return;
+        }
+        if (navZone === 'MENU_STEPS' && isMenuDia) {
+          e.preventDefault();
+          setNavZone('CATEGORIES');
+          categoryBtnRefs.current[catIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
           return;
         }
         if (navZone === 'TICKET' && itemsActivos.length > 0) {
@@ -2688,6 +2818,7 @@ export default function PosAppShell({
     sesionActiva, isComanderoMode, activeWaiter, cerrarModalCobro,
     activeTab, captureInput, itemsActivos, selectedItemId, ordenActiva, posConfig,
     navZone, focusedProductIndex, categoriasProductos, catFiltro, productosFiltrados, touchMode,
+    menuDiaStep, menuDiaFlatItems, handlePickMenuDiaProduct,
     mesasNavZone, focusedMesaIndex, zonasDisponibles, zonaFiltro, mesasFiltradas,
     showCobroModal, showAsignarClienteModal, showBuscarModal, showVerificadorModal, showVariosModal,
     showMayoreoModal, showArtComunModal, showDomicilioModal, showVentasDiaModal, showCreditosModal,
@@ -2703,6 +2834,12 @@ export default function PosAppShell({
     const q = captureInput.trim().toLowerCase();
     if (!q) return;
     const exactCode = productos.find((p) => (p.codigo || '').toLowerCase() === q);
+    if (catFiltro === 'MENÚ DEL DÍA') {
+      const firstMatch = exactCode || menuDiaFlatItems[0];
+      if (firstMatch) handlePickMenuDiaProduct(firstMatch);
+      else notify('err', `No se encontró insumo con "${captureInput}".`);
+      return;
+    }
     const firstMatch = exactCode || productosFiltrados[0];
     if (firstMatch) handleAgregarProducto(firstMatch, 1);
     else notify('err', `No se encontró producto con "${captureInput}".`);
@@ -3920,9 +4057,28 @@ export default function PosAppShell({
                   <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
                     <PosMenuDelDiaInline
                       productos={productos}
+                      showSearchInput={false}
+                      externalQuery={captureInput}
+                      step={menuDiaStep}
+                      onStepChange={(nextStep) => {
+                        setMenuDiaStep(nextStep);
+                        setFocusedProductIndex(0);
+                        setNavZone('MENU_STEPS');
+                      }}
+                      completedSteps={menuDiaCompleted}
+                      completedBanner={menuDiaBanner}
+                      onReset={handleResetMenuDia}
+                      isStepBarFocused={navZone === 'MENU_STEPS'}
+                      isGridFocused={navZone === 'PRODUCTS'}
+                      focusedItemIndex={focusedProductIndex}
+                      itemBtnRefs={menuDiaCardRefs}
+                      onItemFocusChange={(idx) => {
+                        setFocusedProductIndex(idx);
+                        setNavZone('PRODUCTS');
+                      }}
                       onSelectProduct={(p) => {
                         setNavZone('PRODUCTS');
-                        void handleAgregarProducto(p, 1);
+                        handlePickMenuDiaProduct(p);
                       }}
                     />
                   </div>

@@ -1,9 +1,9 @@
 {
-  "appVersion": "1.2.0",
+  "appVersion": "1.2.1",
   "publishedAt": "2026-12-01",
   "releaseNotes": [
+    "Navegación 100% con teclado en MENÚ DEL DÍA (flechas entre Proteína/Principio/Sopa y productos, escritura directa para filtrar sin caja interna y Esc para volver a TODAS)",
     "Adición de productos 0ms optimista en POS Escritorio y APK Android + corrección de salto a mesas al abrir ticket en APK",
-    "Nuevo tab guiado inline MENÚ DEL DÍA (Proteína, Principio, Sopa + buscador libre) en POS y Comanderos",
     "Gestión de Cargos, eliminación de personal, claves unificadas (1234) y Matriz de Accesos RBAC en Administración POS"
   ],
   "modules": {

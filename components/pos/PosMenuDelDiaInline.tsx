@@ -13,18 +13,52 @@ import type { ProductoVenta } from '@/components/pos/types';
 interface PosMenuDelDiaInlineProps {
   productos: ProductoVenta[];
   isDark?: boolean;
+  showSearchInput?: boolean;
+  externalQuery?: string;
+  step?: MenuDelDiaStep;
+  onStepChange?: (nextStep: MenuDelDiaStep) => void;
+  completedSteps?: Partial<Record<MenuDelDiaStep, string>>;
+  completedBanner?: string | null;
+  onReset?: () => void;
+  isStepBarFocused?: boolean;
+  isGridFocused?: boolean;
+  focusedItemIndex?: number;
+  itemBtnRefs?: React.MutableRefObject<Array<HTMLButtonElement | null>>;
+  onItemFocusChange?: (idx: number) => void;
   onSelectProduct: (producto: ProductoVenta) => void;
 }
 
 export default function PosMenuDelDiaInline({
   productos,
   isDark = false,
+  showSearchInput = true,
+  externalQuery,
+  step: controlledStep,
+  onStepChange,
+  completedSteps: controlledCompleted,
+  completedBanner: controlledBanner,
+  onReset,
+  isStepBarFocused = false,
+  isGridFocused = false,
+  focusedItemIndex = 0,
+  itemBtnRefs,
+  onItemFocusChange,
   onSelectProduct,
 }: PosMenuDelDiaInlineProps) {
-  const [step, setStep] = useState<MenuDelDiaStep>('PROTEINA');
-  const [completedSteps, setCompletedSteps] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
-  const [query, setQuery] = useState('');
-  const [completedBanner, setCompletedBanner] = useState<string | null>(null);
+  const [internalStep, setInternalStep] = useState<MenuDelDiaStep>('PROTEINA');
+  const [internalCompleted, setInternalCompleted] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
+  const [internalQuery, setInternalQuery] = useState('');
+  const [internalBanner, setInternalBanner] = useState<string | null>(null);
+
+  const step = controlledStep ?? internalStep;
+  const completedSteps = controlledCompleted ?? internalCompleted;
+  const completedBanner = controlledBanner !== undefined ? controlledBanner : internalBanner;
+  const effectiveQuery = externalQuery !== undefined ? externalQuery : internalQuery;
+
+  const setStep = (next: MenuDelDiaStep) => {
+    if (onStepChange) onStepChange(next);
+    else setInternalStep(next);
+  };
 
   const currentMeta = useMemo(
     () => MENU_DEL_DIA_STEPS.find((s) => s.id === step) || MENU_DEL_DIA_STEPS[0],
@@ -32,34 +66,42 @@ export default function PosMenuDelDiaInline({
   );
 
   const { suggestions, extraMatches } = useMemo(
-    () => getMenuDelDiaItems(productos, step, query),
-    [productos, step, query]
+    () => getMenuDelDiaItems(productos, step, effectiveQuery),
+    [productos, step, effectiveQuery]
   );
 
   const handlePick = (prod: ProductoVenta) => {
     onSelectProduct(prod);
-    setQuery('');
-    setCompletedSteps((prev) => ({ ...prev, [step]: prod.nombre }));
+    if (externalQuery === undefined) setInternalQuery('');
 
-    if (step === 'PROTEINA') {
-      setCompletedBanner(null);
-      setStep('PRINCIPIO');
-    } else if (step === 'PRINCIPIO') {
-      setCompletedBanner(null);
-      setStep('SOPA');
-    } else {
-      setCompletedBanner(`Menú del Día agregado (${completedSteps.PROTEINA || 'Proteína'} · ${completedSteps.PRINCIPIO || 'Principio'} · ${prod.nombre})`);
-      setCompletedSteps({});
-      setStep('PROTEINA');
-      setTimeout(() => setCompletedBanner(null), 3200);
+    if (!controlledStep && !onStepChange) {
+      setInternalCompleted((prev) => ({ ...prev, [step]: prod.nombre }));
+      if (step === 'PROTEINA') {
+        setInternalBanner(null);
+        setInternalStep('PRINCIPIO');
+      } else if (step === 'PRINCIPIO') {
+        setInternalBanner(null);
+        setInternalStep('SOPA');
+      } else {
+        setInternalBanner(
+          `Menú del Día agregado (${internalCompleted.PROTEINA || 'Proteína'} · ${internalCompleted.PRINCIPIO || 'Principio'} · ${prod.nombre})`
+        );
+        setInternalCompleted({});
+        setInternalStep('PROTEINA');
+        setTimeout(() => setInternalBanner(null), 3200);
+      }
     }
   };
 
   const handleReset = () => {
-    setStep('PROTEINA');
-    setCompletedSteps({});
-    setQuery('');
-    setCompletedBanner(null);
+    if (onReset) {
+      onReset();
+      return;
+    }
+    setInternalStep('PROTEINA');
+    setInternalCompleted({});
+    setInternalQuery('');
+    setInternalBanner(null);
   };
 
   const borderCls = isDark ? 'border-[#2E2E38]' : 'border-zinc-300';
@@ -74,7 +116,11 @@ export default function PosMenuDelDiaInline({
       {/* Cabecera de 3 pasos dentro del mismo contenedor */}
       <div className={`p-2 border-b ${borderCls} ${surfaceCls} space-y-2 shrink-0`}>
         <div className="flex items-center gap-1.5">
-          <div className={`flex-1 grid grid-cols-3 border ${borderCls} divide-x ${isDark ? 'divide-[#2E2E38]' : 'divide-zinc-300'}`}>
+          <div
+            className={`flex-1 grid grid-cols-3 border ${
+              isStepBarFocused ? 'border-blue-600 shadow-[0_0_0_2px_rgba(37,99,235,0.25)]' : borderCls
+            } divide-x ${isDark ? 'divide-[#2E2E38]' : 'divide-zinc-300'}`}
+          >
             {MENU_DEL_DIA_STEPS.map((s) => {
               const active = step === s.id;
               const pickedName = completedSteps[s.id];
@@ -85,7 +131,9 @@ export default function PosMenuDelDiaInline({
                   onClick={() => setStep(s.id)}
                   className={`px-2 py-1.5 text-left transition-colors cursor-pointer min-w-0 ${
                     active
-                      ? 'bg-[#1D4ED8] text-white'
+                      ? isStepBarFocused
+                        ? 'bg-blue-600 text-white shadow-[inset_0_0_0_2px_#1E40AF]'
+                        : 'bg-[#1D4ED8] text-white'
                       : pickedName
                         ? isDark
                           ? 'bg-emerald-950/50 text-emerald-300'
@@ -119,26 +167,35 @@ export default function PosMenuDelDiaInline({
           </button>
         </div>
 
-        {/* Buscador libre dentro del paso actual */}
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={currentMeta.placeholder}
-            className={`w-full h-8 pl-8 pr-7 border text-xs outline-none ${inputCls}`}
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
+        {/* En APK táctil mostramos buscador; en POS Escritorio basta con escribir directo en el teclado */}
+        {showSearchInput && (
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={internalQuery}
+              onChange={(e) => setInternalQuery(e.target.value)}
+              placeholder={currentMeta.placeholder}
+              className={`w-full h-8 pl-8 pr-7 border text-xs outline-none ${inputCls}`}
+            />
+            {internalQuery && (
+              <button
+                type="button"
+                onClick={() => setInternalQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {!showSearchInput && effectiveQuery.trim() && (
+          <div className="px-2.5 py-1 border border-blue-200 bg-blue-50 text-blue-800 font-mono text-[10px] font-bold flex items-center justify-between">
+            <span>Filtrando: &ldquo;{effectiveQuery}&rdquo;</span>
+            <span className="text-[9px] text-blue-600">Enter: agregar · Esc: Todas</span>
+          </div>
+        )}
 
         {completedBanner && (
           <div className="px-2.5 py-1.5 border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 font-mono text-[10px] font-bold">
@@ -151,59 +208,105 @@ export default function PosMenuDelDiaInline({
       <div className="flex-1 overflow-y-auto p-2">
         {suggestions.length > 0 && (
           <>
-            <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-zinc-400 px-1 pb-1">
-              Sugerencias · {currentMeta.label} ({suggestions.length})
+            <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-zinc-400 px-1 pb-1 flex items-center justify-between">
+              <span>
+                Sugerencias · {currentMeta.label} ({suggestions.length})
+              </span>
+              {!showSearchInput && (
+                <span className="text-[9px] font-normal text-zinc-400">
+                  ↑↓←→ navegar · Escribe para buscar · Esc volver
+                </span>
+              )}
             </div>
             <div className={`border-t border-l ${borderCls} grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3`}>
-              {suggestions.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => handlePick(p)}
-                  className={`p-2.5 border-r border-b ${borderCls} ${surfaceCls} hover:opacity-90 active:scale-[0.99] text-left flex flex-col justify-between min-h-[78px] cursor-pointer transition`}
-                >
-                  <span className="font-semibold text-xs leading-snug line-clamp-2">{p.nombre}</span>
-                  <div className="flex items-center justify-between mt-2 gap-1">
-                    <span className="text-[10px] font-mono text-zinc-400 truncate">{p.codigo}</span>
-                    <span className={`text-xs font-mono font-bold tabular-nums px-1.5 py-0.5 border ${isDark ? 'border-[#2E2E38] bg-[#1B1B22]' : 'border-zinc-200 bg-zinc-100'}`}>
-                      {formatMoney(p.precio_total)}
-                    </span>
-                  </div>
-                </button>
-              ))}
+              {suggestions.map((p, idx) => {
+                const isFocused = isGridFocused && focusedItemIndex === idx;
+                return (
+                  <button
+                    key={p.id}
+                    ref={(el) => {
+                      if (itemBtnRefs) itemBtnRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    onClick={() => {
+                      onItemFocusChange?.(idx);
+                      handlePick(p);
+                    }}
+                    className={`p-2.5 border-r border-b ${borderCls} text-left flex flex-col justify-between min-h-[78px] cursor-pointer transition ${
+                      isFocused
+                        ? isDark
+                          ? 'bg-blue-950/60 shadow-[inset_0_0_0_2px_#3B82F6] text-white'
+                          : 'bg-blue-50/80 shadow-[inset_0_0_0_2px_#2563EB] text-zinc-900'
+                        : `${surfaceCls} hover:opacity-90 active:scale-[0.99]`
+                    }`}
+                  >
+                    <span className="font-semibold text-xs leading-snug line-clamp-2">{p.nombre}</span>
+                    <div className="flex items-center justify-between mt-2 gap-1">
+                      <span className="text-[10px] font-mono text-zinc-400 truncate">{p.codigo}</span>
+                      <span
+                        className={`text-xs font-mono font-bold tabular-nums px-1.5 py-0.5 border ${
+                          isDark ? 'border-[#2E2E38] bg-[#1B1B22]' : 'border-zinc-200 bg-zinc-100'
+                        }`}
+                      >
+                        {formatMoney(p.precio_total)}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </>
         )}
 
         {extraMatches.length > 0 && (
-          <div className="mt-3">
+          <div className={suggestions.length > 0 ? 'mt-3' : ''}>
             <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-blue-500 px-1 pb-1">
               Otros insumos del catálogo ({extraMatches.length})
             </div>
             <div className={`border-t border-l ${borderCls} grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3`}>
-              {extraMatches.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => handlePick(p)}
-                  className={`p-2.5 border-r border-b ${borderCls} ${surfaceCls} hover:opacity-90 text-left flex flex-col justify-between min-h-[78px] cursor-pointer transition`}
-                >
-                  <span className="font-semibold text-xs leading-snug line-clamp-2">{p.nombre}</span>
-                  <div className="flex items-center justify-between mt-2 gap-1">
-                    <span className="text-[10px] font-mono text-zinc-400 truncate">{p.categoria}</span>
-                    <span className={`text-xs font-mono font-bold tabular-nums px-1.5 py-0.5 border ${isDark ? 'border-[#2E2E38] bg-[#1B1B22]' : 'border-zinc-200 bg-zinc-100'}`}>
-                      {formatMoney(p.precio_total)}
-                    </span>
-                  </div>
-                </button>
-              ))}
+              {extraMatches.map((p, eIdx) => {
+                const flatIdx = suggestions.length + eIdx;
+                const isFocused = isGridFocused && focusedItemIndex === flatIdx;
+                return (
+                  <button
+                    key={p.id}
+                    ref={(el) => {
+                      if (itemBtnRefs) itemBtnRefs.current[flatIdx] = el;
+                    }}
+                    type="button"
+                    onClick={() => {
+                      onItemFocusChange?.(flatIdx);
+                      handlePick(p);
+                    }}
+                    className={`p-2.5 border-r border-b ${borderCls} text-left flex flex-col justify-between min-h-[78px] cursor-pointer transition ${
+                      isFocused
+                        ? isDark
+                          ? 'bg-blue-950/60 shadow-[inset_0_0_0_2px_#3B82F6] text-white'
+                          : 'bg-blue-50/80 shadow-[inset_0_0_0_2px_#2563EB] text-zinc-900'
+                        : `${surfaceCls} hover:opacity-90`
+                    }`}
+                  >
+                    <span className="font-semibold text-xs leading-snug line-clamp-2">{p.nombre}</span>
+                    <div className="flex items-center justify-between mt-2 gap-1">
+                      <span className="text-[10px] font-mono text-zinc-400 truncate">{p.categoria}</span>
+                      <span
+                        className={`text-xs font-mono font-bold tabular-nums px-1.5 py-0.5 border ${
+                          isDark ? 'border-[#2E2E38] bg-[#1B1B22]' : 'border-zinc-200 bg-zinc-100'
+                        }`}
+                      >
+                        {formatMoney(p.precio_total)}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
 
         {suggestions.length === 0 && extraMatches.length === 0 && (
           <div className="py-10 text-center text-xs text-zinc-400">
-            No se encontraron productos para &ldquo;{query}&rdquo;.
+            No se encontraron productos para &ldquo;{effectiveQuery}&rdquo;.
           </div>
         )}
       </div>
