@@ -1,7 +1,7 @@
 export type GiroNegocio = 'RESTAURANTE' | 'COMERCIO_RETAIL' | 'HIBRIDO';
 export type ModeloBascula = 'TORREY_MFQ' | 'RHINO_BAR' | 'CAS_PDII' | 'KRETZ' | 'GENERICA';
 export type ModeloCajon = 'EPSON_STD' | 'STAR_TSP' | 'CITIZEN' | 'POSLINE';
-export type RolTerminal = 'PRINCIPAL' | 'SECUNDARIA';
+export type RolTerminal = 'PRINCIPAL' | 'SECUNDARIA' | 'COMANDERO';
 
 export interface ElianaPosConfig {
   // 1. Identidad del Comercio (configurable para cualquier negocio, cero texto quemado)
@@ -29,6 +29,11 @@ export interface ElianaPosConfig {
   nombreCaja: string;
   ipCajaPrincipal: string;
   urlServidorNube: string;
+  lanSharedKey?: string;
+  requierePinMeseroComandero?: boolean;
+  autoBloqueoMeseroSegundos?: number;
+  imprimirComandasPorPrincipal?: boolean;
+  impresorasEstaciones?: Record<string, string>;
 
   // 4. Periféricos del Equipo
   modeloBascula: ModeloBascula;
@@ -70,6 +75,11 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
   nombreCaja: 'Caja 1',
   ipCajaPrincipal: '127.0.0.1:4545',
   urlServidorNube: '',
+  lanSharedKey: '',
+  requierePinMeseroComandero: true,
+  autoBloqueoMeseroSegundos: 45,
+  imprimirComandasPorPrincipal: true,
+  impresorasEstaciones: {},
 
   modeloBascula: 'TORREY_MFQ',
   puertoBascula: 'COM3',

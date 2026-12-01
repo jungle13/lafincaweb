@@ -7,6 +7,7 @@ import { verifySupervisorPin } from '@/lib/supervisorAuth';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import { createLogger } from '@/lib/logger';
 import { getContiguousTableAnalysis, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
+import { evaluateCheckoutLock, hashWaiterPin, isComanderoActionAllowed } from '@/lib/posMultiTerminal';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -206,7 +207,7 @@ export async function GET(request: Request) {
           .limit(200),
         supabase
           .from('libro_caja_usuarios')
-          .select('id, username, nombre_cajero, cargo_area, telefono, correo, rol_sistema')
+          .select('id, username, nombre_cajero, cargo_area, telefono, correo, rol_sistema, pos_pin, password_pin')
           .neq('username', 'admin')
           .eq('activo', true)
           .order('nombre_cajero', { ascending: true }),
@@ -238,7 +239,23 @@ export async function GET(request: Request) {
       creditosMovs = credMovsData || [];
       saldosCreditosRpc = Array.isArray(saldosRpcData) ? saldosRpcData : [];
       movimientosInventario = movsInvData || [];
-      operariosRows = opsData || [];
+      operariosRows = await Promise.all(
+        (opsData || []).map(async (op: any) => {
+          const rawPin = String(op.pos_pin || op.password_pin || '').trim();
+          const pin_hash = rawPin ? await hashWaiterPin(String(op.id), rawPin) : undefined;
+          return {
+            id: op.id,
+            username: op.username,
+            nombre_cajero: op.nombre_cajero,
+            cargo_area: op.cargo_area,
+            telefono: op.telefono,
+            correo: op.correo,
+            rol_sistema: op.rol_sistema,
+            has_pin: Boolean(rawPin),
+            ...(pin_hash ? { pin_hash } : {}),
+          };
+        })
+      );
       categoriasRows = catsData || [];
       zonasRows = zonasData || [];
       clientesRows = clisData || [];
@@ -528,6 +545,92 @@ export async function POST(request: NextRequest) {
         { status: 403 }
       );
     };
+
+    // Validación estricta de permisos para Terminales Comandero de Salón ($0 Dinero)
+    let isComanderoReq = String(body.rol_terminal || '').toUpperCase() === 'COMANDERO';
+    if (!isComanderoReq && body.caja_id) {
+      const { data: cajaMeta } = await supabase
+        .from('pos_cajas')
+        .select('tipo_terminal')
+        .eq('id', body.caja_id)
+        .maybeSingle();
+      if (cajaMeta?.tipo_terminal === 'COMANDERO_SALON') {
+        isComanderoReq = true;
+      }
+    }
+    if (isComanderoReq) {
+      let itemEstadoForCheck: string | null = null;
+      if (action === 'ANULAR_ITEM_ORDEN' && body.item_id) {
+        const { data: itRow } = await supabase
+          .from('pos_orden_items')
+          .select('estado_comanda')
+          .eq('id', body.item_id)
+          .maybeSingle();
+        itemEstadoForCheck = itRow?.estado_comanda || null;
+      }
+      const perm = isComanderoActionAllowed(action, true, itemEstadoForCheck);
+      if (!perm.allowed) {
+        return NextResponse.json(
+          { success: false, code: 'COMANDERO_FORBIDDEN', error: perm.reason },
+          { status: 403 }
+        );
+      }
+      if (perm.requiresSupervisor) {
+        const supCheck = await verifySupervisorPin(body.supervisor_pin);
+        if (!supCheck.ok) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'SUPERVISOR_PIN_REQUIRED',
+              error: 'Anular un ítem ya comandado o un ticket completo desde Comandero requiere PIN de Supervisor.',
+            },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
+    // 0. Candado preventivo anti-doble-cobro (Checkout Lease 90s)
+    if (action === 'BLOQUEAR_ORDEN_COBRO') {
+      const { orden_id } = body;
+      if (!orden_id) {
+        return NextResponse.json({ success: false, error: 'orden_id requerido' }, { status: 400 });
+      }
+      const { data: ordLock, error: errLock } = await supabase
+        .from('pos_ordenes')
+        .select('id, estado, bloqueada_cobro_por, bloqueada_cobro_hasta')
+        .eq('id', orden_id)
+        .maybeSingle();
+      if (errLock) throw errLock;
+      if (!ordLock) {
+        return NextResponse.json({ success: false, error: 'Orden no encontrada' }, { status: 404 });
+      }
+      const check = evaluateCheckoutLock(ordLock, cajaNombre);
+      if (!check.ok) {
+        return NextResponse.json(
+          { success: false, code: check.code, lockedBy: check.lockedBy, error: check.error },
+          { status: 409 }
+        );
+      }
+      const untilIso = new Date(Date.now() + 90_000).toISOString();
+      await supabase
+        .from('pos_ordenes')
+        .update({ bloqueada_cobro_por: cajaNombre, bloqueada_cobro_hasta: untilIso })
+        .eq('id', orden_id);
+      return NextResponse.json({ success: true, lockedBy: cajaNombre, lockedUntil: untilIso });
+    }
+
+    if (action === 'LIBERAR_ORDEN_COBRO') {
+      const { orden_id } = body;
+      if (orden_id) {
+        await supabase
+          .from('pos_ordenes')
+          .update({ bloqueada_cobro_por: null, bloqueada_cobro_hasta: null })
+          .eq('id', orden_id)
+          .eq('bloqueada_cobro_por', cajaNombre);
+      }
+      return NextResponse.json({ success: true });
+    }
 
     // 1. Abrir turno de caja (por Caja + Contraseña de Caja vinculada al equipo, o fallback usuario)
     if (action === 'ABRIR_TURNO_CAJA') {
@@ -913,6 +1016,30 @@ export async function POST(request: NextRequest) {
 
     // 7. Facturar / Cobrar Orden (RPC ACID + Idempotente + Stock Atómico + Impuestos Reales)
     if (action === 'FACTURAR_ORDEN') {
+      if (body.orden_id) {
+        const { data: ordCheck } = await supabase
+          .from('pos_ordenes')
+          .select('id, estado, caja_nombre, consecutivo, bloqueada_cobro_por, bloqueada_cobro_hasta')
+          .eq('id', body.orden_id)
+          .maybeSingle();
+        if (ordCheck) {
+          const lockStatus = evaluateCheckoutLock(ordCheck, cajaNombre);
+          if (!lockStatus.ok) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: lockStatus.code,
+                error:
+                  lockStatus.code === 'ALREADY_INVOICED'
+                    ? `La orden ${ordCheck.consecutivo || ''} ya fue cobrada en ${ordCheck.caja_nombre || 'otra caja'}.`
+                    : lockStatus.error,
+              },
+              { status: 409 }
+            );
+          }
+        }
+      }
+
       const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_facturar_orden', {
         p_payload: {
           ...body,
@@ -925,6 +1052,10 @@ export async function POST(request: NextRequest) {
       if (rpcErr) throw rpcErr;
 
       if (body.orden_id) {
+        await supabase
+          .from('pos_ordenes')
+          .update({ bloqueada_cobro_por: null, bloqueada_cobro_hasta: null })
+          .eq('id', body.orden_id);
         await supabase
           .from('pos_mesas')
           .update({

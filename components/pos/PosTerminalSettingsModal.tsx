@@ -206,7 +206,7 @@ export default function PosTerminalSettingsModal({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <button
                   type="button"
                   onClick={() => setDraft({ ...draft, rolTerminal: 'PRINCIPAL', ipCajaPrincipal: '127.0.0.1:4545' })}
@@ -216,8 +216,8 @@ export default function PosTerminalSettingsModal({
                       : 'bg-white border-zinc-200'
                   }`}
                 >
-                  <div className="font-bold text-zinc-900">Caja Principal (Servidor Local)</div>
-                  <div className="text-[11px] text-zinc-500">Centraliza mesas, cuentas y sincroniza con la nube.</div>
+                  <div className="font-bold text-zinc-900">1. Caja Principal (Cobra)</div>
+                  <div className="text-[11px] text-zinc-500">Servidor local :4545, cajón #1 y sincronización nube.</div>
                 </button>
                 <button
                   type="button"
@@ -228,12 +228,24 @@ export default function PosTerminalSettingsModal({
                       : 'bg-white border-zinc-200'
                   }`}
                 >
-                  <div className="font-bold text-zinc-900">Caja Secundaria / Auxiliar</div>
-                  <div className="text-[11px] text-zinc-500">Se conecta por Wi-Fi/cable a la IP de Caja Principal.</div>
+                  <div className="font-bold text-zinc-900">2. Caja Auxiliar (Cobra)</div>
+                  <div className="text-[11px] text-zinc-500">Cajón #2 independiente; se conecta a Caja Principal.</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDraft({ ...draft, rolTerminal: 'COMANDERO' })}
+                  className={`p-3 rounded-lg border text-left cursor-pointer ${
+                    draft.rolTerminal === 'COMANDERO'
+                      ? 'bg-blue-50 border-blue-600'
+                      : 'bg-white border-zinc-200'
+                  }`}
+                >
+                  <div className="font-bold text-zinc-900">3. Comandero Salón ($0)</div>
+                  <div className="text-[11px] text-zinc-500">Solo pedidos y comandas. No cobra ni abre cajón.</div>
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="font-semibold text-zinc-700 block mb-1">Nombre de esta Terminal</label>
                   <input
@@ -250,7 +262,7 @@ export default function PosTerminalSettingsModal({
                       type="text"
                       value={draft.ipCajaPrincipal}
                       onChange={(e) => setDraft({ ...draft, ipCajaPrincipal: e.target.value })}
-                      placeholder="192.168.1.50:4545"
+                      placeholder="192.168.1.100:4545"
                       className="flex-1 px-2.5 py-1.5 border border-zinc-300 rounded-md font-mono"
                     />
                     <button
@@ -262,7 +274,55 @@ export default function PosTerminalSettingsModal({
                     </button>
                   </div>
                 </div>
+                <div>
+                  <label className="font-semibold text-zinc-700 block mb-1">Llave Seguridad LAN (opcional)</label>
+                  <input
+                    type="password"
+                    value={draft.lanSharedKey || ''}
+                    onChange={(e) => setDraft({ ...draft, lanSharedKey: e.target.value })}
+                    placeholder="Token compartido LAN"
+                    className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md font-mono"
+                  />
+                </div>
               </div>
+
+              {draft.rolTerminal === 'COMANDERO' && (
+                <div className="p-3 rounded-lg bg-sky-50 border border-sky-200 space-y-2">
+                  <div className="font-bold text-sky-950">Opciones de Comandero de Salón</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <label className="flex items-center gap-2 cursor-pointer font-semibold text-zinc-800">
+                      <input
+                        type="checkbox"
+                        checked={draft.requierePinMeseroComandero !== false}
+                        onChange={(e) => setDraft({ ...draft, requierePinMeseroComandero: e.target.checked })}
+                        className="w-4 h-4 rounded"
+                      />
+                      <span>Solicitar PIN de 4 dígitos al mesero</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer font-semibold text-zinc-800">
+                      <input
+                        type="checkbox"
+                        checked={draft.imprimirComandasPorPrincipal !== false}
+                        onChange={(e) => setDraft({ ...draft, imprimirComandasPorPrincipal: e.target.checked })}
+                        className="w-4 h-4 rounded"
+                      />
+                      <span>Imprimir comandas vía Caja Principal</span>
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="font-semibold text-zinc-700">Auto-bloqueo por inactividad (seg):</label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={600}
+                      value={draft.autoBloqueoMeseroSegundos ?? 45}
+                      onChange={(e) => setDraft({ ...draft, autoBloqueoMeseroSegundos: Number(e.target.value || 45) })}
+                      className="w-20 px-2 py-1 border border-zinc-300 rounded font-bold bg-white"
+                    />
+                  </div>
+                </div>
+              )}
+
               {lanTestStatus && <div className="text-xs font-semibold text-blue-700">{lanTestStatus}</div>}
             </div>
           )}

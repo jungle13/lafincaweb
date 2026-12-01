@@ -25,7 +25,7 @@ export async function GET() {
     const [{ data: cajas, error }, { data: sesionesHoy }] = await Promise.all([
       supabase
         .from('pos_cajas')
-        .select('id, nombre, es_principal, device_id, ip_local, ultima_conexion_at, activa, created_at')
+        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, created_at')
         .order('es_principal', { ascending: false })
         .order('nombre', { ascending: true }),
       supabase
@@ -64,6 +64,11 @@ export async function POST(req: NextRequest) {
     const nombre = String(body?.nombre || '').trim().toUpperCase();
     const password_caja = String(body?.password_caja || '1234').trim();
     const es_principal = Boolean(body?.es_principal);
+    const tipo_terminal = es_principal
+      ? 'CAJA_COBRO'
+      : body?.tipo_terminal === 'COMANDERO_SALON'
+        ? 'COMANDERO_SALON'
+        : 'CAJA_COBRO';
 
     if (!nombre || !password_caja) {
       return NextResponse.json({ success: false, error: 'Nombre y contraseña de caja son obligatorios.' }, { status: 400 });
@@ -76,8 +81,8 @@ export async function POST(req: NextRequest) {
 
     const { data, error } = await supabase
       .from('pos_cajas')
-      .insert({ nombre, password_caja, es_principal, activa: true })
-      .select('id, nombre, es_principal, device_id, ip_local, ultima_conexion_at, activa')
+      .insert({ nombre, password_caja, es_principal, tipo_terminal, activa: true })
+      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa')
       .single();
     if (error) throw error;
 
@@ -114,6 +119,11 @@ export async function PUT(req: NextRequest) {
 
     const nombre = String(body?.nombre || '').trim().toUpperCase();
     const es_principal = Boolean(body?.es_principal);
+    const tipo_terminal = es_principal
+      ? 'CAJA_COBRO'
+      : body?.tipo_terminal === 'COMANDERO_SALON'
+        ? 'COMANDERO_SALON'
+        : 'CAJA_COBRO';
     if (!nombre) return NextResponse.json({ success: false, error: 'Nombre requerido.' }, { status: 400 });
 
     if (es_principal) {
@@ -123,6 +133,7 @@ export async function PUT(req: NextRequest) {
     const updatePayload: Record<string, unknown> = {
       nombre,
       es_principal,
+      tipo_terminal,
       activa: body?.activa !== false,
     };
     if (body?.password_caja && String(body.password_caja).trim()) {
@@ -133,7 +144,7 @@ export async function PUT(req: NextRequest) {
       .from('pos_cajas')
       .update(updatePayload)
       .eq('id', id)
-      .select('id, nombre, es_principal, device_id, ip_local, ultima_conexion_at, activa')
+      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa')
       .single();
     if (error) throw error;
 

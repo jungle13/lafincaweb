@@ -25,6 +25,7 @@ interface CajaAdmin {
   id: string;
   nombre: string;
   es_principal: boolean;
+  tipo_terminal?: 'CAJA_COBRO' | 'COMANDERO_SALON';
   device_id?: string | null;
   ip_local?: string;
   ultima_conexion_at?: string | null;
@@ -269,7 +270,11 @@ export default function AdminPosPage() {
                                   : 'bg-slate-100 text-slate-700'
                               }`}
                             >
-                              {c.es_principal ? 'Principal' : 'Auxiliar'}
+                              {c.tipo_terminal === 'COMANDERO_SALON'
+                                ? 'Comandero (Solo Pedidos)'
+                                : c.es_principal
+                                  ? 'Principal (Cobra)'
+                                  : 'Auxiliar (Cobra)'}
                             </span>
                           </td>
                           <td className="py-3 px-4">
@@ -704,15 +709,35 @@ export default function AdminPosPage() {
               onChange={(e) => setModalCaja({ ...modalCaja, password_caja: e.target.value })}
               className="w-full px-3 py-2 border border-slate-300 rounded-xl"
             />
-            <label className="flex items-center gap-2 pt-1 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={Boolean(modalCaja.es_principal)}
-                onChange={(e) => setModalCaja({ ...modalCaja, es_principal: e.target.checked })}
-                className="w-4 h-4 rounded"
-              />
-              <span className="font-semibold text-slate-700">Marcar como Caja Principal</span>
-            </label>
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-600 block">Tipo de Terminal</label>
+              <select
+                value={modalCaja.tipo_terminal || 'CAJA_COBRO'}
+                onChange={(e) => {
+                  const val = e.target.value as 'CAJA_COBRO' | 'COMANDERO_SALON';
+                  setModalCaja({
+                    ...modalCaja,
+                    tipo_terminal: val,
+                    es_principal: val === 'COMANDERO_SALON' ? false : modalCaja.es_principal,
+                  });
+                }}
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl font-semibold bg-white"
+              >
+                <option value="CAJA_COBRO">Caja de Cobro (Cobra, Cajón y Corte X/Z)</option>
+                <option value="COMANDERO_SALON">Comandero de Salón (Solo Pedidos/Comandas · $0 Dinero)</option>
+              </select>
+            </div>
+            {modalCaja.tipo_terminal !== 'COMANDERO_SALON' && (
+              <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(modalCaja.es_principal)}
+                  onChange={(e) => setModalCaja({ ...modalCaja, es_principal: e.target.checked })}
+                  className="w-4 h-4 rounded"
+                />
+                <span className="font-semibold text-slate-700">Marcar como Caja Principal</span>
+              </label>
+            )}
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setModalCaja(null)} className="px-4 py-2 rounded-xl text-slate-600 cursor-pointer">Cancelar</button>
               <button type="submit" disabled={busy} className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-slate-900 text-white font-semibold cursor-pointer"><Check className="w-3.5 h-3.5" /> Guardar</button>

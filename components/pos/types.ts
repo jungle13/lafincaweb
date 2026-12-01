@@ -8,6 +8,8 @@ export interface OperarioPos {
   telefono?: string;
   correo?: string;
   rol_sistema?: string;
+  has_pin?: boolean;
+  pin_hash?: string;
 }
 
 export interface ComponenteCompuestoElegido {
@@ -80,6 +82,7 @@ export interface PosCaja {
   id: string;
   nombre: string;
   es_principal: boolean;
+  tipo_terminal?: 'CAJA_COBRO' | 'COMANDERO_SALON';
   device_id?: string | null;
   ip_local?: string;
   ultima_conexion_at?: string | null;
@@ -119,6 +122,8 @@ export interface PosOrden {
   cambio_entregado?: number;
   estado: 'ABIERTA' | 'PRECUENTA' | 'FACTURADA' | 'ANULADA';
   precuenta_impresa_veces: number;
+  bloqueada_cobro_por?: string | null;
+  bloqueada_cobro_hasta?: string | null;
   created_at?: string;
   pagado_at?: string | null;
   closed_at?: string | null;

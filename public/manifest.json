@@ -1,0 +1,16 @@
+{
+  "name": "ELIANA POS — Comandero",
+  "short_name": "Eliana Comandero",
+  "start_url": "/comandero",
+  "display": "standalone",
+  "background_color": "#0D0D0F",
+  "theme_color": "#0D0D0F",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

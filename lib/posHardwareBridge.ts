@@ -545,6 +545,14 @@ async function sendRawTicketOutput(
     });
   }
 
+  if (cfg.rolTerminal === 'COMANDERO' && cfg.imprimirComandasPorPrincipal !== false && cfg.ipCajaPrincipal) {
+    const remoteRes = await lanRemotePrint(cfg.ipCajaPrincipal, { printerIp, content: rawText });
+    if (remoteRes.ok) return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser' };
+    if (!isTauriDesktop()) {
+      return { ok: false, mode: 'browser', error: remoteRes.error, rawText };
+    }
+  }
+
   if (isTauriDesktop()) {
     const res = await invokeTauri<string>('print_escpos_ticket', {
       printerIp,
@@ -639,6 +647,9 @@ export async function openCashDrawer(
   modelOverride?: ModeloCajon
 ): Promise<{ ok: boolean; error?: string }> {
   const cfg = loadElianaPosConfig();
+  if (cfg.rolTerminal === 'COMANDERO') {
+    return { ok: false, error: 'Terminal Comandero no tiene permitido abrir el cajón.' };
+  }
   if (isTauriDesktop()) {
     const res = await invokeTauri('open_cash_drawer', {
       printerIp: printerIpOverride || cfg.ipImpresora || '127.0.0.1:9100',
@@ -711,6 +722,15 @@ export function normalizeLanBaseUrl(ipCajaPrincipal: string): string {
   return `http://${withPort}`;
 }
 
+function getLanHeaders(): Record<string, string> {
+  const cfg = loadElianaPosConfig();
+  const h: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (cfg.lanSharedKey && cfg.lanSharedKey.trim()) {
+    h['X-Eliana-Lan-Key'] = cfg.lanSharedKey.trim();
+  }
+  return h;
+}
+
 export async function checkLanHealth(ipCajaPrincipal: string): Promise<boolean> {
   try {
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/health`, {
@@ -726,7 +746,7 @@ export async function lanSyncSnapshot(ipCajaPrincipal: string, snapshot: unknown
   try {
     await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/sync-cache`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getLanHeaders(),
       body: JSON.stringify(snapshot),
       signal: AbortSignal.timeout(2000),
     });
@@ -735,9 +755,14 @@ export async function lanSyncSnapshot(ipCajaPrincipal: string, snapshot: unknown
   }
 }
 
-export async function lanGetState<T = Record<string, unknown>>(ipCajaPrincipal: string): Promise<T | null> {
+export async function lanGetState<T = Record<string, unknown>>(
+  ipCajaPrincipal: string,
+  cajaNombre?: string
+): Promise<T | null> {
   try {
-    const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/state`, {
+    const qs = cajaNombre ? `?caja=${encodeURIComponent(cajaNombre)}` : '';
+    const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/state${qs}`, {
+      headers: getLanHeaders(),
       signal: AbortSignal.timeout(2500),
     });
     if (!res.ok) return null;
@@ -754,7 +779,7 @@ export async function lanPostAction<T = Record<string, unknown>>(
   try {
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/action`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getLanHeaders(),
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(2500),
     });
@@ -762,6 +787,25 @@ export async function lanPostAction<T = Record<string, unknown>>(
     return (await res.json()) as T;
   } catch {
     return null;
+  }
+}
+
+export async function lanRemotePrint(
+  ipCajaPrincipal: string,
+  payload: { printerIp: string; content: string }
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/print`, {
+      method: 'POST',
+      headers: getLanHeaders(),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const data = (await res.json()) as { success?: boolean; error?: string };
+    return data.success ? { ok: true } : { ok: false, error: data.error || 'Error imprimiendo por LAN' };
+  } catch (err: unknown) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Sin conexión con impresora LAN' };
   }
 }
 

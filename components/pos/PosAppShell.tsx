@@ -92,8 +92,10 @@ import PosCashFlowModal from '@/components/pos/PosCashFlowModal';
 import PosInventoryModule from '@/components/pos/PosInventoryModule';
 import PosCheckoutModal from '@/components/pos/PosCheckoutModal';
 import PosSupervisorPinModal from '@/components/pos/PosSupervisorPinModal';
+import PosWaiterPinGate from '@/components/pos/PosWaiterPinGate';
 import { PosExitConfirmModal, PosOpenShiftGate } from '@/components/pos/PosShiftGateModal';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import { evaluateCheckoutLock, isComanderoActionAllowed } from '@/lib/posMultiTerminal';
 import { formatDurationHMS, isTauriDesktop } from '@/lib/empresaConfig';
 import {
   getLocalIpAddress,
@@ -360,8 +362,16 @@ export default function PosAppShell({
     resolve: (pin: string | null) => void;
   } | null>(null);
 
+  const [activeWaiter, setActiveWaiter] = useState<OperarioPos | null>(null);
+  const isComanderoMode =
+    posConfig.rolTerminal === 'COMANDERO' ||
+    boundCaja?.tipo_terminal === 'COMANDERO_SALON' ||
+    (typeof window !== 'undefined' && window.location.pathname.startsWith('/comandero'));
   const cajaNombre = boundCaja?.nombre || posConfig.nombreCaja || 'CAJA PRINCIPAL';
-  const cajeroNombre = sesionActiva?.cajero_nombre || fallbackUser;
+  const cajeroNombre =
+    isComanderoMode && activeWaiter
+      ? activeWaiter.nombre_cajero
+      : sesionActiva?.cajero_nombre || fallbackUser;
   const noSpinnerClass =
     '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none';
 
@@ -509,7 +519,7 @@ export default function PosAppShell({
       }
     } catch {
       setIsOnline(false);
-      const lanData = await lanGetState(posConfig.ipCajaPrincipal);
+      const lanData = await lanGetState(posConfig.ipCajaPrincipal, cajaNombre);
       if (lanData) {
         applyPosPayload(lanData);
         setLanConnected(true);
@@ -539,23 +549,46 @@ export default function PosAppShell({
     void fetchPosState('full');
   }, [fetchPosState]);
 
-  // Polling continuo: en Offline/LAN cada 2.5s contra Caja Principal; en línea cada 45s en Principal para refrescar snapshot local
+  // Polling continuo: en Offline/LAN cada 2.5s contra Caja Principal; en línea cada 45s en Principal (o 5s en Auxiliar/Comandero para ver mesas en vivo)
   useEffect(() => {
-    const intervalMs = !isOnline || lanConnected ? 2500 : 45000;
+    const intervalMs =
+      !isOnline || lanConnected
+        ? 2500
+        : posConfig.rolTerminal === 'PRINCIPAL'
+          ? 45000
+          : 5000;
     const timer = setInterval(() => {
       if (!isOnline || lanConnected) {
-        void lanGetState(posConfig.ipCajaPrincipal).then((lanData) => {
+        void lanGetState(posConfig.ipCajaPrincipal, cajaNombre).then((lanData) => {
           if (lanData) {
             applyPosPayload(lanData);
             setLanConnected(true);
           }
         });
-      } else if (posConfig.rolTerminal === 'PRINCIPAL') {
+      } else {
         void fetchPosState('live');
       }
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [isOnline, lanConnected, posConfig.ipCajaPrincipal, posConfig.rolTerminal, applyPosPayload, fetchPosState]);
+  }, [isOnline, lanConnected, posConfig.ipCajaPrincipal, posConfig.rolTerminal, cajaNombre, applyPosPayload, fetchPosState]);
+
+  // Auto-bloqueo de seguridad para cambio rápido de mesero en terminales Comandero
+  useEffect(() => {
+    if (!isComanderoMode || !activeWaiter) return;
+    const sec = Math.max(10, Number(posConfig.autoBloqueoMeseroSegundos ?? 45));
+    let timer = setTimeout(() => setActiveWaiter(null), sec * 1000);
+    const reset = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => setActiveWaiter(null), sec * 1000);
+    };
+    window.addEventListener('pointerdown', reset, { passive: true });
+    window.addEventListener('keydown', reset, { passive: true });
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pointerdown', reset);
+      window.removeEventListener('keydown', reset);
+    };
+  }, [isComanderoMode, activeWaiter, posConfig.autoBloqueoMeseroSegundos]);
 
   // Sincronización periódica multi-caja en vistas compartidas (Mesas, Domicilios, Ventas) y al recuperar foco
   useEffect(() => {
@@ -584,6 +617,11 @@ export default function PosAppShell({
 
   const executePosAction = useCallback(
     async (action: string, payload: Record<string, unknown>) => {
+      const permCheck = isComanderoActionAllowed(action, isComanderoMode);
+      if (!permCheck.allowed) {
+        throw new Error(permCheck.reason || 'Acción no permitida en terminal Comandero.');
+      }
+
       const needsIdemp = action === 'REGISTRAR_PAGO_PARCIAL' || action === 'MOVIMIENTO_EFECTIVO_CAJA';
       const idempKey =
         needsIdemp && !payload.idempotency_key && typeof crypto !== 'undefined' && crypto.randomUUID
@@ -596,17 +634,21 @@ export default function PosAppShell({
         caja_id: boundCaja?.id || null,
         sesion_caja_id: sesionActiva?.id || null,
         cajero_nombre: cajeroNombre,
+        rol_terminal: isComanderoMode ? 'COMANDERO' : posConfig.rolTerminal,
         ...payload,
         ...(idempKey ? { idempotency_key: idempKey } : {}),
       };
 
       const runLanFallback = async () => {
         const lanRes = await lanPostAction(posConfig.ipCajaPrincipal, fullPayload);
+        if (lanRes && lanRes.success === false) {
+          throw new Error(String(lanRes.error || 'Operación rechazada por Caja Principal LAN.'));
+        }
         if (lanRes?.success) {
           setIsOnline(false);
           setLanConnected(true);
           setPendingLanCount((c) => c + 1);
-          const freshLan = await lanGetState(posConfig.ipCajaPrincipal);
+          const freshLan = await lanGetState(posConfig.ipCajaPrincipal, cajaNombre);
           if (freshLan) applyPosPayload(freshLan);
           return { ...lanRes, success: true, lan: true };
         }
@@ -1336,13 +1378,43 @@ export default function PosAppShell({
     }
   };
 
-  const abrirModalCobro = useCallback(() => {
+  const abrirModalCobro = useCallback(async () => {
+    if (isComanderoMode) {
+      notify('err', 'Esta terminal es Comandero de Salón y no puede cobrar cuentas.');
+      return;
+    }
     if (!ordenActiva || itemsActivos.length === 0) {
       notify('err', 'Agrega al menos un artículo antes de cobrar.');
       return;
     }
-    setShowCobroModal(true);
-  }, [ordenActiva, itemsActivos.length, notify]);
+    const localLock = evaluateCheckoutLock(ordenActiva, cajaNombre);
+    if (!localLock.ok) {
+      notify('err', localLock.error || 'Esta cuenta está siendo cobrada en otra caja.');
+      return;
+    }
+    try {
+      await executePosAction('BLOQUEAR_ORDEN_COBRO', { orden_id: ordenActiva.id });
+      setShowCobroModal(true);
+    } catch (e: unknown) {
+      notify('err', e instanceof Error ? e.message : 'Cuenta bloqueada por otra caja.');
+    }
+  }, [isComanderoMode, ordenActiva, itemsActivos.length, cajaNombre, executePosAction, notify]);
+
+  const cerrarModalCobro = useCallback(() => {
+    setShowCobroModal(false);
+    if (ordenActiva?.id && !isComanderoMode) {
+      void executePosAction('LIBERAR_ORDEN_COBRO', { orden_id: ordenActiva.id }).catch(() => {});
+    }
+  }, [ordenActiva?.id, isComanderoMode, executePosAction]);
+
+  // Renovar candado anti-doble-cobro cada 30s mientras F12 está abierto
+  useEffect(() => {
+    if (!showCobroModal || !ordenActiva?.id || isComanderoMode) return;
+    const t = setInterval(() => {
+      void executePosAction('BLOQUEAR_ORDEN_COBRO', { orden_id: ordenActiva.id }).catch(() => {});
+    }, 30000);
+    return () => clearInterval(t);
+  }, [showCobroModal, ordenActiva?.id, isComanderoMode, executePosAction]);
 
   const handleConfirmarCobro = async (payload: {
     metodo_pago: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO' | 'MIXTO' | 'CONSUMO_INTERNO';
@@ -1861,19 +1933,19 @@ export default function PosAppShell({
         setFocusedMesaIndex(0);
         return;
       }
-      if (e.key === 'F3') { e.preventDefault(); setActiveTab('PRODUCTOS'); return; }
+      if (e.key === 'F3') { e.preventDefault(); if (!isComanderoMode) setActiveTab('PRODUCTOS'); return; }
       if (e.key === 'F4' && e.shiftKey) {
         e.preventDefault();
-        setActiveTab('CORTE');
+        if (!isComanderoMode) setActiveTab('CORTE');
         return;
       }
       if (e.altKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        setActiveTab('CORTE');
+        if (!isComanderoMode) setActiveTab('CORTE');
         return;
       }
-      if (e.key === 'F4' && !e.shiftKey) { e.preventDefault(); setActiveTab('INVENTARIO'); return; }
-      if (e.key === 'F5') { e.preventDefault(); setActiveTab('VENTAS_DIA'); return; }
+      if (e.key === 'F4' && !e.shiftKey) { e.preventDefault(); if (!isComanderoMode) setActiveTab('INVENTARIO'); return; }
+      if (e.key === 'F5') { e.preventDefault(); if (!isComanderoMode) setActiveTab('VENTAS_DIA'); return; }
       if (e.key === 'F6') {
         e.preventDefault();
         if (posConfig.habilitaComandasCocina && ordenActiva && itemsActivos.length > 0) {
@@ -1883,8 +1955,8 @@ export default function PosAppShell({
         }
         return;
       }
-      if (e.key === 'F7') { e.preventDefault(); setCashFlowModal('ENTRADA'); return; }
-      if (e.key === 'F8') { e.preventDefault(); setCashFlowModal('SALIDA'); return; }
+      if (e.key === 'F7') { e.preventDefault(); if (!isComanderoMode) setCashFlowModal('ENTRADA'); return; }
+      if (e.key === 'F8') { e.preventDefault(); if (!isComanderoMode) setCashFlowModal('SALIDA'); return; }
       if (e.key === 'F9') {
         e.preventDefault();
         setVerificadorQuery('');
@@ -1900,7 +1972,7 @@ export default function PosAppShell({
         setTimeout(() => buscarInputRef.current?.focus(), 60);
         return;
       }
-      if (e.key === 'F12') { e.preventDefault(); abrirModalCobro(); return; }
+      if (e.key === 'F12') { e.preventDefault(); if (!isComanderoMode) void abrirModalCobro(); return; }
 
       // Atajo fácil para Asignar Cliente / Personal: Alt+C o Ctrl+B
       if (
@@ -2315,7 +2387,7 @@ export default function PosAppShell({
 
   const navModules = useMemo(() => {
     const mods: Array<{ key: PosTab; fKey?: string; label: string; icon: typeof ScanBarcode }> = [
-      { key: 'VENTAS', fKey: 'F1', label: 'Ventas', icon: ScanBarcode },
+      { key: 'VENTAS', fKey: 'F1', label: isComanderoMode ? 'Pedidos' : 'Ventas', icon: ScanBarcode },
     ];
     if (posConfig.habilitaMesas) {
       mods.push({
@@ -2333,30 +2405,32 @@ export default function PosAppShell({
         icon: Bike,
       });
     }
-    mods.push({ key: 'PRODUCTOS', fKey: 'F3', label: 'Productos', icon: Package });
-    mods.push({ key: 'INVENTARIO', fKey: 'F4', label: 'Inventario', icon: Boxes });
-    mods.push({ key: 'VENTAS_DIA', fKey: 'F5', label: 'Ventas / Dev.', icon: Receipt });
-    mods.push({ key: 'CORTE', fKey: 'Shift+F4', label: 'Corte de Caja', icon: Lock });
+    if (!isComanderoMode) {
+      mods.push({ key: 'PRODUCTOS', fKey: 'F3', label: 'Productos', icon: Package });
+      mods.push({ key: 'INVENTARIO', fKey: 'F4', label: 'Inventario', icon: Boxes });
+      mods.push({ key: 'VENTAS_DIA', fKey: 'F5', label: 'Ventas / Dev.', icon: Receipt });
+      mods.push({ key: 'CORTE', fKey: 'Shift+F4', label: 'Corte de Caja', icon: Lock });
+    }
     return mods;
-  }, [posConfig.habilitaMesas, posConfig.habilitaDomicilios, mesas, ordenesDomicilio]);
+  }, [isComanderoMode, posConfig.habilitaMesas, posConfig.habilitaDomicilios, mesas, ordenesDomicilio]);
 
   // Leer parámetros ?tab=CORTE&forceClose=1 cuando se intercepta el cierre del aplicativo
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
-    if (params.get('tab') === 'CORTE') {
+    if (params.get('tab') === 'CORTE' && !isComanderoMode) {
       setActiveTab('CORTE');
     }
-    if (params.get('forceClose') === '1') {
+    if (params.get('forceClose') === '1' && !isComanderoMode) {
       setForceCloseMode(true);
       setActiveTab('CORTE');
     }
-  }, []);
+  }, [isComanderoMode]);
 
   // Sincronizar bandera de turno abierto con Tauri Rust (DesktopCloseGuard)
   useEffect(() => {
     if (loading) return;
-    const isOpen = Boolean(sesionActiva && sesionActiva.estado === 'ABIERTA');
+    const isOpen = !isComanderoMode && Boolean(sesionActiva && sesionActiva.estado === 'ABIERTA');
     window.dispatchEvent(new CustomEvent('eliana-shift-state-changed', { detail: { isOpen } }));
     // Si venía de un intento de cierre obligatorio del aplicativo y ya cerró la caja, cerrar limpiamente
     if (forceCloseMode && !isOpen) {
@@ -2372,7 +2446,7 @@ export default function PosAppShell({
         goDashboard();
       }
     }
-  }, [loading, sesionActiva, forceCloseMode, goDashboard]);
+  }, [loading, isComanderoMode, sesionActiva, forceCloseMode, goDashboard]);
 
   // Temporizador en vivo del turno abierto (HH:MM:SS)
   useEffect(() => {
@@ -2382,7 +2456,7 @@ export default function PosAppShell({
     return () => clearInterval(t);
   }, [sesionActiva?.hora_apertura]);
 
-  // Acceso 100% hermético: nunca renderiza la interfaz del POS hasta validar turno abierto
+  // Acceso 100% hermético: nunca renderiza la interfaz del POS hasta validar turno abierto (en Cajas) o Mesero (en Comanderos)
   if (loading) {
     return (
       <div
@@ -2395,7 +2469,67 @@ export default function PosAppShell({
     );
   }
 
-  if (!sesionActiva) {
+  if (isComanderoMode && !activeWaiter) {
+    return (
+      <>
+        <PosWaiterPinGate
+          terminalNombre={cajaNombre}
+          operarios={operarios}
+          requierePin={posConfig.requierePinMeseroComandero !== false}
+          isOnline={isOnline}
+          lanConnected={lanConnected}
+          isStandaloneDesktop={isStandaloneDesktop}
+          themeMode={themeMode}
+          onToggleTheme={toggleThemeMode}
+          onMinimizeDesktop={() => void minimizeDesktopApp()}
+          onCloseDesktop={() => void closeDesktopApp()}
+          onOpenSettingsAdmin={async () => {
+            const pin = await requestSupervisorPin('Configuración de Terminal');
+            if (!pin) return;
+            const ok = await verifySupervisorPinOffline(pin);
+            if (!ok.ok) {
+              notify('err', 'PIN de Administrador incorrecto.');
+              return;
+            }
+            setShowSettingsModal(true);
+          }}
+          onSelectWaiter={(waiter) => {
+            setActiveWaiter(waiter);
+            focusCapture();
+          }}
+        />
+        {supervisorPrompt && (
+          <PosSupervisorPinModal
+            actionLabel={supervisorPrompt.actionLabel}
+            onConfirm={(pin) => {
+              const res = supervisorPrompt.resolve;
+              setSupervisorPrompt(null);
+              res(pin);
+            }}
+            onCancel={() => {
+              const res = supervisorPrompt.resolve;
+              setSupervisorPrompt(null);
+              res(null);
+            }}
+          />
+        )}
+        {showSettingsModal && (
+          <PosTerminalSettingsModal
+            config={posConfig}
+            onSave={(next) => {
+              setPosConfig(next);
+              saveElianaPosConfig(next);
+              setShowSettingsModal(false);
+              notify('ok', 'Configuración de terminal guardada.');
+            }}
+            onClose={() => setShowSettingsModal(false)}
+          />
+        )}
+      </>
+    );
+  }
+
+  if (!isComanderoMode && !sesionActiva) {
     return (
       <PosOpenShiftGate
         cajaNombre={cajaNombre}
@@ -2451,7 +2585,9 @@ export default function PosAppShell({
     );
   }
 
-  const shiftElapsedHMS = formatDurationHMS(sesionActiva.hora_apertura, shiftNowMs);
+  const shiftElapsedHMS = sesionActiva?.hora_apertura
+    ? formatDurationHMS(sesionActiva.hora_apertura, shiftNowMs)
+    : '00:00:00';
 
   return (
     <div
@@ -2617,18 +2753,30 @@ export default function PosAppShell({
             </span>
           </button>
 
-          <button
-            onClick={async () => {
-              await openCashDrawer();
-              await executePosAction('REGISTRAR_APERTURA_CAJON_SIN_VENTA', {});
-              notify('ok', 'Cajón monedero abierto.');
-            }}
-            title="Abrir Caja Registradora"
-            className="px-3 h-8 rounded-lg bg-amber-500 hover:bg-amber-400 border border-amber-600 text-zinc-950 font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition"
-          >
-            <Unlock className="w-3.5 h-3.5 text-zinc-950" />
-            <span className="hidden lg:inline">Cajón</span>
-          </button>
+          {isComanderoMode ? (
+            <button
+              type="button"
+              onClick={() => setActiveWaiter(null)}
+              title="Bloquear Comandero / Cambiar de Mesero"
+              className="px-3 h-8 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-300 text-sky-900 font-bold flex items-center gap-1.5 cursor-pointer transition"
+            >
+              <UserCheck className="w-3.5 h-3.5 text-sky-700" />
+              <span className="hidden lg:inline">Cambiar Mesero</span>
+            </button>
+          ) : (
+            <button
+              onClick={async () => {
+                await openCashDrawer();
+                await executePosAction('REGISTRAR_APERTURA_CAJON_SIN_VENTA', {});
+                notify('ok', 'Cajón monedero abierto.');
+              }}
+              title="Abrir Caja Registradora"
+              className="px-3 h-8 rounded-lg bg-amber-500 hover:bg-amber-400 border border-amber-600 text-zinc-950 font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition"
+            >
+              <Unlock className="w-3.5 h-3.5 text-zinc-950" />
+              <span className="hidden lg:inline">Cajón</span>
+            </button>
+          )}
 
           <div className="relative">
             <button
@@ -2672,7 +2820,19 @@ export default function PosAppShell({
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setShowMoreToolsMenu(false); setShowSettingsModal(true); }}
+                  onClick={async () => {
+                    setShowMoreToolsMenu(false);
+                    if (isComanderoMode) {
+                      const pin = await requestSupervisorPin('Configuración de Terminal');
+                      if (!pin) return;
+                      const ok = await verifySupervisorPinOffline(pin);
+                      if (!ok.ok) {
+                        notify('err', 'PIN de Administrador incorrecto.');
+                        return;
+                      }
+                    }
+                    setShowSettingsModal(true);
+                  }}
                   className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer border-t border-zinc-100 mt-1 pt-2"
                 >
                   <Settings className="w-4 h-4" /> Configuración Terminal
@@ -2681,7 +2841,7 @@ export default function PosAppShell({
             )}
           </div>
 
-          {isStandaloneDesktop && onOpenAdminPanel && (
+          {!isComanderoMode && isStandaloneDesktop && onOpenAdminPanel && (
             <button
               type="button"
               onClick={onOpenAdminPanel}
@@ -2796,7 +2956,9 @@ export default function PosAppShell({
                   },
                   disabled: false,
                 },
-              ].map((btn) => {
+              ]
+                .filter((btn) => !isComanderoMode || !['F7', 'F8', 'CARTERA'].includes(btn.key))
+                .map((btn) => {
                 const Icon = btn.icon;
                 return (
                   <button
@@ -3251,15 +3413,28 @@ export default function PosAppShell({
             </div>
 
             <div className="flex items-center gap-2.5">
-              <button onClick={handleReimprimirUltimo} className="px-3.5 py-2.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-bold text-zinc-700 flex items-center gap-1.5 cursor-pointer">
-                <Printer className="w-4 h-4 text-zinc-500" />
-                Reimprimir Último Ticket
-              </button>
+              {!isComanderoMode && (
+                <button onClick={handleReimprimirUltimo} className="px-3.5 py-2.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-bold text-zinc-700 flex items-center gap-1.5 cursor-pointer">
+                  <Printer className="w-4 h-4 text-zinc-500" />
+                  Reimprimir Último Ticket
+                </button>
+              )}
 
-              <button onClick={abrirModalCobro} disabled={!ordenActiva || itemsActivos.length === 0 || busyAction} className="px-6 py-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-base flex items-center gap-2 cursor-pointer">
-                <CreditCard className="w-5 h-5" />
-                F12 - Cobrar
-              </button>
+              {isComanderoMode ? (
+                <button
+                  onClick={() => void handleEnviarComanda(false)}
+                  disabled={!ordenActiva || itemsActivos.length === 0 || busyAction}
+                  className="px-6 py-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-base flex items-center gap-2 cursor-pointer"
+                >
+                  <ChefHat className="w-5 h-5" />
+                  F6 - Enviar Comanda
+                </button>
+              ) : (
+                <button onClick={() => void abrirModalCobro()} disabled={!ordenActiva || itemsActivos.length === 0 || busyAction} className="px-6 py-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-base flex items-center gap-2 cursor-pointer">
+                  <CreditCard className="w-5 h-5" />
+                  F12 - Cobrar
+                </button>
+              )}
 
               <div className="bg-zinc-100 text-zinc-950 px-5 py-2 rounded-lg border border-zinc-300 min-w-[180px] text-right">
                 <div className="text-[10px] font-semibold uppercase text-zinc-500 leading-none">Total Cuenta</div>
@@ -3583,7 +3758,7 @@ export default function PosAppShell({
           creditosClientes={creditosClientes}
           habilitaPropinas={posConfig.habilitaPropinas}
           busyAction={busyAction}
-          onClose={() => setShowCobroModal(false)}
+          onClose={cerrarModalCobro}
           onRegistrarPagoParcial={async (pago) => {
             try {
               const res = await executePosAction('REGISTRAR_PAGO_PARCIAL', {

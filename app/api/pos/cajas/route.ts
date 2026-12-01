@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
     if (deviceId) {
       const { data: boundCaja } = await supabase
         .from('pos_cajas')
-        .select('id, nombre, es_principal, device_id, ip_local, activa')
+        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa')
         .eq('device_id', deviceId)
         .eq('activa', true)
         .maybeSingle();
@@ -43,7 +43,7 @@ export async function GET(req: NextRequest) {
 
     const { data: allCajas, error } = await supabase
       .from('pos_cajas')
-      .select('id, nombre, es_principal, device_id, ip_local, activa')
+      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa')
       .eq('activa', true)
       .order('es_principal', { ascending: false })
       .order('nombre', { ascending: true });
@@ -131,7 +131,7 @@ export async function POST(req: NextRequest) {
         ultima_conexion_at: new Date().toISOString(),
       })
       .eq('id', caja.id)
-      .select('id, nombre, es_principal, device_id, ip_local')
+      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local')
       .single();
 
     if (errUpd) throw errUpd;

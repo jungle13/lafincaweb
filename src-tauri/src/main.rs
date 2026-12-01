@@ -72,10 +72,34 @@ impl LanStore {
     }
 
     fn read_state(&self) -> String {
+        self.read_state_for_caja(None)
+    }
+
+    fn read_state_for_caja(&self, caja_nombre: Option<&str>) -> String {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        fs::read_to_string(&self.file_path).unwrap_or_else(|_| {
-            r#"{"success":true,"mesas":[],"ordenes":[],"productos":[],"sesiones":[],"salidasDiaCaja":0,"eventosTurno":[],"creditosClientes":[],"devolucionesDia":[],"pendingOps":[],"lanVersion":1}"#.to_string()
-        })
+        let raw = fs::read_to_string(&self.file_path).unwrap_or_else(|_| {
+            r#"{"success":true,"mesas":[],"ordenes":[],"productos":[],"sesiones":[],"sesionesPorCaja":{},"salidasDiaCaja":0,"eventosTurno":[],"creditosClientes":[],"devolucionesDia":[],"pendingOps":[],"lanVersion":1}"#.to_string()
+        });
+        if let Some(caja) = caja_nombre {
+            let clean_caja = caja.trim();
+            if !clean_caja.is_empty() {
+                if let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let ses_for_caja = root
+                        .get("sesionesPorCaja")
+                        .and_then(|m| m.get(clean_caja))
+                        .cloned();
+                    if let Some(ses) = ses_for_caja {
+                        if let Some(obj) = root.as_object_mut() {
+                            obj.insert("sesionActiva".to_string(), ses);
+                        }
+                        if let Ok(out) = serde_json::to_string(&root) {
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+        raw
     }
 
     fn stats(&self) -> (usize, u64) {
@@ -181,15 +205,112 @@ impl LanStore {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let req_caja_nombre = op_json
+            .get("caja_nombre")
+            .and_then(|v| v.as_str())
+            .unwrap_or("CAJA PRINCIPAL")
+            .trim()
+            .to_string();
+        let rol_terminal = op_json
+            .get("rol_terminal")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        if rol_terminal.eq_ignore_ascii_case("COMANDERO")
+            && matches!(
+                action.as_str(),
+                "FACTURAR_ORDEN"
+                    | "REGISTRAR_PAGO_PARCIAL"
+                    | "ELIMINAR_PAGO_PARCIAL"
+                    | "MOVIMIENTO_EFECTIVO_CAJA"
+                    | "ABRIR_TURNO_CAJA"
+                    | "CIERRE_PARCIAL_TURNO"
+                    | "CIERRE_TOTAL_CAJA"
+                    | "DEVOLVER_ITEM_FACTURADO"
+                    | "DEVOLVER_TICKET_COMPLETO"
+                    | "REGISTRAR_APERTURA_CAJON_SIN_VENTA"
+                    | "ABONAR_CREDITO_CLIENTE"
+                    | "REVERSAR_ABONO_CREDITO"
+                    | "BLOQUEAR_ORDEN_COBRO"
+            )
+        {
+            return serde_json::json!({
+                "success": false,
+                "code": "COMANDERO_FORBIDDEN",
+                "error": format!("Acción '{}' bloqueada: terminal Comandero no maneja dinero.", action)
+            });
+        }
+
+        // Acciones efímeras de candado anti-doble-cobro (no se encolan en pendingOps)
+        if action == "BLOQUEAR_ORDEN_COBRO" || action == "LIBERAR_ORDEN_COBRO" {
+            let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            let ts_u64 = ts as u64;
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes
+                    .iter_mut()
+                    .find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id)
+                {
+                    let estado_ord = ord.get("estado").and_then(|v| v.as_str()).unwrap_or("ABIERTA");
+                    if action == "BLOQUEAR_ORDEN_COBRO" {
+                        if estado_ord == "FACTURADA" {
+                            return serde_json::json!({
+                                "success": false,
+                                "code": "ALREADY_INVOICED",
+                                "error": "Esta cuenta ya fue facturada y cerrada."
+                            });
+                        }
+                        let locked_by = ord
+                            .get("bloqueada_cobro_por")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let locked_until = ord
+                            .get("bloqueada_cobro_hasta_ms")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        if !locked_by.is_empty()
+                            && !locked_by.eq_ignore_ascii_case(&req_caja_nombre)
+                            && locked_until > ts_u64
+                        {
+                            return serde_json::json!({
+                                "success": false,
+                                "code": "ORDER_LOCKED_BY_OTHER_CAJA",
+                                "lockedBy": locked_by,
+                                "error": format!("Esta cuenta está siendo cobrada en este momento en {}.", locked_by)
+                            });
+                        }
+                        if let Some(o_obj) = ord.as_object_mut() {
+                            o_obj.insert("bloqueada_cobro_por".to_string(), serde_json::json!(req_caja_nombre));
+                            o_obj.insert("bloqueada_cobro_hasta_ms".to_string(), serde_json::json!(ts_u64 + 90_000));
+                        }
+                    } else if let Some(o_obj) = ord.as_object_mut() {
+                        let locked_by = o_obj
+                            .get("bloqueada_cobro_por")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if locked_by.eq_ignore_ascii_case(&req_caja_nombre) {
+                            o_obj.insert("bloqueada_cobro_por".to_string(), serde_json::Value::Null);
+                            o_obj.insert("bloqueada_cobro_hasta_ms".to_string(), serde_json::Value::Null);
+                        }
+                    }
+                }
+            }
+            let next_ver = root.get("lanVersion").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+            if let Some(obj) = root.as_object_mut() {
+                obj.insert("lanVersion".to_string(), serde_json::json!(next_ver));
+            }
+            if let Ok(serialized) = serde_json::to_string(&root) {
+                self.write_atomic(&serialized);
+            }
+            return serde_json::json!({ "success": true, "lanVersion": next_ver });
+        }
 
         let mut extra_resp = serde_json::Map::new();
 
         if action == "ABRIR_TURNO_CAJA" {
             let ses_id = format!("off-ses-{}-{}", ts, seq);
-            let caja_nombre = op_json
-                .get("caja_nombre")
-                .and_then(|v| v.as_str())
-                .unwrap_or("CAJA PRINCIPAL");
+            let caja_nombre = req_caja_nombre.as_str();
             let cajero = op_json
                 .get("cajero_nombre")
                 .and_then(|v| v.as_str())
@@ -208,6 +329,12 @@ impl LanStore {
             });
             if let Some(obj) = root.as_object_mut() {
                 obj.insert("sesionActiva".to_string(), ses_obj.clone());
+                let by_caja = obj
+                    .entry("sesionesPorCaja")
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(map) = by_caja.as_object_mut() {
+                    map.insert(caja_nombre.to_string(), ses_obj.clone());
+                }
                 let arr = obj
                     .entry("sesiones")
                     .or_insert_with(|| serde_json::json!([]))
@@ -594,23 +721,81 @@ impl LanStore {
                     }
                 }
             }
+        } else if action == "IMPRIMIR_PRECUENTA" {
+            let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
+                    if let Some(o_obj) = ord.as_object_mut() {
+                        let prev_cnt = o_obj.get("precuenta_impresa_veces").and_then(|v| v.as_u64()).unwrap_or(0);
+                        o_obj.insert("precuenta_impresa_veces".to_string(), serde_json::json!(prev_cnt + 1));
+                        o_obj.insert("estado".to_string(), serde_json::json!("PRECUENTA"));
+                    }
+                }
+            }
+            if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
+                for m in mesas.iter_mut() {
+                    if m.get("orden_activa_id").and_then(|v| v.as_str()).unwrap_or("") == ord_id {
+                        if let Some(mo) = m.as_object_mut() {
+                            mo.insert("estado".to_string(), serde_json::json!("PRECUENTA_IMPRESA"));
+                        }
+                    }
+                }
+            }
         } else if action == "FACTURAR_ORDEN" || action == "ANULAR_ORDEN_COMPLETA" {
             let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            let ts_u64 = ts as u64;
             let next_estado = if action == "FACTURAR_ORDEN" {
                 "FACTURADA"
             } else {
                 "ANULADA"
             };
             let mut mesa_to_free: Option<i64> = None;
+            let mut mesas_unidas_to_free: Vec<i64> = Vec::new();
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
                 if let Some(ord) = ordenes
                     .iter_mut()
                     .find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id)
                 {
+                    if action == "FACTURAR_ORDEN" {
+                        let cur_est = ord.get("estado").and_then(|v| v.as_str()).unwrap_or("ABIERTA");
+                        if cur_est == "FACTURADA" {
+                            return serde_json::json!({
+                                "success": false,
+                                "code": "ALREADY_INVOICED",
+                                "error": "Este ticket ya fue cobrado en otra caja."
+                            });
+                        }
+                        let locked_by = ord
+                            .get("bloqueada_cobro_por")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let locked_until = ord
+                            .get("bloqueada_cobro_hasta_ms")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        if !locked_by.is_empty()
+                            && !locked_by.eq_ignore_ascii_case(&req_caja_nombre)
+                            && locked_until > ts_u64
+                        {
+                            return serde_json::json!({
+                                "success": false,
+                                "code": "ORDER_LOCKED_BY_OTHER_CAJA",
+                                "error": format!("Esta cuenta está siendo cobrada en {}.", locked_by)
+                            });
+                        }
+                    }
                     mesa_to_free = ord.get("mesa_numero").and_then(|n| n.as_i64());
+                    if let Some(arr) = ord.get("mesas_unidas").and_then(|v| v.as_array()) {
+                        mesas_unidas_to_free = arr.iter().filter_map(|x| x.as_i64()).collect();
+                    }
                     if let Some(o_obj) = ord.as_object_mut() {
                         o_obj.insert("estado".to_string(), serde_json::json!(next_estado));
+                        o_obj.insert("bloqueada_cobro_por".to_string(), serde_json::Value::Null);
+                        o_obj.insert("bloqueada_cobro_hasta_ms".to_string(), serde_json::Value::Null);
                         if action == "FACTURAR_ORDEN" {
+                            o_obj.insert("caja_nombre".to_string(), serde_json::json!(req_caja_nombre));
                             for field in [
                                 "metodo_pago",
                                 "pago_efectivo",
@@ -636,14 +821,17 @@ impl LanStore {
                     }
                 }
             }
-            if let Some(m_num) = mesa_to_free {
-                if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
-                    for m in mesas.iter_mut() {
-                        if m.get("numero").and_then(|n| n.as_i64()) == Some(m_num) {
-                            if let Some(m_obj) = m.as_object_mut() {
-                                m_obj.insert("estado".to_string(), serde_json::json!("LIBRE"));
-                                m_obj.insert("orden_activa_id".to_string(), serde_json::Value::Null);
-                            }
+            if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
+                for m in mesas.iter_mut() {
+                    let num = m.get("numero").and_then(|n| n.as_i64());
+                    let active_ord = m.get("orden_activa_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let should_free = active_ord == ord_id
+                        || (mesa_to_free.is_some() && num == mesa_to_free)
+                        || num.map(|n| mesas_unidas_to_free.contains(&n)).unwrap_or(false);
+                    if should_free {
+                        if let Some(m_obj) = m.as_object_mut() {
+                            m_obj.insert("estado".to_string(), serde_json::json!("LIBRE"));
+                            m_obj.insert("orden_activa_id".to_string(), serde_json::Value::Null);
                         }
                     }
                 }
@@ -651,12 +839,21 @@ impl LanStore {
         } else if action == "CIERRE_PARCIAL_TURNO" || action == "CIERRE_TOTAL_CAJA" {
             let next_ses_estado = if action == "CIERRE_TOTAL_CAJA" { "CERRADA_TOTAL" } else { "CERRADA_PARCIAL" };
             if let Some(obj) = root.as_object_mut() {
+                if let Some(map) = obj.get_mut("sesionesPorCaja").and_then(|v| v.as_object_mut()) {
+                    map.remove(&req_caja_nombre);
+                }
                 obj.insert("sesionActiva".to_string(), serde_json::Value::Null);
                 if action == "CIERRE_TOTAL_CAJA" {
                     obj.insert("jornadaCerradaTotal".to_string(), serde_json::json!(true));
                 }
                 if let Some(sesiones) = obj.get_mut("sesiones").and_then(|s| s.as_array_mut()) {
-                    if let Some(last) = sesiones.iter_mut().find(|s| s.get("estado").and_then(|e| e.as_str()) == Some("ABIERTA")) {
+                    if let Some(last) = sesiones.iter_mut().find(|s| {
+                        s.get("estado").and_then(|e| e.as_str()) == Some("ABIERTA")
+                            && s.get("caja_nombre")
+                                .and_then(|c| c.as_str())
+                                .map(|c| c.eq_ignore_ascii_case(&req_caja_nombre))
+                                .unwrap_or(true)
+                    }) {
                         if let Some(s_obj) = last.as_object_mut() {
                             s_obj.insert("estado".to_string(), serde_json::json!(next_ses_estado));
                         }
@@ -801,10 +998,36 @@ fn is_allowed_lan_origin(origin: &str) -> bool {
         || origin.ends_with(".vercel.app")
 }
 
-fn handle_lan_connection(mut stream: TcpStream, store: LanStore) {
-    let (method, path, origin, body) = match read_http_request(&mut stream) {
+fn decode_query_param(raw: &str) -> String {
+    let plus_fixed = raw.replace('+', " ");
+    let mut out = String::with_capacity(plus_fixed.len());
+    let bytes = plus_fixed.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val as char);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+fn handle_lan_connection(mut stream: TcpStream, store: LanStore, app_handle: tauri::AppHandle) {
+    let (method, full_path, origin, body) = match read_http_request(&mut stream) {
         Some(parsed) => parsed,
         None => return,
+    };
+
+    let (path, query) = match full_path.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (full_path.clone(), String::new()),
     };
 
     let allowed_origin = if is_allowed_lan_origin(&origin) {
@@ -813,12 +1036,52 @@ fn handle_lan_connection(mut stream: TcpStream, store: LanStore) {
         "http://tauri.localhost".to_string()
     };
 
+    // Servir interfaz web local para Tablets/Celulares Android en Red Local sin Internet
+    if method == "GET" && !path.starts_with("/lan/") {
+        let asset_key = if path == "/" || path == "/comandero" || path == "/pos" {
+            "index.html".to_string()
+        } else {
+            path.trim_start_matches('/').to_string()
+        };
+        if let Some(asset) = app_handle.asset_resolver().get(asset_key.clone()) {
+            let content_type = if asset_key.ends_with(".html") {
+                "text/html; charset=utf-8"
+            } else if asset_key.ends_with(".js") || asset_key.ends_with(".mjs") {
+                "application/javascript; charset=utf-8"
+            } else if asset_key.ends_with(".css") {
+                "text/css; charset=utf-8"
+            } else if asset_key.ends_with(".svg") {
+                "image/svg+xml"
+            } else if asset_key.ends_with(".png") {
+                "image/png"
+            } else if asset_key.ends_with(".json") {
+                "application/json"
+            } else {
+                "application/octet-stream"
+            };
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nAccess-Control-Allow-Origin: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                content_type,
+                allowed_origin,
+                asset.bytes.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&asset.bytes);
+            return;
+        }
+    }
+
     let (status, resp_body) = if method == "OPTIONS" {
         ("204 No Content", String::new())
     } else if method == "GET" && path == "/lan/health" {
         ("200 OK", r#"{"ok":true,"service":"Eliana POS LAN"}"#.to_string())
     } else if method == "GET" && path == "/lan/state" {
-        ("200 OK", store.read_state())
+        let caja_param = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "caja")
+            .map(|(_, v)| decode_query_param(v));
+        ("200 OK", store.read_state_for_caja(caja_param.as_deref()))
     } else if method == "GET" && path == "/lan/pending" {
         ("200 OK", store.read_pending_ops())
     } else if method == "POST" && path == "/lan/pending/ack" {
@@ -852,12 +1115,37 @@ fn handle_lan_connection(mut stream: TcpStream, store: LanStore) {
         } else {
             ("400 Bad Request", r#"{"success":false,"error":"JSON invalido"}"#.to_string())
         }
+    } else if method == "POST" && path == "/lan/print" {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+            let printer_ip = val
+                .get("printerIp")
+                .and_then(|v| v.as_str())
+                .unwrap_or("127.0.0.1:9100")
+                .to_string();
+            let content = val
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            match print_escpos_ticket(printer_ip, content) {
+                Ok(msg) => (
+                    "200 OK",
+                    serde_json::json!({ "success": true, "message": msg }).to_string(),
+                ),
+                Err(err) => (
+                    "200 OK",
+                    serde_json::json!({ "success": false, "error": err }).to_string(),
+                ),
+            }
+        } else {
+            ("400 Bad Request", r#"{"success":false,"error":"JSON invalido"}"#.to_string())
+        }
     } else {
         ("404 Not Found", r#"{"error":"Not found"}"#.to_string())
     };
 
     let response = format!(
-        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Eliana-Lan-Key\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         status,
         allowed_origin,
         resp_body.len(),
@@ -866,7 +1154,11 @@ fn handle_lan_connection(mut stream: TcpStream, store: LanStore) {
     let _ = stream.write_all(response.as_bytes());
 }
 
-fn start_lan_server(store: LanStore, health_state: Arc<Mutex<LanServerHealth>>) {
+fn start_lan_server(
+    store: LanStore,
+    health_state: Arc<Mutex<LanServerHealth>>,
+    app_handle: tauri::AppHandle,
+) {
     thread::spawn(move || match TcpListener::bind("0.0.0.0:4545") {
         Ok(listener) => {
             if let Ok(mut h) = health_state.lock() {
@@ -876,7 +1168,8 @@ fn start_lan_server(store: LanStore, health_state: Arc<Mutex<LanServerHealth>>) 
             }
             for stream in listener.incoming().flatten() {
                 let s = store.clone();
-                thread::spawn(move || handle_lan_connection(stream, s));
+                let a = app_handle.clone();
+                thread::spawn(move || handle_lan_connection(stream, s, a));
             }
         }
         Err(e) => {
@@ -1326,7 +1619,7 @@ fn main() {
                 health: health.clone(),
                 store: store.clone(),
             });
-            start_lan_server(store, health);
+            start_lan_server(store, health, app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

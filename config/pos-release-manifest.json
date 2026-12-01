@@ -1,12 +1,12 @@
 {
-  "appVersion": "1.0.4",
+  "appVersion": "1.0.5",
   "publishedAt": "2026-11-30",
   "releaseNotes": [
+    "Arquitectura Multi-Terminal v1.0.5: nuevo rol Comandero de Salón ($0) sin apertura de turno, sin cobro ni cajón monedero",
+    "Candado Anti-Doble-Cobro (Checkout Lease 90s) en LAN y Nube + turnos aislados entre Caja Principal y Caja Auxiliar",
+    "Red Local sin Internet (:4545): impresión remota de comandas/precuentas y WebApp offline /comandero para Tablets Android",
     "F8 Salidas: navegación 100% con flechas desde que abre el modal (autofoco en tabs, ←/→ entre inputs y ↓ hasta Registrar Salida)",
-    "Devoluciones visibles por ítem en F5 y sincronizadas como Mermas en Hoja de Costeo Diario",
-    "Redondeo legal colombiano a $50 COP, separadores de miles en inputs de dinero y cajón exclusivo para efectivo",
-    "Tab CONSUMO con 4 categorías de personal + navegación con flechas y sincronización a Costeo Diario",
-    "Auto-PDF confiable en Comandas F6 y Salidas F8, aislamiento de teclado en modales, header limpio y contraste Modo Oscuro"
+    "Redondeo legal colombiano a $50 COP, devoluciones en F5 -> Mermas y consumos de personal -> Costeo Diario"
   ],
   "modules": {
     "POS": {
@@ -19,10 +19,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "1.0.4",
+      "version": "1.0.5",
       "updatedAt": "2026-11-30",
-      "description": "Facturación en caja con operación offline/LAN, mesas, comandas, Menú del Día y corte X/Z.",
-      "changelog": "Navegación total con flechas en F8 Salidas + mejoras v1.0.3."
+      "description": "Facturación en caja con operación offline/LAN, comanderos de salón, tablets Wi-Fi, mesas, comandas y corte X/Z.",
+      "changelog": "Multi-Terminal Comandero ($0), candado anti-doble-cobro, turnos aislados en LAN :4545 y tablets /comandero."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",
@@ -214,10 +214,10 @@
       "href": "/admin-pos",
       "executionMode": "WEB_SUITE",
       "cashierAllowed": false,
-      "version": "1.0.0",
-      "updatedAt": "2026-11-29",
-      "description": "Configuración de cajas terminales, zonas de salón, clientes y monitoreo en vivo.",
-      "changelog": "Panel de cajas vinculadas y alertas antifraude."
+      "version": "1.0.1",
+      "updatedAt": "2026-11-30",
+      "description": "Configuración de cajas terminales, comanderos de salón, zonas, clientes y monitoreo en vivo.",
+      "changelog": "Selector de Tipo de Terminal (Caja de Cobro vs Comandero de Salón)."
     },
     "CRM": {
       "title": "CRM Clientes B2B",
