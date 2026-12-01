@@ -3979,50 +3979,50 @@ Trucha 8`;
               </div>
 
               {/* -------------------------------------------------------- */}
-              {/* RESUMEN FINANCIERO MÓVIL (Tarjeta Nativa de Alta Visibilidad) */}
+              {/* RESUMEN FINANCIERO MÓVIL (Estética Editorial 1px ELIANA) */}
               {/* -------------------------------------------------------- */}
-              <div className="lg:hidden bg-slate-900 text-white rounded-xl p-3 shadow-md space-y-2">
-                <div className="flex items-center justify-between">
+              <div className="lg:hidden bg-[#FFFFFF] border border-[#DAD8D0] space-y-0">
+                <div className="flex items-center justify-between px-3.5 py-3 border-b border-[#DAD8D0]">
                   <div>
-                    <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#85827A] font-bold block">
                       Consumo Real del Día
                     </span>
-                    <span className="text-xl font-black font-mono text-white">
+                    <span className="text-xl font-black font-mono text-[#111111] tabular-nums">
                       ${consumoReal.toLocaleString('es-CO')}
                     </span>
                   </div>
                   <div className="text-right">
-                    <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#85827A] font-bold block">
                       Food Cost
                     </span>
-                    <span className={`text-sm font-bold font-mono ${foodCostPct > 35 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                    <span className={`text-sm font-bold font-mono tabular-nums ${foodCostPct > 35 ? 'text-[#BE123C]' : 'text-[#15803D]'}`}>
                       {ventasDia > 0 ? `${foodCostPct.toFixed(1)}%` : '0.0%'}
                     </span>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800">
-                  <div className="bg-slate-800/80 rounded-lg px-2.5 py-1.5 flex flex-col justify-between">
-                    <span className="text-[10px] text-slate-400 font-medium">Apertura</span>
-                    <span className="text-xs font-bold font-mono text-slate-100 tracking-tight">
+                <div className="grid grid-cols-2 sm:grid-cols-4 bg-[#DAD8D0] gap-px">
+                  <div className="bg-[#F8F7F3] px-3 py-2 flex flex-col justify-between">
+                    <span className="font-mono text-[10px] text-[#57554F] uppercase">Apertura</span>
+                    <span className="text-xs font-bold font-mono text-[#111111] tabular-nums">
                       ${Math.round(costoApertura).toLocaleString('es-CO')}
                     </span>
                   </div>
-                  <div className="bg-slate-800/80 rounded-lg px-2.5 py-1.5 flex flex-col justify-between">
-                    <span className="text-[10px] text-emerald-400 font-medium">+Traslados</span>
-                    <span className="text-xs font-bold font-mono text-emerald-300 tracking-tight">
+                  <div className="bg-[#F8F7F3] px-3 py-2 flex flex-col justify-between">
+                    <span className="font-mono text-[10px] text-[#15803D] uppercase">+Traslados</span>
+                    <span className="text-xs font-bold font-mono text-[#15803D] tabular-nums">
                       +${Math.round(costoTraslados).toLocaleString('es-CO')}
                     </span>
                   </div>
-                  <div className="bg-slate-800/80 rounded-lg px-2.5 py-1.5 flex flex-col justify-between">
-                    <span className="text-[10px] text-amber-400 font-medium">-Devoluc.</span>
-                    <span className="text-xs font-bold font-mono text-amber-300 tracking-tight">
+                  <div className="bg-[#F8F7F3] px-3 py-2 flex flex-col justify-between">
+                    <span className="font-mono text-[10px] text-[#9A6700] uppercase">-Devoluc.</span>
+                    <span className="text-xs font-bold font-mono text-[#9A6700] tabular-nums">
                       -${Math.round(totalDevoluciones).toLocaleString('es-CO')}
                     </span>
                   </div>
-                  <div className="bg-slate-800/80 rounded-lg px-2.5 py-1.5 flex flex-col justify-between">
-                    <span className="text-[10px] text-rose-400 font-medium">-Cierre</span>
-                    <span className="text-xs font-bold font-mono text-rose-300 tracking-tight">
+                  <div className="bg-[#F8F7F3] px-3 py-2 flex flex-col justify-between">
+                    <span className="font-mono text-[10px] text-[#BE123C] uppercase">-Cierre</span>
+                    <span className="text-xs font-bold font-mono text-[#BE123C] tabular-nums">
                       -${Math.round(costoCierre).toLocaleString('es-CO')}
                     </span>
                   </div>

@@ -50,24 +50,24 @@ export default function Modal({
         onClick={onClose}
       />
 
-      {/* Modal Dialog Card: Amplio, fondo blanco sólido, bordes sobrios, espacioso y estético */}
+      {/* Modal Dialog Card: Estética Editorial 1px ELIANA, responsive mobile bottom-sheet */}
       <div 
-        className={`relative z-10 isolate bg-white rounded-t-2xl sm:rounded-xl border border-slate-200/90 shadow-2xl w-full ${maxWidth} max-h-[92vh] sm:max-h-[90vh] flex flex-col p-5 md:p-6 animate-in fade-in zoom-in-95 duration-200 font-normal overflow-hidden`}
+        className={`relative z-10 isolate bg-[#FFFFFF] rounded-none border border-[#DAD8D0] w-full ${maxWidth} max-h-[92dvh] sm:max-h-[90dvh] flex flex-col p-4 sm:p-6 pb-[max(1rem,env(safe-area-inset-bottom))] animate-in fade-in zoom-in-95 duration-200 font-normal overflow-hidden`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Mobile Swipe/Pull Handle indicator */}
-        <div className="w-10 h-1 bg-slate-200 rounded-full mx-auto mb-2 sm:hidden shrink-0" />
+        <div className="w-10 h-1 bg-[#DAD8D0] mx-auto mb-2.5 sm:hidden shrink-0" />
 
-        {/* Header con buen aire y separación */}
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3.5 shrink-0">
-          <div className="flex items-center gap-2.5 text-slate-900 font-bold text-sm md:text-base truncate pr-2">
+        {/* Header Editorial 1px */}
+        <div className="flex items-center justify-between border-b border-[#DAD8D0] pb-3 shrink-0">
+          <div className="flex items-center gap-2.5 text-[#111111] font-bold text-sm md:text-base truncate pr-2">
             {icon}
             <span className="truncate">{title}</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="w-8 h-8 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center text-[#57554F] hover:text-[#111111] hover:bg-white transition-colors cursor-pointer shrink-0"
             aria-label="Cerrar modal"
           >
             <X className="w-4 h-4" />

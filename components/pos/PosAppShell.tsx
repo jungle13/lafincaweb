@@ -253,6 +253,8 @@ export default function PosAppShell({
   const [focusedProductIndex, setFocusedProductIndex] = useState(0);
   const [mesasNavZone, setMesasNavZone] = useState<'NONE' | 'ZONES' | 'TABLES' | 'MOSTRADOR'>('NONE');
   const [focusedMesaIndex, setFocusedMesaIndex] = useState(0);
+  const [mobilePosPane, setMobilePosPane] = useState<'CATALOG' | 'TICKET'>('CATALOG');
+  const [showMobileTicketActions, setShowMobileTicketActions] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const productCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -2754,7 +2756,7 @@ export default function PosAppShell({
   return (
     <div
       data-pos-theme={themeMode}
-      className="eliana-pos-editorial fixed inset-0 z-[9999] w-screen h-screen bg-zinc-100 text-zinc-900 flex flex-col overflow-hidden select-none font-sans"
+      className="eliana-pos-editorial fixed inset-0 z-[9999] w-full h-dvh-safe bg-zinc-100 text-zinc-900 flex flex-col overflow-hidden select-none font-sans"
     >
       <PosBusyIndicator visible={busyAction || loading} />
 
@@ -2836,48 +2838,148 @@ export default function PosAppShell({
         </div>
       )}
 
-      {/* 1. BARRA SUPERIOR EDITORIAL 1PX (ESTILO HUB / INGRESO RÁPIDO) */}
-      <header className="bg-white text-zinc-900 px-3 py-2 flex items-center justify-between gap-2 shrink-0 border-b border-zinc-200">
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <div className="flex items-center gap-2 pr-3 border-r border-zinc-200">
-            <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
+      {/* 1. BARRA SUPERIOR EDITORIAL 1PX (RESPONSIVE MOBILE/TABLET/DESKTOP) */}
+      <header className="relative bg-white text-zinc-900 px-2.5 lg:px-3 py-1.5 lg:py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-2 shrink-0 border-b border-zinc-200">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 pr-2 lg:pr-3 border-r border-zinc-200 shrink-0">
+              <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
+            </div>
+
+            <nav className="hidden lg:flex items-center border border-zinc-300 divide-x divide-zinc-300 bg-white overflow-x-auto eliana-touch-scroll">
+              {navModules.map((tab) => {
+                const Icon = tab.icon;
+                const active = activeTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    data-testid={`pos-nav-${tab.key}`}
+                    onClick={() => setActiveTab(tab.key)}
+                    className={`h-8 px-2.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-zinc-900 text-white'
+                        : 'bg-white text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    {tab.fKey && (
+                      <span
+                        className={`eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border ${
+                          active
+                            ? 'bg-white/15 text-white border-white/25'
+                            : 'bg-zinc-50 text-zinc-600 border-zinc-200'
+                        }`}
+                      >
+                        {tab.fKey}
+                      </span>
+                    )}
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
           </div>
 
-          <nav className="flex items-center border border-zinc-300 divide-x divide-zinc-300 bg-white overflow-x-auto">
-            {navModules.map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.key;
-              return (
-                <button
-                  key={tab.key}
-                  data-testid={`pos-nav-${tab.key}`}
-                  onClick={() => setActiveTab(tab.key)}
-                  className={`h-8 px-2.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                    active
-                      ? 'bg-zinc-900 text-white'
-                      : 'bg-white text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  {tab.fKey && (
-                    <span
-                      className={`px-1 py-0.5 text-[9.5px] font-mono font-bold border ${
-                        active
-                          ? 'bg-white/15 text-white border-white/25'
-                          : 'bg-zinc-50 text-zinc-600 border-zinc-200'
-                      }`}
-                    >
-                      {tab.fKey}
-                    </span>
-                  )}
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </nav>
+          {/* Controles rápidos visibles siempre en fila superior en móvil/tablet */}
+          <div className="flex items-center gap-1.5 text-xs lg:hidden shrink-0">
+            <button
+              type="button"
+              onClick={() => void syncBidirectionalWithCloud()}
+              title={isOnline ? 'En línea' : 'LAN / Offline'}
+              className={`inline-flex items-center gap-1.5 px-2 h-8 border text-[10px] font-mono font-bold cursor-pointer ${
+                syncingProgress
+                  ? 'bg-blue-50 text-blue-800 border-blue-200'
+                  : isOnline && pendingLanCount === 0 && offlineQueue.length === 0
+                    ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                    : 'bg-amber-50 text-amber-900 border-amber-200'
+              }`}
+            >
+              <span
+                className={`eliana-status-dot w-2 h-2 shrink-0 ${
+                  syncingProgress
+                    ? 'bg-blue-500 animate-pulse'
+                    : isOnline && pendingLanCount === 0 && offlineQueue.length === 0
+                      ? 'bg-emerald-500'
+                      : 'bg-amber-500'
+                }`}
+              />
+              <span className="max-w-[88px] truncate">{cajeroNombre}</span>
+            </button>
+
+            {isComanderoMode ? (
+              <button
+                type="button"
+                onClick={() => setActiveWaiter(null)}
+                title="Cambiar Mesero"
+                className="px-2.5 h-8 bg-sky-50 border border-sky-300 text-sky-900 font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <UserCheck className="w-3.5 h-3.5 text-sky-700" />
+                <span className="text-[11px] hidden sm:inline">Mesero</span>
+              </button>
+            ) : (
+              <button
+                onClick={async () => {
+                  await openCashDrawer();
+                  await executePosAction('REGISTRAR_APERTURA_CAJON_SIN_VENTA', {});
+                  notify('ok', 'Cajón monedero abierto.');
+                }}
+                title="Abrir Caja Registradora"
+                className="px-2.5 h-8 bg-amber-500 border border-amber-600 text-zinc-950 font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Unlock className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowMoreToolsMenu((v) => !v)}
+              title="Más herramientas"
+              className="w-8 h-8 flex items-center justify-center bg-white border border-zinc-300 text-zinc-700 cursor-pointer"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleThemeMode}
+              title={themeMode === 'DARK' ? 'Modo Claro' : 'Modo Oscuro'}
+              className="w-8 h-8 border border-zinc-300 bg-white text-zinc-800 flex items-center justify-center cursor-pointer"
+            >
+              {themeMode === 'DARK' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowExitModal(true)}
+              title="Salir"
+              className="w-8 h-8 bg-white hover:bg-red-50 border border-zinc-300 text-zinc-800 hover:text-red-700 flex items-center justify-center cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5 text-xs relative">
+        {/* Fila 2 en móvil/tablet (< lg): Módulos POS con scroll horizontal táctil sin recortes */}
+        <nav className="flex lg:hidden items-center border border-zinc-300 divide-x divide-zinc-300 bg-white overflow-x-auto eliana-touch-scroll shrink-0">
+          {navModules.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.key;
+            return (
+              <button
+                key={`mob-${tab.key}`}
+                onClick={() => setActiveTab(tab.key)}
+                className={`h-8 px-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.05em] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-zinc-900 text-white'
+                    : 'bg-white text-zinc-700 hover:bg-zinc-100'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="hidden lg:flex items-center gap-1.5 text-xs relative">
           <button
             type="button"
             onClick={() => void syncBidirectionalWithCloud()}
@@ -2949,58 +3051,6 @@ export default function PosAppShell({
             >
               <MoreVertical className="w-4 h-4" />
             </button>
-            {showMoreToolsMenu && (
-              <div className="absolute right-0 mt-1.5 w-52 bg-white border border-zinc-200 rounded-xl shadow-xl py-1.5 z-[10002]">
-                <button
-                  type="button"
-                  onClick={() => { setShowMoreToolsMenu(false); setTouchMode((v) => !v); }}
-                  className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
-                >
-                  {touchMode ? <MonitorSmartphone className="w-4 h-4" /> : <Keyboard className="w-4 h-4" />}
-                  {touchMode ? 'Ocultar panel derecho' : 'Mostrar panel derecho'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setShowMoreToolsMenu(false); void handlePesarGramera(); }}
-                  className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
-                >
-                  <Scale className="w-4 h-4" /> Leer Gramera
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setShowMoreToolsMenu(false); toggleBrowserFullscreen(); }}
-                  className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
-                >
-                  <Maximize2 className="w-4 h-4" /> Pantalla Completa
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setShowMoreToolsMenu(false); void fetchPosState(); }}
-                  className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
-                >
-                  <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Sincronizar Datos
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setShowMoreToolsMenu(false);
-                    if (isComanderoMode) {
-                      const pin = await requestSupervisorPin('Configuración de Terminal');
-                      if (!pin) return;
-                      const ok = await verifySupervisorPinOffline(pin);
-                      if (!ok.ok) {
-                        notify('err', 'PIN de Administrador incorrecto.');
-                        return;
-                      }
-                    }
-                    setShowSettingsModal(true);
-                  }}
-                  className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer border-t border-zinc-100 mt-1 pt-2"
-                >
-                  <Settings className="w-4 h-4" /> Configuración Terminal
-                </button>
-              </div>
-            )}
           </div>
 
           {!isComanderoMode && isStandaloneDesktop && onOpenAdminPanel && (
@@ -3048,16 +3098,69 @@ export default function PosAppShell({
             <span>Salir</span>
           </button>
         </div>
+
+        {showMoreToolsMenu && (
+          <div className="absolute right-2.5 top-12 w-56 bg-white border border-zinc-300 py-1.5 z-[10002]">
+            <button
+              type="button"
+              onClick={() => { setShowMoreToolsMenu(false); setTouchMode((v) => !v); }}
+              className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
+            >
+              {touchMode ? <MonitorSmartphone className="w-4 h-4" /> : <Keyboard className="w-4 h-4" />}
+              {touchMode ? 'Ocultar panel derecho' : 'Mostrar panel derecho'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { setShowMoreToolsMenu(false); void handlePesarGramera(); }}
+              className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
+            >
+              <Scale className="w-4 h-4" /> Leer Gramera
+            </button>
+            <button
+              type="button"
+              onClick={() => { setShowMoreToolsMenu(false); toggleBrowserFullscreen(); }}
+              className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
+            >
+              <Maximize2 className="w-4 h-4" /> Pantalla Completa
+            </button>
+            <button
+              type="button"
+              onClick={() => { setShowMoreToolsMenu(false); void fetchPosState(); }}
+              className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Sincronizar Datos
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                setShowMoreToolsMenu(false);
+                if (isComanderoMode) {
+                  const pin = await requestSupervisorPin('Configuración de Terminal');
+                  if (!pin) return;
+                  const ok = await verifySupervisorPinOffline(pin);
+                  if (!ok.ok) {
+                    notify('err', 'PIN de Administrador incorrecto.');
+                    return;
+                  }
+                }
+                setShowSettingsModal(true);
+              }}
+              className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer border-t border-zinc-200 mt-1 pt-2"
+            >
+              <Settings className="w-4 h-4" /> Configuración Terminal
+            </button>
+          </div>
+        )}
       </header>
 
       {/* ==================== F1: VENTAS ==================== */}
       {activeTab === 'VENTAS' && (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="bg-white border-b border-zinc-200 px-3 py-2 flex flex-col gap-2 shrink-0">
-            <form onSubmit={handleCaptureSubmit} className="flex items-center gap-2">
-              <label className="text-xs font-semibold text-zinc-700 whitespace-nowrap">Código / Producto:</label>
-              <div className="relative flex-1 max-w-2xl">
-                <ScanBarcode className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <div className="bg-white border-b border-zinc-200 px-2.5 lg:px-3 py-1.5 lg:py-2 flex flex-col gap-1.5 lg:gap-2 shrink-0">
+            <form onSubmit={handleCaptureSubmit} className="flex items-center gap-1.5 sm:gap-2">
+              <label className="hidden lg:inline text-xs font-semibold text-zinc-700 whitespace-nowrap">Código / Producto:</label>
+              <div className="relative flex-1 max-w-2xl min-w-0">
+                <ScanBarcode className="w-4 h-4 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   ref={captureInputRef}
                   autoFocus
@@ -3065,22 +3168,23 @@ export default function PosAppShell({
                   value={captureInput}
                   onFocus={() => setNavZone('SEARCH')}
                   onChange={(e) => setCaptureInput(e.target.value)}
-                  placeholder="Escanea código de barras o escribe nombre del producto y presiona ENTER..."
-                  className="w-full pl-9 pr-3 py-1.5 bg-zinc-50 border border-zinc-300 focus:border-blue-600 focus:bg-white rounded-md text-sm font-medium text-zinc-900 outline-none"
+                  placeholder="Buscar o escanear producto..."
+                  className="w-full pl-8 pr-2.5 py-1.5 bg-zinc-50 border border-zinc-300 focus:border-zinc-900 focus:bg-white text-sm font-medium text-zinc-900 outline-none"
                 />
               </div>
-              <button type="submit" className="px-4 py-1.5 rounded-md bg-zinc-900 hover:bg-zinc-800 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer">
+              <button type="submit" className="px-3 lg:px-4 h-9 lg:py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer shrink-0">
                 <Plus className="w-3.5 h-3.5" />
-                ENTER - Agregar Producto
+                <span className="hidden lg:inline">ENTER - Agregar Producto</span>
+                <span className="lg:hidden">Agregar</span>
               </button>
               {ordenActiva?.cliente_nombre && (
-                <span className="px-2.5 py-1 rounded-md bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold">
+                <span className="hidden xl:inline-block px-2.5 py-1 bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold">
                   Cliente: {ordenActiva.cliente_nombre}
                 </span>
               )}
             </form>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 overflow-x-auto eliana-touch-scroll pb-0.5">
               {[
                 {
                   key: 'F10',
@@ -3127,10 +3231,10 @@ export default function PosAppShell({
                     key={btn.key}
                     onClick={btn.onClick}
                     disabled={btn.disabled}
-                    className="px-2.5 py-1 rounded-md border border-zinc-200 bg-white hover:bg-zinc-100 disabled:opacity-40 text-xs font-medium text-zinc-700 flex items-center gap-1.5 cursor-pointer"
+                    className="px-2.5 py-1 border border-zinc-200 bg-white hover:bg-zinc-100 disabled:opacity-40 text-xs font-medium text-zinc-700 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Icon className="w-3.5 h-3.5 text-zinc-500" />
-                    <span className="px-1 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono font-semibold text-zinc-700">
+                    <span className="eliana-kbd px-1 py-0.5 bg-zinc-100 border border-zinc-200 text-[10px] font-mono font-semibold text-zinc-700">
                       {btn.key}
                     </span>
                     <span>{btn.label}</span>
@@ -3185,13 +3289,13 @@ export default function PosAppShell({
             </button>
           </div>
 
-          <div className="flex-1 flex min-h-0 overflow-hidden bg-white">
-            <div className="flex-1 flex flex-col min-w-0 overflow-hidden border-r border-zinc-200">
+          <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden bg-white">
+            <div className={`${mobilePosPane === 'TICKET' || !touchMode ? 'flex' : 'hidden lg:flex'} flex-1 flex-col min-w-0 overflow-hidden lg:border-r border-zinc-200`}>
               {ordenActiva ? (
                 <>
-                  {/* Barra destacada de Ticket Activo (armonía estilo eleventa) */}
+                  {/* Barra destacada de Ticket Activo */}
                   <div
-                    className={`px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 ${
+                    className={`px-3 lg:px-4 py-2 border-b flex flex-col gap-2 shrink-0 ${
                       ordenActiva.canal_venta === 'SALON_MESA'
                         ? 'bg-sky-100/90 border-sky-300 text-sky-950 border-l-4 border-l-sky-600'
                         : ordenActiva.canal_venta === 'DOMICILIO'
@@ -3199,75 +3303,96 @@ export default function PosAppShell({
                           : 'bg-amber-100/90 border-amber-300 text-amber-950 border-l-4 border-l-amber-500'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      <span className="text-sm font-extrabold tracking-tight uppercase">
-                        VENTA — {getOrdenTabLabel(ordenActiva)}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-md bg-white/80 border border-black/10 text-xs font-bold">
-                        Mesero: {ordenActiva.mesero_nombre || 'Sin asignar'}
-                      </span>
-                      {ordenActiva.cliente_nombre && (
-                        <span className="px-2 py-0.5 rounded-md bg-white/80 border border-black/10 text-xs font-semibold">
-                          Cliente: {ordenActiva.cliente_nombre}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap min-w-0">
+                        <span className="text-xs sm:text-sm font-extrabold tracking-tight uppercase truncate">
+                          {getOrdenTabLabel(ordenActiva)}
                         </span>
-                      )}
-                      {ordenActiva.created_at && (
-                        <span className="px-2 py-0.5 rounded-md bg-white/80 border border-black/10 text-xs font-bold tabular-nums inline-flex items-center gap-1">
-                          <Clock className="w-3 h-3" />
-                          {formatDurationHMS(ordenActiva.created_at, shiftNowMs)}
+                        <span className="px-2 py-0.5 bg-white/80 border border-black/10 text-[11px] font-bold truncate max-w-[140px]">
+                          {ordenActiva.mesero_nombre || 'Sin asignar'}
                         </span>
-                      )}
-                      {(ordenActiva.pagos_detalle?.length || 0) > 0 && (() => {
-                        const abonado = (ordenActiva.pagos_detalle || []).reduce(
-                          (a, p) => a + Number(p.monto_aplicado || 0),
-                          0
-                        );
-                        const falta = Math.max(0, Number(ordenActiva.gran_total || 0) - abonado);
-                        return (
-                          <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-xs font-bold tabular-nums">
+                        {ordenActiva.cliente_nombre && (
+                          <span className="hidden sm:inline-block px-2 py-0.5 bg-white/80 border border-black/10 text-[11px] font-semibold truncate max-w-[140px]">
+                            {ordenActiva.cliente_nombre}
+                          </span>
+                        )}
+                        {ordenActiva.created_at && (
+                          <span className="px-2 py-0.5 bg-white/80 border border-black/10 text-[11px] font-bold tabular-nums inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            {formatDurationHMS(ordenActiva.created_at, shiftNowMs)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-sm font-extrabold tabular-nums">
+                          {formatMoney(ordenActiva.gran_total)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowMobileTicketActions((v) => !v)}
+                          className="lg:hidden px-2.5 h-8 bg-white border border-black/20 text-[11px] font-mono font-bold uppercase cursor-pointer"
+                        >
+                          {showMobileTicketActions ? 'Ocultar ▲' : 'Acciones ▾'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {(ordenActiva.pagos_detalle?.length || 0) > 0 && (() => {
+                      const abonado = (ordenActiva.pagos_detalle || []).reduce(
+                        (a, p) => a + Number(p.monto_aplicado || 0),
+                        0
+                      );
+                      const falta = Math.max(0, Number(ordenActiva.gran_total || 0) - abonado);
+                      return (
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 bg-emerald-600 text-white text-[11px] font-bold tabular-nums">
                             Pagos ({ordenActiva.pagos_detalle?.length}): {formatMoney(abonado)} · Falta {formatMoney(falta)}
                           </span>
-                        );
-                      })()}
-                    </div>
-                    <div className="flex items-center gap-1.5 flex-wrap">
+                        </div>
+                      );
+                    })()}
+
+                    <div className={`${showMobileTicketActions ? 'flex' : 'hidden lg:flex'} items-center gap-1.5 flex-wrap`}>
                       {posConfig.habilitaMesas && (
                         <>
                           <button
                             type="button"
                             data-testid="pos-btn-asignar-mesa"
-                            onClick={openAsignarMesaModal}
-                            className="px-2.5 py-1 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                            onClick={() => { setShowMobileTicketActions(false); openAsignarMesaModal(); }}
+                            className="px-2.5 py-1.5 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
                           >
                             <Utensils className="w-3.5 h-3.5 text-sky-700" />
                             <span>{ordenActiva.mesa_numero ? 'Cambiar Mesa' : 'Asignar Mesa'}</span>
-                            <span className="text-[9.5px] font-mono text-zinc-500">ALT+S</span>
+                            <span className="eliana-kbd text-[9.5px] font-mono text-zinc-500">ALT+S</span>
                           </button>
                           <button
                             type="button"
                             data-testid="pos-btn-mover-mesa"
                             onClick={() => {
+                              setShowMobileTicketActions(false);
                               setTableTransferInitialTab('MOVER');
                               setShowTableTransferModal(true);
                             }}
-                            className="px-2.5 py-1 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1.5 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
                           >
                             <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-700" />
                             <span>Mover</span>
-                            <span className="text-[9.5px] font-mono text-zinc-500">ALT+V</span>
+                            <span className="eliana-kbd text-[9.5px] font-mono text-zinc-500">ALT+V</span>
                           </button>
                           <button
                             type="button"
                             data-testid="pos-btn-unir-mesa"
                             onClick={() => {
+                              setShowMobileTicketActions(false);
                               setTableTransferInitialTab('UNIR');
                               setShowTableTransferModal(true);
                             }}
-                            className="px-2.5 py-1 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1.5 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
                           >
                             <Merge className="w-3.5 h-3.5 text-indigo-700" />
                             <span>Unir Mesa</span>
-                            <span className="text-[9.5px] font-mono text-zinc-500">ALT+U</span>
+                            <span className="eliana-kbd text-[9.5px] font-mono text-zinc-500">ALT+U</span>
                           </button>
                         </>
                       )}
@@ -3275,24 +3400,25 @@ export default function PosAppShell({
                         <button
                           type="button"
                           data-testid="pos-btn-desasignar-mostrador"
-                          onClick={() => void handleDesasignarAMostrador()}
-                          className="px-2.5 py-1 bg-white/90 hover:bg-red-50 border border-black/15 text-xs font-bold text-red-700 flex items-center gap-1 cursor-pointer"
+                          onClick={() => { setShowMobileTicketActions(false); void handleDesasignarAMostrador(); }}
+                          className="px-2.5 py-1.5 bg-white/90 hover:bg-red-50 border border-black/15 text-xs font-bold text-red-700 flex items-center gap-1 cursor-pointer"
                         >
                           <Unlink className="w-3.5 h-3.5" />
                           <span>
                             {ordenActiva.canal_venta === 'DOMICILIO' ? 'Desasignar Dom.' : 'Desasignar Mesa'}
                           </span>
-                          <span className="text-[9.5px] font-mono opacity-75">ALT+Q</span>
+                          <span className="eliana-kbd text-[9.5px] font-mono opacity-75">ALT+Q</span>
                         </button>
                       )}
                       {ordenActiva.canal_venta === 'DOMICILIO' && (
                         <button
                           type="button"
                           onClick={() => {
+                            setShowMobileTicketActions(false);
                             setDomiciliarioDraftName(ordenActiva.domiciliario_nombre || '');
                             setDomiciliarioTargetOrden(ordenActiva);
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                          className="px-2.5 py-1.5 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
                         >
                           <Bike className="w-3.5 h-3.5 text-emerald-700" />
                           <span>
@@ -3306,35 +3432,174 @@ export default function PosAppShell({
                         <button
                           type="button"
                           onClick={() => {
+                            setShowMobileTicketActions(false);
                             setDomNombre(ordenActiva.cliente_nombre || '');
                             setDomTelefono(ordenActiva.cliente_telefono || '');
                             setDomDireccion(ordenActiva.cliente_direccion || '');
                             setDomModoConversion(true);
                             setShowDomicilioModal(true);
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                          className="px-2.5 py-1.5 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
                         >
                           <Bike className="w-3.5 h-3.5 text-emerald-700" />
                           <span>Pasar a Domicilio</span>
-                          <span className="text-[10px] font-mono text-zinc-500">ALT+D</span>
+                          <span className="eliana-kbd text-[10px] font-mono text-zinc-500">ALT+D</span>
                         </button>
                       )}
-                      <span className="text-sm font-extrabold tabular-nums pl-1">
-                        {formatMoney(ordenActiva.gran_total)}
-                      </span>
+                      {/* Acciones adicionales accesibles en móvil/tablet desde el mismo menú */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileTicketActions(false);
+                          setAsignarNombre(ordenActiva.cliente_nombre || '');
+                          setAsignarTel(ordenActiva.cliente_telefono || '');
+                          setShowAsignarClienteModal(true);
+                        }}
+                        className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Cliente</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileTicketActions(false);
+                          const curIdx = operarios.findIndex((o) => o.nombre_cajero === ordenActiva.mesero_nombre);
+                          setFocusedMeseroIdx(curIdx >= 0 ? curIdx : 0);
+                          setShowAsignarMeseroModal(true);
+                        }}
+                        className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-black/15 text-xs font-bold text-sky-900 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        <span>Mesero</span>
+                      </button>
+                      {posConfig.habilitaComandasCocina && (
+                        <button
+                          type="button"
+                          onClick={() => { setShowMobileTicketActions(false); handleImprimirPrecuenta(); }}
+                          disabled={itemsActivos.length === 0 || busyAction}
+                          className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Precuenta</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => { setShowMobileTicketActions(false); handleEliminarTicket(); }}
+                        disabled={busyAction}
+                        className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-red-200 text-xs font-bold text-red-700 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Eliminar Cuenta</span>
+                      </button>
                     </div>
                   </div>
 
-                  <div className="flex-1 overflow-y-auto">
+                  {/* Lista Móvil de Ítems en Tarjetas Editoriales (< md) */}
+                  <div className="flex-1 overflow-y-auto md:hidden divide-y divide-zinc-200 bg-white">
+                    {itemsActivos.length === 0 ? (
+                      <div className="py-16 px-4 text-center text-zinc-400">
+                        <p className="font-semibold text-sm text-zinc-700">Cuenta vacía ({getOrdenTabLabel(ordenActiva)})</p>
+                        <p className="text-xs mt-1 text-zinc-500">Toca &ldquo;Carta / Productos&rdquo; abajo para agregar ítems.</p>
+                      </div>
+                    ) : (
+                      itemsActivos.map((it) => {
+                        const isRowSel = selectedItemId === it.id;
+                        return (
+                          <div
+                            key={`mob-it-${it.id}`}
+                            onClick={() => {
+                              setSelectedItemId(it.id);
+                              setNavZone('TICKET');
+                            }}
+                            className={`p-3 space-y-2 transition-colors ${
+                              isRowSel ? 'bg-blue-50/70 border-l-4 border-l-blue-600' : 'bg-white'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="font-bold text-sm text-zinc-900 leading-snug">{it.nombre_producto}</div>
+                                <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                                  <span className="font-mono text-[11px] text-zinc-500 tabular-nums">{formatMoney(it.precio_unitario)} c/u</span>
+                                  {posConfig.habilitaComandasCocina && (
+                                    <span className={`px-1.5 py-0.5 text-[10px] font-mono font-bold border ${it.estado_comanda === 'COMANDADO' ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-zinc-100 text-zinc-700 border-zinc-200'}`}>
+                                      {it.estado_comanda}
+                                    </span>
+                                  )}
+                                </div>
+                                {it.notas_comanda && (
+                                  <div className="mt-1 inline-block px-2 py-0.5 bg-amber-100 border border-amber-300 text-[11px] font-semibold text-amber-950">
+                                    Cocina: {it.notas_comanda}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="text-right font-extrabold text-sm tabular-nums text-zinc-950 shrink-0">
+                                {formatMoney(it.subtotal)}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 pt-1">
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, -1); }}
+                                  className="w-9 h-9 border border-zinc-300 bg-zinc-50 active:bg-zinc-200 flex items-center justify-center text-zinc-800 cursor-pointer"
+                                >
+                                  <Minus className="w-4 h-4" />
+                                </button>
+                                <span className="font-mono font-extrabold text-sm tabular-nums text-zinc-950 min-w-[28px] text-center">
+                                  {it.cantidad}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, 1); }}
+                                  className="w-9 h-9 border border-zinc-300 bg-zinc-50 active:bg-zinc-200 flex items-center justify-center text-zinc-800 cursor-pointer"
+                                >
+                                  <Plus className="w-4 h-4" />
+                                </button>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedItemId(it.id);
+                                    setNotaItemTarget(it);
+                                    setNotaItemText(it.notas_comanda || '');
+                                  }}
+                                  className="h-9 px-2.5 border border-amber-300 bg-amber-50 text-amber-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  <span>Nota</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); void handleAnularItem(it); }}
+                                  className="w-9 h-9 border border-zinc-200 text-zinc-500 hover:text-red-600 hover:border-red-300 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Tabla Editorial (>= md) */}
+                  <div className="flex-1 overflow-y-auto hidden md:block">
                     <table className="w-full text-left border-collapse">
                       <thead className="sticky top-0 bg-zinc-100 border-b border-zinc-300 text-xs uppercase text-zinc-600 font-bold z-10">
                         <tr>
-                          <th className="py-2.5 px-3 w-24 border-r border-zinc-200 bg-sky-50/70">Código</th>
+                          <th className="hidden xl:table-cell py-2.5 px-3 w-24 border-r border-zinc-200 bg-sky-50/70">Código</th>
                           <th className="py-2.5 px-3">Descripción del Producto</th>
-                          <th className="py-2.5 px-3 text-right w-28">Precio Venta</th>
+                          <th className="py-2.5 px-3 text-right w-24">Precio</th>
                           <th className="py-2.5 px-3 text-center w-28">Cant.</th>
                           <th className="py-2.5 px-3 text-right w-28 border-x border-zinc-200 bg-emerald-50/70">Importe</th>
-                          <th className="py-2.5 px-3 text-right w-20">Exist.</th>
+                          <th className="hidden xl:table-cell py-2.5 px-3 text-right w-20">Exist.</th>
                           {posConfig.habilitaComandasCocina && <th className="py-2.5 px-3 text-center w-24">Estado</th>}
                           <th className="py-2.5 px-2 text-center w-20">Acción</th>
                         </tr>
@@ -3367,11 +3632,11 @@ export default function PosAppShell({
                                     : 'hover:bg-zinc-50'
                                 }`}
                               >
-                                <td className="py-3 px-3 font-mono text-xs text-zinc-600 border-r border-zinc-200/80 bg-sky-50/45">{it.codigo_producto || '—'}</td>
+                                <td className="hidden xl:table-cell py-3 px-3 font-mono text-xs text-zinc-600 border-r border-zinc-200/80 bg-sky-50/45">{it.codigo_producto || '—'}</td>
                                 <td className="py-3 px-3 font-semibold text-[15px] text-zinc-900">
                                   <div>{it.nombre_producto}</div>
                                   {it.notas_comanda && (
-                                    <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100/90 border border-amber-300 text-xs font-semibold text-amber-950">
+                                    <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 bg-amber-100/90 border border-amber-300 text-xs font-semibold text-amber-950">
                                       Cocina: {it.notas_comanda}
                                     </div>
                                   )}
@@ -3379,20 +3644,20 @@ export default function PosAppShell({
                                 <td className="py-3 px-3 text-right font-semibold tabular-nums text-zinc-700">{formatMoney(it.precio_unitario)}</td>
                                 <td className="py-3 px-3">
                                   <div className="flex items-center justify-center gap-1.5">
-                                    <button onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, -1); }} className="w-8 h-8 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 flex items-center justify-center text-zinc-700 cursor-pointer">
+                                    <button onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, -1); }} className="w-8 h-8 border border-zinc-300 bg-white hover:bg-zinc-100 flex items-center justify-center text-zinc-700 cursor-pointer">
                                       <Minus className="w-3.5 h-3.5" />
                                     </button>
                                     <span className="font-extrabold text-base tabular-nums text-zinc-950 min-w-[26px] text-center">{it.cantidad}</span>
-                                    <button onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, 1); }} className="w-8 h-8 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 flex items-center justify-center text-zinc-700 cursor-pointer">
+                                    <button onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, 1); }} className="w-8 h-8 border border-zinc-300 bg-white hover:bg-zinc-100 flex items-center justify-center text-zinc-700 cursor-pointer">
                                       <Plus className="w-3.5 h-3.5" />
                                     </button>
                                   </div>
                                 </td>
                                 <td className="py-3 px-3 text-right font-extrabold text-[15px] tabular-nums text-zinc-950 border-x border-zinc-200/80 bg-emerald-50/50">{formatMoney(it.subtotal)}</td>
-                                <td className="py-3 px-3 text-right font-semibold tabular-nums text-xs text-zinc-500">{stock}</td>
+                                <td className="hidden xl:table-cell py-3 px-3 text-right font-semibold tabular-nums text-xs text-zinc-500">{stock}</td>
                                 {posConfig.habilitaComandasCocina && (
                                   <td className="py-3 px-3 text-center">
-                                    <span className={`px-2 py-0.5 rounded text-[11px] font-bold border ${it.estado_comanda === 'COMANDADO' ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-zinc-100 text-zinc-700 border-zinc-200'}`}>
+                                    <span className={`px-2 py-0.5 text-[11px] font-bold border ${it.estado_comanda === 'COMANDADO' ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-zinc-100 text-zinc-700 border-zinc-200'}`}>
                                       {it.estado_comanda}
                                     </span>
                                   </td>
@@ -3408,11 +3673,11 @@ export default function PosAppShell({
                                         setNotaItemTarget(it);
                                         setNotaItemText(it.notas_comanda || '');
                                       }}
-                                      className="p-2 rounded-lg text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 cursor-pointer"
+                                      className="p-2 text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 cursor-pointer"
                                     >
                                       <Pencil className="w-4 h-4" />
                                     </button>
-                                    <button onClick={(e) => { e.stopPropagation(); void handleAnularItem(it); }} className="p-2 rounded-lg text-zinc-400 hover:text-red-600 hover:bg-red-50 cursor-pointer">
+                                    <button onClick={(e) => { e.stopPropagation(); void handleAnularItem(it); }} className="p-2 text-zinc-400 hover:text-red-600 hover:bg-red-50 cursor-pointer">
                                       <Trash2 className="w-4 h-4" />
                                     </button>
                                   </div>
@@ -3426,12 +3691,12 @@ export default function PosAppShell({
                   </div>
                 </>
               ) : (
-                <div className="flex-1 flex flex-col items-center justify-center text-zinc-400 p-6">
+                <div className="flex-1 flex flex-col items-center justify-center text-zinc-400 p-6 text-center">
                   <p className="font-semibold text-zinc-700">No hay cuentas abiertas</p>
-                  <div className="flex gap-2 mt-3">
-                    <button onClick={handleNuevaVentaMostrador} className="px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs cursor-pointer">+ Abrir Venta Mostrador</button>
+                  <div className="flex flex-wrap justify-center gap-2 mt-3">
+                    <button onClick={handleNuevaVentaMostrador} className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs cursor-pointer">+ Abrir Venta Mostrador</button>
                     {posConfig.habilitaMesas && (
-                      <button onClick={() => setActiveTab('MESAS')} className="px-4 py-2 rounded-md bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-semibold text-xs cursor-pointer">F2 Ver Mapa de Mesas</button>
+                      <button onClick={() => setActiveTab('MESAS')} className="px-4 py-2 bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-semibold text-xs cursor-pointer">Ver Mapa de Mesas</button>
                     )}
                   </div>
                 </div>
@@ -3439,8 +3704,8 @@ export default function PosAppShell({
             </div>
 
             {touchMode && (
-              <div className="w-[40%] max-w-[520px] min-w-[320px] bg-zinc-50 flex flex-col min-h-0 overflow-hidden">
-                <div className="p-2 border-b border-zinc-200 bg-white overflow-x-auto shrink-0">
+              <div className={`${mobilePosPane === 'CATALOG' ? 'flex' : 'hidden lg:flex'} w-full lg:w-[44%] xl:w-[40%] lg:max-w-[520px] lg:min-w-[340px] bg-zinc-50 flex-col min-h-0 overflow-hidden`}>
+                <div className="p-2 border-b border-zinc-200 bg-white overflow-x-auto eliana-touch-scroll shrink-0">
                   <div className="inline-flex min-w-full items-center border border-zinc-300 divide-x divide-zinc-300 bg-white">
                     {categoriasProductos.map((c, cIdx) => {
                       const isCatActive = catFiltro === c;
@@ -3456,7 +3721,7 @@ export default function PosAppShell({
                             setFocusedProductIndex(0);
                             setNavZone('CATEGORIES');
                           }}
-                          className={`flex-1 h-8 px-3 font-mono text-[10px] font-bold uppercase tracking-[0.06em] whitespace-nowrap cursor-pointer transition-colors ${
+                          className={`flex-1 h-9 lg:h-8 px-3 font-mono text-[10px] font-bold uppercase tracking-[0.06em] whitespace-nowrap cursor-pointer transition-colors ${
                             isCatActive
                               ? isCatFocused
                                 ? 'bg-blue-600 text-white shadow-[inset_0_0_0_2px_#2563EB]'
@@ -3470,8 +3735,8 @@ export default function PosAppShell({
                     })}
                   </div>
                 </div>
-                <div className="flex-1 overflow-y-auto p-2.5">
-                  <div className="border-t border-l border-zinc-300 grid grid-cols-2 xl:grid-cols-3">
+                <div className="flex-1 overflow-y-auto p-2 sm:p-2.5">
+                  <div className="border-t border-l border-zinc-300 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
                     {productosFiltrados.map((p, pIdx) => {
                       const isProdFocused = navZone === 'PRODUCTS' && focusedProductIndex === pIdx;
                       return (
@@ -3486,7 +3751,7 @@ export default function PosAppShell({
                             setNavZone('PRODUCTS');
                             void handleAgregarProducto(p, 1);
                           }}
-                          className={`p-2.5 border-r border-b border-zinc-300 text-left flex flex-col justify-between min-h-[78px] cursor-pointer transition-colors ${
+                          className={`p-2.5 sm:p-3 border-r border-b border-zinc-300 text-left flex flex-col justify-between min-h-[82px] cursor-pointer transition-colors ${
                             isProdFocused
                               ? 'bg-blue-50/70 shadow-[inset_0_0_0_2px_#2563EB]'
                               : 'bg-white hover:bg-zinc-50 active:bg-zinc-100'
@@ -3506,7 +3771,57 @@ export default function PosAppShell({
             )}
           </div>
 
-          <footer className="bg-white border-t border-zinc-200 px-3 py-2 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          {/* Barra Inferior Táctil Unificada para Celulares y Tablets Verticales (< lg) */}
+          <div className="lg:hidden bg-white border-t border-zinc-300 px-2.5 py-2 safe-area-pb flex items-center gap-2 shrink-0">
+            <div className="flex border border-zinc-300 divide-x divide-zinc-300 flex-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobilePosPane('CATALOG')}
+                className={`flex-1 h-11 px-2 font-mono text-[11px] font-bold uppercase tracking-[0.04em] truncate cursor-pointer ${
+                  mobilePosPane === 'CATALOG'
+                    ? 'bg-zinc-900 text-white'
+                    : 'bg-zinc-50 text-zinc-700'
+                }`}
+              >
+                Carta
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobilePosPane('TICKET')}
+                className={`flex-[1.35] h-11 px-2 font-mono text-[11px] font-bold uppercase tracking-[0.04em] truncate cursor-pointer ${
+                  mobilePosPane === 'TICKET'
+                    ? 'bg-zinc-900 text-white'
+                    : 'bg-zinc-50 text-zinc-700'
+                }`}
+              >
+                Cuenta ({itemsActivos.reduce((a, b) => a + Number(b.cantidad || 0), 0)}) · {formatMoney(ordenActiva?.gran_total || 0)}
+              </button>
+            </div>
+
+            {isComanderoMode ? (
+              <button
+                type="button"
+                onClick={() => void handleEnviarComanda(false)}
+                disabled={!ordenActiva || itemsActivos.length === 0 || busyAction}
+                className="h-11 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <ChefHat className="w-4 h-4" />
+                <span>Comandar</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void abrirModalCobro()}
+                disabled={!ordenActiva || itemsActivos.length === 0 || busyAction}
+                className="h-11 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <CreditCard className="w-4 h-4" />
+                <span>Cobrar</span>
+              </button>
+            )}
+          </div>
+
+          <footer className="hidden lg:flex bg-white border-t border-zinc-200 px-3 py-2 flex-wrap items-center justify-between gap-3 shrink-0">
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-xs font-semibold text-zinc-700 mr-2 tabular-nums">
@@ -3611,9 +3926,9 @@ export default function PosAppShell({
 
       {/* ==================== F2: MAPA DE MESAS ==================== */}
       {activeTab === 'MESAS' && posConfig.habilitaMesas && (
-        <div className="flex-1 flex flex-col p-4 overflow-y-auto bg-zinc-100">
-          <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
-            <div className="inline-flex items-center border border-zinc-300 divide-x divide-zinc-300 bg-white flex-wrap">
+        <div className="flex-1 flex flex-col p-2.5 sm:p-4 overflow-y-auto bg-zinc-100 safe-area-pb">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 mb-3 sm:mb-4">
+            <div className="flex items-center border border-zinc-300 divide-x divide-zinc-300 bg-white overflow-x-auto eliana-touch-scroll">
               {zonasDisponibles.map((z, zIdx) => {
                 const isZoneActive = zonaFiltro === z;
                 const isZoneFocused = mesasNavZone === 'ZONES' && isZoneActive;
@@ -3628,7 +3943,7 @@ export default function PosAppShell({
                       setFocusedMesaIndex(0);
                       setMesasNavZone('ZONES');
                     }}
-                    className={`h-8 px-3.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] cursor-pointer transition-colors ${
+                    className={`h-9 sm:h-8 px-3.5 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       isZoneActive
                         ? isZoneFocused
                           ? 'bg-blue-600 text-white shadow-[inset_0_0_0_2px_#2563EB]'
@@ -3644,13 +3959,13 @@ export default function PosAppShell({
             <button
               ref={ventaMostradorBtnRef}
               onClick={handleNuevaVentaMostrador}
-              className="h-8 px-4 bg-blue-600 hover:bg-blue-700 text-white font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] flex items-center gap-1.5 cursor-pointer"
+              className="h-9 sm:h-8 px-4 bg-blue-600 hover:bg-blue-700 text-white font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
             >
               <Plus className="w-4 h-4" /> Venta Mostrador / Para Llevar
             </button>
           </div>
 
-          <div className="border-t border-l border-zinc-300 grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 xl:grid-cols-6">
+          <div className="border-t border-l border-zinc-300 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
             {mesasFiltradas.map((m, mIdx) => {
               const ocupada = m.estado !== 'LIBRE';
               const isMesaFocused = mesasNavZone === 'TABLES' && focusedMesaIndex === mIdx;

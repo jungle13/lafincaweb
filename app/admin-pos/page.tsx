@@ -155,23 +155,26 @@ export default function AdminPosPage() {
   }
 
   return (
-    <div className="min-h-[calc(100vh-3.5rem)] bg-slate-50 px-4 sm:px-6 lg:px-8 py-6">
-      <div className="max-w-6xl mx-auto space-y-5">
-        {/* Header Minimalista */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="min-h-[calc(100dvh-3.5rem)] bg-[#F4F3EF] px-2.5 sm:px-6 lg:px-8 py-4 sm:py-6">
+      <div className="max-w-6xl mx-auto space-y-4">
+        {/* Header Editorial 1px */}
+        <div className="bg-[#FFFFFF] border border-[#DAD8D0] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <h1 className="text-lg font-bold text-slate-900">Administración del Punto POS</h1>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#85827A] mb-0.5">
+              CONFIGURACIÓN TERMINAL
+            </div>
+            <h1 className="text-base sm:text-lg font-bold text-[#111111]">Administración del Punto POS</h1>
+            <p className="text-xs text-[#57554F] mt-0.5">
               Gestión centralizada de personal operativo, zonas y mesas, clientes y categorías de alimentos.
             </p>
           </div>
 
           {msg && (
             <div
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold border ${
+              className={`px-3.5 py-2 text-xs font-semibold border ${
                 msg.type === 'ok'
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                  : 'bg-red-50 text-red-800 border-red-200'
+                  ? 'bg-[#EAF6EF] text-[#15803D] border-[#B9DEC8]'
+                  : 'bg-[#FBECEE] text-[#BE123C] border-[#E7BDC5]'
               }`}
             >
               {msg.text}
@@ -179,8 +182,8 @@ export default function AdminPosPage() {
           )}
         </div>
 
-        {/* Pestañas Minimalistas */}
-        <div className="flex items-center gap-2 flex-wrap">
+        {/* Pestañas Editoriales 1px con scroll horizontal táctil */}
+        <div className="flex items-center overflow-x-auto no-scrollbar border border-[#DAD8D0] bg-[#F8F7F3]">
           {(
             [
               { id: 'MONITOREO', label: 'Torre de Control', icon: Activity },
@@ -190,7 +193,7 @@ export default function AdminPosPage() {
               { id: 'CLIENTES', label: `Clientes (${clientes.length})`, icon: UserCheck },
               { id: 'CATEGORIAS', label: `Categorías (${categorias.length})`, icon: Tags },
             ] as const
-          ).map((t) => {
+          ).map((t, idx) => {
             const Icon = t.icon;
             const active = tab === t.id;
             return (
@@ -198,21 +201,23 @@ export default function AdminPosPage() {
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold border cursor-pointer transition ${
+                className={`inline-flex items-center gap-2 px-3.5 h-10 font-mono text-[11px] font-bold uppercase tracking-[0.06em] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  idx > 0 ? 'border-l border-[#DAD8D0]' : ''
+                } ${
                   active
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    ? 'bg-[#111111] text-white'
+                    : 'bg-[#F8F7F3] text-[#57554F] hover:bg-white hover:text-[#111111]'
                 }`}
               >
-                <Icon className="w-4 h-4" />
-                {t.label}
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.label}</span>
               </button>
             );
           })}
         </div>
 
         {loading ? (
-          <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-xs text-slate-500">
+          <div className="bg-[#FFFFFF] border border-[#DAD8D0] p-10 text-center font-mono text-xs text-[#57554F]">
             Cargando configuración POS...
           </div>
         ) : (

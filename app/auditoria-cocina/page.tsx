@@ -804,18 +804,20 @@ export default function AuditoriaCocinaPage() {
         ) : (
           
           /* VISTA 2: FILAS MODULARES DE AUDITORÍA CON PANEL LATERAL DE VENTAS */
-          <div className="flex-1 flex flex-row items-stretch h-full min-h-0 overflow-hidden">
-            {/* Panel Lateral Izquierdo: Listado de Ventas del Día (Ocultable / Simplificado) */}
+          <div className="flex-1 flex flex-col lg:flex-row items-stretch h-full min-h-0 overflow-hidden">
+            {/* Panel Lateral Izquierdo: Listado de Ventas del Día (Ocultable / Apilable en móvil) */}
             {showVentasSidebar && (
-              <VentasDiaSidebar
-                ventas={activeSheetVentas}
-                dateStr={activeSheet.dateStr}
-                onClose={() => setShowVentasSidebar(false)}
-              />
+              <div className="max-h-[42dvh] lg:max-h-none overflow-y-auto lg:overflow-visible shrink-0 border-b lg:border-b-0 border-[#DAD8D0]">
+                <VentasDiaSidebar
+                  ventas={activeSheetVentas}
+                  dateStr={activeSheet.dateStr}
+                  onClose={() => setShowVentasSidebar(false)}
+                />
+              </div>
             )}
 
             {/* Contenido Principal Scrollable de Filas Modulares */}
-            <div className="flex-1 overflow-y-auto p-4 md:p-6 pb-24 md:pb-12 space-y-4">
+            <div className="flex-1 overflow-y-auto p-3 sm:p-4 md:p-6 pb-20 md:pb-12 space-y-4">
               {filteredActiveItems.length === 0 ? (
                 <div className="bg-slate-50 border border-slate-200 rounded-lg p-8 text-center text-xs text-slate-500">
                   No se encontraron insumos con el filtro aplicado.

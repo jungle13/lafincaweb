@@ -9,7 +9,8 @@ export default function MainLayoutWrapper({ children }: { children: React.ReactN
   const isCajeroPortal =
     pathname?.startsWith('/libros-apoyo/acceso') ||
     pathname?.startsWith('/libros-apoyo/cajero') ||
-    pathname?.startsWith('/pos');
+    pathname?.startsWith('/pos') ||
+    pathname?.startsWith('/comandero');
   const isLibrosApoyoAdmin = pathname === '/libros-apoyo';
   const isCosteoPos = pathname?.startsWith('/costeo-diario/pos');
 
@@ -43,12 +44,12 @@ export default function MainLayoutWrapper({ children }: { children: React.ReactN
         window.removeEventListener('scroll', preventWindowScroll);
       };
     }
-  }, [isChatBot, isCajeroPortal]);
+  }, [isChatBot, isCajeroPortal, isCosteoPos]);
 
-  // 1. Portal Cajero hermético (100% fullscreen encajado al marco de pantalla sin scroll exterior)
+  // 1. Portal Cajero / POS / Comandero hermético (100% fullscreen encajado al marco de pantalla)
   if (isCajeroPortal) {
     return (
-      <main className="fixed inset-0 z-30 w-full h-full max-h-screen overflow-hidden bg-slate-50 p-0 m-0 flex flex-col select-none overscroll-none">
+      <main className="fixed inset-0 z-30 w-full h-dvh-safe overflow-hidden bg-[#F4F3EF] p-0 m-0 flex flex-col select-none overscroll-none">
         {children}
       </main>
     );
@@ -57,24 +58,24 @@ export default function MainLayoutWrapper({ children }: { children: React.ReactN
   // 2. Chat-bot (pantalla completa bajo el TopHeader)
   if (isChatBot) {
     return (
-      <main className="w-full flex-1 h-[calc(100vh-56px)] h-[calc(100dvh-56px)] max-h-[calc(100dvh-56px)] overflow-hidden bg-[#0c1317] p-0 m-0 flex flex-col select-none relative overscroll-none">
+      <main className="w-full flex-1 h-[calc(100vh-56px)] h-[calc(100dvh-56px)] max-h-[calc(100dvh-56px)] overflow-hidden bg-[#F4F3EF] p-0 m-0 flex flex-col select-none relative overscroll-none">
         {children}
       </main>
     );
   }
 
-  // 3. Libro de Caja Menor (Admin) y Costeo POS: pantalla completa bajo TopHeader sin padding para encaje perfecto
+  // 3. Libro de Caja Menor (Admin) y Costeo POS: pantalla completa bajo TopHeader sin padding
   if (isLibrosApoyoAdmin || isCosteoPos) {
     return (
-      <main className="w-full flex-1 h-[calc(100vh-56px)] h-[calc(100dvh-56px)] max-h-[calc(100dvh-56px)] overflow-hidden p-0 m-0 flex flex-col min-w-0">
+      <main className="eliana-web-editorial w-full flex-1 h-[calc(100vh-56px)] h-[calc(100dvh-56px)] max-h-[calc(100dvh-56px)] overflow-hidden bg-[#F4F3EF] p-0 m-0 flex flex-col min-w-0">
         {children}
       </main>
     );
   }
 
-  // 4. Vistas estándar del sistema (con padding cómodo)
+  // 4. Vistas estándar del sistema (estética editorial ELIANA 1px)
   return (
-    <main className="flex-1 p-2.5 sm:p-4 md:p-6 pb-6 w-full max-w-full overflow-x-hidden bg-white min-w-0">
+    <main className="eliana-web-editorial flex-1 p-2.5 sm:p-4 md:p-6 pb-8 w-full max-w-full overflow-x-hidden bg-[#F4F3EF] text-[#111111] min-w-0">
       {children}
     </main>
   );

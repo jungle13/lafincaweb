@@ -108,11 +108,12 @@ export default function Sidebar() {
     setPendingHref(null);
   }, [pathname]);
 
-  // El Portal Cajero es una interfaz hermética; además solo ADMIN tiene acceso al Sidebar
+  // El Portal Cajero / POS / Comandero es una interfaz hermética; además solo ADMIN tiene acceso al Sidebar
   const isCajeroPortal =
     pathname?.startsWith('/libros-apoyo/acceso') ||
     pathname?.startsWith('/libros-apoyo/cajero') ||
-    pathname?.startsWith('/pos');
+    pathname?.startsWith('/pos') ||
+    pathname?.startsWith('/comandero');
 
   if (isCajeroPortal || !isAdmin) return null;
 
@@ -121,38 +122,37 @@ export default function Sidebar() {
       {/* Backdrop con oscurecimiento suave */}
       <div
         onClick={closeSidebar}
-        className={`fixed inset-0 bg-slate-950/60 backdrop-blur-[2px] z-40 transition-opacity duration-300 ${
+        className={`fixed inset-0 bg-[#111111]/45 backdrop-blur-[1px] z-40 transition-opacity duration-200 ${
           isOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
         }`}
         aria-hidden={!isOpen}
       />
 
-      {/* Drawer con fondo azul oscuro original (#050811) y ancho estético compacto (235px) */}
+      {/* Drawer Editorial ELIANA 1px */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex flex-col bg-[#050811] text-slate-300 border-r border-slate-900/80 shadow-2xl transition-transform duration-300 ease-in-out w-[235px] ${
+        className={`fixed inset-y-0 left-0 z-50 flex flex-col bg-[#F8F7F3] text-[#111111] border-r border-[#DAD8D0] transition-transform duration-200 ease-out w-[84vw] max-w-[270px] h-dvh-safe ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        {/* Header: Botón Hamburguesa + Mazorquita blanca + FINCA */}
-        <div className="h-14 px-3 flex items-center justify-between border-b border-slate-900/80 shrink-0 bg-[#050811]">
+        {/* Header Editorial 1px */}
+        <div className="h-14 px-3.5 flex items-center justify-between border-b border-[#DAD8D0] shrink-0 bg-[#FFFFFF]">
           <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={closeSidebar}
               title="Cerrar menú"
-              className="p-1.5 -ml-0.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-900/80 transition-colors cursor-pointer"
+              className="w-8 h-8 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center text-[#111111] hover:bg-white transition-colors cursor-pointer"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4 h-4" />
             </button>
 
-            {/* Logo Vectorial Oficial ELIANA / ELIANA POS */}
             <Link
               href="/"
               onClick={closeSidebar}
               title="Ir a Principal"
-              className="flex items-center select-none hover:opacity-90 transition-opacity"
+              className="flex items-center select-none hover:opacity-85 transition-opacity"
             >
-              <ElianaBrandLogo variant="auto" theme="dark" size="sm" />
+              <ElianaBrandLogo variant="auto" theme="light" size="sm" />
             </Link>
           </div>
 
@@ -160,21 +160,21 @@ export default function Sidebar() {
             type="button"
             onClick={closeSidebar}
             title="Cerrar menú"
-            className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-900/80 transition-colors cursor-pointer"
+            className="w-8 h-8 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center text-[#57554F] hover:text-[#111111] hover:bg-white transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Menú de Navegación: tamaño text-xs original, espaciado fino, divisores limpios, selección y hover naranja */}
-        <nav className="flex-1 py-3 px-2 overflow-y-auto space-y-2">
+        {/* Menú de Navegación Editorial 1px */}
+        <nav className="flex-1 py-3 px-2.5 overflow-y-auto space-y-2.5">
           {NAV_SECTIONS.map((section, sIdx) => (
             <div
               key={sIdx}
-              className={sIdx > 0 ? 'border-t border-slate-800/80 pt-2.5 mt-2.5 space-y-1' : 'space-y-1'}
+              className={sIdx > 0 ? 'border-t border-[#DAD8D0] pt-2.5 mt-2.5 space-y-1' : 'space-y-1'}
             >
               {section.title !== 'GENERAL' && (
-                <div className="px-2.5 pt-0.5 pb-1 text-[10px] font-bold text-slate-500 uppercase tracking-wider select-none">
+                <div className="px-2 pt-0.5 pb-1 font-mono text-[10px] font-bold text-[#85827A] uppercase tracking-[0.14em] select-none">
                   {section.title}
                 </div>
               )}
@@ -198,25 +198,25 @@ export default function Sidebar() {
                       }
                       closeSidebar();
                     }}
-                    className={`group flex items-center justify-between px-3 py-1.5 rounded-lg text-[12px] font-normal transition-all select-none ${
+                    className={`group flex items-center justify-between px-3 py-2 text-xs transition-colors select-none border ${
                       isActive
-                        ? 'bg-orange-500/15 text-orange-400 font-semibold border-l-[3px] border-orange-500 rounded-l-none'
-                        : 'text-slate-400 hover:text-orange-300 hover:bg-orange-500/10'
+                        ? 'bg-[#111111] text-white border-[#111111] font-semibold'
+                        : 'bg-transparent border-transparent text-[#57554F] hover:bg-[#FFFFFF] hover:border-[#DAD8D0] hover:text-[#111111]'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <Icon
                         className={`w-4 h-4 shrink-0 transition-colors ${
                           isActive
-                            ? 'text-orange-400'
-                            : 'text-slate-400 group-hover:text-orange-300'
+                            ? 'text-white'
+                            : 'text-[#85827A] group-hover:text-[#111111]'
                         }`}
                       />
                       <span className="truncate">{item.label}</span>
                     </div>
 
                     {isPending && !isExact && (
-                      <Loader2 className="w-3.5 h-3.5 text-orange-400 animate-spin shrink-0" />
+                      <Loader2 className="w-3.5 h-3.5 text-white animate-spin shrink-0" />
                     )}
                   </Link>
                 );
@@ -225,14 +225,14 @@ export default function Sidebar() {
           ))}
         </nav>
 
-        {/* Footer original con fondo azul oscuro */}
-        <div className="p-3 px-4 border-t border-slate-900/80 text-left space-y-1 shrink-0 bg-[#050811]">
-          <div className="flex items-center gap-1.5 text-[11px] font-normal text-emerald-400">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block animate-pulse"></span>
-            <span>Supabase Conectado</span>
+        {/* Footer Editorial ELIANA */}
+        <div className="p-3 px-3.5 border-t border-[#DAD8D0] text-left space-y-1 shrink-0 bg-[#FFFFFF] safe-area-pb">
+          <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#15803D]">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#15803D] inline-block animate-pulse"></span>
+            <span>Nube Sincronizada</span>
           </div>
-          <p className="text-[10px] text-slate-500 font-normal leading-tight">
-            La Finca Choclos y Asados • 2026
+          <p className="font-mono text-[10px] text-[#85827A] leading-tight uppercase tracking-[0.08em]">
+            ELIANA SUITE • OPERACIÓN 2026
           </p>
         </div>
       </aside>

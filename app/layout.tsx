@@ -33,8 +33,9 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
+  maximumScale: 5,
+  viewportFit: 'cover',
+  themeColor: '#F4F3EF',
 };
 
 export default function RootLayout({
@@ -44,7 +45,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="es" className={inter.variable}>
-      <body className="bg-white text-slate-800 font-sans antialiased min-h-screen">
+      <body className="bg-[#F4F3EF] text-[#111111] font-sans antialiased min-h-[100dvh]">
         <Suspense fallback={null}>
           <NavigationProgressBar />
         </Suspense>

@@ -64,9 +64,9 @@ export default function PosSupervisorPinModal({
           <button
             type="submit"
             disabled={!pin.trim()}
-            className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 disabled:opacity-45 text-white text-xs font-bold cursor-pointer"
+            className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-45 text-white text-xs font-bold cursor-pointer"
           >
-            Autorizar (Enter)
+            Autorizar <span className="eliana-kbd">(Enter)</span>
           </button>
         </div>
       </form>

@@ -275,7 +275,7 @@ export default function PosSalesHistoryView({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-zinc-100 p-3 gap-3">
+    <div className="flex-1 flex flex-col min-h-0 overflow-y-auto lg:overflow-hidden bg-zinc-100 p-2.5 sm:p-3 gap-3 safe-area-pb">
       {/* 1. KPIs Totalizados del Día */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 shrink-0">
         <div className="bg-zinc-900 text-white rounded-lg px-3 py-2 col-span-2 sm:col-span-2">
@@ -429,9 +429,9 @@ export default function PosSalesHistoryView({
 
       {/* 3. Contenido Principal */}
       {subTab === 'FACTURAS' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 min-h-0 overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 lg:min-h-0 lg:overflow-hidden">
           {/* Lista Izquierda de Facturas */}
-          <div className="lg:col-span-5 bg-white border border-zinc-200 rounded-xl flex flex-col min-h-0 overflow-hidden">
+          <div className="lg:col-span-5 bg-white border border-zinc-200 flex flex-col max-h-[45dvh] lg:max-h-none lg:min-h-0 overflow-hidden">
             <div className="px-3 py-2 border-b border-zinc-200 bg-zinc-50 text-xs font-bold text-zinc-700 flex items-center justify-between">
               <span>Tickets Filtrados ({ticketsFiltrados.length})</span>
               <span className="text-[11px] font-normal text-zinc-500">Toca un ticket para ver detalle</span>

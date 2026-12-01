@@ -1214,47 +1214,60 @@ export default function CosteoDiarioPosPage() {
 
   return (
     <div className={`flex flex-col h-full w-full overflow-hidden select-none transition-colors ${baseBg}`}>
-      {/* Barra Superior Editorial (Tags estilo ELIANA Hub) */}
-      <header className={`h-12 border-b px-3 flex items-center justify-between gap-2 shrink-0 ${borderCol} ${isDark ? 'bg-[#0D0D0F]' : 'bg-[#F4F3EF]'}`}>
-        <div className="flex items-center gap-2 shrink-0">
-          <Link
-            ref={backLinkRef}
-            href="/costeo-diario"
-            className={`h-8 px-3 border font-mono text-[10px] font-bold tracking-[0.12em] uppercase inline-flex items-center gap-1.5 transition-colors ${borderCol} ${
-              focusZone === 'TOP_BAR' && topBarIdx === 0 ? keyFocusRing : ''
-            } ${isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#EFECE6] text-[#111111]'}`}
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Hoja Normal</span>
-          </Link>
-
-          <div className={`flex items-center border h-8 ${borderCol} ${focusZone === 'TOP_BAR' && topBarIdx === 1 ? keyFocusRing : ''}`}>
-            <span className={`px-2 font-mono text-[9.5px] tracking-[0.14em] uppercase hidden md:inline ${microTxt}`}>
-              FECHA
-            </span>
-            <span
-              data-testid="costeo-pos-weekday"
-              className={`px-2 h-full flex items-center border-r font-mono text-[10px] font-bold tracking-[0.1em] uppercase ${borderCol} ${
-                isDark ? 'bg-[#18181D] text-zinc-200' : 'bg-[#EFECE6] text-[#111111]'
-              }`}
+      {/* Barra Superior Editorial (2 niveles en móvil/tablet, 1 fila en lg+) */}
+      <header className={`border-b px-2.5 lg:px-3 py-1.5 lg:py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-2 shrink-0 ${borderCol} ${isDark ? 'bg-[#0D0D0F]' : 'bg-[#F4F3EF]'}`}>
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              ref={backLinkRef}
+              href="/costeo-diario"
+              className={`h-8 px-2.5 lg:px-3 border font-mono text-[10px] font-bold tracking-[0.12em] uppercase inline-flex items-center gap-1.5 transition-colors ${borderCol} ${
+                focusZone === 'TOP_BAR' && topBarIdx === 0 ? keyFocusRing : ''
+              } ${isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#EFECE6] text-[#111111]'}`}
             >
-              {formatSpanishWeekday(selectedDate, 'long')}
-            </span>
-            <input
-              ref={dateInputRef}
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className={`h-full px-2 text-xs font-mono font-bold outline-none ${
-                isDark ? 'bg-[#121216] text-zinc-100' : 'bg-white text-[#111111]'
-              }`}
-            />
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Hoja Normal</span>
+            </Link>
+
+            <div className={`flex items-center border h-8 ${borderCol} ${focusZone === 'TOP_BAR' && topBarIdx === 1 ? keyFocusRing : ''}`}>
+              <span className={`px-2 font-mono text-[9.5px] tracking-[0.14em] uppercase hidden md:inline ${microTxt}`}>
+                FECHA
+              </span>
+              <span
+                data-testid="costeo-pos-weekday"
+                className={`px-2 h-full flex items-center border-r font-mono text-[10px] font-bold tracking-[0.1em] uppercase ${borderCol} ${
+                  isDark ? 'bg-[#18181D] text-zinc-200' : 'bg-[#EFECE6] text-[#111111]'
+                }`}
+              >
+                {formatSpanishWeekday(selectedDate, 'short')}
+              </span>
+              <input
+                ref={dateInputRef}
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className={`h-full px-1.5 sm:px-2 text-xs font-mono font-bold outline-none ${
+                  isDark ? 'bg-[#121216] text-zinc-100' : 'bg-white text-[#111111]'
+                }`}
+              />
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={isDark ? 'Modo Claro' : 'Modo Oscuro'}
+            className={`lg:hidden w-8 h-8 border flex items-center justify-center shrink-0 cursor-pointer ${borderCol} ${
+              isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#EFECE6] text-[#111111]'
+            }`}
+          >
+            {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
         </div>
 
-        {/* Tira Segmentada de Secciones Operativas (Estilo ELIANA Hub) */}
-        <div className="flex items-center gap-2 overflow-x-auto max-w-full">
-          <div className={`flex items-center border ${borderCol}`}>
+        {/* Tira Segmentada de Secciones Operativas (scroll horizontal táctil) */}
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar max-w-full">
+          <div className={`flex items-center border shrink-0 ${borderCol}`}>
             {VISTAS_OPERATIVAS.map((v, idx) => {
               const active = activeView === v.key;
               const focused = focusZone === 'TOP_BAR' && topBarIdx === idx + 2;
@@ -1268,7 +1281,7 @@ export default function CosteoDiarioPosPage() {
                     setTopBarIdx(idx + 2);
                     setFocusZone('TOP_BAR');
                   }}
-                  className={`h-8 px-2.5 font-mono text-[10px] font-bold tracking-[0.1em] uppercase whitespace-nowrap cursor-pointer transition-colors ${
+                  className={`h-8 px-2.5 font-mono text-[10px] font-bold tracking-[0.1em] uppercase whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                     idx > 0 ? `border-l ${borderCol}` : ''
                   } ${focused ? keyFocusRing : ''} ${
                     active
@@ -1291,7 +1304,7 @@ export default function CosteoDiarioPosPage() {
             data-testid="costeo-theme-toggle"
             onClick={toggleTheme}
             title={isDark ? 'Modo Claro' : 'Modo Oscuro'}
-            className={`w-8 h-8 border flex items-center justify-center shrink-0 cursor-pointer ${borderCol} ${
+            className={`hidden lg:flex w-8 h-8 border items-center justify-center shrink-0 cursor-pointer ${borderCol} ${
               isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#EFECE6] text-[#111111]'
             }`}
           >
@@ -1314,14 +1327,26 @@ export default function CosteoDiarioPosPage() {
         </div>
       )}
 
-      {/* Cuerpo 3 Columnas: [Izquierda: Paralelo Colapsable] | [Centro: Catálogo] | [Derecha: Calculadora] */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+      {/* Cuerpo 3 Columnas: [Izquierda: Paralelo Colapsable / Drawer en <lg] | [Centro: Catálogo] | [Derecha: Calculadora / Bottom-Sheet en <lg] */}
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden relative">
         {/* COLUMNA IZQUIERDA: PANEL PARALELO (Lote en Curso + Ya Contados Hoy) */}
         {showParallelPanel && (
           <aside
             data-testid="costeo-parallel-panel"
-            className={`w-full lg:w-[300px] xl:w-[330px] border-b lg:border-b-0 lg:border-r flex flex-col min-h-0 max-h-[32vh] lg:max-h-none shrink-0 ${borderCol} ${panelBg}`}
+            className={`fixed inset-0 top-[140px] z-40 lg:static lg:inset-auto lg:z-auto w-full lg:w-[300px] xl:w-[330px] border-t lg:border-t-0 lg:border-r flex flex-col min-h-0 shrink-0 ${borderCol} ${panelBg}`}
           >
+            <div className={`lg:hidden px-3 py-2 border-b flex items-center justify-between shrink-0 ${borderCol} ${isDark ? 'bg-[#0D0D0F]' : 'bg-[#FFFFFF]'}`}>
+              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.12em]">
+                Panel Paralelo (Lote y Contados)
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowParallelPanel(false)}
+                className={`px-2.5 py-1 border font-mono text-[10px] font-bold uppercase cursor-pointer ${borderCol}`}
+              >
+                Cerrar ×
+              </button>
+            </div>
             {/* Bloque 1: Lote Multi-Medida en Curso */}
             <div className={`border-b flex flex-col max-h-[45%] ${borderCol}`}>
               <div className={`px-3 py-2 border-b flex items-center justify-between ${borderCol} ${isDark ? 'bg-[#16161B]' : 'bg-[#EFECE6]'}`}>
@@ -1551,7 +1576,7 @@ export default function CosteoDiarioPosPage() {
             >
               <Columns2 className="w-3.5 h-3.5" />
               <span>Paralelo</span>
-              <span className="opacity-65">F4</span>
+              <span className="eliana-kbd opacity-65">F4</span>
             </button>
 
             <button
@@ -1570,7 +1595,7 @@ export default function CosteoDiarioPosPage() {
               }`}
             >
               <span>✓ Contados hoy</span>
-              <span className="opacity-65">F5</span>
+              <span className="eliana-kbd opacity-65">F5</span>
             </button>
           </div>
 
@@ -1851,11 +1876,21 @@ export default function CosteoDiarioPosPage() {
           )}
         </section>
 
-        {/* COLUMNA DERECHA: CALCULADORA OPERABLE POR TECLADO */}
+        {/* Backdrop móvil cuando la calculadora Bottom-Sheet está abierta */}
+        {selectedItem && (
+          <div
+            onClick={() => setSelectedItem(null)}
+            className="fixed inset-0 bg-black/45 z-30 lg:hidden"
+          />
+        )}
+
+        {/* COLUMNA DERECHA: CALCULADORA OPERABLE POR TECLADO (Bottom-Sheet en <lg) */}
         {(!onlyCounted || selectedItem) && (
         <aside
           className={`w-full lg:w-[360px] xl:w-[390px] border-t lg:border-t-0 lg:border-l shrink-0 flex flex-col justify-between ${borderCol} ${panelBg} ${
-            selectedItem ? 'max-h-[60dvh] lg:max-h-none' : 'hidden lg:flex'
+            selectedItem
+              ? 'fixed inset-x-0 bottom-0 z-40 max-h-[86dvh] safe-area-pb lg:static lg:inset-auto lg:z-auto lg:max-h-none'
+              : 'hidden lg:flex'
           }`}
         >
           {!selectedItem ? (
@@ -1868,11 +1903,11 @@ export default function CosteoDiarioPosPage() {
               </p>
             </div>
           ) : (
-            <div className="flex flex-col h-full overflow-y-auto p-3.5 gap-2.5">
+            <div className="flex flex-col h-full overflow-y-auto p-3 sm:p-3.5 gap-2.5">
               {/* Cabecera del Insumo */}
               <div className={`flex items-start justify-between gap-2 pb-2.5 border-b ${borderCol}`}>
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className={`w-10 h-10 border flex items-center justify-center text-xl shrink-0 ${borderCol} ${isDark ? 'bg-[#18181D]' : 'bg-white'}`}>
+                  <span className={`w-9 h-9 sm:w-10 sm:h-10 border flex items-center justify-center text-lg sm:text-xl shrink-0 ${borderCol} ${isDark ? 'bg-[#18181D]' : 'bg-white'}`}>
                     {selectedVisual?.emoji}
                   </span>
                   <div className="min-w-0">

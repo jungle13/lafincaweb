@@ -231,7 +231,7 @@ export default function PosCashCutView({
   };
 
   return (
-    <div className="flex-1 p-4 overflow-y-auto bg-zinc-100 space-y-4">
+    <div className="flex-1 p-2.5 sm:p-4 overflow-y-auto bg-zinc-100 space-y-4 safe-area-pb">
       {/* Cabecera y Navegación de Vistas */}
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-3 flex-wrap">

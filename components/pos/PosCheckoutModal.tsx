@@ -1080,30 +1080,30 @@ export default function PosCheckoutModal({
       data-pos-modal="true"
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-[10000] bg-zinc-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-[10000] bg-zinc-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
-      <div className="bg-white rounded-2xl border border-zinc-300 max-w-5xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+      <div className="bg-white border border-zinc-300 max-w-5xl w-full h-[96dvh] sm:h-auto sm:max-h-[92dvh] flex flex-col overflow-hidden safe-area-pb">
         {/* Cabecera */}
-        <div className="px-5 py-3.5 border-b border-zinc-200 bg-zinc-50 flex items-center justify-between shrink-0">
-          <div>
-            <h3 className="font-extrabold text-base text-zinc-950">
-              F12 — Cobrar / Cerrar {ordenActiva.mesa_numero ? `Mesa ${ordenActiva.mesa_numero}` : ordenActiva.consecutivo}
+        <div className="px-4 sm:px-5 py-3 border-b border-zinc-200 bg-zinc-50 flex items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0">
+            <h3 className="font-extrabold text-sm sm:text-base text-zinc-950 truncate">
+              <span className="eliana-kbd">F12 — </span>Cobrar / Cerrar {ordenActiva.mesa_numero ? `Mesa ${ordenActiva.mesa_numero}` : ordenActiva.consecutivo}
             </h3>
-            <p className="text-[11px] text-zinc-500">
+            <p className="text-[11px] text-zinc-500 hidden sm:block">
               Todos los insumos vienen marcados para cobro total; desmarca para cobrar solo platos específicos con los controles de la derecha.
             </p>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-200 cursor-pointer">
-            <X className="w-5 h-5" />
+          <button onClick={onClose} className="w-8 h-8 border border-zinc-300 bg-white flex items-center justify-center text-zinc-600 hover:bg-zinc-100 cursor-pointer shrink-0">
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Cuerpo en 2 Columnas */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-hidden">
+        {/* Cuerpo en 2 Columnas (scroll fluido en < lg, split independiente en >= lg) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
           {/* COLUMNA IZQUIERDA: Checkbox Maestro único + lista limpia de insumos */}
           <div
             onClick={() => setFocusZone('ITEMS')}
-            className="lg:col-span-6 border-b lg:border-b-0 lg:border-r border-zinc-200 flex flex-col min-h-0 overflow-hidden bg-white"
+            className="lg:col-span-6 border-b lg:border-b-0 lg:border-r border-zinc-200 flex flex-col max-h-[38dvh] lg:max-h-none lg:min-h-0 overflow-hidden bg-white"
           >
             <div className="px-4 py-2.5 border-b border-zinc-200 bg-zinc-50 flex items-center justify-between gap-2 shrink-0">
               <span className="text-xs font-bold text-zinc-800">

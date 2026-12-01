@@ -134,23 +134,23 @@ export default function PosWaiterPinGate({
   return (
     <div
       data-pos-theme={themeMode}
-      className="eliana-pos-editorial fixed inset-0 z-[10000] w-screen h-screen bg-zinc-100 flex items-center justify-center p-4 select-none"
+      className="eliana-pos-editorial fixed inset-0 z-[10000] w-full h-dvh-safe bg-zinc-100 flex items-center justify-center p-3 sm:p-4 overflow-y-auto safe-area-pb select-none"
     >
-      <div className="bg-white border border-zinc-300 max-w-2xl w-full p-6 space-y-5 shadow-xl">
+      <div className="bg-white border border-zinc-300 max-w-2xl w-full p-4 sm:p-6 space-y-4 sm:space-y-5 my-auto">
         {/* Cabecera */}
-        <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
+        <div className="flex items-start sm:items-center justify-between gap-2 border-b border-zinc-200 pb-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
               <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
               <span className="px-2 py-0.5 text-[10px] font-mono font-bold uppercase bg-sky-100 text-sky-900 border border-sky-300">
-                Comandero de Salón · $0 Caja
+                Comandero · $0 Caja
               </span>
             </div>
-            <p className="text-[11px] text-zinc-500 flex items-center gap-2">
+            <p className="text-[11px] text-zinc-500 flex items-center gap-1.5 flex-wrap">
               <span>Terminal: <b>{terminalNombre}</b></span>
               <span>·</span>
               <span className={isOnline || lanConnected ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
-                {isOnline ? 'En línea (Nube)' : lanConnected ? 'Conectado a Caja Principal (LAN)' : 'Modo Local'}
+                {isOnline ? 'En línea (Nube)' : lanConnected ? 'Conectado a Principal (LAN)' : 'Modo Local'}
               </span>
             </p>
           </div>
@@ -197,12 +197,12 @@ export default function PosWaiterPinGate({
         </div>
 
         {pendingWaiter ? (
-          <form onSubmit={handleVerifyPin} className="space-y-4 max-w-sm mx-auto py-2">
+          <form onSubmit={handleVerifyPin} className="space-y-3.5 max-w-sm mx-auto py-1">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Lock className="w-4 h-4 text-zinc-700" />
-                <span className="font-bold text-sm text-zinc-900">
-                  PIN de Mesero: {pendingWaiter.nombre_cajero}
+              <div className="flex items-center gap-2 min-w-0">
+                <Lock className="w-4 h-4 text-zinc-700 shrink-0" />
+                <span className="font-bold text-sm text-zinc-900 truncate">
+                  PIN: {pendingWaiter.nombre_cajero}
                 </span>
               </div>
               <button
@@ -212,7 +212,7 @@ export default function PosWaiterPinGate({
                   setPinInput('');
                   setPinError(null);
                 }}
-                className="p-1 text-zinc-500 hover:text-zinc-900 cursor-pointer"
+                className="p-1.5 border border-zinc-200 text-zinc-500 hover:text-zinc-900 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -224,9 +224,32 @@ export default function PosWaiterPinGate({
               inputMode="numeric"
               value={pinInput}
               onChange={(e) => setPinInput(e.target.value)}
-              placeholder="Digita tu PIN (4 dígitos) y presiona Enter..."
-              className="w-full px-4 py-3 border border-zinc-300 text-center text-lg font-mono tracking-[0.35em] bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+              placeholder="PIN de 4 dígitos"
+              className="w-full px-4 py-2.5 border border-zinc-300 text-center text-lg font-mono tracking-[0.35em] bg-white focus:outline-none focus:border-zinc-900"
             />
+
+            {/* Teclado numérico táctil rápido para celular y tablet */}
+            <div className="grid grid-cols-3 border-t border-l border-zinc-300 sm:hidden">
+              {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'LIMPIAR', '0', 'BORRAR'].map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => {
+                    setPinError(null);
+                    if (k === 'LIMPIAR') {
+                      setPinInput('');
+                    } else if (k === 'BORRAR') {
+                      setPinInput((p) => p.slice(0, -1));
+                    } else {
+                      setPinInput((p) => (p.length < 8 ? p + k : p));
+                    }
+                  }}
+                  className="h-11 border-r border-b border-zinc-300 bg-zinc-50 active:bg-zinc-200 font-mono text-xs font-bold text-zinc-900 cursor-pointer"
+                >
+                  {k}
+                </button>
+              ))}
+            </div>
 
             {pinError && (
               <div className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 px-3 py-2">
@@ -244,13 +267,13 @@ export default function PosWaiterPinGate({
                 }}
                 className="px-4 py-2.5 border border-zinc-300 bg-white text-zinc-700 font-bold text-xs cursor-pointer"
               >
-                Volver (Esc)
+                Volver <span className="eliana-kbd">(Esc)</span>
               </button>
               <button
                 type="submit"
                 className="flex-1 py-2.5 bg-zinc-900 text-white font-bold text-xs cursor-pointer"
               >
-                Entrar a Tomar Pedidos (Enter)
+                Entrar a Tomar Pedidos <span className="eliana-kbd">(Enter)</span>
               </button>
             </div>
           </form>

@@ -388,15 +388,15 @@ export default function ElianaDesktopHub({
         )}
 
         {/* 3. Barra Técnica de Herramientas */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               data-testid="hub-refresh-btn"
               disabled={checkingUpdates}
               onClick={() => void onCheckUpdates()}
               title="Buscar actualizaciones"
-              className={`w-8 h-8 border flex items-center justify-center cursor-pointer disabled:opacity-50 ${borderCol} ${
+              className={`w-8 h-8 border flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50 ${borderCol} ${
                 isDark ? 'bg-[#121216] hover:bg-[#1A1A20]' : 'bg-[#F8F7F3] hover:bg-white'
               }`}
             >
@@ -404,7 +404,7 @@ export default function ElianaDesktopHub({
             </button>
 
             {permittedModules.length > 2 && (
-              <div className={`hidden xl:flex items-center border ${borderCol}`}>
+              <div className={`flex items-center overflow-x-auto no-scrollbar border ${borderCol} min-w-0 flex-1 xl:flex-initial`}>
                 {categoryTabs.map((t, idx) => {
                   const active = categoryFilter === t.id;
                   return (
@@ -412,7 +412,7 @@ export default function ElianaDesktopHub({
                       key={t.id}
                       type="button"
                       onClick={() => setCategoryFilter(t.id)}
-                      className={`px-2.5 h-8 font-mono text-[10px] font-bold tracking-[0.1em] uppercase cursor-pointer transition-colors ${
+                      className={`px-2.5 h-8 font-mono text-[10px] font-bold tracking-[0.1em] uppercase whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                         idx > 0 ? `border-l ${borderCol}` : ''
                       } ${
                         active
@@ -432,7 +432,7 @@ export default function ElianaDesktopHub({
             )}
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap ml-auto">
+          <div className="flex items-center gap-2 flex-wrap xl:ml-auto">
             {updatedVisibleCount > 0 && (
               <button
                 type="button"
@@ -449,7 +449,7 @@ export default function ElianaDesktopHub({
             )}
 
             <div className="flex items-center gap-1.5">
-              <span className={`font-mono text-[10px] tracking-[0.14em] uppercase ${microTxt}`}>
+              <span className={`hidden sm:inline font-mono text-[10px] tracking-[0.14em] uppercase ${microTxt}`}>
                 ORDENAR
               </span>
               <select
@@ -465,7 +465,7 @@ export default function ElianaDesktopHub({
               </select>
             </div>
 
-            <div className="relative">
+            <div className="relative flex-1 sm:flex-initial min-w-[140px]">
               <Search className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none ${microTxt}`} />
               <input
                 ref={searchRef}
@@ -473,7 +473,7 @@ export default function ElianaDesktopHub({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Buscar módulos..."
-                className={`h-8 w-44 sm:w-52 pl-8 pr-2.5 border text-xs outline-none ${borderCol} ${
+                className={`h-8 w-full sm:w-52 pl-8 pr-2.5 border text-xs outline-none ${borderCol} ${
                   isDark
                     ? 'bg-[#121216] text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500'
                     : 'bg-white text-[#111111] placeholder:text-[#85827A] focus:border-[#111111]'

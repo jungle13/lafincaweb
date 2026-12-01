@@ -77,11 +77,11 @@ export function PosOpenShiftGate({
   return (
     <div
       data-pos-theme={themeMode}
-      className="eliana-pos-editorial fixed inset-0 z-[10000] w-screen h-screen bg-zinc-100 flex items-center justify-center p-4 select-none"
+      className="eliana-pos-editorial fixed inset-0 z-[10000] w-full h-dvh-safe bg-zinc-100 flex items-center justify-center p-3 sm:p-4 overflow-y-auto safe-area-pb select-none"
     >
       <form
         onSubmit={handleSubmit}
-        className="bg-white border border-zinc-300 max-w-md w-full p-6 space-y-4"
+        className="bg-white border border-zinc-300 max-w-md w-full p-4 sm:p-6 space-y-4 my-auto"
       >
         <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
           <div className="space-y-1">

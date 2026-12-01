@@ -262,3 +262,20 @@
 .eliana-pos-editorial[data-pos-theme="DARK"] .text-purple-800 {
   color: #D8B4FE !important;
 }
+
+/* Utilidades móviles y táctiles para ELIANA POS */
+@media (max-width: 1023px) {
+  .eliana-pos-editorial .eliana-kbd {
+    display: none !important;
+  }
+}
+
+.eliana-pos-editorial .eliana-touch-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.eliana-pos-editorial .eliana-touch-scroll::-webkit-scrollbar {
+  display: none;
+}
