@@ -666,6 +666,18 @@ export async function printThermalTicket(
   });
 }
 
+export async function printRawEscPosRemote(
+  rawText: string,
+  printerIpOverride?: string
+): Promise<{ ok: boolean; error?: string }> {
+  const cfg = loadElianaPosConfig();
+  const res = await sendRawTicketOutput('COMANDA REMOTA 4G', rawText, cfg, printerIpOverride, {
+    categoria: 'Comandas',
+    consecutivo: 'REMOTA-4G',
+  });
+  return { ok: res.ok, error: res.error };
+}
+
 /**
  * Envía el pulso de apertura de cajón monedero según el perfil de impresora configurado.
  */

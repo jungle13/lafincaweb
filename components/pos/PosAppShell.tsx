@@ -69,6 +69,7 @@ import {
   closeDesktopApp,
   openCashDrawer,
   printThermalTicket,
+  printRawEscPosRemote,
   readScaleWeightOnce,
   syncLanNodeConfigToRust,
   type ThermalTicketData,
@@ -259,6 +260,7 @@ export default function PosAppShell({
 
   const productCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const categoryBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const printedRemoteIdsRef = useRef<Set<string>>(new Set());
   const ticketRowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
   const nuevoTicketBtnRef = useRef<HTMLButtonElement | null>(null);
   const ventaMostradorBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -600,6 +602,28 @@ export default function PosAppShell({
           setPendingLanCount(ops.length);
           if (ops.length === 0) {
             void lanSyncSnapshot(posConfig.ipCajaPrincipal, data);
+          }
+
+          if (Array.isArray(data.impresionesRemotasPendientes) && data.impresionesRemotasPendientes.length > 0) {
+            const printedIds: string[] = [];
+            for (const job of data.impresionesRemotasPendientes) {
+              if (!job?.id || printedRemoteIdsRef.current.has(job.id)) continue;
+              printedRemoteIdsRef.current.add(job.id);
+              const prnRes = await printRawEscPosRemote(
+                String(job.contenido_escpos || ''),
+                job.printer_ip || undefined
+              );
+              if (prnRes.ok) {
+                printedIds.push(job.id);
+              }
+            }
+            if (printedIds.length > 0) {
+              void posFetch('/api/pos', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'CONFIRMAR_IMPRESION_REMOTA', ids: printedIds }),
+              }).catch(() => {});
+            }
           }
         }
         return;

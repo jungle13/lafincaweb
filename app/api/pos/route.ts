@@ -540,6 +540,20 @@ export async function GET(request: Request) {
     );
     const jornadaCerradaTotal = !sesionActiva && ultimaSesionCaja?.estado === 'CERRADA_TOTAL';
 
+    let impresionesRemotasPendientes: any[] = [];
+    try {
+      const { data: colaImp } = await supabase
+        .from('pos_cola_impresion')
+        .select('id, orden_id, estacion, printer_ip, contenido_escpos, creado_por, created_at')
+        .eq('fecha', fecha)
+        .eq('estado', 'PENDIENTE')
+        .order('created_at', { ascending: true })
+        .limit(25);
+      impresionesRemotasPendientes = colaImp || [];
+    } catch {
+      impresionesRemotasPendientes = [];
+    }
+
     return NextResponse.json({
       success: true,
       scope,
@@ -570,6 +584,7 @@ export async function GET(request: Request) {
       ...(zonasRows !== null ? { zonas: zonasRows } : {}),
       ...(clientesRows !== null ? { clientes: clientesRows } : {}),
       cajasAbiertasHoy,
+      impresionesRemotasPendientes,
     });
   } catch (err: any) {
     logger.error('get_pos_failed', err);
@@ -2414,6 +2429,41 @@ export async function POST(request: NextRequest) {
       }
 
       return NextResponse.json({ success: true });
+    }
+
+    // 21. Cola de Impresión Remota (para Comanderos vía 4G / Nube)
+    if (action === 'ENCOLAR_IMPRESION_COMANDA') {
+      const { orden_id = null, estacion = 'COCINA', printer_ip = null, contenido_escpos = '' } = body;
+      const cleanContent = String(contenido_escpos || '').trim();
+      if (!cleanContent) {
+        return NextResponse.json({ success: false, error: 'contenido_escpos requerido' }, { status: 400 });
+      }
+      const { data: inserted, error: insErr } = await supabase
+        .from('pos_cola_impresion')
+        .insert({
+          fecha: todayStr,
+          orden_id: orden_id || null,
+          estacion: String(estacion || 'COCINA'),
+          printer_ip: printer_ip || null,
+          contenido_escpos: cleanContent,
+          creado_por: cajeroNombre || 'Comandero 4G',
+          estado: 'PENDIENTE',
+        })
+        .select('id')
+        .single();
+      if (insErr) throw insErr;
+      return NextResponse.json({ success: true, id: inserted?.id });
+    }
+
+    if (action === 'CONFIRMAR_IMPRESION_REMOTA') {
+      const ids = Array.isArray(body.ids) ? body.ids.filter((id: unknown) => typeof id === 'string') : [];
+      if (ids.length > 0) {
+        await supabase
+          .from('pos_cola_impresion')
+          .update({ estado: 'IMPRESA' })
+          .in('id', ids);
+      }
+      return NextResponse.json({ success: true, confirmed: ids.length });
     }
 
     return NextResponse.json({ success: false, error: 'Acción POS no reconocida' }, { status: 400 });

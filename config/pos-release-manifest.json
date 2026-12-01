@@ -1,11 +1,9 @@
 {
-  "appVersion": "1.0.8",
+  "appVersion": "1.0.9",
   "publishedAt": "2026-12-01",
   "releaseNotes": [
-    "Soporte nativo LAN (:4545) para el nuevo aplicativo Android instalable ELIANA Comandero (.apk)",
-    "Fix Comandero Móvil Android: SHA-256 compatible con HTTP LAN sin crypto.subtle para PIN de meseros y supervisor",
-    "Rediseño completo de Corte y Cuadre de Caja (Shift+F4): estricto por turno, totalizado general por medios de pago, selector único X/Z y supervisión de Caja Auxiliar desde Caja Principal",
-    "Diseño Responsive Editorial 1px en toda la suite web y móvil"
+    "Impresión remota automática en Cocina para Comanderos APK operando vía Datos Móviles 4G / Nube (pos_cola_impresion)",
+    "Fix definitivo en ELIANA Comandero APK v1.0.9: Notch Android 15+, ruta /lan/action, cantidad de ítems y Modo Oscuro completo"
   ],
   "modules": {
     "POS": {
@@ -18,7 +16,7 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "1.0.8",
+      "version": "1.0.9",
       "updatedAt": "2026-12-01",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
       "changelog": "Soporte nativo LAN (:4545) para el aplicativo Android instalable ELIANA Comandero (.apk) y diseño Responsive Editorial 1px."

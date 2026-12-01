@@ -3,8 +3,10 @@
 import React, { useMemo, useState } from 'react';
 import { Clock, LogOut, Moon, Plus, RefreshCw, Settings, Sun, Utensils } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero/comanderoTheme';
 import { formatMoney } from '@/lib/formatters';
 import { formatDurationHMS } from '@/lib/empresaConfig';
+import type { ConnectionTransportMode } from '@/lib/comanderoLanClient';
 import type { OperarioPos, PosMesa, PosOrden } from '@/components/pos/types';
 
 interface ComanderoTablesScreenProps {
@@ -12,7 +14,8 @@ interface ComanderoTablesScreenProps {
   mesas: PosMesa[];
   ordenes: PosOrden[];
   hostLabel: string;
-  lanConnected: boolean;
+  transportMode: ConnectionTransportMode;
+  outboxCount: number;
   nowMs: number;
   themeMode: 'LIGHT' | 'DARK';
   onToggleTheme: () => void;
@@ -31,7 +34,8 @@ export default function ComanderoTablesScreen({
   mesas,
   ordenes,
   hostLabel,
-  lanConnected,
+  transportMode,
+  outboxCount,
   nowMs,
   themeMode,
   onToggleTheme,
@@ -42,6 +46,9 @@ export default function ComanderoTablesScreen({
   onSelectOrdenParaLlevar,
   onCreateParaLlevar,
 }: ComanderoTablesScreenProps) {
+  const t = getComanderoTheme(themeMode);
+  const badge = getTransportBadgeInfo(transportMode, hostLabel, outboxCount);
+
   const [zonaFiltro, setZonaFiltro] = useState('Todas');
   const [statusFiltro, setStatusFiltro] = useState<TableFilter>('TODAS');
 
@@ -89,24 +96,19 @@ export default function ComanderoTablesScreen({
   return (
     <div
       data-pos-theme={themeMode}
-      className="eliana-pos-editorial fixed inset-0 w-full h-dvh-safe bg-[#F4F3EF] text-[#111111] flex flex-col overflow-hidden safe-area-pb select-none"
+      className={`eliana-pos-editorial fixed inset-0 w-full h-dvh-safe ${t.canvas} flex flex-col overflow-hidden safe-area-pb select-none`}
     >
-      {/* Barra superior compacta */}
-      <header className="px-3 py-2 bg-[#FFFFFF] border-b border-[#DAD8D0] flex items-center justify-between gap-2 shrink-0">
+      <header className={`px-3 py-2 ${t.surface} border-b ${t.border} flex items-center justify-between gap-2 shrink-0`}>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
-            <span className="px-1.5 py-0.5 border border-[#DAD8D0] bg-[#F8F7F3] font-mono text-[10px] font-bold uppercase truncate max-w-[120px]">
+            <ElianaBrandLogo variant="pos" theme={t.isDark ? 'dark' : 'light'} size="sm" />
+            <span className={`px-1.5 py-0.5 border ${t.border} ${t.panel} font-mono text-[10px] font-bold uppercase truncate max-w-[115px]`}>
               {waiter.nombre_cajero}
             </span>
           </div>
           <div className="flex items-center gap-1.5 mt-0.5">
-            <span
-              className={`eliana-status-dot w-2 h-2 ${lanConnected ? 'bg-[#15803D]' : 'bg-[#BE123C]'}`}
-            />
-            <span className="font-mono text-[10px] text-[#57554F] truncate">
-              {lanConnected ? `LAN ${hostLabel}` : `Reconectando (${hostLabel})...`}
-            </span>
+            <span className={`eliana-status-dot w-2 h-2 ${badge.dotClass}`} />
+            <span className={`font-mono text-[10px] ${t.muted} truncate`}>{badge.label}</span>
           </div>
         </div>
 
@@ -115,15 +117,15 @@ export default function ComanderoTablesScreen({
             type="button"
             onClick={onRefreshState}
             title="Sincronizar"
-            className="w-9 h-9 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+            className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
           >
             <RefreshCw className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={onOpenLanSetup}
-            title="Red LAN"
-            className="w-9 h-9 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+            title="Red LAN / 4G"
+            className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -131,15 +133,15 @@ export default function ComanderoTablesScreen({
             type="button"
             onClick={onToggleTheme}
             title="Cambiar tema"
-            className="w-9 h-9 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+            className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
           >
-            {themeMode === 'DARK' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            {t.isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
           </button>
           <button
             type="button"
             onClick={onLogoutWaiter}
             title="Cambiar Mesero"
-            className="h-9 px-2.5 border border-[#DAD8D0] bg-[#F8F7F3] text-[#111111] font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+            className={`h-9 px-2.5 border ${t.secondaryBtn} font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer`}
           >
             <LogOut className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Salir</span>
@@ -147,9 +149,8 @@ export default function ComanderoTablesScreen({
         </div>
       </header>
 
-      {/* Zonas + Filtros rápidos */}
-      <div className="bg-[#FFFFFF] border-b border-[#DAD8D0] px-3 py-2 space-y-2 shrink-0">
-        <div className="flex items-center overflow-x-auto eliana-touch-scroll border border-[#DAD8D0] divide-x divide-[#DAD8D0]">
+      <div className={`${t.surface} border-b ${t.border} px-3 py-2 space-y-2 shrink-0`}>
+        <div className={`flex items-center overflow-x-auto eliana-touch-scroll border ${t.border} divide-x ${t.isDark ? 'divide-[#2E2E38]' : 'divide-[#DAD8D0]'}`}>
           {zonas.map((z) => {
             const active = zonaFiltro === z;
             return (
@@ -158,7 +159,7 @@ export default function ComanderoTablesScreen({
                 type="button"
                 onClick={() => setZonaFiltro(z)}
                 className={`px-3 h-9 font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] whitespace-nowrap shrink-0 cursor-pointer ${
-                  active ? 'bg-[#111111] text-white' : 'bg-[#F8F7F3] text-[#57554F]'
+                  active ? t.primaryBtn : `${t.panel} ${t.muted}`
                 }`}
               >
                 {z}
@@ -188,7 +189,7 @@ export default function ComanderoTablesScreen({
                   className={`px-2.5 h-8 border font-mono text-[10px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
                     statusFiltro === f.id
                       ? 'bg-[#1D4ED8] border-[#1D4ED8] text-white'
-                      : 'bg-[#F8F7F3] border-[#DAD8D0] text-[#57554F]'
+                      : `${t.secondaryBtn} ${t.muted}`
                   }`}
                 >
                   {f.label}
@@ -199,7 +200,7 @@ export default function ComanderoTablesScreen({
             <button
               type="button"
               onClick={onCreateParaLlevar}
-              className="h-8 px-2.5 bg-[#111111] text-white font-mono text-[10px] font-bold uppercase flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              className={`h-8 px-2.5 ${t.primaryBtn} font-mono text-[10px] font-bold uppercase flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer`}
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Llevar</span>
@@ -208,7 +209,6 @@ export default function ComanderoTablesScreen({
         )}
       </div>
 
-      {/* Cuadrícula de Mesas o Pedidos Para Llevar */}
       <div className="flex-1 overflow-y-auto p-3">
         {zonaFiltro === 'Para Llevar' ? (
           <div className="space-y-3">
@@ -222,26 +222,26 @@ export default function ComanderoTablesScreen({
             </button>
 
             {ordenesMostradorAbiertas.length === 0 ? (
-              <div className="bg-[#FFFFFF] border border-[#DAD8D0] p-8 text-center text-xs text-[#57554F]">
+              <div className={`${t.surface} border ${t.border} p-8 text-center text-xs ${t.muted}`}>
                 No hay pedidos para llevar abiertos en este momento.
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 border-t border-l border-[#DAD8D0]">
+              <div className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 border-t border-l ${t.border}`}>
                 {ordenesMostradorAbiertas.map((ord) => (
                   <button
                     key={ord.id}
                     type="button"
                     onClick={() => onSelectOrdenParaLlevar(ord)}
-                    className="p-4 border-r border-b border-[#DAD8D0] bg-[#FFFFFF] hover:bg-[#F8F7F3] text-left flex flex-col justify-between min-h-[100px] cursor-pointer"
+                    className={`p-4 border-r border-b ${t.border} ${t.surface} text-left flex flex-col justify-between min-h-[100px] cursor-pointer`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-sm">{ord.consecutivo}</span>
-                      <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 bg-[#FBF4E4] border border-[#E5D2A6] text-[#9A6700]">
+                      <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 bg-amber-500/15 border border-amber-500/40 text-amber-500">
                         LLEVAR
                       </span>
                     </div>
                     <div className="mt-2 flex items-center justify-between text-xs">
-                      <span className="text-[#57554F] truncate">{ord.mesero_nombre || waiter.nombre_cajero}</span>
+                      <span className={`${t.muted} truncate`}>{ord.mesero_nombre || waiter.nombre_cajero}</span>
                       <span className="font-mono font-extrabold tabular-nums">{formatMoney(ord.gran_total)}</span>
                     </div>
                   </button>
@@ -250,11 +250,11 @@ export default function ComanderoTablesScreen({
             )}
           </div>
         ) : mesasFiltradas.length === 0 ? (
-          <div className="bg-[#FFFFFF] border border-[#DAD8D0] p-8 text-center text-xs text-[#57554F]">
+          <div className={`${t.surface} border ${t.border} p-8 text-center text-xs ${t.muted}`}>
             No hay mesas en esta vista con el filtro actual.
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 border-t border-l border-[#DAD8D0]">
+          <div className={`grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 border-t border-l ${t.border}`}>
             {mesasFiltradas.map((m) => {
               const ord = m.orden_activa_id ? ordenById.get(m.orden_activa_id) : undefined;
               const ocupada = m.estado !== 'LIBRE';
@@ -269,56 +269,56 @@ export default function ComanderoTablesScreen({
                   key={m.id}
                   type="button"
                   onClick={() => onSelectMesa(m)}
-                  className={`p-3.5 border-r border-b border-[#DAD8D0] text-left flex flex-col justify-between min-h-[118px] cursor-pointer transition-colors ${
+                  className={`p-3.5 border-r border-b ${t.border} text-left flex flex-col justify-between min-h-[118px] cursor-pointer transition-colors ${
                     precuenta
-                      ? 'bg-[#E9F0FA] shadow-[inset_0_0_0_2px_#1D4ED8]'
+                      ? `${t.surface} shadow-[inset_0_0_0_2px_#2563EB]`
                       : ocupada
                         ? isMine
-                          ? 'bg-[#FFFFFF] shadow-[inset_0_0_0_2px_#111111]'
-                          : 'bg-[#F8F7F3] shadow-[inset_0_0_0_2px_#85827A]'
-                        : 'bg-[#FFFFFF] hover:bg-[#F8F7F3]'
+                          ? `${t.surface} shadow-[inset_0_0_0_2px_${t.isDark ? '#F4F4F6' : '#111111'}]`
+                          : `${t.panel} shadow-[inset_0_0_0_2px_#71717A]`
+                        : t.surface
                   }`}
                 >
                   <div className="flex items-start justify-between gap-1.5">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <Utensils className="w-3.5 h-3.5 text-[#57554F] shrink-0" />
-                      <span className="font-extrabold text-sm text-[#111111] truncate">{m.nombre}</span>
+                      <Utensils className={`w-3.5 h-3.5 ${t.muted} shrink-0`} />
+                      <span className={`font-extrabold text-sm ${t.text} truncate`}>{m.nombre}</span>
                     </div>
                     <span
                       className={`font-mono text-[9px] font-bold px-1.5 py-0.5 border uppercase shrink-0 ${
                         precuenta
                           ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
                           : ocupada
-                            ? 'bg-[#111111] text-white border-[#111111]'
-                            : 'bg-[#F8F7F3] text-[#57554F] border-[#DAD8D0]'
+                            ? `${t.primaryBtn} ${t.border}`
+                            : `${t.panel} ${t.muted} ${t.border}`
                       }`}
                     >
                       {precuenta ? 'PRECUENTA' : ocupada ? 'OCUPADA' : 'LIBRE'}
                     </span>
                   </div>
 
-                  <div className="font-mono text-[10px] text-[#85827A] mt-0.5 truncate">{m.zona}</div>
+                  <div className={`font-mono text-[10px] ${t.micro} mt-0.5 truncate`}>{m.zona}</div>
 
                   {ocupada && ord ? (
-                    <div className="mt-2 pt-2 border-t border-[#DAD8D0] space-y-1">
+                    <div className={`mt-2 pt-2 border-t ${t.border} space-y-1`}>
                       <div className="flex items-center justify-between gap-1">
-                        <span className="font-mono font-extrabold text-sm tabular-nums text-[#111111]">
+                        <span className={`font-mono font-extrabold text-sm tabular-nums ${t.text}`}>
                           {formatMoney(ord.gran_total)}
                         </span>
                         {(m.abierta_at || ord.created_at) && (
-                          <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-bold text-[#9A6700] bg-[#FBF4E4] px-1 border border-[#E5D2A6]">
+                          <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-bold text-amber-500 bg-amber-500/15 px-1 border border-amber-500/35">
                             <Clock className="w-2.5 h-2.5" />
                             {formatDurationHMS(m.abierta_at || ord.created_at!, nowMs).slice(0, 5)}
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-[#57554F] truncate">
+                      <div className={`text-[11px] ${t.muted} truncate`}>
                         {ord.items?.filter((i) => i.estado_comanda !== 'ANULADO').length || 0} ítems ·{' '}
                         {ord.mesero_nombre || m.mesero_actual || 'Sin mesero'}
                       </div>
                     </div>
                   ) : (
-                    <div className="mt-3 font-mono text-[10px] uppercase tracking-[0.08em] text-[#15803D] font-bold">
+                    <div className="mt-3 font-mono text-[10px] uppercase tracking-[0.08em] text-emerald-500 font-bold">
                       Tocar para abrir →
                     </div>
                   )}

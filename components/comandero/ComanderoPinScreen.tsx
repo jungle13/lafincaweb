@@ -3,13 +3,16 @@
 import React, { useMemo, useState } from 'react';
 import { Lock, Moon, RefreshCw, Settings, Sun, UserCheck, X } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero/comanderoTheme';
 import { hashWaiterPin } from '@/lib/posMultiTerminal';
+import type { ConnectionTransportMode } from '@/lib/comanderoLanClient';
 import type { OperarioPos } from '@/components/pos/types';
 
 interface ComanderoPinScreenProps {
   operarios: OperarioPos[];
   hostLabel: string;
-  lanConnected: boolean;
+  transportMode: ConnectionTransportMode;
+  outboxCount: number;
   themeMode: 'LIGHT' | 'DARK';
   onToggleTheme: () => void;
   onOpenLanSetup: () => void;
@@ -20,13 +23,17 @@ interface ComanderoPinScreenProps {
 export default function ComanderoPinScreen({
   operarios,
   hostLabel,
-  lanConnected,
+  transportMode,
+  outboxCount,
   themeMode,
   onToggleTheme,
   onOpenLanSetup,
   onRefreshState,
   onSelectWaiter,
 }: ComanderoPinScreenProps) {
+  const t = getComanderoTheme(themeMode);
+  const badge = getTransportBadgeInfo(transportMode, hostLabel, outboxCount);
+
   const meseros = useMemo(() => {
     const servicio = operarios.filter((o) => {
       const cargo = String(o.cargo_area || '').toLowerCase();
@@ -100,18 +107,14 @@ export default function ComanderoPinScreen({
   return (
     <div
       data-pos-theme={themeMode}
-      className="eliana-pos-editorial fixed inset-0 w-full h-dvh-safe bg-[#F4F3EF] text-[#111111] flex flex-col overflow-hidden safe-area-pb select-none"
+      className={`eliana-pos-editorial fixed inset-0 w-full h-dvh-safe ${t.canvas} flex flex-col overflow-hidden safe-area-pb select-none`}
     >
-      <header className="px-3.5 py-2.5 bg-[#FFFFFF] border-b border-[#DAD8D0] flex items-center justify-between gap-2 shrink-0">
+      <header className={`px-3.5 py-2.5 ${t.surface} border-b ${t.border} flex items-center justify-between gap-2 shrink-0`}>
         <div className="min-w-0">
-          <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
+          <ElianaBrandLogo variant="pos" theme={t.isDark ? 'dark' : 'light'} size="sm" />
           <div className="flex items-center gap-1.5 mt-0.5">
-            <span
-              className={`eliana-status-dot w-2 h-2 ${lanConnected ? 'bg-[#15803D]' : 'bg-[#BE123C]'}`}
-            />
-            <span className="font-mono text-[10px] text-[#57554F] truncate">
-              {lanConnected ? `LAN ${hostLabel}` : `Sin conexión (${hostLabel})`}
-            </span>
+            <span className={`eliana-status-dot w-2 h-2 ${badge.dotClass}`} />
+            <span className={`font-mono text-[10px] ${t.muted} truncate`}>{badge.label}</span>
           </div>
         </div>
 
@@ -120,15 +123,15 @@ export default function ComanderoPinScreen({
             type="button"
             onClick={onRefreshState}
             title="Actualizar lista"
-            className="w-9 h-9 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+            className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
           >
             <RefreshCw className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={onOpenLanSetup}
-            title="Configurar Red LAN"
-            className="w-9 h-9 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+            title="Configurar Red"
+            className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -136,19 +139,19 @@ export default function ComanderoPinScreen({
             type="button"
             onClick={onToggleTheme}
             title="Tema Claro / Oscuro"
-            className="w-9 h-9 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+            className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
           >
-            {themeMode === 'DARK' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            {t.isDark ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
           </button>
         </div>
       </header>
 
       <div className="flex-1 overflow-y-auto p-3.5 flex flex-col">
         {selectedWaiter ? (
-          <div className="my-auto mx-auto w-full max-w-sm bg-[#FFFFFF] border border-[#DAD8D0] p-4 space-y-4">
-            <div className="flex items-center justify-between border-b border-[#DAD8D0] pb-2.5">
+          <div className={`my-auto mx-auto w-full max-w-sm ${t.surface} border ${t.border} p-4 space-y-4`}>
+            <div className={`flex items-center justify-between border-b ${t.border} pb-2.5`}>
               <div className="flex items-center gap-2 min-w-0">
-                <Lock className="w-4 h-4 text-[#111111] shrink-0" />
+                <Lock className="w-4 h-4 shrink-0" />
                 <span className="font-bold text-sm truncate">{selectedWaiter.nombre_cajero}</span>
               </div>
               <button
@@ -158,21 +161,20 @@ export default function ComanderoPinScreen({
                   setPin('');
                   setErrorMsg(null);
                 }}
-                className="w-8 h-8 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+                className={`w-8 h-8 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Indicador visual de PIN de 4+ dígitos */}
             <div className="py-2 flex items-center justify-center gap-3">
               {[0, 1, 2, 3].map((idx) => (
                 <div
                   key={idx}
                   className={`w-11 h-12 border flex items-center justify-center font-mono text-xl font-black ${
                     pin.length > idx
-                      ? 'border-[#111111] bg-[#111111] text-white'
-                      : 'border-[#DAD8D0] bg-[#F8F7F3] text-[#85827A]'
+                      ? `${t.primaryBtn} ${t.border}`
+                      : `${t.border} ${t.panel} ${t.micro}`
                   }`}
                 >
                   {pin.length > idx ? '•' : ''}
@@ -181,20 +183,19 @@ export default function ComanderoPinScreen({
             </div>
 
             {errorMsg && (
-              <div className="p-2.5 border border-[#E7BDC5] bg-[#FBECEE] text-[#BE123C] text-xs font-semibold text-center">
+              <div className="p-2.5 border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-semibold text-center">
                 {errorMsg}
               </div>
             )}
 
-            {/* Teclado numérico fijo en pantalla (no abre teclado Android) */}
-            <div className="grid grid-cols-3 border-t border-l border-[#DAD8D0]">
+            <div className={`grid grid-cols-3 border-t border-l ${t.border}`}>
               {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'LIMPIAR', '0', 'BORRAR'].map((key) => (
                 <button
                   key={key}
                   type="button"
                   disabled={verifying}
                   onClick={() => handleDigitPress(key)}
-                  className="h-14 border-r border-b border-[#DAD8D0] bg-[#F8F7F3] active:bg-[#EFECE6] font-mono text-base font-bold text-[#111111] cursor-pointer"
+                  className={`h-14 border-r border-b ${t.border} ${t.panel} active:opacity-80 font-mono text-base font-bold ${t.text} cursor-pointer`}
                 >
                   {key === 'LIMPIAR' || key === 'BORRAR' ? (
                     <span className="text-[11px] uppercase tracking-wider">{key}</span>
@@ -209,49 +210,49 @@ export default function ComanderoPinScreen({
               type="button"
               disabled={verifying || pin.length < 4}
               onClick={() => void verifyPinValue(selectedWaiter, pin)}
-              className="w-full h-11 bg-[#111111] text-white font-mono text-xs font-bold uppercase tracking-[0.08em] disabled:opacity-40 cursor-pointer"
+              className={`w-full h-11 ${t.primaryBtn} font-mono text-xs font-bold uppercase tracking-[0.08em] disabled:opacity-40 cursor-pointer`}
             >
               {verifying ? 'Validando...' : 'Entrar al Salón'}
             </button>
           </div>
         ) : (
           <div className="max-w-xl w-full mx-auto space-y-3">
-            <div className="bg-[#FFFFFF] border border-[#DAD8D0] p-3 flex items-center justify-between">
+            <div className={`${t.surface} border ${t.border} p-3 flex items-center justify-between`}>
               <div className="flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-[#1D4ED8]" />
+                <UserCheck className="w-4 h-4 text-blue-500" />
                 <span className="font-mono text-xs font-bold uppercase tracking-[0.08em]">
                   Selecciona tu Usuario
                 </span>
               </div>
-              <span className="font-mono text-[10px] text-[#85827A]">{meseros.length} activos</span>
+              <span className={`font-mono text-[10px] ${t.micro}`}>{meseros.length} activos</span>
             </div>
 
             {meseros.length === 0 ? (
-              <div className="bg-[#FFFFFF] border border-[#DAD8D0] p-8 text-center space-y-3">
-                <p className="text-xs text-[#57554F]">
-                  No se han recibido meseros desde Caja Principal ({hostLabel}).
+              <div className={`${t.surface} border ${t.border} p-8 text-center space-y-3`}>
+                <p className={`text-xs ${t.muted}`}>
+                  Sin operarios cargados ({badge.label}).
                 </p>
                 <button
                   type="button"
                   onClick={onRefreshState}
-                  className="px-4 h-10 bg-[#111111] text-white font-mono text-xs font-bold uppercase cursor-pointer"
+                  className={`px-4 h-10 ${t.primaryBtn} font-mono text-xs font-bold uppercase cursor-pointer`}
                 >
                   Reintentar Sincronización
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 border-t border-l border-[#DAD8D0]">
+              <div className={`grid grid-cols-2 sm:grid-cols-3 border-t border-l ${t.border}`}>
                 {meseros.map((m) => (
                   <button
                     key={m.id}
                     type="button"
                     onClick={() => handleChooseWaiter(m)}
-                    className="p-4 border-r border-b border-[#DAD8D0] bg-[#FFFFFF] hover:bg-[#F8F7F3] active:bg-[#EFECE6] text-left flex flex-col justify-between min-h-[86px] cursor-pointer"
+                    className={`p-4 border-r border-b ${t.border} ${t.surface} active:opacity-80 text-left flex flex-col justify-between min-h-[86px] cursor-pointer`}
                   >
-                    <span className="font-bold text-sm text-[#111111] leading-snug line-clamp-2">
+                    <span className={`font-bold text-sm ${t.text} leading-snug line-clamp-2`}>
                       {m.nombre_cajero}
                     </span>
-                    <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#85827A] mt-2">
+                    <span className={`font-mono text-[10px] uppercase tracking-[0.08em] ${t.micro} mt-2`}>
                       {m.pin_hash ? 'PIN requerido' : 'Acceso directo'}
                     </span>
                   </button>

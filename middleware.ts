@@ -50,6 +50,9 @@ function resolveCorsOrigin(req: NextRequest): string | null {
     origin === 'tauri://localhost' ||
     origin === 'http://tauri.localhost' ||
     origin === 'https://tauri.localhost' ||
+    origin === 'http://localhost' ||
+    origin === 'https://localhost' ||
+    origin === 'capacitor://localhost' ||
     origin.startsWith('http://localhost:') ||
     origin.startsWith('http://127.0.0.1:')
   ) {
@@ -63,7 +66,7 @@ function applyCorsHeaders(res: NextResponse, origin: string | null): NextRespons
   res.headers.set('Access-Control-Allow-Origin', origin);
   res.headers.set('Access-Control-Allow-Credentials', 'true');
   res.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Eliana-Lan-Key');
   return res;
 }
 
