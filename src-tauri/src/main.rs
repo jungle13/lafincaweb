@@ -1286,7 +1286,10 @@ fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String, 
 }
 
 fn is_allowed_lan_origin(origin: &str) -> bool {
-    origin.starts_with("http://localhost:")
+    origin == "http://localhost"
+        || origin == "https://localhost"
+        || origin == "capacitor://localhost"
+        || origin.starts_with("http://localhost:")
         || origin.starts_with("http://127.0.0.1:")
         || origin.starts_with("http://192.168.")
         || origin.starts_with("http://10.")
@@ -1412,9 +1415,11 @@ fn handle_lan_connection(
             serde_json::json!({
                 "ok": true,
                 "service": "Eliana POS LAN",
+                "version": env!("CARGO_PKG_VERSION"),
                 "isPrimaryServer": is_primary,
                 "rolTerminal": cfg.rol_terminal,
-                "cajaNombre": cfg.caja_nombre
+                "cajaNombre": cfg.caja_nombre,
+                "requiresLanKey": !cfg.lan_shared_key.trim().is_empty()
             })
             .to_string(),
         )
@@ -2112,5 +2117,14 @@ mod tests {
         let remaining = store.ack_pending_ops(&[op_id]);
         assert_eq!(remaining, 1);
         let _ = fs::remove_file(&tmp_file);
+    }
+
+    #[test]
+    fn test_allowed_lan_origin_capacitor_apk() {
+        assert!(is_allowed_lan_origin("http://localhost"));
+        assert!(is_allowed_lan_origin("https://localhost"));
+        assert!(is_allowed_lan_origin("capacitor://localhost"));
+        assert!(is_allowed_lan_origin("http://192.168.80.18:4545"));
+        assert!(!is_allowed_lan_origin("https://evil-domain.com"));
     }
 }

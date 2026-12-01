@@ -1,12 +1,11 @@
 {
-  "appVersion": "1.0.7",
-  "publishedAt": "2026-11-30",
+  "appVersion": "1.0.8",
+  "publishedAt": "2026-12-01",
   "releaseNotes": [
-    "Fix Comandero Móvil Android (http://<IP>:4545/comandero): SHA-256 compatible con HTTP LAN sin crypto.subtle para PIN de meseros y supervisor",
+    "Soporte nativo LAN (:4545) para el nuevo aplicativo Android instalable ELIANA Comandero (.apk)",
+    "Fix Comandero Móvil Android: SHA-256 compatible con HTTP LAN sin crypto.subtle para PIN de meseros y supervisor",
     "Rediseño completo de Corte y Cuadre de Caja (Shift+F4): estricto por turno, totalizado general por medios de pago, selector único X/Z y supervisión de Caja Auxiliar desde Caja Principal",
-    "Comandero Móvil / Tablets Android en http://<IP_PRINCIPAL>:4545/comandero 100% operativo con sincronización directa LAN -> Nube",
-    "Servidor LAN :4545 exclusivo de Caja Principal (anti split-brain), preservación de catálogo offline en scope=live, UTF-8 real y validación de llave LAN",
-    "Teclado habilitado en PCs Comandero, primera comanda F6 garantizada con impresión/PDF y conmutación LAN instantánea (0ms)"
+    "Diseño Responsive Editorial 1px en toda la suite web y móvil"
   ],
   "modules": {
     "POS": {
@@ -19,10 +18,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "1.0.7",
-      "updatedAt": "2026-11-30",
-      "description": "Facturación en caja con operación offline/LAN, comanderos de salón, tablets Wi-Fi, mesas, comandas y corte X/Z multi-caja.",
-      "changelog": "Nuevo Corte X/Z multi-caja, tablets :4545/comandero funcionales, teclado en comanderos y F6 comanda garantizada."
+      "version": "1.0.8",
+      "updatedAt": "2026-12-01",
+      "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
+      "changelog": "Soporte nativo LAN (:4545) para el aplicativo Android instalable ELIANA Comandero (.apk) y diseño Responsive Editorial 1px."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",

@@ -346,6 +346,29 @@ export default function AdminPosPage() {
                     </tbody>
                   </table>
                 </div>
+
+                {/* Tarjeta App Móvil Android ELIANA Comandero (.apk) */}
+                <div className="p-4 sm:p-5 border-t border-[#DAD8D0] bg-[#F8F7F3] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <div className="font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[#15803D]">
+                      APP MÓVIL ANDROID INSTALABLE
+                    </div>
+                    <h3 className="text-sm font-bold text-[#111111]">
+                      ELIANA Comandero (.apk) — Meseros en Red Local Wi-Fi
+                    </h3>
+                    <p className="text-xs text-[#57554F] mt-0.5">
+                      Instala el APK directamente en los teléfonos Android y conéctalos a la IP de tu Caja Principal (puerto <span className="font-mono font-bold">4545</span>).
+                    </p>
+                  </div>
+                  <a
+                    href="https://github.com/jungle13/lafincaweb/releases/download/comandero-apk-latest/ELIANA-Comandero.apk"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-4 h-10 bg-[#111111] hover:bg-[#27272A] text-white font-mono text-[11px] font-bold uppercase tracking-[0.08em] inline-flex items-center justify-center whitespace-nowrap shrink-0"
+                  >
+                    Descargar APK Android
+                  </a>
+                </div>
               </div>
             )}
 

@@ -1,0 +1,601 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRightLeft,
+  ChefHat,
+  Merge,
+  Minus,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Printer,
+  Search,
+  ShoppingBag,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { formatMoney } from '@/lib/formatters';
+import type { PosMesa, PosOrden, PosOrdenItem, ProductoVenta } from '@/components/pos/types';
+
+interface ComanderoOrderScreenProps {
+  orden: PosOrden;
+  mesa?: PosMesa | null;
+  mesasDisponibles: PosMesa[];
+  productos: ProductoVenta[];
+  busy: boolean;
+  onBackToTables: () => void;
+  onAddProduct: (producto: ProductoVenta) => void;
+  onChangeQty: (item: PosOrdenItem, delta: number) => void;
+  onUpdateNote: (item: PosOrdenItem, note: string) => void;
+  onRemoveItem: (item: PosOrdenItem) => void;
+  onSendComanda: () => void;
+  onPrintPrecuenta: () => void;
+  onTransferMesa: (targetMesaNumero: number) => void;
+  onUnirMesa: (targetMesaNumero: number) => void;
+}
+
+const QUICK_NOTE_CHIPS = [
+  'Término 3/4',
+  'Bien asado',
+  'Término medio',
+  'Sin ensalada',
+  'Sin cebolla',
+  'Salsa aparte',
+  'Para llevar',
+];
+
+export default function ComanderoOrderScreen({
+  orden,
+  mesa,
+  mesasDisponibles,
+  productos,
+  busy,
+  onBackToTables,
+  onAddProduct,
+  onChangeQty,
+  onUpdateNote,
+  onRemoveItem,
+  onSendComanda,
+  onPrintPrecuenta,
+  onTransferMesa,
+  onUnirMesa,
+}: ComanderoOrderScreenProps) {
+  const [search, setSearch] = useState('');
+  const [catFilter, setCatFilter] = useState('TODAS');
+  const [showOrderSheet, setShowOrderSheet] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [tableActionMode, setTableActionMode] = useState<'MOVER' | 'UNIR' | null>(null);
+  const [noteTarget, setNoteTarget] = useState<PosOrdenItem | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+
+  const itemsActivos = useMemo(
+    () => (orden.items || []).filter((it) => it.estado_comanda !== 'ANULADO'),
+    [orden.items]
+  );
+
+  const itemsPendientes = useMemo(
+    () => itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE'),
+    [itemsActivos]
+  );
+
+  const itemsComandados = useMemo(
+    () => itemsActivos.filter((it) => it.estado_comanda !== 'PENDIENTE'),
+    [itemsActivos]
+  );
+
+  const categorias = useMemo(() => {
+    const set = new Set<string>(['TODAS']);
+    for (const p of productos) {
+      if (p.categoria) set.add(p.categoria.toUpperCase());
+    }
+    return Array.from(set);
+  }, [productos]);
+
+  const productosFiltrados = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return productos.filter((p) => {
+      if (catFilter !== 'TODAS' && (p.categoria || '').toUpperCase() !== catFilter) return false;
+      if (!q) return true;
+      return (
+        p.nombre.toLowerCase().includes(q) ||
+        (p.codigo || '').toLowerCase().includes(q)
+      );
+    });
+  }, [productos, catFilter, search]);
+
+  // Mapa rápido de cantidad pendiente por producto para el control directo [- qty +] en la carta
+  const pendingItemByProductId = useMemo(() => {
+    const map = new Map<string, PosOrdenItem>();
+    for (const it of itemsPendientes) {
+      if (it.producto_id) map.set(it.producto_id, it);
+    }
+    return map;
+  }, [itemsPendientes]);
+
+  const totalPendingUnits = useMemo(
+    () => itemsPendientes.reduce((acc, it) => acc + Number(it.cantidad || 0), 0),
+    [itemsPendientes]
+  );
+
+  const titleLabel = orden.mesa_numero
+    ? mesa?.nombre || `Mesa ${orden.mesa_numero}`
+    : orden.consecutivo;
+
+  return (
+    <div className="fixed inset-0 w-full h-dvh-safe bg-[#F4F3EF] text-[#111111] flex flex-col overflow-hidden safe-area-pb select-none">
+      {/* Cabecera de Mesa / Pedido */}
+      <header className="px-3 py-2 bg-[#FFFFFF] border-b border-[#DAD8D0] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={onBackToTables}
+            className="w-9 h-9 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="font-extrabold text-sm uppercase truncate">{titleLabel}</span>
+              <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 bg-[#E9F0FA] border border-[#B8CEE9] text-[#1D4ED8]">
+                {formatMoney(orden.gran_total)}
+              </span>
+            </div>
+            <div className="font-mono text-[10px] text-[#57554F] truncate">
+              {orden.mesero_nombre || 'Mesero'} · {itemsActivos.length} ítems
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowMoreMenu((v) => !v)}
+          className="w-9 h-9 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center shrink-0 cursor-pointer"
+        >
+          <MoreHorizontal className="w-4 h-4" />
+        </button>
+      </header>
+
+      {/* Menú de acciones de mesa */}
+      {showMoreMenu && (
+        <div className="bg-[#FFFFFF] border-b border-[#DAD8D0] px-3 py-2 flex items-center gap-2 overflow-x-auto eliana-touch-scroll shrink-0">
+          {orden.mesa_numero && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setTableActionMode('MOVER');
+                }}
+                className="h-9 px-3 border border-[#DAD8D0] bg-[#F8F7F3] font-mono text-[10px] font-bold uppercase flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                <span>Cambiar Mesa</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  setTableActionMode('UNIR');
+                }}
+                className="h-9 px-3 border border-[#DAD8D0] bg-[#F8F7F3] font-mono text-[10px] font-bold uppercase flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Merge className="w-3.5 h-3.5 text-[#0F766E]" />
+                <span>Unir Mesa</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            disabled={itemsActivos.length === 0 || busy}
+            onClick={() => {
+              setShowMoreMenu(false);
+              onPrintPrecuenta();
+            }}
+            className="h-9 px-3 border border-[#DAD8D0] bg-[#F8F7F3] font-mono text-[10px] font-bold uppercase flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40 cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Imprimir Precuenta</span>
+          </button>
+        </div>
+      )}
+
+      {/* Buscador + Categorías */}
+      <div className="bg-[#FFFFFF] border-b border-[#DAD8D0] px-3 py-2 space-y-2 shrink-0">
+        <div className="relative">
+          <Search className="w-4 h-4 text-[#85827A] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Buscar plato o bebida..."
+            className="w-full h-9 pl-8 pr-8 border border-[#DAD8D0] bg-[#F8F7F3] focus:bg-white focus:border-[#111111] text-sm outline-none"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#57554F] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center overflow-x-auto eliana-touch-scroll border border-[#DAD8D0] divide-x divide-[#DAD8D0]">
+          {categorias.map((c) => {
+            const active = catFilter === c;
+            return (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setCatFilter(c)}
+                className={`px-3 h-8 font-mono text-[10px] font-bold uppercase tracking-[0.06em] whitespace-nowrap shrink-0 cursor-pointer ${
+                  active ? 'bg-[#111111] text-white' : 'bg-[#F8F7F3] text-[#57554F]'
+                }`}
+              >
+                {c}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Cuadrícula de Productos Táctil */}
+      <div className="flex-1 overflow-y-auto p-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 border-t border-l border-[#DAD8D0]">
+          {productosFiltrados.map((p) => {
+            const pendingItem = pendingItemByProductId.get(p.id);
+            return (
+              <div
+                key={p.id}
+                className={`border-r border-b border-[#DAD8D0] p-2.5 flex flex-col justify-between min-h-[104px] transition-colors ${
+                  pendingItem ? 'bg-[#FFFFFF] shadow-[inset_0_0_0_2px_#1D4ED8]' : 'bg-[#FFFFFF]'
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onAddProduct(p)}
+                  className="text-left flex-1 flex flex-col justify-between cursor-pointer"
+                >
+                  <span className="font-bold text-xs text-[#111111] leading-snug line-clamp-2">
+                    {p.nombre}
+                  </span>
+                  <div className="flex items-center justify-between gap-1 mt-2">
+                    <span className="font-mono text-[10px] text-[#85827A] truncate">
+                      {p.controla_inventario ? `Disp: ${p.existencia}` : p.codigo}
+                    </span>
+                    <span className="font-mono text-xs font-extrabold tabular-nums text-[#111111]">
+                      {formatMoney(p.precio_total)}
+                    </span>
+                  </div>
+                </button>
+
+                {pendingItem && (
+                  <div className="mt-2 pt-2 border-t border-[#DAD8D0] flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onChangeQty(pendingItem, -1)}
+                        className="w-7 h-7 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="font-mono text-xs font-extrabold min-w-[20px] text-center">
+                        {pendingItem.cantidad}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onChangeQty(pendingItem, 1)}
+                        className="w-7 h-7 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNoteTarget(pendingItem);
+                        setNoteDraft(pendingItem.notas_comanda || '');
+                      }}
+                      className="h-7 px-2 border border-[#E5D2A6] bg-[#FBF4E4] text-[#9A6700] font-mono text-[10px] font-bold uppercase cursor-pointer"
+                    >
+                      +Nota
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Barra Inferior Fija para 1 Mano */}
+      <footer className="bg-[#FFFFFF] border-t border-[#DAD8D0] px-3 py-2 flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => setShowOrderSheet(true)}
+          className="h-11 px-3 border border-[#DAD8D0] bg-[#F8F7F3] text-[#111111] font-mono text-[11px] font-bold uppercase flex items-center gap-2 shrink-0 cursor-pointer"
+        >
+          <ShoppingBag className="w-4 h-4" />
+          <span>Pedido ({itemsActivos.length})</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busy || itemsActivos.length === 0}
+          onClick={onSendComanda}
+          className="flex-1 h-11 bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-40 text-white font-mono text-xs font-bold uppercase tracking-[0.06em] flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <ChefHat className="w-4 h-4" />
+          <span>
+            {totalPendingUnits > 0
+              ? `Enviar Comanda (${totalPendingUnits})`
+              : 'Reenviar Comanda'}
+          </span>
+        </button>
+      </footer>
+
+      {/* Hoja Deslizante del Pedido Completo */}
+      {showOrderSheet && (
+        <div
+          onClick={() => setShowOrderSheet(false)}
+          className="fixed inset-0 z-40 bg-black/50 flex items-end justify-center"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl bg-[#FFFFFF] border-t border-[#DAD8D0] max-h-[84dvh] flex flex-col safe-area-pb"
+          >
+            <div className="px-4 py-3 border-b border-[#DAD8D0] flex items-center justify-between shrink-0">
+              <div>
+                <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#85827A]">
+                  RESUMEN DE CUENTA
+                </div>
+                <h3 className="font-extrabold text-sm">
+                  {titleLabel} · {formatMoney(orden.gran_total)}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOrderSheet(false)}
+                className="w-8 h-8 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-[#DAD8D0]">
+              {itemsActivos.length === 0 ? (
+                <div className="p-8 text-center text-xs text-[#57554F]">
+                  Aún no hay productos agregados a esta cuenta.
+                </div>
+              ) : (
+                <>
+                  {itemsPendientes.length > 0 && (
+                    <div className="bg-[#FBF4E4] px-4 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#9A6700]">
+                      Por enviar a cocina ({itemsPendientes.length})
+                    </div>
+                  )}
+                  {itemsPendientes.map((it) => (
+                    <div key={it.id} className="p-3.5 space-y-2 bg-[#FFFFFF]">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-sm text-[#111111]">{it.nombre_producto}</div>
+                          {it.notas_comanda && (
+                            <div className="mt-1 inline-block px-2 py-0.5 bg-[#FBF4E4] border border-[#E5D2A6] text-[11px] font-semibold text-[#9A6700]">
+                              Cocina: {it.notas_comanda}
+                            </div>
+                          )}
+                        </div>
+                        <span className="font-mono font-extrabold text-sm tabular-nums shrink-0">
+                          {formatMoney(it.subtotal)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onChangeQty(it, -1)}
+                            className="w-9 h-9 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+                          >
+                            <Minus className="w-4 h-4" />
+                          </button>
+                          <span className="font-mono font-extrabold text-sm min-w-[24px] text-center">
+                            {it.cantidad}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onChangeQty(it, 1)}
+                            className="w-9 h-9 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center cursor-pointer"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNoteTarget(it);
+                              setNoteDraft(it.notas_comanda || '');
+                            }}
+                            className="h-9 px-2.5 border border-[#E5D2A6] bg-[#FBF4E4] text-[#9A6700] text-xs font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Nota</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveItem(it)}
+                            className="w-9 h-9 border border-[#DAD8D0] text-[#BE123C] flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+
+                  {itemsComandados.length > 0 && (
+                    <div className="bg-[#F8F7F3] px-4 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#57554F]">
+                      Ya comandados en cocina ({itemsComandados.length})
+                    </div>
+                  )}
+                  {itemsComandados.map((it) => (
+                    <div key={it.id} className="px-4 py-2.5 flex items-center justify-between gap-2 bg-[#F8F7F3]">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#111111] truncate">
+                          {it.cantidad}x {it.nombre_producto}
+                        </div>
+                        {it.notas_comanda && (
+                          <div className="text-[11px] text-[#57554F] truncate">Nota: {it.notas_comanda}</div>
+                        )}
+                      </div>
+                      <span className="font-mono text-xs font-bold tabular-nums text-[#57554F] shrink-0">
+                        {formatMoney(it.subtotal)}
+                      </span>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+
+            <div className="p-3 border-t border-[#DAD8D0] bg-[#FFFFFF]">
+              <button
+                type="button"
+                disabled={busy || itemsActivos.length === 0}
+                onClick={() => {
+                  setShowOrderSheet(false);
+                  onSendComanda();
+                }}
+                className="w-full h-11 bg-[#1D4ED8] text-white font-mono text-xs font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
+              >
+                <ChefHat className="w-4 h-4" />
+                <span>Enviar Comanda a Cocina</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Rápido de Nota para Cocina */}
+      {noteTarget && (
+        <div
+          onClick={() => setNoteTarget(null)}
+          className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#FFFFFF] border border-[#DAD8D0] p-4 space-y-3 safe-area-pb"
+          >
+            <div className="flex items-center justify-between border-b border-[#DAD8D0] pb-2">
+              <span className="font-bold text-sm truncate">Nota: {noteTarget.nombre_producto}</span>
+              <button
+                type="button"
+                onClick={() => setNoteTarget(null)}
+                className="w-8 h-8 border border-[#DAD8D0] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_NOTE_CHIPS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() =>
+                    setNoteDraft((prev) =>
+                      prev.trim() ? `${prev.trim()}, ${chip}` : chip
+                    )
+                  }
+                  className="px-2.5 py-1.5 border border-[#DAD8D0] bg-[#F8F7F3] text-xs font-semibold cursor-pointer"
+                >
+                  + {chip}
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              rows={2}
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              placeholder="Ej: Término 3/4, sin cebolla, salsa aparte..."
+              className="w-full p-2.5 border border-[#DAD8D0] bg-white text-sm outline-none focus:border-[#111111]"
+            />
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setNoteDraft('')}
+                className="px-3 h-10 border border-[#DAD8D0] bg-[#F8F7F3] text-xs font-bold cursor-pointer"
+              >
+                Limpiar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateNote(noteTarget, noteDraft);
+                  setNoteTarget(null);
+                }}
+                className="flex-1 h-10 bg-[#111111] text-white font-mono text-xs font-bold uppercase cursor-pointer"
+              >
+                Guardar Nota
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Cambiar / Unir Mesa */}
+      {tableActionMode && (
+        <div
+          onClick={() => setTableActionMode(null)}
+          className="fixed inset-0 z-50 bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#FFFFFF] border border-[#DAD8D0] max-h-[80dvh] flex flex-col safe-area-pb"
+          >
+            <div className="px-4 py-3 border-b border-[#DAD8D0] flex items-center justify-between">
+              <span className="font-bold text-sm">
+                {tableActionMode === 'MOVER' ? 'Mover pedido a otra mesa libre' : 'Unir con mesa libre'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setTableActionMode(null)}
+                className="w-8 h-8 border border-[#DAD8D0] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 overflow-y-auto grid grid-cols-2 gap-2">
+              {mesasDisponibles
+                .filter((m) => m.estado === 'LIBRE' && m.numero !== orden.mesa_numero)
+                .map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      const mode = tableActionMode;
+                      setTableActionMode(null);
+                      if (mode === 'MOVER') onTransferMesa(m.numero);
+                      else onUnirMesa(m.numero);
+                    }}
+                    className="p-3 border border-[#DAD8D0] bg-[#F8F7F3] hover:bg-white text-left cursor-pointer"
+                  >
+                    <div className="font-bold text-sm">{m.nombre}</div>
+                    <div className="font-mono text-[10px] text-[#57554F]">{m.zona}</div>
+                  </button>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -4,6 +4,7 @@ node_modules/
 out/
 build/
 dist/
+dist-comandero/
 !src-tauri/dist/
 
 # Environment Variables

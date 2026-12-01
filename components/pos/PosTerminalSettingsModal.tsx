@@ -317,6 +317,26 @@ export default function PosTerminalSettingsModal({
                 </div>
               </div>
 
+              {draft.rolTerminal === 'PRINCIPAL' && (
+                <div className="p-3 border border-emerald-200 bg-emerald-50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-emerald-950">App Móvil Android — ELIANA Comandero (.apk)</div>
+                    <div className="text-[11px] text-emerald-800">
+                      Instala el APK en los teléfonos de los meseros y conéctalos por Wi-Fi a{' '}
+                      <b className="font-mono">{localIpDetected || 'IP de este PC'}:4545</b>.
+                    </div>
+                  </div>
+                  <a
+                    href="https://github.com/jungle13/lafincaweb/releases/download/comandero-apk-latest/ELIANA-Comandero.apk"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold whitespace-nowrap text-center"
+                  >
+                    Descargar APK Android
+                  </a>
+                </div>
+              )}
+
               {draft.rolTerminal === 'COMANDERO' && (
                 <div className="p-3 rounded-lg bg-sky-50 border border-sky-200 space-y-2">
                   <div className="font-bold text-sky-950">Opciones de Comandero de Salón</div>

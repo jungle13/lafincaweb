@@ -1,0 +1,92 @@
+name: Build ELIANA Comandero Android (.apk)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'comandero-apk/**'
+      - 'components/comandero/**'
+      - 'lib/comanderoLanClient.ts'
+      - 'vite.comandero.config.ts'
+      - 'capacitor.config.ts'
+      - 'android/**'
+      - '.github/workflows/build-comandero-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android Build-Tools 34
+        run: sdkmanager "build-tools;34.0.0" "platforms;android-34"
+
+      - name: Install dependencies & build Comandero bundle
+        run: |
+          npm ci
+          npm run comandero:build:ui
+          npx cap sync android
+
+      - name: Build Android Release APK
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Zipalign & Sign APK (V1 + V2)
+        run: |
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED_APK="ELIANA-Comandero-aligned.apk"
+          FINAL_APK="ELIANA-Comandero.apk"
+
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > comandero.keystore
+            KS_PASS="${{ secrets.ANDROID_KEYSTORE_PASS }}"
+            KS_ALIAS="${{ secrets.ANDROID_KEY_ALIAS }}"
+          else
+            keytool -genkeypair -v -keystore comandero.keystore -alias eliana -keyalg RSA -keysize 2048 -validity 10000 -storepass eliana2026 -keypass eliana2026 -dname "CN=ELIANA POS, O=ELIANA, C=CO"
+            KS_PASS="eliana2026"
+            KS_ALIAS="eliana"
+          fi
+
+          "$BUILD_TOOLS_DIR/zipalign" -v -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS_DIR/apksigner" sign --ks comandero.keystore --ks-key-alias "$KS_ALIAS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" --out "$FINAL_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$FINAL_APK"
+
+      - name: Upload APK as Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: eliana-comandero-android-apk
+          path: ELIANA-Comandero.apk
+
+      - name: Publish APK Release (keeping desktop latest.json untouched)
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: comandero-apk-latest
+          name: ELIANA Comandero Android (.apk)
+          body: 'Instalador Android (.apk) oficial para meseros en red local Wi-Fi (:4545) de ELIANA POS.'
+          make_latest: false
+          files: ELIANA-Comandero.apk
