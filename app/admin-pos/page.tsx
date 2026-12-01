@@ -16,10 +16,14 @@ import {
   ShieldAlert,
   Unlink,
   Activity,
+  ShieldCheck,
 } from 'lucide-react';
 import PosMonitoringDashboard from '@/components/pos/PosMonitoringDashboard';
+import AdminCargosAccesosTab from '@/components/admin-pos/AdminCargosAccesosTab';
+import type { PosCargoRecord } from '@/lib/rbacPermissions';
+import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 
-type AdminTab = 'MONITOREO' | 'CAJAS' | 'PERSONAL' | 'MESAS' | 'CLIENTES' | 'CATEGORIAS';
+type AdminTab = 'MONITOREO' | 'CAJAS' | 'PERSONAL' | 'ACCESOS' | 'MESAS' | 'CLIENTES' | 'CATEGORIAS';
 
 interface CajaAdmin {
   id: string;
@@ -77,11 +81,9 @@ interface Categoria {
   orden: number;
 }
 
-const PERFILES_OPERATIVOS = ['Mesero', 'Domiciliario', 'Cocinero', 'Personal Caja / Servicio', 'Personal Cocina', 'Dueño / Gerencia'];
-
 export default function AdminPosPage() {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'ADMIN' || user?.username?.toLowerCase() === 'admin';
+  const isAdmin = hasFullSuiteAccess(user);
 
   const [tab, setTab] = useState<AdminTab>('CAJAS');
   const [loading, setLoading] = useState(true);
@@ -90,6 +92,7 @@ export default function AdminPosPage() {
 
   const [cajas, setCajas] = useState<CajaAdmin[]>([]);
   const [operarios, setOperarios] = useState<Operario[]>([]);
+  const [cargos, setCargos] = useState<PosCargoRecord[]>([]);
   const [zonas, setZonas] = useState<Zona[]>([]);
   const [mesas, setMesas] = useState<Mesa[]>([]);
   const [clientes, setClientes] = useState<Cliente[]>([]);
@@ -126,7 +129,10 @@ export default function AdminPosPage() {
         rCat.json(),
       ]);
       if (dCaj?.success) setCajas(dCaj.cajas || []);
-      if (dOp?.success) setOperarios(dOp.operarios || []);
+      if (dOp?.success) {
+        setOperarios(dOp.operarios || []);
+        if (Array.isArray(dOp.cargos)) setCargos(dOp.cargos);
+      }
       if (dZm?.success) {
         setZonas(dZm.zonas || []);
         setMesas(dZm.mesas || []);
@@ -189,6 +195,7 @@ export default function AdminPosPage() {
               { id: 'MONITOREO', label: 'Torre de Control', icon: Activity },
               { id: 'CAJAS', label: `Cajas (${cajas.length})`, icon: Monitor },
               { id: 'PERSONAL', label: `Personal (${operarios.length})`, icon: Users },
+              { id: 'ACCESOS', label: `Cargos y Accesos (${cargos.length})`, icon: ShieldCheck },
               { id: 'MESAS', label: `Zonas (${zonas.length}) y Mesas (${mesas.length})`, icon: MapPin },
               { id: 'CLIENTES', label: `Clientes (${clientes.length})`, icon: UserCheck },
               { id: 'CATEGORIAS', label: `Categorías (${categorias.length})`, icon: Tags },
@@ -387,7 +394,7 @@ export default function AdminPosPage() {
                       setModalOp({
                         username: '',
                         nombre_cajero: '',
-                        cargo_area: 'Mesero',
+                        cargo_area: cargos.find((c) => c.nombre === 'Servicio')?.nombre || cargos[0]?.nombre || 'Servicio',
                         telefono: '',
                         correo: '',
                         rol_sistema: 'OPERATIVO_POS',
@@ -431,7 +438,7 @@ export default function AdminPosPage() {
                               {op.activo ? 'Activo' : 'Inactivo'}
                             </span>
                           </td>
-                          <td className="py-3 px-4 text-right">
+                          <td className="py-3 px-4 text-right space-x-1">
                             <button
                               type="button"
                               onClick={() => setModalOp({ ...op, password_pin: '' })}
@@ -439,6 +446,26 @@ export default function AdminPosPage() {
                             >
                               <Pencil className="w-4 h-4" />
                             </button>
+                            {op.username.toLowerCase() !== 'admin' && op.username.toLowerCase() !== user?.username?.toLowerCase() && (
+                              <button
+                                type="button"
+                                title="Eliminar personal"
+                                onClick={async () => {
+                                  if (!window.confirm(`¿Eliminar permanentemente a ${op.nombre_cajero} (@${op.username})?`)) return;
+                                  const res = await fetch(`/api/operarios?id=${op.id}`, { method: 'DELETE' });
+                                  const d = await res.json();
+                                  if (d?.success) {
+                                    notify('ok', `${op.nombre_cajero} eliminado.`);
+                                    void loadAll();
+                                  } else {
+                                    notify('err', d?.error || 'Error eliminando');
+                                  }
+                                }}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -446,6 +473,16 @@ export default function AdminPosPage() {
                   </table>
                 </div>
               </div>
+            )}
+
+            {/* TAB CARGOS Y ACCESOS */}
+            {tab === 'ACCESOS' && (
+              <AdminCargosAccesosTab
+                cargos={cargos}
+                operarios={operarios}
+                onReload={loadAll}
+                notify={notify}
+              />
             )}
 
             {/* TAB 2: ZONAS Y MESAS */}
@@ -811,16 +848,18 @@ export default function AdminPosPage() {
             <input required placeholder="Nombre completo" value={modalOp.nombre_cajero || ''} onChange={(e) => setModalOp({ ...modalOp, nombre_cajero: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
             <div className="grid grid-cols-2 gap-2">
               <input required disabled={Boolean(modalOp.id)} placeholder="Usuario" value={modalOp.username || ''} onChange={(e) => setModalOp({ ...modalOp, username: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono disabled:bg-slate-100" />
-              <input required={!modalOp.id} placeholder={modalOp.id ? 'Nuevo PIN (opcional)' : 'PIN / Clave'} value={modalOp.password_pin || ''} onChange={(e) => setModalOp({ ...modalOp, password_pin: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono" />
+              <input required={!modalOp.id} minLength={modalOp.password_pin ? 4 : undefined} placeholder={modalOp.id ? 'Nueva clave (mín. 4 díg., opcional)' : 'Clave / PIN (mín. 4 díg.)'} value={modalOp.password_pin || ''} onChange={(e) => setModalOp({ ...modalOp, password_pin: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono" />
             </div>
             <div className="grid grid-cols-2 gap-2">
               <input placeholder="Teléfono" value={modalOp.telefono || ''} onChange={(e) => setModalOp({ ...modalOp, telefono: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
               <input type="email" placeholder="Correo" value={modalOp.correo || ''} onChange={(e) => setModalOp({ ...modalOp, correo: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-xl" />
             </div>
             <div>
-              <label className="font-semibold text-slate-600 block mb-1">Perfil / Cargo</label>
-              <select value={modalOp.cargo_area || 'Mesero'} onChange={(e) => setModalOp({ ...modalOp, cargo_area: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white">
-                {PERFILES_OPERATIVOS.map((p) => <option key={p} value={p}>{p}</option>)}
+              <label className="font-semibold text-slate-600 block mb-1">Cargo</label>
+              <select value={modalOp.cargo_area || 'Servicio'} onChange={(e) => setModalOp({ ...modalOp, cargo_area: e.target.value })} className="w-full px-3 py-2 border border-slate-300 rounded-xl bg-white">
+                {(cargos.length > 0 ? cargos.map((c) => c.nombre) : ['Administración', 'Servicio', 'Bodega', 'Cocinero', 'Domiciliario', 'Vigilante']).map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
               </select>
             </div>
             <div className="flex justify-end gap-2 pt-2">

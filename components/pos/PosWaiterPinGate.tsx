@@ -36,14 +36,14 @@ export default function PosWaiterPinGate({
   onSelectWaiter,
 }: PosWaiterPinGateProps) {
   const meserosList = useMemo(() => {
-    const servicio = operarios.filter(
-      (o) =>
-        o.cargo_area === 'Personal Caja / Servicio' ||
-        String(o.cargo_area).toLowerCase().includes('servicio') ||
-        String(o.cargo_area).toLowerCase().includes('gerencia') ||
-        String(o.cargo_area).toLowerCase().includes('admin')
-    );
-    return servicio.length > 0 ? servicio : operarios;
+    const allowed = operarios.filter((o) => {
+      if (o.acceso_comandas !== undefined || o.acceso_pos_caja !== undefined || o.acceso_admin_total !== undefined) {
+        return Boolean(o.acceso_comandas || o.acceso_pos_caja || o.acceso_admin_total);
+      }
+      const c = String(o.cargo_area || '').toLowerCase();
+      return c.includes('servicio') || c.includes('bodega') || c.includes('admin');
+    });
+    return allowed.length > 0 ? allowed : operarios;
   }, [operarios]);
 
   const [focusedIdx, setFocusedIdx] = useState(0);

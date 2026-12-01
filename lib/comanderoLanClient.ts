@@ -45,6 +45,7 @@ export interface ComanderoLanState {
   productos: ProductoVenta[];
   operarios: OperarioPos[];
   cajasCatalogo?: PosCaja[];
+  idMap?: Record<string, string>;
   lanVersion?: number;
   syncedAt?: string;
 }
@@ -293,6 +294,7 @@ function normalizeStatePayload(data: Record<string, unknown>): ComanderoLanState
     productos: Array.isArray(data?.productos) ? (data.productos as ProductoVenta[]) : [],
     operarios: Array.isArray(data?.operarios) ? (data.operarios as OperarioPos[]) : [],
     cajasCatalogo: Array.isArray(data?.cajasCatalogo) ? (data.cajasCatalogo as PosCaja[]) : undefined,
+    idMap: data?.idMap && typeof data.idMap === 'object' ? (data.idMap as Record<string, string>) : undefined,
     lanVersion: typeof data?.lanVersion === 'number' ? data.lanVersion : undefined,
     syncedAt: data?.syncedAt ? String(data.syncedAt) : undefined,
   };
@@ -339,9 +341,10 @@ export async function triggerLanAutoHeal(
 
 export async function fetchComanderoStateSmart(
   cfg: ComanderoLanConfig,
-  onIpAutoHealed?: (newIp: string) => void
+  onIpAutoHealed?: (newIp: string) => void,
+  options?: { lite?: boolean }
 ): Promise<
-  | { ok: true; transport: 'LAN_CONNECTED'; state: ComanderoLanState; unboundByAdmin?: boolean }
+  | { ok: true; transport: 'LAN_CONNECTED'; state: ComanderoLanState; unboundByAdmin?: boolean; isLite?: boolean }
   | { ok: false; transport: 'WAITING_ESTABLISHMENT_WIFI'; error: string }
 > {
   if (!cfg.hostIp) {
@@ -353,7 +356,10 @@ export async function fetchComanderoStateSmart(
   }
 
   const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
-  const qs = cfg.boundCajaNombre ? `?caja=${encodeURIComponent(cfg.boundCajaNombre)}` : '';
+  const queryParts: string[] = [];
+  if (cfg.boundCajaNombre) queryParts.push(`caja=${encodeURIComponent(cfg.boundCajaNombre)}`);
+  if (options?.lite) queryParts.push('lite=1');
+  const qs = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
   try {
     const res = await fetchWithTimeout(
       `${baseUrl}/lan/state${qs}`,
@@ -376,7 +382,7 @@ export async function fetchComanderoStateSmart(
         }
       }
 
-      return { ok: true, transport: 'LAN_CONNECTED', state: normalized, unboundByAdmin };
+      return { ok: true, transport: 'LAN_CONNECTED', state: normalized, unboundByAdmin, isLite: Boolean(options?.lite) };
     }
   } catch {
     consecutiveLanFailures += 1;

@@ -28,6 +28,7 @@ import {
 import { useSidebar } from '@/context/SidebarContext';
 import { useAuth } from '@/context/AuthContext';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import { canUserAccessPath } from '@/lib/rbacPermissions';
 import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 
 interface NavSection {
@@ -108,14 +109,14 @@ export default function Sidebar() {
     setPendingHref(null);
   }, [pathname]);
 
-  // El Portal Cajero / POS / Comandero es una interfaz hermética; además solo ADMIN tiene acceso al Sidebar
+  // El Portal Cajero / POS / Comandero es una interfaz hermética
   const isCajeroPortal =
     pathname?.startsWith('/libros-apoyo/acceso') ||
     pathname?.startsWith('/libros-apoyo/cajero') ||
     pathname?.startsWith('/pos') ||
     pathname?.startsWith('/comandero');
 
-  if (isCajeroPortal || !isAdmin) return null;
+  if (isCajeroPortal || !user) return null;
 
   return (
     <>
@@ -168,7 +169,12 @@ export default function Sidebar() {
 
         {/* Menú de Navegación Editorial 1px */}
         <nav className="flex-1 py-3 px-2.5 overflow-y-auto space-y-2.5">
-          {NAV_SECTIONS.map((section, sIdx) => (
+          {NAV_SECTIONS.map((section, sIdx) => {
+            const visibleItems = section.items.filter(
+              (item) => (!item.adminOnly || isAdmin) && canUserAccessPath(user, item.href)
+            );
+            if (visibleItems.length === 0) return null;
+            return (
             <div
               key={sIdx}
               className={sIdx > 0 ? 'border-t border-[#DAD8D0] pt-2.5 mt-2.5 space-y-1' : 'space-y-1'}
@@ -179,9 +185,7 @@ export default function Sidebar() {
                 </div>
               )}
 
-              {section.items
-                .filter((item) => !item.adminOnly || isAdmin)
-                .map((item, idx) => {
+              {visibleItems.map((item, idx) => {
                 const Icon = item.icon;
                 const isExact = pathname === item.href;
                 const isPending = pendingHref === item.href;
@@ -222,7 +226,8 @@ export default function Sidebar() {
                 );
               })}
             </div>
-          ))}
+            );
+          })}
         </nav>
 
         {/* Footer Editorial ELIANA */}

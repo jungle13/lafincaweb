@@ -1,13 +1,15 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
+import { canUserAccessPath } from '@/lib/rbacPermissions';
 import LoginForm from './LoginForm';
 
 export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { isAuthenticated, isLoading } = useAuth();
+  const { user, isAuthenticated, isLoading } = useAuth();
 
   // El Portal Cajero (/libros-apoyo/acceso y /libros-apoyo/cajero) es una interfaz hermética
   // con autenticación propia de PIN para cajeros, no debe requerir login administrativo.
@@ -29,6 +31,33 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
 
   if (!isAuthenticated) {
     return <LoginForm />;
+  }
+
+  const currentPath = pathname || '/';
+  if (!canUserAccessPath(user, currentPath)) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-[#DAD8D0] p-6 text-center space-y-3">
+          <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#BE123C]">
+            ACCESO RESTRINGIDO POR CARGO
+          </div>
+          <h2 className="text-base font-bold text-[#111111]">
+            No tienes permisos para acceder a este módulo
+          </h2>
+          <p className="text-xs text-[#57554F]">
+            Tu usuario <span className="font-mono font-bold">@{user?.username}</span> ({user?.cargo || user?.role}) no tiene habilitada la ruta <span className="font-mono">{currentPath}</span>.
+          </p>
+          <div className="pt-2">
+            <Link
+              href="/"
+              className="inline-flex items-center justify-center px-4 h-10 bg-[#111111] text-white font-mono text-xs font-bold uppercase tracking-[0.08em]"
+            >
+              Volver al Hub Principal
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return <>{children}</>;

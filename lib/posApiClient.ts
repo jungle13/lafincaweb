@@ -2,6 +2,7 @@
 
 import { isTauriDesktop } from '@/lib/posHardwareBridge';
 import { sha256HexSafe } from '@/lib/sha256Pure';
+import type { CargoPermissions } from '@/lib/rbacPermissions';
 
 export const DESKTOP_TOKEN_KEY = 'eliana_desktop_auth_token_v1';
 export const OFFLINE_SESSION_KEY = 'eliana_cached_session_v1';
@@ -12,7 +13,9 @@ export const DESKTOP_SERVER_URL_KEY = 'eliana_pos_server_url';
 export interface OfflineUserRecord {
   username: string;
   name: string;
-  role: 'ADMIN' | 'GESTOR' | 'OPERATIVO_POS';
+  role: 'ADMIN' | 'GESTOR' | 'BODEGA' | 'OPERATIVO_POS' | 'SIN_ACCESO';
+  cargo?: string;
+  permissions?: CargoPermissions;
   passHash: string;
   pinHash?: string;
 }
@@ -20,7 +23,9 @@ export interface OfflineUserRecord {
 export interface CachedSessionUser {
   username: string;
   name: string;
-  role: 'ADMIN' | 'GESTOR' | 'OPERATIVO_POS';
+  role: 'ADMIN' | 'GESTOR' | 'BODEGA' | 'OPERATIVO_POS' | 'SIN_ACCESO';
+  cargo?: string;
+  permissions?: CargoPermissions;
   cachedAt: number;
 }
 
@@ -44,7 +49,7 @@ export function getStoredDesktopToken(): string | null {
 }
 
 export function saveDesktopAuthSession(
-  user: { username: string; name: string; role: string },
+  user: { username: string; name: string; role: string; cargo?: string; permissions?: CargoPermissions },
   token?: string,
   offlineUsers?: OfflineUserRecord[]
 ) {
@@ -53,11 +58,15 @@ export function saveDesktopAuthSession(
     localStorage.setItem(DESKTOP_TOKEN_KEY, token);
   }
   const normalizedRole =
-    user.role === 'ADMIN' || user.role === 'GESTOR' ? user.role : 'OPERATIVO_POS';
+    user.role === 'ADMIN' || user.role === 'GESTOR' || user.role === 'BODEGA' || user.role === 'SIN_ACCESO'
+      ? user.role
+      : 'OPERATIVO_POS';
   const session: CachedSessionUser = {
     username: user.username,
     name: user.name,
     role: normalizedRole,
+    ...(user.cargo ? { cargo: user.cargo } : {}),
+    ...(user.permissions ? { permissions: user.permissions } : {}),
     cachedAt: Date.now(),
   };
   localStorage.setItem(OFFLINE_SESSION_KEY, JSON.stringify(session));

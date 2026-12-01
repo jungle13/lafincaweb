@@ -4,8 +4,10 @@ import {
   CAJERO_COOKIE_NAME,
   getAuthEnforcementMode,
   logSecurityAudit,
+  normalizeSystemRole,
   verifyAuthToken,
 } from '@/lib/authServer';
+import { resolveEffectivePermissions } from '@/lib/rbacPermissions';
 
 const PUBLIC_API_PREFIXES = [
   '/api/auth/login',
@@ -101,28 +103,44 @@ export async function middleware(req: NextRequest) {
   const adminToken = extractBearerOrCookie(req, AUTH_COOKIE_NAME);
   const adminSession = await verifyAuthToken(adminToken);
 
-  // Usuario con sesión principal válida (ADMIN, GESTOR, OPERATIVO_POS o legacy admin)
+  // Usuario con sesión principal válida (ADMIN, GESTOR, BODEGA, OPERATIVO_POS o legacy admin)
   if (
     adminSession &&
     (adminSession.role === 'ADMIN' ||
       adminSession.role === 'GESTOR' ||
+      adminSession.role === 'BODEGA' ||
       adminSession.role === 'OPERATIVO_POS' ||
       adminSession.role === 'admin')
   ) {
-    if (
-      adminSession.role === 'OPERATIVO_POS' &&
-      ADMIN_ONLY_API_PREFIXES.some((prefix) => pathname.startsWith(prefix))
-    ) {
-      logSecurityAudit(pathname, req.method, 'FORBIDDEN_OPERATIVO_POS', `user=${adminSession.username}`);
-      if (mode === 'enforce') {
-        return applyCorsHeaders(
-          unauthorizedResponse(
-            pathname,
-            'Tu rol OPERATIVO_POS no tiene permisos para módulos administrativos.',
-            403
-          ),
-          corsOrigin
-        );
+    const normRole = normalizeSystemRole(adminSession.role, adminSession.username);
+    const perms = resolveEffectivePermissions({
+      username: adminSession.username,
+      role: normRole,
+      cargoArea: adminSession.cargo,
+      cargoRecord: adminSession.permissions,
+    });
+
+    const isCosteoRoute = pathname.startsWith('/api/costeo-diario');
+    const isCatalogRead = (pathname.startsWith('/api/catalogo') || pathname.startsWith('/api/periodos')) && req.method === 'GET';
+    const isAdminOnly = ADMIN_ONLY_API_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+
+    if (!perms.acceso_admin_total && isAdminOnly) {
+      const allowedByBodega =
+        (isCosteoRoute && (perms.acceso_costeo || perms.acceso_ingreso_rapido)) ||
+        (isCatalogRead && (perms.acceso_costeo || perms.acceso_ingreso_rapido));
+
+      if (!allowedByBodega) {
+        logSecurityAudit(pathname, req.method, 'FORBIDDEN_ROLE', `user=${adminSession.username}`);
+        if (mode === 'enforce') {
+          return applyCorsHeaders(
+            unauthorizedResponse(
+              pathname,
+              'Tu cargo no tiene permisos para acceder a este módulo administrativo.',
+              403
+            ),
+            corsOrigin
+          );
+        }
       }
     }
     return applyCorsHeaders(NextResponse.next(), corsOrigin);

@@ -35,16 +35,19 @@ export default function ComanderoPinScreen({
   const badge = getTransportBadgeInfo(transportMode, hostLabel);
 
   const meseros = useMemo(() => {
-    const servicio = operarios.filter((o) => {
+    const allowed = operarios.filter((o) => {
+      if (o.acceso_comandas !== undefined || o.acceso_pos_caja !== undefined || o.acceso_admin_total !== undefined) {
+        return Boolean(o.acceso_comandas || o.acceso_pos_caja || o.acceso_admin_total);
+      }
       const cargo = String(o.cargo_area || '').toLowerCase();
       return (
         cargo.includes('servicio') ||
         cargo.includes('caja') ||
-        cargo.includes('gerencia') ||
+        cargo.includes('bodega') ||
         cargo.includes('admin')
       );
     });
-    return servicio.length > 0 ? servicio : operarios;
+    return allowed.length > 0 ? allowed : operarios;
   }, [operarios]);
 
   const [selectedWaiter, setSelectedWaiter] = useState<OperarioPos | null>(null);

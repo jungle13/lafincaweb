@@ -1,9 +1,10 @@
 {
-  "appVersion": "1.0.9",
+  "appVersion": "1.2.0",
   "publishedAt": "2026-12-01",
   "releaseNotes": [
-    "Impresión remota automática en Cocina para Comanderos APK operando vía Datos Móviles 4G / Nube (pos_cola_impresion)",
-    "Fix definitivo en ELIANA Comandero APK v1.0.9: Notch Android 15+, ruta /lan/action, cantidad de ítems y Modo Oscuro completo"
+    "Adición de productos 0ms optimista en POS Escritorio y APK Android + corrección de salto a mesas al abrir ticket en APK",
+    "Nuevo tab guiado inline MENÚ DEL DÍA (Proteína, Principio, Sopa + buscador libre) en POS y Comanderos",
+    "Gestión de Cargos, eliminación de personal, claves unificadas (1234) y Matriz de Accesos RBAC en Administración POS"
   ],
   "modules": {
     "POS": {

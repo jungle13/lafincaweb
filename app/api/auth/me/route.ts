@@ -4,6 +4,7 @@ import {
   normalizeSystemRole,
   verifyAuthToken,
 } from '@/lib/authServer';
+import { resolveEffectivePermissions } from '@/lib/rbacPermissions';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,6 +17,12 @@ export async function GET(req: NextRequest) {
   }
 
   const normalizedRole = normalizeSystemRole(session.role, session.username);
+  const permissions = resolveEffectivePermissions({
+    username: session.username,
+    role: normalizedRole,
+    cargoArea: session.cargo,
+    cargoRecord: session.permissions,
+  });
 
   return NextResponse.json({
     authenticated: true,
@@ -23,6 +30,8 @@ export async function GET(req: NextRequest) {
       username: session.username,
       name: session.name,
       role: normalizedRole,
+      cargo: session.cargo || undefined,
+      permissions,
     },
   });
 }

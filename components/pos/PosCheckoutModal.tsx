@@ -39,12 +39,6 @@ interface PosCheckoutModalProps {
 }
 
 const BILLETES = [2000, 5000, 10000, 20000, 50000, 100000, 200000];
-const AREAS_CONSUMO = [
-  { id: 'Personal Cocina', label: 'Personal Cocina', match: ['Personal Cocina'] },
-  { id: 'Personal Servicio', label: 'Personal Servicio', match: ['Personal Servicio', 'Personal Caja / Servicio'] },
-  { id: 'Administrativos', label: 'Administrativos', match: ['Administrativos', 'Dueño / Gerencia'] },
-  { id: 'Cortesía', label: 'Cortesía', match: ['Cortesía', 'Cortesía / Degustación'] },
-] as const;
 
 type FocusZone =
   | 'ITEMS_MASTER_CHECK'
@@ -88,7 +82,7 @@ export default function PosCheckoutModal({
   // Estado de Consumo Interno / Crédito
   const [clienteCreditoNombre, setClienteCreditoNombre] = useState(ordenActiva.cliente_nombre || '');
   const [clienteCreditoTel, setClienteCreditoTel] = useState(ordenActiva.cliente_telefono || '');
-  const [areaConsumo, setAreaConsumo] = useState<string>('Personal Cocina');
+  const [areaConsumo, setAreaConsumo] = useState<string>('Todos');
   const [consumoNota, setConsumoNota] = useState('');
 
   // Pagos registrados (inicializado desde BD) y checkboxes de insumos
@@ -118,9 +112,26 @@ export default function PosCheckoutModal({
   const finalConfirmRef = useRef<HTMLButtonElement | null>(null);
   const submittingRef = useRef(false);
 
+  const AREAS_CONSUMO = useMemo(() => {
+    const cargoSet = new Set<string>();
+    for (const op of operarios) {
+      if (op.cargo_area && op.aplica_consumo_personal !== false) {
+        cargoSet.add(op.cargo_area);
+      }
+    }
+    const list: Array<{ id: string; label: string }> = [{ id: 'Todos', label: 'Todos los Empleados' }];
+    for (const c of Array.from(cargoSet)) {
+      list.push({ id: c, label: c });
+    }
+    list.push({ id: 'Cortesía', label: 'Cortesía' });
+    return list;
+  }, [operarios]);
+
   const operariosConsumoArea = useMemo(() => {
-    const areaObj = AREAS_CONSUMO.find((a) => a.id === areaConsumo) || AREAS_CONSUMO[0];
-    return operarios.filter((op) => (areaObj.match as readonly string[]).includes(op.cargo_area));
+    if (areaConsumo === 'Cortesía') return [];
+    const elegibles = operarios.filter((op) => op.aplica_consumo_personal !== false);
+    if (areaConsumo === 'Todos') return elegibles;
+    return elegibles.filter((op) => op.cargo_area === areaConsumo);
   }, [operarios, areaConsumo]);
 
   const prodTaxMap = useMemo(() => {

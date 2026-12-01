@@ -98,6 +98,7 @@ import PosInventoryModule from '@/components/pos/PosInventoryModule';
 import PosCheckoutModal from '@/components/pos/PosCheckoutModal';
 import PosSupervisorPinModal from '@/components/pos/PosSupervisorPinModal';
 import PosWaiterPinGate from '@/components/pos/PosWaiterPinGate';
+import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
 import { PosExitConfirmModal, PosOpenShiftGate } from '@/components/pos/PosShiftGateModal';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { evaluateCheckoutLock, isComanderoActionAllowed } from '@/lib/posMultiTerminal';
@@ -195,6 +196,9 @@ export default function PosAppShell({
   const [posConfig, setPosConfig] = useState<ElianaPosConfig>(DEFAULT_ELIANA_POS_CONFIG);
   const effectiveLanHost = posConfig.rolTerminal === 'PRINCIPAL' ? '127.0.0.1:4545' : posConfig.ipCajaPrincipal;
   const failedLanOpRetriesRef = useRef<Map<string, number>>(new Map());
+  const orderMutationChainRef = useRef<Promise<void>>(Promise.resolve());
+  const inFlightPosMutationsRef = useRef(0);
+  const debouncedPosSyncRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [activeTab, setActiveTab] = useState<PosTab>(initialTab);
 
   useEffect(() => {
@@ -552,7 +556,9 @@ export default function PosAppShell({
 
   const applyPosPayload = useCallback((data: Record<string, unknown>) => {
     setMesas((data.mesas as PosMesa[]) || []);
-    setOrdenes((data.ordenes as PosOrden[]) || []);
+    if (inFlightPosMutationsRef.current === 0) {
+      setOrdenes((data.ordenes as PosOrden[]) || []);
+    }
     if (Array.isArray(data.productos)) setProductos(data.productos as ProductoVenta[]);
     setSesionActiva((data.sesionActiva as SesionCaja) || null);
     if (Array.isArray(data.sesionesHoy)) setSesionesHoy(data.sesionesHoy as SesionCajaResumenHoy[]);
@@ -1088,7 +1094,7 @@ export default function PosAppShell({
   const categoriasProductos = useMemo(() => {
     const cats = new Set<string>();
     productos.forEach((p) => cats.add(p.categoria || 'General'));
-    return ['TODAS', ...Array.from(cats)];
+    return ['TODAS', 'MENÚ DEL DÍA', ...Array.from(cats)];
   }, [productos]);
 
   const productosFiltrados = useMemo(() => {
@@ -1208,41 +1214,106 @@ export default function PosAppShell({
     }
   }, [executePosAction, fetchPosState, focusCapture, notify]);
 
+  const scheduleDebouncedLiveSync = useCallback(() => {
+    if (debouncedPosSyncRef.current) clearTimeout(debouncedPosSyncRef.current);
+    debouncedPosSyncRef.current = setTimeout(() => {
+      if (inFlightPosMutationsRef.current === 0) {
+        void fetchPosState('live');
+      }
+    }, 350);
+  }, [fetchPosState]);
+
   const handleAgregarProducto = useCallback(
     async (prod: ProductoVenta, cantidad = 1) => {
       if (prod.es_compuesto && prod.grupos_compuesto && prod.grupos_compuesto.length > 0) {
         setCompoundWizardProd(prod);
         return;
       }
-      setBusyAction(true);
-      try {
-        const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-          orden_id: ordenActiva?.id,
-          canal_venta: ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR',
-          mesa_numero: ordenActiva?.mesa_numero || null,
-          items: [
-            {
-              producto_id: prod.id,
-              codigo_producto: prod.codigo,
-              nombre_producto: prod.nombre,
-              categoria: prod.categoria,
-              cantidad,
-              unidad: 'Und',
-              precio_unitario: Number(prod.precio_total || 0),
-            },
-          ],
-        });
-        await fetchPosState();
-        if (res.orden?.id) setOrdenActivaId(res.orden.id);
-        setCaptureInput('');
-        focusCapture();
-      } catch (e: unknown) {
-        notify('err', e instanceof Error ? e.message : 'Error agregando producto');
-      } finally {
-        setBusyAction(false);
+
+      const unitPrice = Number(prod.precio_total || 0);
+      const targetOrdenId = ordenActiva?.id || null;
+      const targetCanal = ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR';
+      const targetMesaNum = ordenActiva?.mesa_numero || null;
+      const tempItemId = `opt-pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+      setCaptureInput('');
+      focusCapture();
+
+      // 1. Actualización optimista inmediata en <1ms cuando ya hay cuenta activa
+      if (targetOrdenId) {
+        setOrdenes((prev) =>
+          prev.map((ord) => {
+            if (ord.id !== targetOrdenId) return ord;
+            const nextItems: PosOrdenItem[] = [
+              ...(ord.items || []),
+              {
+                id: tempItemId,
+                orden_id: ord.id,
+                producto_id: prod.id,
+                codigo_producto: prod.codigo,
+                nombre_producto: prod.nombre,
+                categoria: prod.categoria,
+                estacion_comanda: 'COCINA_PARRILLA',
+                cantidad,
+                unidad: 'Und',
+                precio_unitario: unitPrice,
+                subtotal: Math.round(cantidad * unitPrice),
+                notas_comanda: null,
+                estado_comanda: 'PENDIENTE',
+              },
+            ];
+            const nextSub = nextItems
+              .filter((i) => i.estado_comanda !== 'ANULADO')
+              .reduce((a, b) => a + Number(b.subtotal || 0), 0);
+            return {
+              ...ord,
+              items: nextItems,
+              subtotal_bruto: nextSub,
+              gran_total: Math.max(
+                0,
+                nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)
+              ),
+            };
+          })
+        );
       }
+
+      // 2. Cola secuencial sin bloquear UI
+      inFlightPosMutationsRef.current += 1;
+      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+        try {
+          const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+            orden_id: targetOrdenId || undefined,
+            canal_venta: targetCanal,
+            mesa_numero: targetMesaNum,
+            items: [
+              {
+                producto_id: prod.id,
+                codigo_producto: prod.codigo,
+                nombre_producto: prod.nombre,
+                categoria: prod.categoria,
+                cantidad,
+                unidad: 'Und',
+                precio_unitario: unitPrice,
+              },
+            ],
+          });
+          if (res.orden?.id) {
+            setOrdenActivaId(res.orden.id);
+          }
+          if (!targetOrdenId) {
+            await fetchPosState('live');
+          }
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error agregando producto');
+          await fetchPosState('live');
+        } finally {
+          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+          scheduleDebouncedLiveSync();
+        }
+      });
     },
-    [ordenActiva, executePosAction, fetchPosState, focusCapture, notify]
+    [ordenActiva, executePosAction, fetchPosState, scheduleDebouncedLiveSync, focusCapture, notify]
   );
 
   const handleConfirmCompoundProduct = useCallback(
@@ -1416,23 +1487,51 @@ export default function PosAppShell({
         );
         return;
       }
-      setBusyAction(true);
-      try {
-        await executePosAction('ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
-          orden_id: ordenActiva.id,
-          item_id: item.id,
-          cantidad: nextQty,
-          precio_unitario: item.precio_unitario,
-          notas_comanda: item.notas_comanda || null,
-        });
-        await fetchPosState();
-      } catch (e: unknown) {
-        notify('err', e instanceof Error ? e.message : 'Error actualizando cantidad');
-      } finally {
-        setBusyAction(false);
-      }
+
+      const targetOrdenId = ordenActiva.id;
+      setOrdenes((prev) =>
+        prev.map((ord) => {
+          if (ord.id !== targetOrdenId) return ord;
+          const nextItems = (ord.items || []).map((it) =>
+            it.id === item.id
+              ? { ...it, cantidad: nextQty, subtotal: Math.round(nextQty * Number(item.precio_unitario || 0)) }
+              : it
+          );
+          const nextSub = nextItems
+            .filter((i) => i.estado_comanda !== 'ANULADO')
+            .reduce((a, b) => a + Number(b.subtotal || 0), 0);
+          return {
+            ...ord,
+            items: nextItems,
+            subtotal_bruto: nextSub,
+            gran_total: Math.max(
+              0,
+              nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)
+            ),
+          };
+        })
+      );
+
+      inFlightPosMutationsRef.current += 1;
+      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+        try {
+          await executePosAction('ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
+            orden_id: targetOrdenId,
+            item_id: item.id,
+            cantidad: nextQty,
+            precio_unitario: item.precio_unitario,
+            notas_comanda: item.notas_comanda || null,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error actualizando cantidad');
+          await fetchPosState('live');
+        } finally {
+          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+          scheduleDebouncedLiveSync();
+        }
+      });
     },
-    [ordenActiva, handleAnularItem, handleAgregarProducto, executePosAction, fetchPosState, notify]
+    [ordenActiva, handleAnularItem, handleAgregarProducto, executePosAction, fetchPosState, scheduleDebouncedLiveSync, notify]
   );
 
   const handleConfirmarCancelarTicket = useCallback(async () => {
@@ -3817,6 +3916,17 @@ export default function PosAppShell({
                     })}
                   </div>
                 </div>
+                {catFiltro === 'MENÚ DEL DÍA' ? (
+                  <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                    <PosMenuDelDiaInline
+                      productos={productos}
+                      onSelectProduct={(p) => {
+                        setNavZone('PRODUCTS');
+                        void handleAgregarProducto(p, 1);
+                      }}
+                    />
+                  </div>
+                ) : (
                 <div className="flex-1 overflow-y-auto p-2 sm:p-2.5">
                   <div className="border-t border-l border-zinc-300 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
                     {productosFiltrados.map((p, pIdx) => {
@@ -3827,7 +3937,6 @@ export default function PosAppShell({
                           ref={(el) => {
                             productCardRefs.current[pIdx] = el;
                           }}
-                          disabled={busyAction}
                           onClick={() => {
                             setFocusedProductIndex(pIdx);
                             setNavZone('PRODUCTS');
@@ -3849,6 +3958,7 @@ export default function PosAppShell({
                     })}
                   </div>
                 </div>
+                )}
               </div>
             )}
           </div>
@@ -4992,8 +5102,11 @@ export default function PosAppShell({
 
             <div>
               <label className="block text-xs font-bold text-zinc-700 mb-1.5">Seleccionar Domiciliario:</label>
-              <div className="grid grid-cols-3 gap-2">
-                {(['Domiciliario 1', 'Domiciliario 2', 'Domiciliario 3'] as const).map((rep) => {
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {(operarios.filter((o) => o.es_domiciliario || o.cargo_area.toLowerCase().includes('domicil')).length > 0
+                  ? operarios.filter((o) => o.es_domiciliario || o.cargo_area.toLowerCase().includes('domicil')).map((o) => o.nombre_cajero)
+                  : ['Domiciliario 1', 'Domiciliario 2', 'Domiciliario 3']
+                ).map((rep) => {
                   const active = domRepartidor === rep;
                   return (
                     <button
@@ -5108,8 +5221,11 @@ export default function PosAppShell({
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              {(['Domiciliario 1', 'Domiciliario 2', 'Domiciliario 3'] as const).map((rep) => (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {(operarios.filter((o) => o.es_domiciliario || o.cargo_area.toLowerCase().includes('domicil')).length > 0
+                ? operarios.filter((o) => o.es_domiciliario || o.cargo_area.toLowerCase().includes('domicil')).map((o) => o.nombre_cajero)
+                : ['Domiciliario 1', 'Domiciliario 2', 'Domiciliario 3']
+              ).map((rep) => (
                 <button
                   key={rep}
                   type="button"

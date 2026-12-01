@@ -1,3 +1,4 @@
+import { canUserAccessPath, type CargoPermissions } from '@/lib/rbacPermissions';
 import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 
 export type PosModuleKey =
@@ -185,10 +186,14 @@ export function computeHubUpdateState(
 
 export function filterSuiteModulesForUser(
   modules: ComputedModuleCardState[],
-  user?: { username?: string | null; role?: string | null } | null
+  user?: {
+    username?: string | null;
+    role?: string | null;
+    permissions?: Partial<CargoPermissions> | null;
+  } | null
 ): ComputedModuleCardState[] {
   if (hasFullSuiteAccess(user)) {
     return modules;
   }
-  return modules.filter((m) => m.cashierAllowed);
+  return modules.filter((m) => canUserAccessPath(user, m.href));
 }

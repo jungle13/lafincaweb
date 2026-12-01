@@ -41,6 +41,7 @@ import {
   isTauriDesktop,
 } from '@/lib/empresaConfig';
 import { getColombiaDateStr } from '@/lib/dateUtils';
+import { canUserAccessPath } from '@/lib/rbacPermissions';
 import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 import {
   getLocalIpAddress,
@@ -377,9 +378,8 @@ export default function WelcomePage() {
 
   const permittedModules = useMemo(() => {
     if (isAdmin) return ALL_MODULES;
-    if (userRole === 'GESTOR') return ALL_MODULES.filter((m) => m.roles.includes('GESTOR'));
-    return ALL_MODULES.filter((m) => m.roles.includes('OPERATIVO_POS'));
-  }, [isAdmin, userRole]);
+    return ALL_MODULES.filter((m) => canUserAccessPath(user, m.href));
+  }, [isAdmin, user]);
 
   const visibleModules = useMemo(() => {
     const q = search.trim().toLowerCase();

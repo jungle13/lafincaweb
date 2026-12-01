@@ -2,11 +2,14 @@
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import type { SystemRole } from '@/lib/authServer';
+import { resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
 
 export interface AuthUser {
   username: string;
   name: string;
   role: SystemRole;
+  cargo?: string;
+  permissions?: CargoPermissions;
 }
 
 interface AuthContextType {
@@ -22,10 +25,18 @@ const STORAGE_KEY = 'eliana_auth_session';
 function resolveClientRole(rawRole: unknown, username?: string): SystemRole {
   const cleanUser = String(username || '').trim().toLowerCase();
   const cleanRole = String(rawRole || '').trim().toUpperCase();
-  if (cleanUser === 'admin' || cleanRole === 'ADMIN') return 'ADMIN';
-  if (cleanRole === 'GESTOR' || cleanRole === 'SUPERVISOR') return 'GESTOR';
-  if (cleanRole === 'OPERATIVO_POS' || cleanRole === 'CAJERO' || cleanRole === 'MESERO') return 'OPERATIVO_POS';
-  if (cleanUser === 'eliana' || cleanUser === 'arturo') return 'GESTOR';
+  if (
+    cleanUser === 'admin' ||
+    cleanUser === 'eliana' ||
+    cleanUser === 'arturo' ||
+    cleanUser === 'jackeline' ||
+    cleanRole === 'ADMIN' ||
+    cleanRole === 'GESTOR'
+  ) {
+    return 'ADMIN';
+  }
+  if (cleanRole === 'BODEGA') return 'BODEGA';
+  if (cleanRole === 'SIN_ACCESO') return 'SIN_ACCESO';
   return 'OPERATIVO_POS';
 }
 
@@ -53,6 +64,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               username: data.user.username,
               name: data.user.name,
               role: resolveClientRole(data.user.role, data.user.username),
+              cargo: data.user.cargo,
+              permissions: resolveEffectivePermissions({
+                username: data.user.username,
+                role: data.user.role,
+                cargoArea: data.user.cargo,
+                cargoRecord: data.user.permissions,
+              }),
             };
             setUser(authUser);
             localStorage.setItem(STORAGE_KEY, JSON.stringify(authUser));
@@ -106,6 +124,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           username: data.user.username,
           name: data.user.name,
           role: resolveClientRole(data.user.role, data.user.username),
+          cargo: data.user.cargo,
+          permissions: resolveEffectivePermissions({
+            username: data.user.username,
+            role: data.user.role,
+            cargoArea: data.user.cargo,
+            cargoRecord: data.user.permissions,
+          }),
         };
         setUser(authUser);
         localStorage.setItem(STORAGE_KEY, JSON.stringify(authUser));

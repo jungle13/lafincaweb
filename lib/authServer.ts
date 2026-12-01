@@ -1,14 +1,18 @@
+import { SUPER_ADMIN_USERNAMES, type CargoPermissions } from '@/lib/rbacPermissions';
+
 export const AUTH_COOKIE_NAME = 'la_finca_token';
 export const CAJERO_COOKIE_NAME = 'la_finca_cajero_token';
 
 export type AuthEnforcementMode = 'audit' | 'enforce';
 
-export type SystemRole = 'ADMIN' | 'GESTOR' | 'OPERATIVO_POS';
+export type SystemRole = 'ADMIN' | 'GESTOR' | 'BODEGA' | 'OPERATIVO_POS' | 'SIN_ACCESO';
 
 export interface VerifiedSession {
   username: string;
   name: string;
   role: SystemRole | 'admin' | 'cajero';
+  cargo?: string;
+  permissions?: CargoPermissions;
   iat: number;
   exp: number;
 }
@@ -16,11 +20,11 @@ export interface VerifiedSession {
 export function normalizeSystemRole(rawRole: string | undefined | null, username?: string | null): SystemRole {
   const cleanUser = String(username || '').trim().toLowerCase();
   const cleanRole = String(rawRole || '').trim().toUpperCase();
-  if (cleanUser === 'admin' || cleanRole === 'ADMIN') return 'ADMIN';
+  if ((SUPER_ADMIN_USERNAMES as readonly string[]).includes(cleanUser) || cleanRole === 'ADMIN') return 'ADMIN';
   if (cleanRole === 'GESTOR' || cleanRole === 'SUPERVISOR') return 'GESTOR';
+  if (cleanRole === 'BODEGA') return 'BODEGA';
+  if (cleanRole === 'SIN_ACCESO') return 'SIN_ACCESO';
   if (cleanRole === 'OPERATIVO_POS' || cleanRole === 'CAJERO' || cleanRole === 'MESERO') return 'OPERATIVO_POS';
-  // Compatibilidad con cuentas administrativas previas (eliana, arturo)
-  if (cleanUser === 'eliana' || cleanUser === 'arturo') return 'GESTOR';
   return 'OPERATIVO_POS';
 }
 
@@ -29,12 +33,12 @@ interface ServerUserRecord {
   name: string;
 }
 
-// Credenciales por defecto solo en servidor (para no romper acceso actual si no se ha definido AUTH_USERS_JSON).
-// Recomendado en producción: definir AUTH_USERS_JSON en Vercel con contraseñas fuertes.
+// Credenciales por defecto solo en servidor (unificadas a 1234, mín. 4 dígitos).
 const DEFAULT_SERVER_USERS: Record<string, ServerUserRecord> = {
-  admin: { password: '123', name: 'Admin' },
-  eliana: { password: '123', name: 'Eliana' },
-  arturo: { password: '123', name: 'Arturo' },
+  admin: { password: '1234', name: 'Admin' },
+  eliana: { password: '1234', name: 'Eliana' },
+  arturo: { password: '1234', name: 'Arturo' },
+  jackeline: { password: '1234', name: 'Jackeline' },
 };
 
 function getAuthSecret(): string {
@@ -101,7 +105,13 @@ async function importHmacKey(usage: 'sign' | 'verify'): Promise<CryptoKey> {
 }
 
 export async function signAuthToken(
-  payload: { username: string; name: string; role: SystemRole | 'admin' | 'cajero' },
+  payload: {
+    username: string;
+    name: string;
+    role: SystemRole | 'admin' | 'cajero';
+    cargo?: string;
+    permissions?: CargoPermissions;
+  },
   ttlSeconds = 2592000 // 30 días
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
@@ -109,6 +119,8 @@ export async function signAuthToken(
     username: payload.username,
     name: payload.name,
     role: payload.role,
+    ...(payload.cargo ? { cargo: payload.cargo } : {}),
+    ...(payload.permissions ? { permissions: payload.permissions } : {}),
     iat: now,
     exp: now + ttlSeconds,
   };

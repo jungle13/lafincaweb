@@ -1,30 +1,34 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Users, Plus, Pencil, Phone, Mail, Briefcase, Check, X, ShieldCheck, UserCheck, UserX } from 'lucide-react';
+import { Users, Plus, Pencil, Trash2, Phone, Mail, Briefcase, Check, X, ShieldCheck, UserCheck, UserX } from 'lucide-react';
 
 interface OperarioRow {
   id: string;
   username: string;
   nombre_cajero: string;
   rol: string;
-  rol_sistema: 'GESTOR' | 'OPERATIVO_POS';
-  cargo_area: 'Personal Cocina' | 'Personal Caja / Servicio' | 'Dueño / Gerencia';
+  rol_sistema: string;
+  cargo_area: string;
   telefono: string;
   correo: string;
   activo: boolean;
 }
 
-const CARGOS: Array<OperarioRow['cargo_area']> = [
-  'Personal Caja / Servicio',
-  'Personal Cocina',
-  'Dueño / Gerencia',
+const DEFAULT_CARGOS = [
+  'Servicio',
+  'Bodega',
+  'Cocinero',
+  'Domiciliario',
+  'Vigilante',
+  'Administración',
 ];
 
 export default function OperariosPage() {
   const [operarios, setOperarios] = useState<OperarioRow[]>([]);
+  const [cargosList, setCargosList] = useState<string[]>(DEFAULT_CARGOS);
   const [loading, setLoading] = useState(true);
-  const [filtroCargo, setFiltroCargo] = useState<'TODOS' | OperarioRow['cargo_area']>('TODOS');
+  const [filtroCargo, setFiltroCargo] = useState<string>('TODOS');
   const [showFormModal, setShowFormModal] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -34,8 +38,8 @@ export default function OperariosPage() {
   const [nombreCajero, setNombreCajero] = useState('');
   const [telefono, setTelefono] = useState('');
   const [correo, setCorreo] = useState('');
-  const [cargoArea, setCargoArea] = useState<OperarioRow['cargo_area']>('Personal Caja / Servicio');
-  const [rolSistema, setRolSistema] = useState<'GESTOR' | 'OPERATIVO_POS'>('OPERATIVO_POS');
+  const [cargoArea, setCargoArea] = useState<string>('Servicio');
+  const [rolSistema, setRolSistema] = useState<string>('OPERATIVO_POS');
   const [passwordPin, setPasswordPin] = useState('1234');
   const [activo, setActivo] = useState(true);
 
@@ -46,6 +50,9 @@ export default function OperariosPage() {
       const data = await res.json();
       if (res.ok && data?.success) {
         setOperarios(data.operarios || []);
+        if (Array.isArray(data.cargos) && data.cargos.length > 0) {
+          setCargosList(data.cargos.map((c: { nombre: string }) => c.nombre));
+        }
       }
     } finally {
       setLoading(false);
@@ -67,7 +74,7 @@ export default function OperariosPage() {
     setNombreCajero('');
     setTelefono('');
     setCorreo('');
-    setCargoArea('Personal Caja / Servicio');
+    setCargoArea('Servicio');
     setRolSistema('OPERATIVO_POS');
     setPasswordPin('1234');
     setActivo(true);
@@ -81,8 +88,8 @@ export default function OperariosPage() {
     setNombreCajero(op.nombre_cajero);
     setTelefono(op.telefono || '');
     setCorreo(op.correo || '');
-    setCargoArea(op.cargo_area || 'Personal Caja / Servicio');
-    setRolSistema(op.rol_sistema === 'GESTOR' ? 'GESTOR' : 'OPERATIVO_POS');
+    setCargoArea(op.cargo_area || 'Servicio');
+    setRolSistema(op.rol_sistema || 'OPERATIVO_POS');
     setPasswordPin('');
     setActivo(op.activo);
     setErrorMsg('');
@@ -162,7 +169,7 @@ export default function OperariosPage() {
 
         {/* Filtros táctiles por Cargo */}
         <div className="flex items-center gap-2 flex-wrap">
-          {(['TODOS', ...CARGOS] as const).map((cargo) => {
+          {(['TODOS', ...cargosList] as const).map((cargo) => {
             const active = filtroCargo === cargo;
             return (
               <button
@@ -240,14 +247,32 @@ export default function OperariosPage() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => openEdit(op)}
-                  className="w-full py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  Editar Datos y Contacto
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openEdit(op)}
+                    className="flex-1 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    Editar Datos
+                  </button>
+                  {op.username.toLowerCase() !== 'admin' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!window.confirm(`¿Eliminar a ${op.nombre_cajero} (@${op.username})?`)) return;
+                        const res = await fetch(`/api/operarios?id=${op.id}`, { method: 'DELETE' });
+                        const d = await res.json();
+                        if (d?.success) void loadOperarios();
+                        else alert(d?.error || 'Error eliminando');
+                      }}
+                      title="Eliminar personal"
+                      className="p-2.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -339,9 +364,9 @@ export default function OperariosPage() {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="font-bold text-slate-700 block mb-1.5">Cargo / Área</label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  {CARGOS.map((c) => (
+                <label className="font-bold text-slate-700 block mb-1.5">Cargo / Área (Permisos configurables en Admin POS)</label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {cargosList.map((c) => (
                     <button
                       key={c}
                       type="button"
@@ -355,34 +380,6 @@ export default function OperariosPage() {
                       {c}
                     </button>
                   ))}
-                </div>
-              </div>
-
-              <div className="sm:col-span-2">
-                <label className="font-bold text-slate-700 block mb-1.5">Nivel de Acceso en Plataforma</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setRolSistema('OPERATIVO_POS')}
-                    className={`px-3 py-2.5 rounded-xl border text-xs font-bold cursor-pointer ${
-                      rolSistema === 'OPERATIVO_POS'
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-700 border-slate-300'
-                    }`}
-                  >
-                    Operativo POS (POS + Libro de Caja)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRolSistema('GESTOR')}
-                    className={`px-3 py-2.5 rounded-xl border text-xs font-bold cursor-pointer ${
-                      rolSistema === 'GESTOR'
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-slate-50 text-slate-700 border-slate-300'
-                    }`}
-                  >
-                    Gestor (11 módulos operativos)
-                  </button>
                 </div>
               </div>
 

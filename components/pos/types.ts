@@ -1,15 +1,25 @@
+import type { CargoPermissions, PosCargoRecord } from '@/lib/rbacPermissions';
+
 export type PosTab = 'VENTAS' | 'MESAS' | 'DOMICILIOS' | 'PRODUCTOS' | 'INVENTARIO' | 'VENTAS_DIA' | 'CORTE';
+
+export type PosCargo = PosCargoRecord;
 
 export interface OperarioPos {
   id: string;
   username: string;
   nombre_cajero: string;
-  cargo_area: 'Personal Cocina' | 'Personal Caja / Servicio' | 'Dueño / Gerencia';
+  cargo_area: string;
   telefono?: string;
   correo?: string;
   rol_sistema?: string;
   has_pin?: boolean;
   pin_hash?: string;
+  permisos_override?: Partial<CargoPermissions> | null;
+  acceso_admin_total?: boolean;
+  acceso_pos_caja?: boolean;
+  acceso_comandas?: boolean;
+  es_domiciliario?: boolean;
+  aplica_consumo_personal?: boolean;
 }
 
 export interface ComponenteCompuestoElegido {

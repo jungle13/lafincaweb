@@ -61,6 +61,15 @@ export default function ComanderoMobileApp() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const idMapRef = useRef<Record<string, string>>({});
+  const activeMesaNumeroRef = useRef<number | null>(null);
+  const inFlightMutationsRef = useRef(0);
+  const mutationChainRef = useRef<Promise<void>>(Promise.resolve());
+  const pollCycleRef = useRef(0);
+  const debouncedSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasCatalogRef = useRef(false);
+  hasCatalogRef.current = state.productos.length > 0 && state.operarios.length > 0;
+
   const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
     setTimeout(() => setToast(null), 2800);
@@ -92,10 +101,13 @@ export default function ComanderoMobileApp() {
     [notify]
   );
 
-  const syncFromServer = useCallback(async (): Promise<ComanderoLanState | null> => {
+  const syncFromServer = useCallback(async (forceFull = false): Promise<ComanderoLanState | null> => {
     if (!lanConfig.hostIp || !lanConfig.boundCajaId) return null;
 
-    const res = await fetchComanderoStateSmart(lanConfig, handleIpAutoHealed);
+    pollCycleRef.current += 1;
+    const useLite = !forceFull && hasCatalogRef.current && pollCycleRef.current % 15 !== 0;
+
+    const res = await fetchComanderoStateSmart(lanConfig, handleIpAutoHealed, { lite: useLite });
     setTransportMode(res.transport);
     if (res.ok) {
       setConsecutiveMisses(0);
@@ -113,7 +125,20 @@ export default function ComanderoMobileApp() {
         notify('err', 'Este dispositivo fue liberado desde Administración POS.');
         return null;
       }
-      setState(res.state);
+      if (res.state.idMap) {
+        idMapRef.current = { ...idMapRef.current, ...res.state.idMap };
+      }
+      setState((prev) => ({
+        mesas: res.state.mesas,
+        // No pisar el carrito optimista mientras haya mutaciones en vuelo
+        ordenes: inFlightMutationsRef.current > 0 ? prev.ordenes : res.state.ordenes,
+        productos: res.isLite || res.state.productos.length === 0 ? prev.productos : res.state.productos,
+        operarios: res.isLite || res.state.operarios.length === 0 ? prev.operarios : res.state.operarios,
+        cajasCatalogo: res.state.cajasCatalogo || prev.cajasCatalogo,
+        idMap: { ...(prev.idMap || {}), ...(res.state.idMap || {}) },
+        lanVersion: res.state.lanVersion,
+        syncedAt: res.state.syncedAt,
+      }));
       return res.state;
     }
 
@@ -123,9 +148,9 @@ export default function ComanderoMobileApp() {
 
   useEffect(() => {
     if (!lanConfig.hostIp || !lanConfig.boundCajaId) return;
-    void syncFromServer();
+    void syncFromServer(true);
     const poll = setInterval(() => {
-      void syncFromServer();
+      void syncFromServer(false);
     }, 2000);
     return () => clearInterval(poll);
   }, [lanConfig.hostIp, lanConfig.boundCajaId, syncFromServer]);
@@ -135,14 +160,51 @@ export default function ComanderoMobileApp() {
     return () => clearInterval(timer);
   }, []);
 
-  // Si la orden abierta en pantalla fue cobrada o anulada en Caja Principal, regresar al mapa de mesas al instante
+  // Transición transparente si la orden off-ord-* se graduó a UUID en Supabase; solo salir si la mesa realmente se liberó/facturó
   useEffect(() => {
-    if (!activeOrdenId) return;
-    const found = state.ordenes.find((o) => o.id === activeOrdenId);
-    if (!found || (found.estado !== 'ABIERTA' && found.estado !== 'PRECUENTA')) {
-      setActiveOrdenId(null);
-      notify('ok', 'Mesa actualizada o liberada desde Caja.');
+    if (!activeOrdenId) {
+      activeMesaNumeroRef.current = null;
+      return;
     }
+    const found = state.ordenes.find((o) => o.id === activeOrdenId);
+    if (found) {
+      if (found.estado === 'ABIERTA' || found.estado === 'PRECUENTA') {
+        activeMesaNumeroRef.current = found.mesa_numero ?? activeMesaNumeroRef.current;
+        return;
+      }
+    }
+
+    // 1. Verificar si el ID temporal fue mapeado al UUID real en idMap
+    const mappedId = idMapRef.current[activeOrdenId];
+    if (mappedId && mappedId !== activeOrdenId) {
+      const mappedOrd = state.ordenes.find(
+        (o) => o.id === mappedId && (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA')
+      );
+      if (mappedOrd) {
+        setActiveOrdenId(mappedOrd.id);
+        return;
+      }
+    }
+
+    // 2. Verificar si la misma mesa sigue abierta bajo un nuevo UUID
+    if (activeMesaNumeroRef.current !== null) {
+      const sameMesaOpen = state.ordenes.find(
+        (o) =>
+          o.mesa_numero === activeMesaNumeroRef.current &&
+          (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA')
+      );
+      if (sameMesaOpen) {
+        idMapRef.current[activeOrdenId] = sameMesaOpen.id;
+        setActiveOrdenId(sameMesaOpen.id);
+        return;
+      }
+    }
+
+    if (inFlightMutationsRef.current > 0) return;
+
+    setActiveOrdenId(null);
+    activeMesaNumeroRef.current = null;
+    notify('ok', 'Mesa actualizada o liberada desde Caja.');
   }, [state.ordenes, activeOrdenId, notify]);
 
   // Botón físico / gesto Atrás nativo en Android
@@ -241,6 +303,7 @@ export default function ComanderoMobileApp() {
       }
       await triggerHaptic(ImpactStyle.Light);
       const nextState = await syncFromServer();
+      activeMesaNumeroRef.current = mesa.numero;
       const targetId =
         res.orden?.id ||
         nextState?.ordenes.find(
@@ -249,6 +312,7 @@ export default function ComanderoMobileApp() {
             o.mesa_numero === mesa.numero
         )?.id;
       if (targetId) {
+        activeMesaNumeroRef.current = mesa.numero;
         setActiveOrdenId(targetId);
       }
     } finally {
@@ -277,42 +341,98 @@ export default function ComanderoMobileApp() {
     }
   };
 
-  const addProductDirect = async (
+  const scheduleQuickLanSync = useCallback(() => {
+    if (debouncedSyncTimerRef.current) clearTimeout(debouncedSyncTimerRef.current);
+    debouncedSyncTimerRef.current = setTimeout(() => {
+      if (inFlightMutationsRef.current === 0) {
+        void syncFromServer(false);
+      }
+    }, 350);
+  }, [syncFromServer]);
+
+  const addProductDirect = (
     prod: ProductoVenta,
     componentes?: ComponenteCompuestoElegido[],
     extraUnitPrice = 0,
     notas?: string
   ) => {
     if (!activeOrden || !activeWaiter) return;
-    setBusy(true);
-    try {
-      const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
-        orden_id: activeOrden.id,
-        canal_venta: activeOrden.canal_venta,
-        mesa_numero: activeOrden.mesa_numero,
-        mesero_nombre: activeWaiter.nombre_cajero,
-        items: [
+    const unitPrice = Number(prod.precio_total || 0) + extraUnitPrice;
+    const tempItemId = `opt-item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const targetOrderId = activeOrden.id;
+    const canal = activeOrden.canal_venta;
+    const mesaNum = activeOrden.mesa_numero;
+    const waiterName = activeWaiter.nombre_cajero;
+
+    // 1. Actualización optimista en <1ms (sin bloquear tarjetas)
+    setState((prev) => ({
+      ...prev,
+      ordenes: prev.ordenes.map((ord) => {
+        if (ord.id !== targetOrderId) return ord;
+        const nextItems: PosOrdenItem[] = [
+          ...(ord.items || []),
           {
+            id: tempItemId,
+            orden_id: ord.id,
             producto_id: prod.id,
             codigo_producto: prod.codigo,
             nombre_producto: prod.nombre,
             categoria: prod.categoria,
+            estacion_comanda: 'COCINA_PARRILLA',
             cantidad: 1,
-            precio_unitario: Number(prod.precio_total || 0) + extraUnitPrice,
+            unidad: 'Und',
+            precio_unitario: unitPrice,
+            subtotal: unitPrice,
             notas_comanda: notas || null,
             componentes_compuesto: componentes || null,
+            estado_comanda: 'PENDIENTE',
           },
-        ],
-      });
-      if (!res.success) {
-        notify('err', res.error || 'No se pudo agregar el producto.');
-        return;
+        ];
+        const nextSub = nextItems
+          .filter((i) => i.estado_comanda !== 'ANULADO')
+          .reduce((a, b) => a + Number(b.subtotal || 0), 0);
+        return {
+          ...ord,
+          items: nextItems,
+          subtotal_bruto: nextSub,
+          gran_total: Math.max(0, nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)),
+        };
+      }),
+    }));
+    void triggerHaptic(ImpactStyle.Light);
+
+    // 2. Envío secuencial en segundo plano
+    inFlightMutationsRef.current += 1;
+    mutationChainRef.current = mutationChainRef.current.then(async () => {
+      try {
+        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+        const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
+          orden_id: resolvedOrdId,
+          canal_venta: canal,
+          mesa_numero: mesaNum,
+          mesero_nombre: waiterName,
+          items: [
+            {
+              producto_id: prod.id,
+              codigo_producto: prod.codigo,
+              nombre_producto: prod.nombre,
+              categoria: prod.categoria,
+              cantidad: 1,
+              precio_unitario: unitPrice,
+              notas_comanda: notas || null,
+              componentes_compuesto: componentes || null,
+            },
+          ],
+        });
+        if (!res.success) {
+          notify('err', res.error || 'No se pudo agregar el producto.');
+          void syncFromServer(false);
+        }
+      } finally {
+        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        scheduleQuickLanSync();
       }
-      await triggerHaptic(ImpactStyle.Light);
-      await syncFromServer();
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const handleAddProduct = (prod: ProductoVenta) => {
@@ -320,37 +440,67 @@ export default function ComanderoMobileApp() {
       setCompoundTarget(prod);
       return;
     }
-    void addProductDirect(prod);
+    addProductDirect(prod);
   };
 
-  const handleChangeQty = async (item: PosOrdenItem, delta: number) => {
+  const handleChangeQty = (item: PosOrdenItem, delta: number) => {
     if (!activeOrden) return;
     const nextQty = Number(item.cantidad || 1) + delta;
-    setBusy(true);
-    try {
-      let res;
-      if (nextQty <= 0) {
-        res = await sendComanderoOpSmart(lanConfig, 'ANULAR_ITEM_ORDEN', {
-          orden_id: activeOrden.id,
-          item_id: item.id,
-        });
-      } else {
-        res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
-          orden_id: activeOrden.id,
-          item_id: item.id,
-          cantidad: nextQty,
-          precio_unitario: Number(item.precio_unitario || 0),
-        });
+    const targetOrderId = activeOrden.id;
+
+    // 1. Actualización optimista inmediata
+    setState((prev) => ({
+      ...prev,
+      ordenes: prev.ordenes.map((ord) => {
+        if (ord.id !== targetOrderId) return ord;
+        const nextItems =
+          nextQty <= 0
+            ? (ord.items || []).filter((it) => it.id !== item.id)
+            : (ord.items || []).map((it) =>
+                it.id === item.id
+                  ? { ...it, cantidad: nextQty, subtotal: Math.round(nextQty * Number(it.precio_unitario || 0)) }
+                  : it
+              );
+        const nextSub = nextItems
+          .filter((i) => i.estado_comanda !== 'ANULADO')
+          .reduce((a, b) => a + Number(b.subtotal || 0), 0);
+        return {
+          ...ord,
+          items: nextItems,
+          subtotal_bruto: nextSub,
+          gran_total: Math.max(0, nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)),
+        };
+      }),
+    }));
+    void triggerHaptic(ImpactStyle.Light);
+
+    // 2. Envío secuencial en segundo plano
+    inFlightMutationsRef.current += 1;
+    mutationChainRef.current = mutationChainRef.current.then(async () => {
+      try {
+        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+        const resolvedItemId = idMapRef.current[item.id] || item.id;
+        const res =
+          nextQty <= 0
+            ? await sendComanderoOpSmart(lanConfig, 'ANULAR_ITEM_ORDEN', {
+                orden_id: resolvedOrdId,
+                item_id: resolvedItemId,
+              })
+            : await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
+                orden_id: resolvedOrdId,
+                item_id: resolvedItemId,
+                cantidad: nextQty,
+                precio_unitario: Number(item.precio_unitario || 0),
+              });
+        if (!res.success) {
+          notify('err', res.error || 'No se pudo actualizar la cantidad.');
+          void syncFromServer(false);
+        }
+      } finally {
+        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        scheduleQuickLanSync();
       }
-      if (!res.success) {
-        notify('err', res.error || 'No se pudo actualizar la cantidad.');
-        return;
-      }
-      await triggerHaptic(ImpactStyle.Light);
-      await syncFromServer();
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const handleUpdateNote = async (item: PosOrdenItem, note: string) => {

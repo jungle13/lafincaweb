@@ -9,6 +9,12 @@ import {
   validateAdminCredentials,
   type SystemRole,
 } from '@/lib/authServer';
+import {
+  FULL_ADMIN_PERMISSIONS,
+  hasAnyInteractiveAccess,
+  resolveEffectivePermissions,
+  type CargoPermissions,
+} from '@/lib/rbacPermissions';
 import { createLogger } from '@/lib/logger';
 
 export const dynamic = 'force-dynamic';
@@ -43,16 +49,33 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let resolvedUser: { username: string; name: string; role: SystemRole } | null = null;
+    let resolvedUser: {
+      username: string;
+      name: string;
+      role: SystemRole;
+      cargo: string;
+      permissions: CargoPermissions;
+    } | null = null;
 
-    // 1. Validar primero contra usuarios registrados en Supabase (libro_caja_usuarios)
+    const cargosByName = new Map<string, Partial<CargoPermissions>>();
+
+    // 1. Validar primero contra usuarios registrados en Supabase (libro_caja_usuarios + pos_cargos)
     try {
       const supabase = getSupabase();
-      const { data: dbUsers, error: dbErr } = await supabase
-        .from('libro_caja_usuarios')
-        .select('username, nombre_cajero, rol, rol_sistema, password_pin, password_sistema, activo')
-        .ilike('username', username)
-        .limit(1);
+      const [{ data: cargosRows }, { data: dbUsers, error: dbErr }] = await Promise.all([
+        supabase.from('pos_cargos').select('*'),
+        supabase
+          .from('libro_caja_usuarios')
+          .select('username, nombre_cajero, rol, rol_sistema, cargo_area, permisos_override, password_pin, password_sistema, activo')
+          .ilike('username', username)
+          .limit(1),
+      ]);
+
+      for (const c of cargosRows || []) {
+        if (c?.nombre) {
+          cargosByName.set(String(c.nombre).trim().toLowerCase(), c as Partial<CargoPermissions>);
+        }
+      }
 
       if (dbErr) {
         console.warn('[POST /api/auth/login] Error consultando libro_caja_usuarios:', dbErr.message);
@@ -62,10 +85,28 @@ export async function POST(req: NextRequest) {
       if (dbUser && dbUser.activo !== false) {
         const expectedPass = String(dbUser.password_sistema || dbUser.password_pin || '').trim();
         if (expectedPass && expectedPass === password) {
+          const uname = String(dbUser.username).trim().toLowerCase();
+          const role = normalizeSystemRole(dbUser.rol_sistema || dbUser.rol, uname);
+          const cargoName = String(dbUser.cargo_area || 'Servicio').trim();
+          const permissions = resolveEffectivePermissions({
+            username: uname,
+            role,
+            cargoArea: cargoName,
+            cargoRecord: cargosByName.get(cargoName.toLowerCase()),
+            override: (dbUser.permisos_override as Partial<CargoPermissions> | null) || null,
+          });
           resolvedUser = {
-            username: String(dbUser.username).trim().toLowerCase(),
+            username: uname,
             name: String(dbUser.nombre_cajero || dbUser.username).trim(),
-            role: normalizeSystemRole(dbUser.rol_sistema || dbUser.rol, dbUser.username),
+            role: permissions.acceso_admin_total
+              ? 'ADMIN'
+              : permissions.acceso_costeo || permissions.acceso_ingreso_rapido
+                ? 'BODEGA'
+                : hasAnyInteractiveAccess(permissions)
+                  ? 'OPERATIVO_POS'
+                  : 'SIN_ACCESO',
+            cargo: cargoName,
+            permissions,
           };
         }
       }
@@ -73,14 +114,21 @@ export async function POST(req: NextRequest) {
       console.warn('[POST /api/auth/login] Fallback a credenciales de servidor:', dbErr);
     }
 
-    // 2. Fallback a credenciales de servidor (admin / eliana / arturo / AUTH_USERS_JSON)
+    // 2. Fallback a credenciales de servidor (admin / eliana / arturo / jackeline / AUTH_USERS_JSON)
     if (!resolvedUser) {
       const validServerUser = validateAdminCredentials(username, password);
       if (validServerUser) {
+        const role = normalizeSystemRole(undefined, validServerUser.username);
+        const permissions = resolveEffectivePermissions({
+          username: validServerUser.username,
+          role,
+        });
         resolvedUser = {
           username: validServerUser.username,
           name: validServerUser.name,
-          role: normalizeSystemRole(undefined, validServerUser.username),
+          role,
+          cargo: 'Administración',
+          permissions,
         };
       }
     }
@@ -92,10 +140,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (!hasAnyInteractiveAccess(resolvedUser.permissions)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `El cargo "${resolvedUser.cargo}" no tiene módulos habilitados para iniciar sesión.`,
+        },
+        { status: 403 }
+      );
+    }
+
     const token = await signAuthToken({
       username: resolvedUser.username,
       name: resolvedUser.name,
       role: resolvedUser.role,
+      cargo: resolvedUser.cargo,
+      permissions: resolvedUser.permissions,
     });
 
     // Generar catálogo de hashes offline para permitir inicio de sesión y PIN de supervisor sin internet en el .exe
@@ -103,6 +163,8 @@ export async function POST(req: NextRequest) {
       username: string;
       name: string;
       role: SystemRole;
+      cargo?: string;
+      permissions?: CargoPermissions;
       passHash: string;
       pinHash?: string;
     }> = [];
@@ -110,7 +172,7 @@ export async function POST(req: NextRequest) {
       const supabase = getSupabase();
       const { data: allUsers } = await supabase
         .from('libro_caja_usuarios')
-        .select('username, nombre_cajero, rol, rol_sistema, password_pin, password_sistema, pos_pin, activo')
+        .select('username, nombre_cajero, rol, rol_sistema, cargo_area, permisos_override, password_pin, password_sistema, pos_pin, activo')
         .eq('activo', true);
 
       for (const u of allUsers || []) {
@@ -118,13 +180,23 @@ export async function POST(req: NextRequest) {
         const pass = String(u.password_sistema || u.password_pin || '').trim();
         if (!uname || !pass) continue;
         const role = normalizeSystemRole(u.rol_sistema || u.rol, uname);
+        const cargoName = String(u.cargo_area || 'Servicio').trim();
+        const permissions = resolveEffectivePermissions({
+          username: uname,
+          role,
+          cargoArea: cargoName,
+          cargoRecord: cargosByName.get(cargoName.toLowerCase()),
+          override: (u.permisos_override as Partial<CargoPermissions> | null) || null,
+        });
         const passHash = crypto.createHash('sha256').update(`${uname}:${pass}`).digest('hex');
         const pinRaw = String(u.pos_pin || u.password_pin || pass).trim();
         const pinHash = crypto.createHash('sha256').update(`pin:${uname}:${pinRaw}`).digest('hex');
         offlineUsers.push({
           username: uname,
           name: String(u.nombre_cajero || uname).trim(),
-          role,
+          role: permissions.acceso_admin_total ? 'ADMIN' : role,
+          cargo: cargoName,
+          permissions,
           passHash,
           pinHash,
         });
@@ -136,6 +208,8 @@ export async function POST(req: NextRequest) {
           username: resolvedUser.username,
           name: resolvedUser.name,
           role: resolvedUser.role,
+          cargo: resolvedUser.cargo,
+          permissions: resolvedUser.permissions || FULL_ADMIN_PERMISSIONS,
           passHash: crypto
             .createHash('sha256')
             .update(`${resolvedUser.username}:${password}`)

@@ -9,6 +9,7 @@ import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import { createLogger } from '@/lib/logger';
 import { getContiguousTableAnalysis, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
 import { evaluateCheckoutLock, hashWaiterPin, isComanderoActionAllowed } from '@/lib/posMultiTerminal';
+import { resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -173,6 +174,7 @@ export async function GET(request: Request) {
     let saldosCreditosRpc: any[] = [];
     let movimientosInventario: any[] | null = null;
     let operariosRows: any[] | null = null;
+    let cargosRows: any[] | null = null;
     let categoriasRows: any[] | null = null;
     let zonasRows: any[] | null = null;
     let clientesRows: any[] | null = null;
@@ -184,6 +186,7 @@ export async function GET(request: Request) {
         { data: saldosRpcData },
         { data: movsInvData },
         { data: opsData },
+        { data: cargosData },
         { data: catsData },
         { data: zonasData },
         { data: clisData },
@@ -208,10 +211,10 @@ export async function GET(request: Request) {
           .limit(200),
         supabase
           .from('libro_caja_usuarios')
-          .select('id, username, nombre_cajero, cargo_area, telefono, correo, rol_sistema, pos_pin, password_pin')
-          .neq('username', 'admin')
+          .select('id, username, nombre_cajero, cargo_area, permisos_override, telefono, correo, rol_sistema, pos_pin, password_pin')
           .eq('activo', true)
           .order('nombre_cajero', { ascending: true }),
+        supabase.from('pos_cargos').select('*').order('orden', { ascending: true }).order('nombre', { ascending: true }),
         supabase.from('pos_categorias').select('id, nombre, es_inventariable, orden').eq('activa', true).order('orden', { ascending: true }),
         supabase.from('pos_zonas').select('id, nombre, orden').eq('activa', true).order('orden', { ascending: true }),
         supabase.from('pos_clientes').select('id, nombre, telefono, direccion, barrio').eq('activo', true).order('nombre', { ascending: true }),
@@ -240,20 +243,38 @@ export async function GET(request: Request) {
       creditosMovs = credMovsData || [];
       saldosCreditosRpc = Array.isArray(saldosRpcData) ? saldosRpcData : [];
       movimientosInventario = movsInvData || [];
+      const cargosByName = new Map<string, Partial<CargoPermissions>>();
+      for (const c of cargosData || []) {
+        if (c?.nombre) cargosByName.set(String(c.nombre).trim().toLowerCase(), c as Partial<CargoPermissions>);
+      }
+      cargosRows = cargosData || [];
       operariosRows = await Promise.all(
         (opsData || []).map(async (op: any) => {
           const rawPin = String(op.pos_pin || op.password_pin || '').trim();
           const pin_hash = rawPin ? await hashWaiterPin(String(op.id), rawPin) : undefined;
+          const cargoName = String(op.cargo_area || 'Servicio').trim();
+          const perms = resolveEffectivePermissions({
+            username: op.username,
+            role: op.rol_sistema,
+            cargoArea: cargoName,
+            cargoRecord: cargosByName.get(cargoName.toLowerCase()),
+            override: (op.permisos_override as Partial<CargoPermissions> | null) || null,
+          });
           return {
             id: op.id,
             username: op.username,
             nombre_cajero: op.nombre_cajero,
-            cargo_area: op.cargo_area,
+            cargo_area: cargoName,
             telefono: op.telefono,
             correo: op.correo,
             rol_sistema: op.rol_sistema,
             has_pin: Boolean(rawPin),
             ...(pin_hash ? { pin_hash } : {}),
+            acceso_admin_total: perms.acceso_admin_total,
+            acceso_pos_caja: perms.acceso_pos_caja,
+            acceso_comandas: perms.acceso_comandas,
+            es_domiciliario: perms.es_domiciliario,
+            aplica_consumo_personal: perms.aplica_consumo_personal,
           };
         })
       );
@@ -611,6 +632,7 @@ export async function GET(request: Request) {
       gananciaEstimadaHoy: Math.round(gananciaEstimadaHoy),
       ...(movimientosInventario !== null ? { movimientosInventario } : {}),
       ...(operariosRows !== null ? { operarios: operariosRows } : {}),
+      ...(cargosRows !== null ? { cargos: cargosRows } : {}),
       ...(categoriasRows !== null ? { categorias: categoriasRows } : {}),
       ...(zonasRows !== null ? { zonas: zonasRows } : {}),
       ...(clientesRows !== null ? { clientes: clientesRows } : {}),
