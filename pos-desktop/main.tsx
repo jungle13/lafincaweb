@@ -32,8 +32,10 @@ import {
   minimizeDesktopApp,
   openExternalBrowser,
   openSuiteModuleWindow,
+  syncLanNodeConfigToRust,
   type DesktopUpdateProgress,
 } from '@/lib/posHardwareBridge';
+import { isTauriDesktop } from '@/lib/empresaConfig';
 import {
   computeHubUpdateState,
   type ComputedModuleCardState,
@@ -70,6 +72,7 @@ function DesktopAuthGate() {
   useEffect(() => {
     const loadedCfg = loadElianaPosConfig();
     setPosConfig(loadedCfg);
+    void syncLanNodeConfigToRust(loadedCfg);
     setServerUrl(getApiBaseUrl());
     const cached = getCachedOfflineSession();
     const token = getStoredDesktopToken();
@@ -438,8 +441,48 @@ function DesktopAuthGate() {
   );
 }
 
+function WebLanComanderoBootstrap() {
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    const cfg = loadElianaPosConfig();
+    const host =
+      typeof window !== 'undefined' && window.location.host
+        ? window.location.host
+        : cfg.ipCajaPrincipal;
+    const nextCfg: ElianaPosConfig = {
+      ...cfg,
+      rolTerminal: 'COMANDERO',
+      ipCajaPrincipal: host,
+      imprimirComandasPorPrincipal: true,
+    };
+    saveElianaPosConfig(nextCfg);
+    setReady(true);
+  }, []);
+
+  if (!ready) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F4F3EF] font-mono text-xs text-[#57554F]">
+        Conectando Comandero a Caja Principal...
+      </div>
+    );
+  }
+
+  return (
+    <PosAppShell
+      user={null}
+      initialTab="MESAS"
+      isStandaloneDesktop={false}
+    />
+  );
+}
+
+const isLanWebOrComanderoRoute =
+  typeof window !== 'undefined' &&
+  (!isTauriDesktop() || window.location.pathname.startsWith('/comandero'));
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <DesktopAuthGate />
+    {isLanWebOrComanderoRoute ? <WebLanComanderoBootstrap /> : <DesktopAuthGate />}
   </React.StrictMode>
 );

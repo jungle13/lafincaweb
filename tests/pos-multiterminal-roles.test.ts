@@ -3,6 +3,7 @@ import {
   evaluateCheckoutLock,
   hashWaiterPin,
   isComanderoActionAllowed,
+  isLoopbackOrSelfLanHost,
 } from '../lib/posMultiTerminal';
 
 describe('posMultiTerminal (Roles, Candado Anti-Doble-Cobro y PIN Mesero)', () => {
@@ -57,5 +58,23 @@ describe('posMultiTerminal (Roles, Candado Anti-Doble-Cobro y PIN Mesero)', () =
     expect(h1).toBe(h2);
     expect(h1).not.toBe(h3);
     expect(h1.length).toBe(64);
+  });
+
+  it('valida candado LAN por milisegundos y bloquea loopback/auto-IP en terminales secundarias', () => {
+    const now = 1_700_000_000_000;
+    const lanLocked = {
+      estado: 'ABIERTA',
+      bloqueada_cobro_por: 'CAJA PRINCIPAL',
+      bloqueada_cobro_hasta_ms: now + 45_000,
+    };
+    expect(evaluateCheckoutLock(lanLocked, 'CAJA AUXILIAR', now).code).toBe(
+      'ORDER_LOCKED_BY_OTHER_CAJA'
+    );
+    expect(evaluateCheckoutLock(lanLocked, 'CAJA AUXILIAR', now + 60_000)).toEqual({ ok: true });
+
+    expect(isLoopbackOrSelfLanHost('127.0.0.1:4545', '192.168.1.50')).toBe(true);
+    expect(isLoopbackOrSelfLanHost('localhost:4545', '192.168.1.50')).toBe(true);
+    expect(isLoopbackOrSelfLanHost('192.168.1.50:4545', '192.168.1.50')).toBe(true);
+    expect(isLoopbackOrSelfLanHost('192.168.1.100:4545', '192.168.1.50')).toBe(false);
   });
 });

@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { createHash } from 'crypto';
 import { checkRateLimit } from '@/lib/authServer';
+
+function hashCajaPassword(cajaId: string, password: string): string {
+  return createHash('sha256').update(`caja:${cajaId}:${password.trim()}`).digest('hex');
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -20,7 +25,7 @@ export async function GET(req: NextRequest) {
     if (deviceId) {
       const { data: boundCaja } = await supabase
         .from('pos_cajas')
-        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa')
+        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja')
         .eq('device_id', deviceId)
         .eq('activa', true)
         .maybeSingle();
@@ -31,7 +36,14 @@ export async function GET(req: NextRequest) {
           updateIp.ip_local = ipLocal;
         }
         await supabase.from('pos_cajas').update(updateIp).eq('id', boundCaja.id);
-        const resolvedCaja = { ...boundCaja, ip_local: ipLocal || boundCaja.ip_local };
+        const { password_caja, ...safeBound } = boundCaja as Record<string, unknown>;
+        const resolvedCaja = {
+          ...safeBound,
+          ip_local: ipLocal || boundCaja.ip_local,
+          password_hash: password_caja
+            ? hashCajaPassword(String(boundCaja.id), String(password_caja))
+            : undefined,
+        };
         return NextResponse.json({
           success: true,
           bound: true,
@@ -43,22 +55,35 @@ export async function GET(req: NextRequest) {
 
     const { data: allCajas, error } = await supabase
       .from('pos_cajas')
-      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa')
+      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja')
       .eq('activa', true)
       .order('es_principal', { ascending: false })
       .order('nombre', { ascending: true });
 
     if (error) throw error;
 
-    const cajasLibres = (allCajas || []).filter((c: { device_id?: string | null }) => !c.device_id);
-    const existePrincipalVinculada = (allCajas || []).some(
-      (c: { es_principal?: boolean; device_id?: string | null }) => c.es_principal && Boolean(c.device_id)
+    const safeCajas = (allCajas || []).map((c) => {
+      const { password_caja, ...rest } = c;
+      return {
+        ...rest,
+        password_hash: password_caja
+          ? hashCajaPassword(String(c.id), String(password_caja))
+          : undefined,
+      };
+    });
+
+    const cajasLibres = safeCajas.filter(
+      (c) => !c.device_id && c.tipo_terminal !== 'COMANDERO_SALON'
+    );
+    const existePrincipalVinculada = safeCajas.some(
+      (c) => c.es_principal && Boolean(c.device_id)
     );
 
     return NextResponse.json({
       success: true,
       bound: false,
       cajasLibres,
+      cajasCatalogo: safeCajas,
       existePrincipalVinculada,
     });
   } catch (err: unknown) {

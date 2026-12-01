@@ -526,6 +526,23 @@ export async function openExternalBrowser(url: string): Promise<void> {
   await invokeTauri<void>('open_external_browser', { url });
 }
 
+function isComanderoTerminal(cfg: ElianaPosConfig): boolean {
+  if (cfg.rolTerminal === 'COMANDERO') return true;
+  if (typeof window !== 'undefined') {
+    if (window.location.pathname.startsWith('/comandero')) return true;
+    try {
+      const rawBound = localStorage.getItem('eliana_bound_caja_v1');
+      if (rawBound) {
+        const parsed = JSON.parse(rawBound) as { tipo_terminal?: string };
+        if (parsed?.tipo_terminal === 'COMANDERO_SALON') return true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
 async function sendRawTicketOutput(
   title: string,
   rawText: string,
@@ -533,7 +550,17 @@ async function sendRawTicketOutput(
   printerIpOverride?: string,
   pdfMeta?: { categoria: PrintablePdfCategory; consecutivo: string; prefix?: string }
 ): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string }> {
-  const printerIp = printerIpOverride || cfg.ipImpresora || '127.0.0.1:9100';
+  const upTitle = (title || '').toUpperCase();
+  let stationPrinter = '';
+  if (cfg.impresorasEstaciones) {
+    for (const [estKey, estIp] of Object.entries(cfg.impresorasEstaciones)) {
+      if (estIp && upTitle.includes(estKey.toUpperCase())) {
+        stationPrinter = estIp;
+        break;
+      }
+    }
+  }
+  const printerIp = printerIpOverride || stationPrinter || cfg.ipImpresora || '127.0.0.1:9100';
 
   if (pdfMeta) {
     await archivePrintableAsPdf({
@@ -545,7 +572,7 @@ async function sendRawTicketOutput(
     });
   }
 
-  if (cfg.rolTerminal === 'COMANDERO' && cfg.imprimirComandasPorPrincipal !== false && cfg.ipCajaPrincipal) {
+  if (isComanderoTerminal(cfg) && cfg.imprimirComandasPorPrincipal !== false && cfg.ipCajaPrincipal) {
     const remoteRes = await lanRemotePrint(cfg.ipCajaPrincipal, { printerIp, content: rawText });
     if (remoteRes.ok) return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser' };
     if (!isTauriDesktop()) {
@@ -647,7 +674,7 @@ export async function openCashDrawer(
   modelOverride?: ModeloCajon
 ): Promise<{ ok: boolean; error?: string }> {
   const cfg = loadElianaPosConfig();
-  if (cfg.rolTerminal === 'COMANDERO') {
+  if (isComanderoTerminal(cfg)) {
     return { ok: false, error: 'Terminal Comandero no tiene permitido abrir el cajón.' };
   }
   if (isTauriDesktop()) {
@@ -731,14 +758,44 @@ function getLanHeaders(): Record<string, string> {
   return h;
 }
 
-export async function checkLanHealth(ipCajaPrincipal: string): Promise<boolean> {
+export async function syncLanNodeConfigToRust(cfg: ElianaPosConfig): Promise<void> {
+  if (!isTauriDesktop()) return;
+  await invokeTauri('configure_lan_node', {
+    rolTerminal: cfg.rolTerminal || 'PRINCIPAL',
+    cajaNombre: cfg.nombreCaja || 'Caja 1',
+    lanSharedKey: cfg.lanSharedKey || '',
+    defaultPrinterIp: cfg.ipImpresora || '127.0.0.1:9100',
+  });
+}
+
+export interface LanHealthResult {
+  ok: boolean;
+  isPrimaryServer?: boolean;
+  rolTerminal?: string;
+  cajaNombre?: string;
+  error?: string;
+}
+
+export async function checkLanHealth(ipCajaPrincipal: string): Promise<LanHealthResult> {
   try {
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/health`, {
-      signal: AbortSignal.timeout(1800),
+      signal: AbortSignal.timeout(2000),
     });
-    return res.ok;
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      isPrimaryServer?: boolean;
+      rolTerminal?: string;
+      cajaNombre?: string;
+    };
+    return {
+      ok: Boolean(data?.ok),
+      isPrimaryServer: data?.isPrimaryServer,
+      rolTerminal: data?.rolTerminal,
+      cajaNombre: data?.cajaNombre,
+    };
   } catch {
-    return false;
+    return { ok: false, error: 'Sin respuesta del servidor LAN' };
   }
 }
 
@@ -748,7 +805,7 @@ export async function lanSyncSnapshot(ipCajaPrincipal: string, snapshot: unknown
       method: 'POST',
       headers: getLanHeaders(),
       body: JSON.stringify(snapshot),
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(2500),
     });
   } catch {
     // ignore if LAN server is not active (e.g. web browser mode)
@@ -763,6 +820,7 @@ export async function lanGetState<T = Record<string, unknown>>(
     const qs = cajaNombre ? `?caja=${encodeURIComponent(cajaNombre)}` : '';
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/state${qs}`, {
       headers: getLanHeaders(),
+      cache: 'no-store',
       signal: AbortSignal.timeout(2500),
     });
     if (!res.ok) return null;
@@ -781,9 +839,12 @@ export async function lanPostAction<T = Record<string, unknown>>(
       method: 'POST',
       headers: getLanHeaders(),
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(3000),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => null)) as T | null;
+      return errData;
+    }
     return (await res.json()) as T;
   } catch {
     return null;
@@ -814,6 +875,7 @@ export async function lanGetPendingOps(
 ): Promise<Array<Record<string, unknown>>> {
   try {
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/pending`, {
+      headers: getLanHeaders(),
       cache: 'no-store',
       signal: AbortSignal.timeout(2500),
     });
@@ -833,13 +895,45 @@ export async function lanAckPendingOps(
   try {
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/pending/ack`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getLanHeaders(),
       body: JSON.stringify({ opIds }),
       signal: AbortSignal.timeout(2500),
     });
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+export async function lanGetIdMap(ipCajaPrincipal: string): Promise<Record<string, string>> {
+  try {
+    const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/id-map`, {
+      headers: getLanHeaders(),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(2000),
+    });
+    if (!res.ok) return {};
+    const data = (await res.json()) as { idMap?: Record<string, string> };
+    return data?.idMap && typeof data.idMap === 'object' ? data.idMap : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function lanMergeIdMap(
+  ipCajaPrincipal: string,
+  idMap: Record<string, string>
+): Promise<void> {
+  if (!idMap || Object.keys(idMap).length === 0) return;
+  try {
+    await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/id-map`, {
+      method: 'POST',
+      headers: getLanHeaders(),
+      body: JSON.stringify({ idMap }),
+      signal: AbortSignal.timeout(2000),
+    });
+  } catch {
+    // ignore
   }
 }
 

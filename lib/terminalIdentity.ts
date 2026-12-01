@@ -23,11 +23,13 @@ export async function getLocalIpAddress(): Promise<string> {
   if (typeof window === 'undefined') return '';
   if (isTauriDesktop()) {
     try {
-      const tauri = (window as unknown as {
+      const w = window as unknown as {
         __TAURI__?: { core?: { invoke?: (cmd: string) => Promise<string> } };
-      }).__TAURI__;
-      if (tauri?.core?.invoke) {
-        const ip = await tauri.core.invoke('get_local_ip');
+        __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<string> };
+      };
+      const invokeFn = w.__TAURI__?.core?.invoke || w.__TAURI_INTERNALS__?.invoke;
+      if (invokeFn) {
+        const ip = await invokeFn('get_local_ip');
         if (ip) return String(ip).trim();
       }
     } catch {

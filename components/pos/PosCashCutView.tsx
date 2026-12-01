@@ -1,35 +1,35 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { Download, Printer } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, Printer, ShieldCheck } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import type { ElianaPosConfig } from '@/lib/posConfig';
 import { printThermalTicket } from '@/lib/posHardwareBridge';
+import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import type {
   CierreResumen,
+  ConsolidadoDiaPos,
   CorteDepartamento,
   EventoTurno,
   FlujoEfectivoRow,
   PosOrden,
+  ResumenTurnoCaja,
   SesionCaja,
+  SesionCajaResumenHoy,
 } from './types';
 
 interface PosCashCutViewProps {
   config: ElianaPosConfig;
   cajaNombre: string;
   cajeroNombre: string;
+  canViewAllCajas: boolean;
+  mesasAbiertasCount: number;
   sesionActiva: SesionCaja | null;
-  resumenDia: {
-    totalEfectivo: number;
-    totalDatafono: number;
-    totalTransferencia: number;
-    totalCredito?: number;
-    totalPropinas: number;
-    totalPunto: number;
-    totalDomicilios: number;
-  };
+  resumenDia: ResumenTurnoCaja;
+  consolidadoDia: ConsolidadoDiaPos;
+  sesionesHoy: SesionCajaResumenHoy[];
   salidasDiaCaja: number;
   abonosEfectivoHoy: number;
   entradasEfectivoHoy: number;
@@ -37,13 +37,14 @@ interface PosCashCutViewProps {
   corteDepartamentos: CorteDepartamento[];
   flujoEfectivoDetallado: FlujoEfectivoRow[];
   consumosInternosHoy: PosOrden[];
-  gananciaEstimadaHoy: number;
   eventosTurno: EventoTurno[];
   busyAction: boolean;
   onExecuteCierre: (
     tipo: 'CIERRE_PARCIAL_TURNO' | 'CIERRE_TOTAL_CAJA',
     efectivoContado: number,
-    observaciones: string
+    observaciones: string,
+    datafonosContados?: number,
+    transferenciasContadas?: number
   ) => Promise<CierreResumen | null>;
 }
 
@@ -51,8 +52,12 @@ export default function PosCashCutView({
   config,
   cajaNombre,
   cajeroNombre,
+  canViewAllCajas,
+  mesasAbiertasCount,
   sesionActiva,
   resumenDia,
+  consolidadoDia,
+  sesionesHoy,
   salidasDiaCaja,
   abonosEfectivoHoy,
   entradasEfectivoHoy,
@@ -60,34 +65,51 @@ export default function PosCashCutView({
   corteDepartamentos,
   flujoEfectivoDetallado,
   consumosInternosHoy,
-  gananciaEstimadaHoy,
   eventosTurno,
   busyAction,
   onExecuteCierre,
 }: PosCashCutViewProps) {
+  const [vistaTab, setVistaTab] = useState<'MI_TURNO' | 'CONSOLIDADO_CAJAS'>('MI_TURNO');
   const [modoCorte, setModoCorte] = useState<'CAJERO_X' | 'DIA_Z'>('CAJERO_X');
-  const [efectivoContado, setEfectivoContado] = useState('');
+  const [efectivoContado, setEfectivoContado] = useState<number>(0);
+  const [efectivoTouched, setEfectivoTouched] = useState(false);
+  const [datafonosContados, setDatafonosContados] = useState<number | null>(null);
+  const [transfContadas, setTransfContadas] = useState<number | null>(null);
   const [obsCierre, setObsCierre] = useState('');
   const [ultimoCierreResumen, setUltimoCierreResumen] = useState<CierreResumen | null>(null);
 
   const baseInicial = Number(sesionActiva?.base_inicial ?? sesionActiva?.efectivo_inicial ?? 0);
-  const efectivoEsperado = Math.max(
-    0,
-    Math.round(
-      baseInicial +
-        resumenDia.totalEfectivo +
-        abonosEfectivoHoy +
-        entradasEfectivoHoy -
-        salidasDiaCaja -
-        devolucionesEfectivoHoy
-    )
+  const efectivoEsperadoRaw = Math.round(
+    baseInicial +
+      resumenDia.totalEfectivo +
+      abonosEfectivoHoy +
+      entradasEfectivoHoy -
+      salidasDiaCaja -
+      devolucionesEfectivoHoy
   );
+  const efectivoEsperado = Math.max(0, efectivoEsperadoRaw);
 
-  const ventaBrutaTotal = corteDepartamentos.reduce((a, b) => a + Number(b.total || 0), 0);
+  const totalCreditoTurno = Number(resumenDia.totalCredito || 0);
+  const totalVendidoTurno =
+    Number(resumenDia.totalEfectivo || 0) +
+    Number(resumenDia.totalDatafono || 0) +
+    Number(resumenDia.totalTransferencia || 0) +
+    totalCreditoTurno;
+
+  const ventaBrutaDeptos = corteDepartamentos.reduce((a, b) => a + Number(b.total || 0), 0);
   const tasaImp = Number(config.porcentajeImpuesto || 0) / 100;
-  const baseNetaSinImpuesto = tasaImp > 0 ? Math.round(ventaBrutaTotal / (1 + tasaImp)) : ventaBrutaTotal;
-  const impuestoCalculado = Math.max(0, ventaBrutaTotal - baseNetaSinImpuesto);
+  const baseNetaSinImpuesto = tasaImp > 0 ? Math.round(totalVendidoTurno / (1 + tasaImp)) : totalVendidoTurno;
+  const impuestoCalculado = Math.max(0, totalVendidoTurno - baseNetaSinImpuesto);
   const totalConsumosValorizados = consumosInternosHoy.reduce((a, b) => a + Number(b.gran_total || 0), 0);
+
+  const sesionesOrdenadas = useMemo(() => {
+    return [...sesionesHoy].sort((a, b) => {
+      const aPrin = String(a.caja_nombre || '').toUpperCase().includes('PRINCIPAL') ? 0 : 1;
+      const bPrin = String(b.caja_nombre || '').toUpperCase().includes('PRINCIPAL') ? 0 : 1;
+      if (aPrin !== bPrin) return aPrin - bPrin;
+      return Number(b.numero_turno || 1) - Number(a.numero_turno || 1);
+    });
+  }, [sesionesHoy]);
 
   const handleExportExcel = () => {
     const wb = XLSX.utils.book_new();
@@ -99,7 +121,18 @@ export default function PosCashCutView({
         'Efectivo en Caja': r.efectivo_en_caja,
       }))
     );
-    XLSX.utils.book_append_sheet(wb, wsEfectivo, 'Efectivo en Caja');
+    XLSX.utils.book_append_sheet(wb, wsEfectivo, 'Efectivo Turno');
+
+    const wsMedios = XLSX.utils.json_to_sheet([
+      { Medio: 'Efectivo Ventas', Valor: resumenDia.totalEfectivo },
+      { Medio: 'Datáfono', Valor: resumenDia.totalDatafono },
+      { Medio: 'Transferencias', Valor: resumenDia.totalTransferencia },
+      { Medio: 'Crédito', Valor: totalCreditoTurno },
+      { Medio: 'TOTAL VENDIDO TURNO', Valor: totalVendidoTurno },
+      { Medio: 'Propinas Recaudadas', Valor: resumenDia.totalPropinas },
+      { Medio: 'Consumos Internos ($0 Caja)', Valor: totalConsumosValorizados },
+    ]);
+    XLSX.utils.book_append_sheet(wb, wsMedios, 'Medios de Pago');
 
     const wsDeptos = XLSX.utils.json_to_sheet(
       corteDepartamentos.map((d) => ({
@@ -109,19 +142,28 @@ export default function PosCashCutView({
         '% Participación': `${d.porcentaje}%`,
       }))
     );
-    XLSX.utils.book_append_sheet(wb, wsDeptos, 'Ventas por Departamento');
+    XLSX.utils.book_append_sheet(wb, wsDeptos, 'Departamentos Turno');
 
-    if (consumosInternosHoy.length > 0) {
-      const wsConsumos = XLSX.utils.json_to_sheet(
-        consumosInternosHoy.map((c) => ({
-          Consecutivo: c.consecutivo,
-          Beneficiario: c.cliente_nombre,
-          Observaciones: c.observaciones || '',
-          'Valor Comercial': c.gran_total,
-          'Cobro en Caja': 0,
+    if (canViewAllCajas && sesionesOrdenadas.length > 0) {
+      const wsCajas = XLSX.utils.json_to_sheet(
+        sesionesOrdenadas.map((s) => ({
+          Caja: s.caja_nombre,
+          Turno: s.numero_turno,
+          Cajero: s.cajero_nombre,
+          Estado: s.estado,
+          Base: s.efectivo_inicial || 0,
+          Efectivo: s.ventas_efectivo || 0,
+          Datafono: s.ventas_datafono || 0,
+          Transferencias: s.ventas_transferencia || 0,
+          Credito: s.ventas_credito || 0,
+          TotalVendido: s.total_vendido || 0,
+          Salidas: s.total_salidas_calc ?? s.total_salidas ?? 0,
+          Esperado: s.efectivo_esperado || 0,
+          Contado: s.efectivo_cierre || 0,
+          Diferencia: s.diferencia_cuadre || 0,
         }))
       );
-      XLSX.utils.book_append_sheet(wb, wsConsumos, 'Consumos Internos');
+      XLSX.utils.book_append_sheet(wb, wsCajas, 'Cierres Cajas Dia');
     }
 
     const fechaHoy = getColombiaDateStr();
@@ -146,25 +188,51 @@ export default function PosCashCutView({
         { nombre: 'Devoluciones Efec.', cantidad: 1, precioUnitario: -devolucionesEfectivoHoy, subtotal: -devolucionesEfectivoHoy },
         { nombre: 'Datáfono', cantidad: 1, precioUnitario: resumenDia.totalDatafono, subtotal: resumenDia.totalDatafono },
         { nombre: 'Transferencias', cantidad: 1, precioUnitario: resumenDia.totalTransferencia, subtotal: resumenDia.totalTransferencia },
+        { nombre: 'Crédito', cantidad: 1, precioUnitario: totalCreditoTurno, subtotal: totalCreditoTurno },
       ],
-      subtotal: ventaBrutaTotal,
+      subtotal: totalVendidoTurno,
       propina: resumenDia.totalPropinas,
       total: efectivoEsperado,
-      footer: `Consumos Internos (No caja): $${Math.round(totalConsumosValorizados).toLocaleString('es-CO')}`,
+      footer: `Total Vendido Turno: $${Math.round(totalVendidoTurno).toLocaleString('es-CO')} | Consumos: $${Math.round(totalConsumosValorizados).toLocaleString('es-CO')}`,
     });
   };
 
-  const handleRunCierre = async (tipo: 'CIERRE_PARCIAL_TURNO' | 'CIERRE_TOTAL_CAJA') => {
-    if (!efectivoContado) return;
-    const res = await onExecuteCierre(tipo, Number(efectivoContado), obsCierre);
+  const handleImprimirSesionRemota = async (s: SesionCajaResumenHoy) => {
+    await printThermalTicket({
+      titulo: `COPIA CIERRE ${s.tipo_cierre || 'X'} — ${s.caja_nombre}`,
+      subtitulo: `Turno #${s.numero_turno} • ${s.estado}`,
+      consecutivo: `COPIA-T${s.numero_turno}-${getColombiaDateStr()}`,
+      fecha: s.hora_cierre ? formatColombiaTime(s.hora_cierre) : getColombiaDateStr(),
+      caja: s.caja_nombre,
+      cajero: s.cajero_nombre,
+      canal: 'MOSTRADOR_LLEVAR',
+      items: [
+        { nombre: 'Base Inicial', cantidad: 1, precioUnitario: Number(s.efectivo_inicial || 0), subtotal: Number(s.efectivo_inicial || 0) },
+        { nombre: 'Ventas Efectivo', cantidad: 1, precioUnitario: Number(s.ventas_efectivo || 0), subtotal: Number(s.ventas_efectivo || 0) },
+        { nombre: 'Datáfono', cantidad: 1, precioUnitario: Number(s.ventas_datafono || 0), subtotal: Number(s.ventas_datafono || 0) },
+        { nombre: 'Transferencias', cantidad: 1, precioUnitario: Number(s.ventas_transferencia || 0), subtotal: Number(s.ventas_transferencia || 0) },
+        { nombre: 'Salidas Caja (F8)', cantidad: 1, precioUnitario: -Number(s.total_salidas_calc ?? s.total_salidas ?? 0), subtotal: -Number(s.total_salidas_calc ?? s.total_salidas ?? 0) },
+        { nombre: 'Efectivo Contado', cantidad: 1, precioUnitario: Number(s.efectivo_cierre || 0), subtotal: Number(s.efectivo_cierre || 0) },
+      ],
+      subtotal: Number(s.total_vendido || 0),
+      propina: Number(s.total_propinas || 0),
+      total: Number(s.efectivo_esperado || 0),
+      footer: `Diferencia: $${Math.round(Number(s.diferencia_cuadre || 0)).toLocaleString('es-CO')}`,
+    });
+  };
+
+  const handleRunCierre = async () => {
+    if (!efectivoTouched) return;
+    const tipo = modoCorte === 'DIA_Z' ? 'CIERRE_TOTAL_CAJA' : 'CIERRE_PARCIAL_TURNO';
+    const datVal = datafonosContados !== null ? datafonosContados : resumenDia.totalDatafono;
+    const trfVal = transfContadas !== null ? transfContadas : resumenDia.totalTransferencia;
+    const res = await onExecuteCierre(tipo, Number(efectivoContado || 0), obsCierre, datVal, trfVal);
     if (res) setUltimoCierreResumen(res);
   };
 
-  const noSpinnerClass =
-    '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none';
-
   return (
     <div className="flex-1 p-4 overflow-y-auto bg-zinc-100 space-y-4">
+      {/* Cabecera y Navegación de Vistas */}
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-3 flex-wrap">
           <div>
@@ -173,33 +241,37 @@ export default function PosCashCutView({
             </h2>
             <p className="text-xs text-zinc-500">
               Turno #{sesionActiva?.numero_turno || 1} • Cajero: {sesionActiva?.cajero_nombre || cajeroNombre}
-              {sesionActiva?.hora_apertura
-                ? ` • Apertura: ${formatColombiaTime(sesionActiva.hora_apertura)}`
-                : ''}
+              {sesionActiva?.hora_apertura ? ` • Apertura: ${formatColombiaTime(sesionActiva.hora_apertura)}` : ''}
             </p>
           </div>
-          <div className="flex bg-white border border-zinc-300 rounded-md p-0.5 text-xs">
-            <button
-              onClick={() => setModoCorte('CAJERO_X')}
-              className={`px-3 py-1 rounded font-semibold cursor-pointer ${
-                modoCorte === 'CAJERO_X' ? 'bg-zinc-900 text-white' : 'text-zinc-600'
-              }`}
-            >
-              Hacer corte de cajero (X)
-            </button>
-            <button
-              onClick={() => setModoCorte('DIA_Z')}
-              className={`px-3 py-1 rounded font-semibold cursor-pointer ${
-                modoCorte === 'DIA_Z' ? 'bg-zinc-900 text-white' : 'text-zinc-600'
-              }`}
-            >
-              Hacer corte del día (Z)
-            </button>
-          </div>
+          {canViewAllCajas && (
+            <div className="flex bg-white border border-zinc-300 rounded-md p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setVistaTab('MI_TURNO')}
+                className={`px-3 py-1.5 rounded font-semibold cursor-pointer ${
+                  vistaTab === 'MI_TURNO' ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                1. Cuadre de Mi Turno Actual
+              </button>
+              <button
+                type="button"
+                onClick={() => setVistaTab('CONSOLIDADO_CAJAS')}
+                className={`px-3 py-1.5 rounded font-semibold cursor-pointer flex items-center gap-1.5 ${
+                  vistaTab === 'CONSOLIDADO_CAJAS' ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                2. Cierres de Cajas y Consolidado Día ({sesionesOrdenadas.length})
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
           <button
+            type="button"
             onClick={handleImprimirCorte}
             className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
@@ -207,6 +279,7 @@ export default function PosCashCutView({
             Imprimir Corte
           </button>
           <button
+            type="button"
             onClick={handleExportExcel}
             className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
           >
@@ -216,230 +289,509 @@ export default function PosCashCutView({
         </div>
       </div>
 
-      {/* Estructura conservada de 3 columnas enriquecida */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* COLUMNA 1: Flujo de Efectivo, Ventas por Medio y Arqueo */}
-        <div className="bg-white rounded-lg border border-zinc-200 p-4 space-y-3">
-          <h3 className="text-sm font-bold text-zinc-900">1. Flujo de Efectivo y Arqueo</h3>
-          <div className="space-y-1.5 text-xs tabular-nums">
-            {[
-              { label: 'Fondo / Base Inicial', val: baseInicial },
-              { label: '+ Ventas en Efectivo', val: resumenDia.totalEfectivo },
-              { label: '+ Abonos de Crédito (Efectivo)', val: abonosEfectivoHoy },
-              { label: '+ Entradas de Caja (F7)', val: entradasEfectivoHoy },
-              { label: '− Salidas de Caja (F8)', val: -salidasDiaCaja },
-              { label: '− Devoluciones en Efectivo', val: -devolucionesEfectivoHoy },
-            ].map((row) => (
-              <div key={row.label} className="flex justify-between py-1 border-b border-zinc-100">
-                <span className="text-zinc-600">{row.label}</span>
-                <span className="font-semibold text-zinc-900">{formatMoney(row.val)}</span>
+      {vistaTab === 'MI_TURNO' ? (
+        <>
+          {/* Franja Superior: Totalizado General Vendido en el Turno */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 tabular-nums">
+            <div className="col-span-2 sm:col-span-2 lg:col-span-1 p-3 rounded-lg bg-zinc-900 text-white border border-zinc-900">
+              <div className="text-[11px] uppercase tracking-wider text-zinc-300 font-semibold">
+                Total Vendido Turno
               </div>
-            ))}
-            <div className="flex justify-between pt-2 text-sm font-bold text-zinc-950">
-              <span>Efectivo Esperado en Cajón</span>
-              <span>{formatMoney(efectivoEsperado)}</span>
+              <div className="text-lg font-extrabold mt-0.5">{formatMoney(totalVendidoTurno)}</div>
+              <div className="text-[10px] text-zinc-400">{resumenDia.cantidadFacturas || 0} facturas</div>
+            </div>
+            <div className="p-3 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] text-zinc-500">Efectivo Ventas</div>
+              <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(resumenDia.totalEfectivo)}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] text-zinc-500">Datáfono</div>
+              <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(resumenDia.totalDatafono)}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] text-zinc-500">Transferencias</div>
+              <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(resumenDia.totalTransferencia)}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] text-zinc-500">Crédito / Cartera</div>
+              <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(totalCreditoTurno)}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] text-zinc-500">Propinas Recaudadas</div>
+              <div className="text-sm font-bold text-emerald-700 mt-0.5">{formatMoney(resumenDia.totalPropinas)}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] text-zinc-500">Consumos Internos ($0)</div>
+              <div className="text-sm font-bold text-zinc-700 mt-0.5">{formatMoney(totalConsumosValorizados)}</div>
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 pt-1 text-xs tabular-nums">
-            <div className="p-2 rounded bg-zinc-50 border border-zinc-200">
-              <div className="text-zinc-500 text-[11px]">Datáfono</div>
-              <div className="font-bold text-zinc-900">{formatMoney(resumenDia.totalDatafono)}</div>
-            </div>
-            <div className="p-2 rounded bg-zinc-50 border border-zinc-200">
-              <div className="text-zinc-500 text-[11px]">Transferencias</div>
-              <div className="font-bold text-zinc-900">{formatMoney(resumenDia.totalTransferencia)}</div>
-            </div>
-            <div className="p-2 rounded bg-zinc-50 border border-zinc-200">
-              <div className="text-zinc-500 text-[11px]">Propinas</div>
-              <div className="font-bold text-zinc-900">{formatMoney(resumenDia.totalPropinas)}</div>
-            </div>
-          </div>
-
-          <div className="p-2.5 rounded-md bg-zinc-50 border border-zinc-200 flex items-center justify-between text-xs tabular-nums">
-            <div>
-              <div className="font-semibold text-zinc-700">Consumos Internos (Valorizados)</div>
-              <div className="text-[11px] text-zinc-500">{consumosInternosHoy.length} registros • No afectan caja ($0)</div>
-            </div>
-            <span className="font-bold text-zinc-900">{formatMoney(totalConsumosValorizados)}</span>
-          </div>
-
-          <div className="space-y-2 pt-2 border-t border-zinc-200">
-            <label className="text-xs font-semibold text-zinc-700 block">
-              Efectivo físico contado en cajón
-            </label>
-            <input
-              type="number"
-              value={efectivoContado}
-              onChange={(e) => setEfectivoContado(e.target.value)}
-              placeholder="Ej. 850000"
-              className={`w-full px-3 py-2 border border-zinc-300 rounded-md text-sm font-bold text-zinc-900 ${noSpinnerClass}`}
-            />
-            <textarea
-              value={obsCierre}
-              onChange={(e) => setObsCierre(e.target.value)}
-              placeholder="Observaciones del turno..."
-              rows={2}
-              className="w-full px-3 py-2 border border-zinc-300 rounded-md text-xs text-zinc-800"
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                onClick={() => handleRunCierre('CIERRE_PARCIAL_TURNO')}
-                disabled={busyAction || !efectivoContado}
-                className="py-2 rounded-md bg-white hover:bg-zinc-100 disabled:opacity-40 border border-zinc-300 text-zinc-900 font-semibold text-xs cursor-pointer"
-              >
-                Cierre Parcial (X)
-              </button>
-              <button
-                onClick={() => handleRunCierre('CIERRE_TOTAL_CAJA')}
-                disabled={busyAction || !efectivoContado}
-                className="py-2 rounded-md bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-semibold text-xs cursor-pointer"
-              >
-                Cierre Total (Z)
-              </button>
-            </div>
-          </div>
-
-          {ultimoCierreResumen && (
-            <div className="p-3 rounded-md border border-zinc-300 bg-zinc-50 text-xs space-y-1 tabular-nums">
-              <div className="font-bold text-zinc-950">Corte {ultimoCierreResumen.tipoCierre} Registrado</div>
-              <div>Esperado: {formatMoney(ultimoCierreResumen.efectivoEsperado)}</div>
-              <div>Contado: {formatMoney(ultimoCierreResumen.efectivoContado)}</div>
-              <div className={`font-bold ${ultimoCierreResumen.diferenciaEfectivo === 0 ? 'text-emerald-700' : 'text-red-600'}`}>
-                Diferencia: {formatMoney(ultimoCierreResumen.diferenciaEfectivo)}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* COLUMNA 2: Ventas por Departamento, Ganancia, Impuestos y Consumos Internos */}
-        <div className="bg-white rounded-lg border border-zinc-200 p-4 space-y-4">
-          <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
-            <div className="p-3 rounded-md bg-zinc-50 border border-zinc-200">
-              <div className="text-zinc-500">Ventas Comerciales</div>
-              <div className="text-lg font-extrabold text-zinc-950">{formatMoney(ventaBrutaTotal)}</div>
-            </div>
-            <div className="p-3 rounded-md bg-zinc-50 border border-zinc-200">
-              <div className="text-zinc-500">Ganancia Estimada</div>
-              <div className="text-lg font-extrabold text-emerald-700">{formatMoney(gananciaEstimadaHoy)}</div>
-            </div>
-          </div>
-
-          <div>
-            <h3 className="text-sm font-bold text-zinc-900 mb-2">
-              2. Ventas por Departamento / Categoría
-            </h3>
-            <div className="border border-zinc-200 rounded-md overflow-hidden">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-500 font-semibold">
-                  <tr>
-                    <th className="py-2 px-2.5">Categoría</th>
-                    <th className="py-2 px-2 text-right">Cant.</th>
-                    <th className="py-2 px-2.5 text-right">Total</th>
-                    <th className="py-2 px-2 text-right">%</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100 tabular-nums">
-                  {corteDepartamentos.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="py-6 text-center text-zinc-400">Sin ventas facturadas hoy.</td>
-                    </tr>
-                  ) : (
-                    corteDepartamentos.map((d) => (
-                      <tr key={d.categoria}>
-                        <td className="py-2 px-2.5 font-semibold text-zinc-900">{d.categoria}</td>
-                        <td className="py-2 px-2 text-right text-zinc-600">{d.cantidad}</td>
-                        <td className="py-2 px-2.5 text-right font-bold text-zinc-900">{formatMoney(d.total)}</td>
-                        <td className="py-2 px-2 text-right text-zinc-500">{d.porcentaje}%</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div className="p-3 rounded-md bg-zinc-50 border border-zinc-200 space-y-1.5 text-xs tabular-nums">
-            <div className="font-bold text-zinc-900">
-              Desglose Fiscal ({config.nombreImpuesto} {config.porcentajeImpuesto}%)
-            </div>
-            <div className="flex justify-between">
-              <span className="text-zinc-600">Base Neta Gravable:</span>
-              <span className="font-semibold text-zinc-900">{formatMoney(baseNetaSinImpuesto)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-zinc-600">{config.nombreImpuesto} ({config.porcentajeImpuesto}%):</span>
-              <span className="font-semibold text-zinc-900">{formatMoney(impuestoCalculado)}</span>
-            </div>
-            <div className="flex justify-between pt-1 border-t border-zinc-200 font-bold text-zinc-950">
-              <span>Total Facturado:</span>
-              <span>{formatMoney(ventaBrutaTotal)}</span>
-            </div>
-          </div>
-
-          {consumosInternosHoy.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-xs font-bold text-zinc-800">
-                Detalle Consumos Internos (Sin cobro en caja)
-              </div>
-              <div className="max-h-36 overflow-y-auto border border-zinc-200 rounded-md divide-y divide-zinc-100 text-xs tabular-nums">
-                {consumosInternosHoy.map((c) => (
-                  <div key={c.id} className="px-2.5 py-1.5 flex justify-between">
-                    <div>
-                      <span className="font-semibold text-zinc-900">{c.cliente_nombre}</span>
-                      <span className="text-zinc-500 ml-1.5">({c.consecutivo})</span>
-                    </div>
-                    <span className="font-bold text-zinc-700">{formatMoney(c.gran_total)}</span>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* COLUMNA 1: Flujo de Efectivo del Cajón y Formulario Único de Cierre */}
+            <div className="bg-white rounded-lg border border-zinc-200 p-4 space-y-3">
+              <h3 className="text-sm font-bold text-zinc-900">1. Conciliación del Cajón y Arqueo</h3>
+              <div className="space-y-1.5 text-xs tabular-nums">
+                {[
+                  { label: 'Fondo / Base Inicial del Turno', val: baseInicial },
+                  { label: '+ Ventas en Efectivo (Turno)', val: resumenDia.totalEfectivo },
+                  { label: '+ Abonos de Crédito en Efectivo', val: abonosEfectivoHoy },
+                  { label: '+ Entradas de Efectivo (F7)', val: entradasEfectivoHoy },
+                  { label: '− Salidas / Gastos de Caja (F8)', val: -salidasDiaCaja },
+                  { label: '− Devoluciones en Efectivo', val: -devolucionesEfectivoHoy },
+                ].map((row) => (
+                  <div key={row.label} className="flex justify-between py-1 border-b border-zinc-100">
+                    <span className="text-zinc-600">{row.label}</span>
+                    <span className={`font-semibold ${row.val < 0 ? 'text-red-700' : 'text-zinc-900'}`}>
+                      {formatMoney(row.val)}
+                    </span>
                   </div>
                 ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* COLUMNA 3: Bitácora Cronológica + Eventos Operativos (Conservada intacta) */}
-        <div className="bg-white rounded-lg border border-zinc-200 p-4 flex flex-col max-h-[580px] space-y-3">
-          <h3 className="text-sm font-bold text-zinc-900">
-            3. Bitácora Cronológica ({flujoEfectivoDetallado.length})
-          </h3>
-          <div className="flex-1 overflow-y-auto border border-zinc-200 rounded-md divide-y divide-zinc-100 text-xs tabular-nums">
-            {flujoEfectivoDetallado.length === 0 ? (
-              <div className="py-8 text-center text-zinc-400">Sin movimientos registrados hoy.</div>
-            ) : (
-              flujoEfectivoDetallado.map((row, idx) => (
-                <div key={idx} className="px-2.5 py-2 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-medium text-zinc-900 truncate">{row.movimiento}</div>
-                    <div className="text-[10px] text-zinc-500">{row.hora}</div>
+                <div className="flex justify-between pt-2 text-sm font-bold text-zinc-950">
+                  <span>Efectivo Esperado en Cajón</span>
+                  <span>{formatMoney(efectivoEsperado)}</span>
+                </div>
+                {efectivoEsperadoRaw < 0 && (
+                  <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded">
+                    Nota: las salidas/devoluciones superaron el efectivo ingresado ({formatMoney(efectivoEsperadoRaw)}).
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className={`font-bold ${row.monto >= 0 ? 'text-zinc-900' : 'text-red-700'}`}>
-                      {row.monto >= 0 ? '+' : ''}{formatMoney(row.monto)}
+                )}
+              </div>
+
+              {/* Selector explícito de Tipo de Cierre (X vs Z) */}
+              <div className="space-y-2 pt-2 border-t border-zinc-200">
+                <label className="text-xs font-bold text-zinc-800 block">
+                  Selecciona el Tipo de Cierre para {cajaNombre}
+                </label>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setModoCorte('CAJERO_X')}
+                    className={`p-2.5 rounded-md border text-left cursor-pointer ${
+                      modoCorte === 'CAJERO_X'
+                        ? 'bg-zinc-900 text-white border-zinc-900'
+                        : 'bg-zinc-50 text-zinc-700 border-zinc-300 hover:border-zinc-400'
+                    }`}
+                  >
+                    <div className="font-bold">Entrega de Turno (X)</div>
+                    <div className={`text-[10px] mt-0.5 ${modoCorte === 'CAJERO_X' ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                      Relevo de cajero; permite abrir otro turno hoy.
                     </div>
-                    <div className="text-[10px] text-zinc-500">Saldo: {formatMoney(row.efectivo_en_caja)}</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModoCorte('DIA_Z')}
+                    className={`p-2.5 rounded-md border text-left cursor-pointer ${
+                      modoCorte === 'DIA_Z'
+                        ? 'bg-zinc-900 text-white border-zinc-900'
+                        : 'bg-zinc-50 text-zinc-700 border-zinc-300 hover:border-zinc-400'
+                    }`}
+                  >
+                    <div className="font-bold">Cierre Final Día (Z)</div>
+                    <div className={`text-[10px] mt-0.5 ${modoCorte === 'DIA_Z' ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                      Cierra definitivamente esta caja por hoy.
+                    </div>
+                  </button>
+                </div>
+
+                {modoCorte === 'DIA_Z' && mesasAbiertasCount > 0 && (
+                  <div className="p-2 rounded bg-amber-50 border border-amber-300 text-amber-900 text-[11px] flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+                    <span>
+                      Hay <b>{mesasAbiertasCount}</b> mesa(s) abierta(s) en el salón. Verifica si deben cobrarse antes del Corte Z.
+                    </span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700 block mb-1">
+                    Efectivo físico contado en cajón ($ COP) *
+                  </label>
+                  <CurrencyInput
+                    value={efectivoTouched ? efectivoContado : ''}
+                    onValueChange={(num) => {
+                      setEfectivoContado(num);
+                      setEfectivoTouched(true);
+                    }}
+                    placeholder="Ej. 850.000"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-md text-sm font-bold text-zinc-900 tabular-nums"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] font-semibold text-zinc-600 block mb-1">
+                      Vouchers Datáfono ($)
+                    </label>
+                    <CurrencyInput
+                      value={datafonosContados !== null ? datafonosContados : resumenDia.totalDatafono}
+                      onValueChange={(num) => setDatafonosContados(num)}
+                      allowEmpty={false}
+                      className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md text-xs font-bold text-zinc-900 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-zinc-600 block mb-1">
+                      Transferencias ($)
+                    </label>
+                    <CurrencyInput
+                      value={transfContadas !== null ? transfContadas : resumenDia.totalTransferencia}
+                      onValueChange={(num) => setTransfContadas(num)}
+                      allowEmpty={false}
+                      className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md text-xs font-bold text-zinc-900 tabular-nums"
+                    />
                   </div>
                 </div>
-              ))
-            )}
+
+                <textarea
+                  value={obsCierre}
+                  onChange={(e) => setObsCierre(e.target.value)}
+                  placeholder="Observaciones del turno (novedades, vales, billetes falsos, etc.)..."
+                  rows={2}
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-md text-xs text-zinc-800"
+                />
+
+                <button
+                  type="button"
+                  onClick={handleRunCierre}
+                  disabled={busyAction || !efectivoTouched}
+                  className="w-full py-2.5 rounded-md bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-bold text-xs cursor-pointer"
+                >
+                  {modoCorte === 'DIA_Z'
+                    ? 'Ejecutar Cierre Final de Caja (Z)'
+                    : 'Ejecutar Entrega de Turno (X)'}
+                </button>
+              </div>
+
+              {ultimoCierreResumen && (
+                <div className="p-3 rounded-md border border-zinc-300 bg-zinc-50 text-xs space-y-1 tabular-nums">
+                  <div className="font-bold text-zinc-950">Corte {ultimoCierreResumen.tipoCierre} Registrado</div>
+                  <div>Esperado: {formatMoney(ultimoCierreResumen.efectivoEsperado)}</div>
+                  <div>Contado: {formatMoney(ultimoCierreResumen.efectivoContado)}</div>
+                  <div
+                    className={`font-bold ${
+                      ultimoCierreResumen.diferenciaEfectivo === 0 ? 'text-emerald-700' : 'text-red-600'
+                    }`}
+                  >
+                    Diferencia: {formatMoney(ultimoCierreResumen.diferenciaEfectivo)}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* COLUMNA 2: Medios de Pago, Departamentos e Impuestos del Turno */}
+            <div className="bg-white rounded-lg border border-zinc-200 p-4 space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-zinc-900 mb-2">2. Totalizado por Medio de Pago (Turno)</h3>
+                <div className="border border-zinc-200 rounded-md overflow-hidden text-xs tabular-nums">
+                  <table className="w-full text-left">
+                    <tbody className="divide-y divide-zinc-100">
+                      <tr>
+                        <td className="py-2 px-2.5 text-zinc-700">Efectivo</td>
+                        <td className="py-2 px-2.5 text-right font-bold text-zinc-900">{formatMoney(resumenDia.totalEfectivo)}</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-2.5 text-zinc-700">Datáfono / Tarjeta</td>
+                        <td className="py-2 px-2.5 text-right font-bold text-zinc-900">{formatMoney(resumenDia.totalDatafono)}</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-2.5 text-zinc-700">Transferencias / Nequi / Daviplata</td>
+                        <td className="py-2 px-2.5 text-right font-bold text-zinc-900">{formatMoney(resumenDia.totalTransferencia)}</td>
+                      </tr>
+                      <tr>
+                        <td className="py-2 px-2.5 text-zinc-700">Crédito / Cartera</td>
+                        <td className="py-2 px-2.5 text-right font-bold text-zinc-900">{formatMoney(totalCreditoTurno)}</td>
+                      </tr>
+                      <tr className="bg-zinc-900 text-white font-bold">
+                        <td className="py-2 px-2.5">TOTAL VENDIDO EN EL TURNO</td>
+                        <td className="py-2 px-2.5 text-right">{formatMoney(totalVendidoTurno)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div>
+                <h3 className="text-sm font-bold text-zinc-900 mb-2">
+                  Ventas por Departamento (Turno)
+                </h3>
+                <div className="border border-zinc-200 rounded-md overflow-hidden">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-500 font-semibold">
+                      <tr>
+                        <th className="py-2 px-2.5">Categoría</th>
+                        <th className="py-2 px-2 text-right">Cant.</th>
+                        <th className="py-2 px-2.5 text-right">Total</th>
+                        <th className="py-2 px-2 text-right">%</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-100 tabular-nums">
+                      {corteDepartamentos.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="py-5 text-center text-zinc-400">
+                            Sin ventas facturadas en este turno.
+                          </td>
+                        </tr>
+                      ) : (
+                        corteDepartamentos.map((d) => (
+                          <tr key={d.categoria}>
+                            <td className="py-1.5 px-2.5 font-semibold text-zinc-900">{d.categoria}</td>
+                            <td className="py-1.5 px-2 text-right text-zinc-600">{d.cantidad}</td>
+                            <td className="py-1.5 px-2.5 text-right font-bold text-zinc-900">{formatMoney(d.total)}</td>
+                            <td className="py-1.5 px-2 text-right text-zinc-500">{d.porcentaje}%</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-md bg-zinc-50 border border-zinc-200 space-y-1.5 text-xs tabular-nums">
+                <div className="font-bold text-zinc-900">
+                  Desglose Fiscal ({config.nombreImpuesto} {config.porcentajeImpuesto}%)
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-600">Base Neta Gravable:</span>
+                  <span className="font-semibold text-zinc-900">{formatMoney(baseNetaSinImpuesto)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-600">
+                    {config.nombreImpuesto} ({config.porcentajeImpuesto}%):
+                  </span>
+                  <span className="font-semibold text-zinc-900">{formatMoney(impuestoCalculado)}</span>
+                </div>
+                <div className="flex justify-between pt-1 border-t border-zinc-200 font-bold text-zinc-950">
+                  <span>Total Facturado (Productos):</span>
+                  <span>{formatMoney(ventaBrutaDeptos)}</span>
+                </div>
+              </div>
+
+              {consumosInternosHoy.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-bold text-zinc-800">
+                    Consumos Internos del Turno (Sin cobro en caja)
+                  </div>
+                  <div className="max-h-32 overflow-y-auto border border-zinc-200 rounded-md divide-y divide-zinc-100 text-xs tabular-nums">
+                    {consumosInternosHoy.map((c) => (
+                      <div key={c.id} className="px-2.5 py-1.5 flex justify-between">
+                        <div>
+                          <span className="font-semibold text-zinc-900">{c.cliente_nombre}</span>
+                          <span className="text-zinc-500 ml-1.5">({c.consecutivo})</span>
+                        </div>
+                        <span className="font-bold text-zinc-700">{formatMoney(c.gran_total)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* COLUMNA 3: Bitácora Cronológica del Turno + Eventos Operativos */}
+            <div className="bg-white rounded-lg border border-zinc-200 p-4 flex flex-col max-h-[640px] space-y-3">
+              <h3 className="text-sm font-bold text-zinc-900">
+                3. Bitácora Cronológica del Turno ({flujoEfectivoDetallado.length})
+              </h3>
+              <div className="flex-1 overflow-y-auto border border-zinc-200 rounded-md divide-y divide-zinc-100 text-xs tabular-nums">
+                {flujoEfectivoDetallado.length === 0 ? (
+                  <div className="py-8 text-center text-zinc-400">Sin movimientos de efectivo en este turno.</div>
+                ) : (
+                  flujoEfectivoDetallado.map((row, idx) => (
+                    <div key={idx} className="px-2.5 py-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-medium text-zinc-900 truncate">{row.movimiento}</div>
+                        <div className="text-[10px] text-zinc-500">{row.hora}</div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className={`font-bold ${row.monto >= 0 ? 'text-zinc-900' : 'text-red-700'}`}>
+                          {row.monto >= 0 ? '+' : ''}
+                          {formatMoney(row.monto)}
+                        </div>
+                        <div className="text-[10px] text-zinc-500">Saldo: {formatMoney(row.efectivo_en_caja)}</div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {eventosTurno.length > 0 && (
+                <div className="pt-2 border-t border-zinc-200">
+                  <div className="text-xs font-bold text-zinc-800 mb-1.5">
+                    Eventos Operativos ({eventosTurno.length})
+                  </div>
+                  <div className="max-h-40 overflow-y-auto space-y-1.5">
+                    {eventosTurno.slice(0, 12).map((ev) => (
+                      <div key={ev.id} className="p-2 rounded bg-zinc-50 border border-zinc-200 text-[11px]">
+                        <div className="font-semibold text-zinc-800">{ev.tipo_alerta.replace(/_/g, ' ')}</div>
+                        <div className="text-zinc-600">{ev.descripcion}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </>
+      ) : (
+        /* VISTA 2: Supervisión de Cierres de Cajas (Auxiliar + Principal) y Consolidado Global */
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2 tabular-nums">
+            <div className="col-span-2 sm:col-span-2 lg:col-span-1 p-3 rounded-lg bg-zinc-900 text-white">
+              <div className="text-[11px] uppercase tracking-wider text-zinc-300 font-semibold">
+                Total Restaurante Hoy
+              </div>
+              <div className="text-lg font-extrabold mt-0.5">{formatMoney(consolidadoDia.totalVendido)}</div>
+              <div className="text-[10px] text-zinc-400">{consolidadoDia.cantidadFacturas} facturas totales</div>
+            </div>
+            <div className="p-3 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] text-zinc-500">Efectivo Global</div>
+              <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(consolidadoDia.totalEfectivo)}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] text-zinc-500">Datáfonos Global</div>
+              <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(consolidadoDia.totalDatafono)}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] text-zinc-500">Transferencias Global</div>
+              <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(consolidadoDia.totalTransferencia)}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] text-zinc-500">Salidas F8 Global</div>
+              <div className="text-sm font-bold text-red-700 mt-0.5">{formatMoney(consolidadoDia.totalSalidas)}</div>
+            </div>
+            <div className="p-3 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] text-zinc-500">Propinas Global</div>
+              <div className="text-sm font-bold text-emerald-700 mt-0.5">{formatMoney(consolidadoDia.totalPropinas)}</div>
+            </div>
           </div>
 
-          {eventosTurno.length > 0 && (
-            <div className="pt-2 border-t border-zinc-200">
-              <div className="text-xs font-bold text-zinc-800 mb-1.5">
-                Eventos Operativos ({eventosTurno.length})
-              </div>
-              <div className="max-h-40 overflow-y-auto space-y-1.5">
-                {eventosTurno.slice(0, 12).map((ev) => (
-                  <div key={ev.id} className="p-2 rounded bg-zinc-50 border border-zinc-200 text-[11px]">
-                    <div className="font-semibold text-zinc-800">{ev.tipo_alerta.replace(/_/g, ' ')}</div>
-                    <div className="text-zinc-600">{ev.descripcion}</div>
-                  </div>
-                ))}
-              </div>
+          <div className="bg-white rounded-lg border border-zinc-200 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-zinc-900">
+                Estado y Cierres de Todas las Cajas Hoy (Principal y Auxiliar)
+              </h3>
+              <span className="text-[11px] text-zinc-500">
+                Supervisión en vivo desde Caja Principal
+              </span>
             </div>
-          )}
+
+            {sesionesOrdenadas.length === 0 ? (
+              <div className="py-8 text-center text-xs text-zinc-400">No hay turnos registrados hoy.</div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 tabular-nums">
+                {sesionesOrdenadas.map((s) => {
+                  const isClosed = s.estado !== 'ABIERTA';
+                  const diff = Number(s.diferencia_cuadre || 0);
+                  const salidasVal = Number(s.total_salidas_calc ?? s.total_salidas ?? 0);
+                  return (
+                    <div key={s.id} className="p-3.5 rounded-lg border border-zinc-300 bg-zinc-50 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between border-b border-zinc-200 pb-2">
+                        <div>
+                          <div className="font-extrabold text-sm text-zinc-950">
+                            {s.caja_nombre} — Turno #{s.numero_turno}
+                          </div>
+                          <div className="text-[11px] text-zinc-500">
+                            Cajero: <b>{s.cajero_nombre}</b>
+                            {s.hora_apertura ? ` · Apertura ${formatColombiaTime(s.hora_apertura)}` : ''}
+                            {s.hora_cierre ? ` · Cierre ${formatColombiaTime(s.hora_cierre)}` : ''}
+                          </div>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold uppercase ${
+                            s.estado === 'ABIERTA'
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                              : s.estado === 'CERRADA_TOTAL'
+                                ? 'bg-zinc-900 text-white'
+                                : 'bg-amber-100 text-amber-900 border border-amber-300'
+                          }`}
+                        >
+                          {s.estado.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <div className="text-[10px] text-zinc-500">Base Inicial</div>
+                          <div className="font-bold text-zinc-900">{formatMoney(Number(s.efectivo_inicial || 0))}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-zinc-500">Total Vendido</div>
+                          <div className="font-bold text-zinc-950">{formatMoney(Number(s.total_vendido || 0))}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-zinc-500">Salidas F8</div>
+                          <div className="font-bold text-red-700">{formatMoney(salidasVal)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-zinc-500">Efectivo Ventas</div>
+                          <div className="font-semibold text-zinc-800">{formatMoney(Number(s.ventas_efectivo || 0))}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-zinc-500">Datáfono</div>
+                          <div className="font-semibold text-zinc-800">{formatMoney(Number(s.ventas_datafono || 0))}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-zinc-500">Transferencias</div>
+                          <div className="font-semibold text-zinc-800">{formatMoney(Number(s.ventas_transferencia || 0))}</div>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-zinc-200 flex items-center justify-between flex-wrap gap-2">
+                        <div>
+                          <span className="text-zinc-600">Esperado: </span>
+                          <b className="text-zinc-950">{formatMoney(Number(s.efectivo_esperado || 0))}</b>
+                          {isClosed && (
+                            <>
+                              <span className="text-zinc-400 mx-1.5">|</span>
+                              <span className="text-zinc-600">Contado: </span>
+                              <b className="text-zinc-950">{formatMoney(Number(s.efectivo_cierre || 0))}</b>
+                            </>
+                          )}
+                        </div>
+                        {isClosed ? (
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold text-[11px] flex items-center gap-1 ${
+                                diff === 0
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : diff > 0
+                                    ? 'bg-sky-100 text-sky-900'
+                                    : 'bg-red-100 text-red-800'
+                              }`}
+                            >
+                              {diff === 0 && <CheckCircle2 className="w-3 h-3" />}
+                              {diff === 0
+                                ? 'Cuadre Exacto ($0)'
+                                : diff > 0
+                                  ? `Sobrante (+${formatMoney(diff)})`
+                                  : `Faltante (${formatMoney(diff)})`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleImprimirSesionRemota(s)}
+                              className="px-2.5 py-1 rounded bg-white border border-zinc-300 hover:bg-zinc-100 text-zinc-800 font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
+                            >
+                              <Printer className="w-3 h-3" />
+                              Imprimir Copia
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-emerald-700 font-semibold">Turno en curso...</span>
+                        )}
+                      </div>
+
+                      {s.observaciones && (
+                        <div className="text-[11px] text-zinc-600 bg-white border border-zinc-200 px-2.5 py-1.5 rounded">
+                          <b>Obs:</b> {s.observaciones}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

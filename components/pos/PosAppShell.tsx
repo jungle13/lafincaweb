@@ -59,8 +59,10 @@ import {
 } from '@/lib/posConfig';
 import {
   lanAckPendingOps,
+  lanGetIdMap,
   lanGetPendingOps,
   lanGetState,
+  lanMergeIdMap,
   lanPostAction,
   lanSyncSnapshot,
   minimizeDesktopApp,
@@ -68,6 +70,7 @@ import {
   openCashDrawer,
   printThermalTicket,
   readScaleWeightOnce,
+  syncLanNodeConfigToRust,
   type ThermalTicketData,
   useBarcodeScanner,
 } from '@/lib/posHardwareBridge';
@@ -81,6 +84,7 @@ import {
 import {
   BOUND_CAJA_CACHE_KEY,
   posFetch,
+  sha256Hex,
   verifySupervisorPinOffline,
 } from '@/lib/posApiClient';
 import PosCashCutView from '@/components/pos/PosCashCutView';
@@ -105,6 +109,7 @@ import {
 import type {
   CierreResumen,
   ClienteCreditoResumen,
+  ConsolidadoDiaPos,
   CorteDepartamento,
   DevolucionDia,
   EventoTurno,
@@ -119,7 +124,9 @@ import type {
   PosOrdenPago,
   PosTab,
   ProductoVenta,
+  ResumenTurnoCaja,
   SesionCaja,
+  SesionCajaResumenHoy,
 } from '@/components/pos/types';
 
 interface OfflineOp {
@@ -205,6 +212,19 @@ export default function PosAppShell({
   const [ordenes, setOrdenes] = useState<PosOrden[]>([]);
   const [productos, setProductos] = useState<ProductoVenta[]>([]);
   const [sesionActiva, setSesionActiva] = useState<SesionCaja | null>(null);
+  const [sesionesHoy, setSesionesHoy] = useState<SesionCajaResumenHoy[]>([]);
+  const [resumenTurnoCaja, setResumenTurnoCaja] = useState<ResumenTurnoCaja | null>(null);
+  const [consolidadoDia, setConsolidadoDia] = useState<ConsolidadoDiaPos>({
+    totalEfectivo: 0,
+    totalDatafono: 0,
+    totalTransferencia: 0,
+    totalCredito: 0,
+    totalPropinas: 0,
+    totalVendido: 0,
+    totalSalidas: 0,
+    cantidadFacturas: 0,
+    corteDepartamentosDia: [],
+  });
   const [salidasDiaCaja, setSalidasDiaCaja] = useState(0);
   const [abonosEfectivoHoy, setAbonosEfectivoHoy] = useState(0);
   const [entradasEfectivoHoy, setEntradasEfectivoHoy] = useState(0);
@@ -264,6 +284,15 @@ export default function PosAppShell({
     }
   });
   const [cajasLibres, setCajasLibres] = useState<PosCaja[]>([]);
+  const [cajasCatalogo, setCajasCatalogo] = useState<PosCaja[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem('eliana_cajas_catalogo_v1');
+      return raw ? (JSON.parse(raw) as PosCaja[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [cajasAbiertasHoy, setCajasAbiertasHoy] = useState<string[]>([]);
 
   const [showAsignarClienteModal, setShowAsignarClienteModal] = useState(false);
@@ -363,9 +392,14 @@ export default function PosAppShell({
   } | null>(null);
 
   const [activeWaiter, setActiveWaiter] = useState<OperarioPos | null>(null);
+  const isLanHostedWeb =
+    typeof window !== 'undefined' &&
+    !isTauriDesktop() &&
+    window.location.port === '4545';
   const isComanderoMode =
     posConfig.rolTerminal === 'COMANDERO' ||
     boundCaja?.tipo_terminal === 'COMANDERO_SALON' ||
+    isLanHostedWeb ||
     (typeof window !== 'undefined' && window.location.pathname.startsWith('/comandero'));
   const cajaNombre = boundCaja?.nombre || posConfig.nombreCaja || 'CAJA PRINCIPAL';
   const cajeroNombre =
@@ -417,6 +451,7 @@ export default function PosAppShell({
   };
 
   const refreshTerminalCajas = useCallback(async (devId: string, ip: string) => {
+    if (isLanHostedWeb) return;
     try {
       const res = await posFetch(`/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}`);
       const data = await res.json();
@@ -424,8 +459,29 @@ export default function PosAppShell({
         const bound = ((data.boundCaja || data.caja) as PosCaja | null) || null;
         setBoundCaja(bound);
         setCajasLibres((data.cajasLibres as PosCaja[]) || []);
+        if (Array.isArray(data.cajasCatalogo)) {
+          setCajasCatalogo(data.cajasCatalogo as PosCaja[]);
+          try {
+            localStorage.setItem('eliana_cajas_catalogo_v1', JSON.stringify(data.cajasCatalogo));
+          } catch {
+            // ignore
+          }
+        }
         if (bound?.nombre) {
           setBoundTerminalCajaNombre(bound.nombre);
+          const derivedRole: ElianaPosConfig['rolTerminal'] =
+            bound.tipo_terminal === 'COMANDERO_SALON'
+              ? 'COMANDERO'
+              : bound.es_principal
+                ? 'PRINCIPAL'
+                : 'SECUNDARIA';
+          setPosConfig((prev) => {
+            if (prev.rolTerminal === derivedRole && prev.nombreCaja === bound.nombre) return prev;
+            const next = { ...prev, rolTerminal: derivedRole, nombreCaja: bound.nombre };
+            saveElianaPosConfig(next);
+            void syncLanNodeConfigToRust(next);
+            return next;
+          });
           try {
             localStorage.setItem(BOUND_CAJA_CACHE_KEY, JSON.stringify(bound));
           } catch {
@@ -448,10 +504,17 @@ export default function PosAppShell({
         // ignore storage error
       }
     }
-  }, []);
+  }, [isLanHostedWeb]);
 
   useEffect(() => {
-    setPosConfig(loadElianaPosConfig());
+    const cfg = loadElianaPosConfig();
+    if (isLanHostedWeb && typeof window !== 'undefined' && window.location.host) {
+      cfg.rolTerminal = 'COMANDERO';
+      cfg.ipCajaPrincipal = window.location.host;
+      saveElianaPosConfig(cfg);
+    }
+    setPosConfig(cfg);
+    void syncLanNodeConfigToRust(cfg);
     const dId = getOrCreateDeviceId();
     setDeviceId(dId);
     getLocalIpAddress().then((ip) => {
@@ -466,13 +529,21 @@ export default function PosAppShell({
     } catch {
       // ignore storage errors
     }
-  }, [refreshTerminalCajas]);
+  }, [refreshTerminalCajas, isLanHostedWeb]);
 
   const applyPosPayload = useCallback((data: Record<string, unknown>) => {
     setMesas((data.mesas as PosMesa[]) || []);
     setOrdenes((data.ordenes as PosOrden[]) || []);
     if (Array.isArray(data.productos)) setProductos(data.productos as ProductoVenta[]);
     setSesionActiva((data.sesionActiva as SesionCaja) || null);
+    if (Array.isArray(data.sesionesHoy)) setSesionesHoy(data.sesionesHoy as SesionCajaResumenHoy[]);
+    else if (Array.isArray(data.sesiones)) setSesionesHoy(data.sesiones as SesionCajaResumenHoy[]);
+    if (data.resumenTurnoCaja && typeof data.resumenTurnoCaja === 'object') {
+      setResumenTurnoCaja(data.resumenTurnoCaja as ResumenTurnoCaja);
+    }
+    if (data.consolidadoDia && typeof data.consolidadoDia === 'object') {
+      setConsolidadoDia(data.consolidadoDia as ConsolidadoDiaPos);
+    }
     setSalidasDiaCaja(Number(data.salidasDiaCaja || 0));
     setAbonosEfectivoHoy(Number(data.abonosEfectivoHoy || 0));
     setEntradasEfectivoHoy(Number(data.entradasEfectivoHoy || 0));
@@ -492,6 +563,20 @@ export default function PosAppShell({
   }, []);
 
   const fetchPosState = useCallback(async (scope: 'live' | 'full' = 'live') => {
+    if (isLanHostedWeb) {
+      try {
+        const lanData = await lanGetState(posConfig.ipCajaPrincipal, cajaNombre);
+        if (lanData) {
+          applyPosPayload(lanData);
+          setIsOnline(false);
+          setLanConnected(true);
+        }
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
     const fechaHoy = getColombiaDateStr();
     try {
       const res = await posFetch(`/api/pos?fecha=${fechaHoy}&caja=${encodeURIComponent(cajaNombre)}&scope=${scope}`, {
@@ -543,22 +628,17 @@ export default function PosAppShell({
     } finally {
       setLoading(false);
     }
-  }, [cajaNombre, posConfig.rolTerminal, posConfig.ipCajaPrincipal, applyPosPayload, notify]);
+  }, [isLanHostedWeb, cajaNombre, posConfig.rolTerminal, posConfig.ipCajaPrincipal, applyPosPayload, notify]);
 
   useEffect(() => {
     void fetchPosState('full');
   }, [fetchPosState]);
 
-  // Polling continuo: en Offline/LAN cada 2.5s contra Caja Principal; en línea cada 45s en Principal (o 5s en Auxiliar/Comandero para ver mesas en vivo)
+  // Polling continuo: en Offline/LAN cada 2.5s contra Caja Principal; en línea cada 5s en todas las cajas para sincronizar mesas/comandas al instante
   useEffect(() => {
-    const intervalMs =
-      !isOnline || lanConnected
-        ? 2500
-        : posConfig.rolTerminal === 'PRINCIPAL'
-          ? 45000
-          : 5000;
+    const intervalMs = !isOnline || lanConnected || isLanHostedWeb ? 2500 : 5000;
     const timer = setInterval(() => {
-      if (!isOnline || lanConnected) {
+      if (!isOnline || lanConnected || isLanHostedWeb) {
         void lanGetState(posConfig.ipCajaPrincipal, cajaNombre).then((lanData) => {
           if (lanData) {
             applyPosPayload(lanData);
@@ -570,7 +650,7 @@ export default function PosAppShell({
       }
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [isOnline, lanConnected, posConfig.ipCajaPrincipal, posConfig.rolTerminal, cajaNombre, applyPosPayload, fetchPosState]);
+  }, [isOnline, lanConnected, isLanHostedWeb, posConfig.ipCajaPrincipal, cajaNombre, applyPosPayload, fetchPosState]);
 
   // Auto-bloqueo de seguridad para cambio rápido de mesero en terminales Comandero
   useEffect(() => {
@@ -664,7 +744,7 @@ export default function PosAppShell({
         return { success: true, offline: true };
       };
 
-      if (!navigator.onLine) {
+      if (!navigator.onLine || !isOnline || lanConnected || isLanHostedWeb) {
         return runLanFallback();
       }
 
@@ -712,13 +792,28 @@ export default function PosAppShell({
         throw err;
       }
     },
-    [cajaNombre, boundCaja?.id, sesionActiva?.id, cajeroNombre, posConfig.ipCajaPrincipal, offlineQueue, notify, requestSupervisorPin, applyPosPayload]
+    [
+      cajaNombre,
+      boundCaja?.id,
+      sesionActiva?.id,
+      cajeroNombre,
+      isComanderoMode,
+      isOnline,
+      lanConnected,
+      isLanHostedWeb,
+      posConfig.rolTerminal,
+      posConfig.ipCajaPrincipal,
+      offlineQueue,
+      notify,
+      requestSupervisorPin,
+      applyPosPayload,
+    ]
   );
 
   const syncBidirectionalWithCloud = useCallback(async () => {
-    if (syncingProgress) return;
+    if (syncingProgress || isLanHostedWeb) return;
     try {
-      const healthRes = await posFetch('/api/health', { timeoutMs: 4000 });
+      const healthRes = await posFetch('/api/health', { timeoutMs: 3500 });
       if (!healthRes.ok) return;
     } catch {
       return;
@@ -733,10 +828,20 @@ export default function PosAppShell({
 
     if (totalOps > 0) {
       setSyncingProgress({ current: 0, total: totalOps });
-      const tempOrdenIdMap: Record<string, string> = {};
-      const tempSesionIdMap: Record<string, string> = {};
+      const persistedMap = isPrincipal ? await lanGetIdMap(posConfig.ipCajaPrincipal) : {};
+      const tempIdMap: Record<string, string> = { ...persistedMap };
+      const newMappings: Record<string, string> = {};
       const ackedIds: string[] = [];
       let processed = 0;
+
+      const remapPayload = (p: Record<string, unknown>) => {
+        for (const field of ['orden_id', 'orden_origen_id', 'orden_destino_id', 'item_id', 'sesion_caja_id', 'sesion_id']) {
+          const val = p[field];
+          if (typeof val === 'string' && tempIdMap[val]) {
+            p[field] = tempIdMap[val];
+          }
+        }
+      };
 
       // Paso 1A: Drenar FIFO las operaciones de la Caja Principal LAN
       for (const rawOp of lanOps) {
@@ -746,21 +851,14 @@ export default function PosAppShell({
         const opId = typeof payload.op_id === 'string' ? payload.op_id : '';
         const tempOrdenId = typeof payload.temp_orden_id === 'string' ? payload.temp_orden_id : '';
         const tempSesionId = typeof payload.temp_sesion_id === 'string' ? payload.temp_sesion_id : '';
+        const rawItems = Array.isArray(payload.items) ? (payload.items as Array<Record<string, unknown>>) : [];
 
         delete payload.op_id;
         delete payload.queuedAt;
         delete payload.temp_orden_id;
         delete payload.temp_sesion_id;
 
-        if (typeof payload.orden_id === 'string' && tempOrdenIdMap[payload.orden_id]) {
-          payload.orden_id = tempOrdenIdMap[payload.orden_id];
-        }
-        if (typeof payload.sesion_caja_id === 'string' && tempSesionIdMap[payload.sesion_caja_id]) {
-          payload.sesion_caja_id = tempSesionIdMap[payload.sesion_caja_id];
-        }
-        if (typeof payload.sesion_id === 'string' && tempSesionIdMap[payload.sesion_id]) {
-          payload.sesion_id = tempSesionIdMap[payload.sesion_id];
-        }
+        remapPayload(payload);
 
         try {
           const res = await posFetch('/api/pos', {
@@ -772,10 +870,28 @@ export default function PosAppShell({
           const data = await res.json().catch(() => ({}));
           if (data?.success) {
             if (opId) ackedIds.push(opId);
-            if (tempOrdenId && data.orden?.id) tempOrdenIdMap[tempOrdenId] = data.orden.id;
-            if (tempSesionId && data.sesion?.id) tempSesionIdMap[tempSesionId] = data.sesion.id;
+            if (tempOrdenId && data.orden?.id) {
+              tempIdMap[tempOrdenId] = data.orden.id;
+              newMappings[tempOrdenId] = data.orden.id;
+            }
+            if (tempSesionId && data.sesion?.id) {
+              tempIdMap[tempSesionId] = data.sesion.id;
+              newMappings[tempSesionId] = data.sesion.id;
+            }
+            // Mapear off-item-* si el servidor devolvió los ítems recién insertados
+            if (rawItems.length > 0 && Array.isArray(data.items)) {
+              const serverItems = data.items as Array<{ id?: string; nombre_producto?: string }>;
+              const tail = serverItems.slice(-rawItems.length);
+              rawItems.forEach((ri, idx) => {
+                const localItemId = typeof ri.id === 'string' ? ri.id : '';
+                const srvItem = tail[idx];
+                if (localItemId && srvItem?.id) {
+                  tempIdMap[localItemId] = srvItem.id;
+                  newMappings[localItemId] = srvItem.id;
+                }
+              });
+            }
           } else if (res.status >= 400 && res.status < 500) {
-            // Error definitivo de validación de negocio (no de red): descartar de la cola para evitar "1 pend." eterno
             console.warn('[SyncFIFO] Operación rechazada por servidor:', payload.action, data?.error);
             if (opId) ackedIds.push(opId);
           }
@@ -784,6 +900,9 @@ export default function PosAppShell({
         }
       }
 
+      if (isPrincipal && Object.keys(newMappings).length > 0) {
+        await lanMergeIdMap(posConfig.ipCajaPrincipal, newMappings);
+      }
       if (ackedIds.length > 0) {
         await lanAckPendingOps(posConfig.ipCajaPrincipal, ackedIds);
       }
@@ -796,9 +915,7 @@ export default function PosAppShell({
         processed += 1;
         setSyncingProgress({ current: processed, total: totalOps });
         const payload = { ...op.payload };
-        if (typeof payload.orden_id === 'string' && tempOrdenIdMap[payload.orden_id]) {
-          payload.orden_id = tempOrdenIdMap[payload.orden_id];
-        }
+        remapPayload(payload);
         try {
           const res = await posFetch('/api/pos', {
             method: 'POST',
@@ -823,9 +940,10 @@ export default function PosAppShell({
 
     // Paso 2 (PULL): Descargar estado actualizado desde el servidor solo si la cola quedó limpia
     await fetchPosState('full');
-  }, [syncingProgress, posConfig.rolTerminal, posConfig.ipCajaPrincipal, offlineQueue, notify, fetchPosState]);
+  }, [syncingProgress, isLanHostedWeb, posConfig.rolTerminal, posConfig.ipCajaPrincipal, offlineQueue, notify, fetchPosState]);
 
   useEffect(() => {
+    if (isLanHostedWeb) return;
     setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
     const goOnline = () => {
       void syncBidirectionalWithCloud();
@@ -833,18 +951,18 @@ export default function PosAppShell({
     const goOffline = () => setIsOnline(false);
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
-    // Monitor cada 10s cuando está offline o hay ops pendientes para reconectar automáticamente
+    // Monitor cada 4s cuando está offline o hay ops pendientes para reconectar/drenar tablets automáticamente
     const reconnectTimer = setInterval(() => {
       if (!isOnline || pendingLanCount > 0 || offlineQueue.length > 0) {
         void syncBidirectionalWithCloud();
       }
-    }, 10000);
+    }, 4000);
     return () => {
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
       clearInterval(reconnectTimer);
     };
-  }, [isOnline, pendingLanCount, offlineQueue.length, syncBidirectionalWithCloud]);
+  }, [isLanHostedWeb, isOnline, pendingLanCount, offlineQueue.length, syncBidirectionalWithCloud]);
 
   const prodStockMap = useMemo(() => {
     const m = new Map<string, number>();
@@ -928,20 +1046,26 @@ export default function PosAppShell({
     [ordenes]
   );
 
-  const resumenDia = useMemo(() => {
-    const totalPunto = ordenesFacturadasHoy
+  const resumenDia = useMemo<ResumenTurnoCaja>(() => {
+    if (resumenTurnoCaja && isOnline && !lanConnected) {
+      return resumenTurnoCaja;
+    }
+    const scoped = ordenesFacturadasHoy.filter((o) => {
+      const ordSesId = (o as unknown as { sesion_caja_id?: string | null }).sesion_caja_id;
+      if (sesionActiva?.id && ordSesId) return ordSesId === sesionActiva.id;
+      return String(o.caja_nombre || '').toLowerCase() === cajaNombre.toLowerCase();
+    });
+    const totalPunto = scoped
       .filter((o) => o.canal_venta !== 'DOMICILIO')
       .reduce((acc, o) => acc + Number(o.gran_total || 0), 0);
-    const totalDomicilios = ordenesFacturadasHoy
+    const totalDomicilios = scoped
       .filter((o) => o.canal_venta === 'DOMICILIO')
       .reduce((acc, o) => acc + Number(o.gran_total || 0), 0);
-    const totalPropinas = ordenesFacturadasHoy.reduce((acc, o) => acc + Number(o.propina || 0), 0);
-    const totalEfectivo = ordenesFacturadasHoy.reduce((acc, o) => acc + Number(o.pago_efectivo || 0), 0);
-    const totalDatafono = ordenesFacturadasHoy.reduce((acc, o) => acc + Number(o.pago_datafono || 0), 0);
-    const totalTransferencia = ordenesFacturadasHoy.reduce(
-      (acc, o) => acc + Number(o.pago_transferencia || 0),
-      0
-    );
+    const totalPropinas = scoped.reduce((acc, o) => acc + Number(o.propina || 0), 0);
+    const totalEfectivo = scoped.reduce((acc, o) => acc + Number(o.pago_efectivo || 0), 0);
+    const totalDatafono = scoped.reduce((acc, o) => acc + Number(o.pago_datafono || 0), 0);
+    const totalTransferencia = scoped.reduce((acc, o) => acc + Number(o.pago_transferencia || 0), 0);
+    const totalCredito = scoped.reduce((acc, o) => acc + Number(o.pago_credito || 0), 0);
     return {
       totalPunto,
       totalDomicilios,
@@ -949,9 +1073,10 @@ export default function PosAppShell({
       totalEfectivo,
       totalDatafono,
       totalTransferencia,
-      cantidadFacturas: ordenesFacturadasHoy.length,
+      totalCredito,
+      cantidadFacturas: scoped.length,
     };
-  }, [ordenesFacturadasHoy]);
+  }, [resumenTurnoCaja, isOnline, lanConnected, ordenesFacturadasHoy, sesionActiva?.id, cajaNombre]);
 
   const handleAbrirMesa = async (mesa: PosMesa) => {
     if (mesa.orden_activa_id && mesa.orden_activa) {
@@ -1270,7 +1395,19 @@ export default function PosAppShell({
       try {
         if (pendientes.length > 0) {
           const res = await executePosAction('ENVIAR_COMANDA', { orden_id: ordenActiva.id });
-          const porEstacion = (res.porEstacion || {}) as Record<string, PosOrdenItem[]>;
+          const rawPorEstacion = (res.porEstacion || {}) as Record<string, PosOrdenItem[]>;
+          const porEstacion: Record<string, PosOrdenItem[]> = { ...rawPorEstacion };
+          if (Object.keys(porEstacion).length === 0) {
+            const listaComandados =
+              Array.isArray(res.comandados) && res.comandados.length > 0
+                ? (res.comandados as PosOrdenItem[])
+                : pendientes;
+            for (const it of listaComandados) {
+              const est = it.estacion_comanda || 'COCINA_PARRILLA';
+              if (!porEstacion[est]) porEstacion[est] = [];
+              porEstacion[est].push(it);
+            }
+          }
           for (const [est, its] of Object.entries(porEstacion)) {
             if (its.length > 0) {
               await safePrintTicket({
@@ -1740,7 +1877,7 @@ export default function PosAppShell({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!sesionActiva) return;
+      if (isComanderoMode ? !activeWaiter : !sesionActiva) return;
       const target = e.target as HTMLElement | null;
       const isTextArea = target?.tagName === 'TEXTAREA';
       const isOtherInput = target?.tagName === 'INPUT' && target !== captureInputRef.current;
@@ -1766,7 +1903,9 @@ export default function PosAppShell({
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        setShowCobroModal(false);
+        if (showCobroModal) {
+          cerrarModalCobro();
+        }
         setShowAsignarClienteModal(false);
         setShowBuscarModal(false);
         setShowVerificadorModal(false);
@@ -2363,7 +2502,8 @@ export default function PosAppShell({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    sesionActiva, activeTab, captureInput, itemsActivos, selectedItemId, ordenActiva, posConfig,
+    sesionActiva, isComanderoMode, activeWaiter, cerrarModalCobro,
+    activeTab, captureInput, itemsActivos, selectedItemId, ordenActiva, posConfig,
     navZone, focusedProductIndex, categoriasProductos, catFiltro, productosFiltrados, touchMode,
     mesasNavZone, focusedMesaIndex, zonasDisponibles, zonaFiltro, mesasFiltradas,
     showCobroModal, showAsignarClienteModal, showBuscarModal, showVerificadorModal, showVariosModal,
@@ -2560,7 +2700,17 @@ export default function PosAppShell({
               });
               data = await res.json();
             } catch {
-              // Sin internet: abrir turno directamente en el servidor LAN local
+              // Sin internet: validar contraseña offline contra hash cacheado antes de abrir en LAN
+              const targetCajaMeta =
+                (boundCaja?.id === payload.caja_id ? boundCaja : null) ||
+                cajasCatalogo.find((c) => c.id === payload.caja_id) ||
+                null;
+              if (targetCajaMeta?.password_hash) {
+                const enteredHash = await sha256Hex(`caja:${payload.caja_id}:${payload.password.trim()}`);
+                if (enteredHash !== targetCajaMeta.password_hash) {
+                  throw new Error('Contraseña de caja incorrecta (validación offline).');
+                }
+              }
               data = await lanPostAction(posConfig.ipCajaPrincipal, {
                 action: 'ABRIR_TURNO_CAJA',
                 ...payload,
@@ -2568,9 +2718,21 @@ export default function PosAppShell({
             }
             if (!data?.success) throw new Error(data?.error || 'Error abriendo turno');
             setBoundTerminalCajaNombre(payload.caja_nombre);
-            const nextCfg = { ...posConfig, nombreCaja: payload.caja_nombre };
+            const matchedCaja =
+              (boundCaja?.id === payload.caja_id ? boundCaja : null) ||
+              cajasCatalogo.find((c) => c.id === payload.caja_id) ||
+              cajasLibres.find((c) => c.id === payload.caja_id);
+            const nextRol: ElianaPosConfig['rolTerminal'] = matchedCaja
+              ? matchedCaja.tipo_terminal === 'COMANDERO_SALON'
+                ? 'COMANDERO'
+                : matchedCaja.es_principal
+                  ? 'PRINCIPAL'
+                  : 'SECUNDARIA'
+              : posConfig.rolTerminal;
+            const nextCfg = { ...posConfig, nombreCaja: payload.caja_nombre, rolTerminal: nextRol };
             setPosConfig(nextCfg);
             saveElianaPosConfig(nextCfg);
+            void syncLanNodeConfigToRust(nextCfg);
             await refreshTerminalCajas(payload.device_id, payload.ip_local);
             await fetchPosState();
             notify('ok', `Turno abierto en ${payload.caja_nombre}.`);
@@ -3715,8 +3877,16 @@ export default function PosAppShell({
           config={posConfig}
           cajaNombre={cajaNombre}
           cajeroNombre={cajeroNombre}
+          canViewAllCajas={
+            posConfig.rolTerminal === 'PRINCIPAL' ||
+            user?.role === 'ADMIN' ||
+            user?.role === 'GESTOR'
+          }
+          mesasAbiertasCount={mesas.filter((m) => m.estado !== 'LIBRE').length}
           sesionActiva={sesionActiva}
           resumenDia={resumenDia}
+          consolidadoDia={consolidadoDia}
+          sesionesHoy={sesionesHoy}
           salidasDiaCaja={salidasDiaCaja}
           abonosEfectivoHoy={abonosEfectivoHoy}
           entradasEfectivoHoy={entradasEfectivoHoy}
@@ -3724,15 +3894,16 @@ export default function PosAppShell({
           corteDepartamentos={corteDepartamentos}
           flujoEfectivoDetallado={flujoEfectivoDetallado}
           consumosInternosHoy={consumosInternosHoy}
-          gananciaEstimadaHoy={gananciaEstimadaHoy}
           eventosTurno={eventosTurno}
           busyAction={busyAction}
-          onExecuteCierre={async (tipo, contado, obs) => {
+          onExecuteCierre={async (tipo, contado, obs, datafonosContados, transfContadas) => {
             setBusyAction(true);
             try {
               const res = await executePosAction(tipo, {
                 sesion_id: sesionActiva?.id,
                 efectivo_contado: contado,
+                datafonos_contados: datafonosContados ?? resumenDia.totalDatafono,
+                transferencias_contadas: transfContadas ?? resumenDia.totalTransferencia,
                 observaciones: obs,
               });
               await fetchPosState();

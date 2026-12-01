@@ -47,6 +47,7 @@ export function evaluateCheckoutLock(
     estado?: string | null;
     bloqueada_cobro_por?: string | null;
     bloqueada_cobro_hasta?: string | null;
+    bloqueada_cobro_hasta_ms?: number | null;
   },
   requestingCaja: string,
   nowMs: number = Date.now()
@@ -61,8 +62,10 @@ export function evaluateCheckoutLock(
   const lockedBy = (orden.bloqueada_cobro_por || '').trim();
   const cleanReq = (requestingCaja || '').trim();
   if (lockedBy && lockedBy.toUpperCase() !== cleanReq.toUpperCase()) {
-    const untilMs = orden.bloqueada_cobro_hasta ? new Date(orden.bloqueada_cobro_hasta).getTime() : 0;
-    if (Number.isFinite(untilMs) && untilMs > nowMs) {
+    const isoMs = orden.bloqueada_cobro_hasta ? new Date(orden.bloqueada_cobro_hasta).getTime() : 0;
+    const rawMs = typeof orden.bloqueada_cobro_hasta_ms === 'number' ? orden.bloqueada_cobro_hasta_ms : 0;
+    const untilMs = Math.max(Number.isFinite(isoMs) ? isoMs : 0, Number.isFinite(rawMs) ? rawMs : 0);
+    if (untilMs > nowMs) {
       return {
         ok: false,
         code: 'ORDER_LOCKED_BY_OTHER_CAJA',
@@ -72,6 +75,22 @@ export function evaluateCheckoutLock(
     }
   }
   return { ok: true };
+}
+
+export function isLoopbackOrSelfLanHost(targetIpPort: string, selfLocalIp?: string): boolean {
+  const clean = (targetIpPort || '')
+    .trim()
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]
+    .split(':')[0]
+    .trim()
+    .toLowerCase();
+  if (!clean) return true;
+  if (clean === '127.0.0.1' || clean === 'localhost' || clean === '0.0.0.0') return true;
+  if (selfLocalIp && selfLocalIp !== '127.0.0.1' && clean === selfLocalIp.trim().toLowerCase()) {
+    return true;
+  }
+  return false;
 }
 
 export async function hashWaiterPin(userId: string, pin: string): Promise<string> {

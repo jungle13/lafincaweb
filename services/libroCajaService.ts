@@ -383,16 +383,21 @@ export async function recalcularHojaDiaria(fecha: string, tipoLibro: string = 'C
     0
   );
 
-  // Determinar estado del flujo del día según las sesiones
+  // Determinar estado del flujo del día según las sesiones (cerrar Auxiliar no cierra el día si Principal sigue abierta)
   let estadoDia = existing?.estado || 'ABIERTA';
   if (sesionesOrdenadas.length > 0) {
-    if (sesionesOrdenadas.some((s: any) => s.estado === 'ABIERTA')) {
+    const anyOpen = sesionesOrdenadas.some((s: any) => s.estado === 'ABIERTA');
+    const principalTotal = sesionesOrdenadas.some(
+      (s: any) =>
+        (s.estado === 'CERRADA_TOTAL' || s.estado === 'CERRADA' || s.tipo_cierre === 'TOTAL') &&
+        String(s.caja_nombre || '').toUpperCase().includes('PRINCIPAL')
+    );
+    const allTotal = sesionesOrdenadas.every(
+      (s: any) => s.estado === 'CERRADA_TOTAL' || s.estado === 'CERRADA' || s.tipo_cierre === 'TOTAL'
+    );
+    if (anyOpen) {
       estadoDia = 'ABIERTA';
-    } else if (
-      ultimaSesion?.estado === 'CERRADA_TOTAL' ||
-      ultimaSesion?.estado === 'CERRADA' ||
-      ultimaSesion?.tipo_cierre === 'TOTAL'
-    ) {
+    } else if (principalTotal || allTotal) {
       estadoDia = 'CERRADA';
     } else if (ultimaSesion?.estado === 'CERRADA_PARCIAL') {
       estadoDia = 'PARCIAL';

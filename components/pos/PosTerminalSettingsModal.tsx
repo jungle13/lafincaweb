@@ -9,7 +9,8 @@ import {
   type ModeloBascula,
   type ModeloCajon,
 } from '@/lib/posConfig';
-import { checkLanHealth, getLocalLanIp } from '@/lib/posHardwareBridge';
+import { checkLanHealth, getLocalLanIp, syncLanNodeConfigToRust } from '@/lib/posHardwareBridge';
+import { isLoopbackOrSelfLanHost } from '@/lib/posMultiTerminal';
 
 interface PosTerminalSettingsModalProps {
   config: ElianaPosConfig;
@@ -37,12 +38,26 @@ export default function PosTerminalSettingsModal({
   };
 
   const handleTestLan = async () => {
+    if (draft.rolTerminal !== 'PRINCIPAL' && isLoopbackOrSelfLanHost(draft.ipCajaPrincipal, localIpDetected)) {
+      setLanTestStatus(
+        'Error: una terminal Secundaria o Comandero NO puede apuntar a 127.0.0.1 ni a su propia IP. Escribe la IP de la Caja Principal (ej: 192.168.1.100:4545).'
+      );
+      return;
+    }
     setLanTestStatus('Probando conexión...');
-    const ok = await checkLanHealth(draft.ipCajaPrincipal);
+    const res = await checkLanHealth(draft.ipCajaPrincipal);
+    if (!res.ok) {
+      setLanTestStatus('No responde el servidor LAN en esa IP (verifica que Caja Principal esté abierta).');
+      return;
+    }
+    if (draft.rolTerminal !== 'PRINCIPAL' && res.isPrimaryServer === false) {
+      setLanTestStatus(
+        `Alerta: ${draft.ipCajaPrincipal} respondió pero está configurado como "${res.rolTerminal || 'SECUNDARIO'}" (${res.cajaNombre || ''}), NO como Caja Principal.`
+      );
+      return;
+    }
     setLanTestStatus(
-      ok
-        ? 'Conexión LAN exitosa con Caja Principal.'
-        : 'No responde el servidor LAN en esa IP (verifica que Caja Principal esté abierta).'
+      `Conexión LAN exitosa con Caja Principal (${res.cajaNombre || 'Principal'}).`
     );
   };
 
@@ -221,7 +236,15 @@ export default function PosTerminalSettingsModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDraft({ ...draft, rolTerminal: 'SECUNDARIA' })}
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      rolTerminal: 'SECUNDARIA',
+                      ipCajaPrincipal: isLoopbackOrSelfLanHost(prev.ipCajaPrincipal, localIpDetected)
+                        ? ''
+                        : prev.ipCajaPrincipal,
+                    }))
+                  }
                   className={`p-3 rounded-lg border text-left cursor-pointer ${
                     draft.rolTerminal === 'SECUNDARIA'
                       ? 'bg-blue-50 border-blue-600'
@@ -233,7 +256,15 @@ export default function PosTerminalSettingsModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDraft({ ...draft, rolTerminal: 'COMANDERO' })}
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      rolTerminal: 'COMANDERO',
+                      ipCajaPrincipal: isLoopbackOrSelfLanHost(prev.ipCajaPrincipal, localIpDetected)
+                        ? ''
+                        : prev.ipCajaPrincipal,
+                    }))
+                  }
                   className={`p-3 rounded-lg border text-left cursor-pointer ${
                     draft.rolTerminal === 'COMANDERO'
                       ? 'bg-blue-50 border-blue-600'
@@ -400,6 +431,14 @@ export default function PosTerminalSettingsModal({
           </button>
           <button
             onClick={() => {
+              if (draft.rolTerminal !== 'PRINCIPAL' && isLoopbackOrSelfLanHost(draft.ipCajaPrincipal, localIpDetected)) {
+                setTab('RED_LAN');
+                setLanTestStatus(
+                  'Debes ingresar la IP real de la Caja Principal (ej: 192.168.1.100:4545). No se permite 127.0.0.1 en equipos secundarios.'
+                );
+                return;
+              }
+              void syncLanNodeConfigToRust(draft);
               onSave(draft);
               onClose();
             }}

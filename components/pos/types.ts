@@ -89,6 +89,7 @@ export interface PosCaja {
   activa?: boolean;
   vinculada?: boolean;
   turno_abierto?: boolean;
+  password_hash?: string;
 }
 
 export interface PosOrden {
@@ -294,6 +295,7 @@ export interface CierreResumen {
   ventasEfectivo: number;
   ventasDatafono: number;
   ventasTransf: number;
+  ventasCredito?: number;
   totalAbonosEfectivo?: number;
   totalEntradasEfectivo?: number;
   totalDevolucionesEfectivo?: number;
@@ -302,4 +304,48 @@ export interface CierreResumen {
   efectivoEsperado: number;
   efectivoContado: number;
   diferenciaEfectivo: number;
+}
+
+export interface SesionCajaResumenHoy extends SesionCaja {
+  efectivo_cierre?: number;
+  valor_datafonos?: number;
+  valor_otros_medios?: number;
+  total_salidas?: number;
+  total_salidas_calc?: number;
+  diferencia_cuadre?: number;
+  tipo_cierre?: string;
+  observaciones?: string | null;
+  ventas_efectivo?: number;
+  ventas_datafono?: number;
+  ventas_transferencia?: number;
+  ventas_credito?: number;
+  total_propinas?: number;
+  total_vendido?: number;
+  abonos_efectivo?: number;
+  entradas_efectivo?: number;
+  devoluciones_efectivo?: number;
+  efectivo_esperado?: number;
+}
+
+export interface ResumenTurnoCaja {
+  totalEfectivo: number;
+  totalDatafono: number;
+  totalTransferencia: number;
+  totalCredito?: number;
+  totalPropinas: number;
+  totalPunto: number;
+  totalDomicilios: number;
+  cantidadFacturas?: number;
+}
+
+export interface ConsolidadoDiaPos {
+  totalEfectivo: number;
+  totalDatafono: number;
+  totalTransferencia: number;
+  totalCredito: number;
+  totalPropinas: number;
+  totalVendido: number;
+  totalSalidas: number;
+  cantidadFacturas: number;
+  corteDepartamentosDia: CorteDepartamento[];
 }

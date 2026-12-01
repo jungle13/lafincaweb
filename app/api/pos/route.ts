@@ -307,8 +307,16 @@ export async function GET(request: Request) {
         (s: any) => s.estado === 'ABIERTA' && (s.caja_nombre || 'Caja 1').toLowerCase() === cajaNombre.toLowerCase()
       ) || null;
 
+    const matchesActiveScope = (row: { sesion_caja_id?: string | null; sesion_id?: string | null; caja_nombre?: string | null }) => {
+      if (sesionActiva?.id) {
+        const sid = row.sesion_caja_id || row.sesion_id;
+        if (sid) return sid === sesionActiva.id;
+      }
+      return String(row.caja_nombre || '').toLowerCase() === cajaNombre.toLowerCase();
+    };
+
     const salidasDiaCaja = (salidasCaja || [])
-      .filter((r: any) => !r.caja_nombre || r.caja_nombre.toLowerCase() === cajaNombre.toLowerCase())
+      .filter((r: any) => matchesActiveScope(r))
       .reduce((acc: number, r: any) => acc + Number(r.valor_pagado || 0), 0);
 
     // Libro Mayor de Créditos por Cliente (desde agregación SQL rpc_saldos_creditos_clientes)
@@ -334,52 +342,126 @@ export async function GET(request: Request) {
           })
         : null;
 
-    // Corte por Departamentos (solo ventas comerciales, excluyendo CONSUMO_INTERNO)
     const prodCostMap = new Map<string, number>();
     for (const p of productos || []) {
       prodCostMap.set(p.id, Number((p as any).costo_unitario || 0));
     }
 
-    const deptoMap = new Map<string, { categoria: string; cantidad: number; total: number }>();
     const facturadasHoyAll = ordenesEnriquecidas.filter((o: any) => o.estado === 'FACTURADA' && o.fecha === fecha);
-    const facturadasHoy = facturadasHoyAll.filter((o: any) => o.metodo_pago !== 'CONSUMO_INTERNO');
-    const consumosInternosHoy = facturadasHoyAll.filter((o: any) => o.metodo_pago === 'CONSUMO_INTERNO');
+    const facturadasHoyGlobal = facturadasHoyAll.filter((o: any) => o.metodo_pago !== 'CONSUMO_INTERNO');
+    const facturadasTurno = facturadasHoyGlobal.filter((o: any) => matchesActiveScope(o));
+    const consumosInternosHoy = facturadasHoyAll.filter(
+      (o: any) => o.metodo_pago === 'CONSUMO_INTERNO' && matchesActiveScope(o)
+    );
 
-    let gananciaEstimadaHoy = 0;
-    for (const o of facturadasHoy) {
-      for (const it of o.items || []) {
-        if (it.estado_comanda === 'ANULADO') continue;
-        const cat = it.categoria || 'General';
-        const prev = deptoMap.get(cat) || { categoria: cat, cantidad: 0, total: 0 };
-        const cant = Number(it.cantidad || 0);
-        const sub = Number(it.subtotal || 0);
-        const unitCost = it.producto_id ? (prodCostMap.get(it.producto_id) || 0) : 0;
-        gananciaEstimadaHoy += Math.max(0, sub - unitCost * cant);
-        prev.cantidad += cant;
-        prev.total += sub;
-        deptoMap.set(cat, prev);
+    const buildDeptos = (ordersList: any[]) => {
+      const map = new Map<string, { categoria: string; cantidad: number; total: number }>();
+      let ganancia = 0;
+      for (const o of ordersList) {
+        for (const it of o.items || []) {
+          if (it.estado_comanda === 'ANULADO') continue;
+          const cat = it.categoria || 'General';
+          const prev = map.get(cat) || { categoria: cat, cantidad: 0, total: 0 };
+          const cant = Number(it.cantidad || 0);
+          const sub = Number(it.subtotal || 0);
+          const unitCost = it.producto_id ? (prodCostMap.get(it.producto_id) || 0) : 0;
+          ganancia += Math.max(0, sub - unitCost * cant);
+          prev.cantidad += cant;
+          prev.total += sub;
+          map.set(cat, prev);
+        }
       }
-    }
-    const totalDeptos = Array.from(deptoMap.values()).reduce((a, b) => a + b.total, 0);
-    const corteDepartamentos = Array.from(deptoMap.values())
-      .map((d) => ({
-        ...d,
-        porcentaje: totalDeptos > 0 ? Math.round((d.total / totalDeptos) * 1000) / 10 : 0,
-      }))
-      .sort((a, b) => b.total - a.total);
+      const tot = Array.from(map.values()).reduce((a, b) => a + b.total, 0);
+      const list = Array.from(map.values())
+        .map((d) => ({
+          ...d,
+          porcentaje: tot > 0 ? Math.round((d.total / tot) * 1000) / 10 : 0,
+        }))
+        .sort((a, b) => b.total - a.total);
+      return { list, ganancia };
+    };
 
-    // Abonos y entradas en efectivo del día
+    const { list: corteDepartamentos, ganancia: gananciaEstimadaHoy } = buildDeptos(facturadasTurno);
+    const { list: corteDepartamentosDia } = buildDeptos(facturadasHoyGlobal);
+
+    const resumenTurnoCaja = {
+      totalEfectivo: facturadasTurno.reduce((acc: number, o: any) => acc + Number(o.pago_efectivo || 0), 0),
+      totalDatafono: facturadasTurno.reduce((acc: number, o: any) => acc + Number(o.pago_datafono || 0), 0),
+      totalTransferencia: facturadasTurno.reduce((acc: number, o: any) => acc + Number(o.pago_transferencia || 0), 0),
+      totalCredito: facturadasTurno.reduce((acc: number, o: any) => acc + Number(o.pago_credito || 0), 0),
+      totalPropinas: facturadasTurno.reduce((acc: number, o: any) => acc + Number(o.propina || 0), 0),
+      totalPunto: facturadasTurno.filter((o: any) => o.canal_venta !== 'DOMICILIO').reduce((acc: number, o: any) => acc + Number(o.gran_total || 0), 0),
+      totalDomicilios: facturadasTurno.filter((o: any) => o.canal_venta === 'DOMICILIO').reduce((acc: number, o: any) => acc + Number(o.gran_total || 0), 0),
+      cantidadFacturas: facturadasTurno.length,
+    };
+
+    const consolidadoDia = {
+      totalEfectivo: facturadasHoyGlobal.reduce((acc: number, o: any) => acc + Number(o.pago_efectivo || 0), 0),
+      totalDatafono: facturadasHoyGlobal.reduce((acc: number, o: any) => acc + Number(o.pago_datafono || 0), 0),
+      totalTransferencia: facturadasHoyGlobal.reduce((acc: number, o: any) => acc + Number(o.pago_transferencia || 0), 0),
+      totalCredito: facturadasHoyGlobal.reduce((acc: number, o: any) => acc + Number(o.pago_credito || 0), 0),
+      totalPropinas: facturadasHoyGlobal.reduce((acc: number, o: any) => acc + Number(o.propina || 0), 0),
+      totalVendido: facturadasHoyGlobal.reduce((acc: number, o: any) => acc + Number(o.gran_total || 0), 0),
+      totalSalidas: (salidasCaja || []).reduce((acc: number, r: any) => acc + Number(r.valor_pagado || 0), 0),
+      cantidadFacturas: facturadasHoyGlobal.length,
+      corteDepartamentosDia,
+    };
+
+    // Enriquecer todas las sesiones del día para supervisión desde Caja Principal
+    const sesionesHoy = (sesiones || []).map((s: any) => {
+      const matchSes = (row: { sesion_caja_id?: string | null; sesion_id?: string | null; caja_nombre?: string | null }) => {
+        const sid = row.sesion_caja_id || row.sesion_id;
+        if (sid) return sid === s.id;
+        return String(row.caja_nombre || '').toLowerCase() === String(s.caja_nombre || '').toLowerCase();
+      };
+      const ordsSes = facturadasHoyGlobal.filter((o: any) => matchSes(o));
+      const vEf = ordsSes.reduce((a: number, o: any) => a + Number(o.pago_efectivo || 0), 0);
+      const vDat = ordsSes.reduce((a: number, o: any) => a + Number(o.pago_datafono || 0), 0);
+      const vTrf = ordsSes.reduce((a: number, o: any) => a + Number(o.pago_transferencia || 0), 0);
+      const vCred = ordsSes.reduce((a: number, o: any) => a + Number(o.pago_credito || 0), 0);
+      const vProp = ordsSes.reduce((a: number, o: any) => a + Number(o.propina || 0), 0);
+      const abEf = (creditosMovs || [])
+        .filter((m: any) => m.fecha === fecha && m.tipo === 'ABONO' && m.metodo_pago === 'EFECTIVO' && matchSes(m))
+        .reduce((a: number, m: any) => a + Number(m.monto || 0), 0);
+      const entEf = (alertas || [])
+        .filter((a: any) => a.tipo_alerta === 'ENTRADA_EFECTIVO_CAJA' && matchSes(a))
+        .reduce((acc: number, a: any) => acc + Number(a.valor_afectado || 0), 0);
+      const salSes = (salidasCaja || [])
+        .filter((r: any) => matchSes(r))
+        .reduce((a: number, r: any) => a + Number(r.valor_pagado || 0), 0);
+      const devEf = (devolucionesDia || [])
+        .filter((d: any) => d.metodo_reembolso === 'EFECTIVO' && matchSes(d))
+        .reduce((a: number, d: any) => a + Number(d.valor_devuelto || 0), 0);
+      const baseIni = Number(s.efectivo_inicial || 0);
+      const efEsp = Math.max(0, Math.round(baseIni + vEf + abEf + entEf - salSes - devEf));
+      return {
+        ...s,
+        ventas_efectivo: vEf,
+        ventas_datafono: vDat,
+        ventas_transferencia: vTrf,
+        ventas_credito: vCred,
+        total_propinas: vProp,
+        total_vendido: vEf + vDat + vTrf + vCred,
+        abonos_efectivo: abEf,
+        entradas_efectivo: entEf,
+        devoluciones_efectivo: devEf,
+        total_salidas_calc: salSes,
+        efectivo_esperado: efEsp,
+      };
+    });
+
+    // Abonos y entradas en efectivo estrictos del turno/caja actual
     const abonosEfectivoHoy = (creditosMovs || [])
-      .filter((m: any) => m.fecha === fecha && m.tipo === 'ABONO' && m.metodo_pago === 'EFECTIVO')
+      .filter((m: any) => m.fecha === fecha && m.tipo === 'ABONO' && m.metodo_pago === 'EFECTIVO' && matchesActiveScope(m))
       .reduce((acc: number, m: any) => acc + Number(m.monto || 0), 0);
     const entradasEfectivoHoy = (alertas || [])
-      .filter((a: any) => a.tipo_alerta === 'ENTRADA_EFECTIVO_CAJA')
+      .filter((a: any) => a.tipo_alerta === 'ENTRADA_EFECTIVO_CAJA' && matchesActiveScope(a))
       .reduce((acc: number, a: any) => acc + Number(a.valor_afectado || 0), 0);
     const devolucionesEfectivoHoy = (devolucionesDia || [])
-      .filter((d: any) => d.metodo_reembolso === 'EFECTIVO')
+      .filter((d: any) => d.metodo_reembolso === 'EFECTIVO' && matchesActiveScope(d))
       .reduce((acc: number, d: any) => acc + Number(d.valor_devuelto || 0), 0);
 
-    // Flujo cronológico de efectivo para Excel (en hora oficial Colombia)
+    // Flujo cronológico de efectivo estricto del turno actual (en hora oficial Colombia)
     const flujoRaw: Array<{ ts: string; hora: string; movimiento: string; monto: number }> = [];
     if (sesionActiva) {
       const openTs = sesionActiva.hora_apertura || sesionActiva.created_at || `${fecha}T12:00:00Z`;
@@ -390,7 +472,7 @@ export async function GET(request: Request) {
         monto: Number(sesionActiva.base_inicial || sesionActiva.efectivo_inicial || 0),
       });
     }
-    for (const o of facturadasHoy) {
+    for (const o of facturadasTurno) {
       if (Number(o.pago_efectivo || 0) > 0) {
         const ts = o.closed_at || o.created_at;
         flujoRaw.push({
@@ -402,7 +484,7 @@ export async function GET(request: Request) {
       }
     }
     for (const m of creditosMovs || []) {
-      if (m.fecha === fecha && m.tipo === 'ABONO' && m.metodo_pago === 'EFECTIVO') {
+      if (m.fecha === fecha && m.tipo === 'ABONO' && m.metodo_pago === 'EFECTIVO' && matchesActiveScope(m)) {
         flujoRaw.push({
           ts: m.created_at,
           hora: formatColombiaTime(m.created_at),
@@ -412,7 +494,7 @@ export async function GET(request: Request) {
       }
     }
     for (const a of alertas || []) {
-      if (a.tipo_alerta === 'ENTRADA_EFECTIVO_CAJA') {
+      if (a.tipo_alerta === 'ENTRADA_EFECTIVO_CAJA' && matchesActiveScope(a)) {
         flujoRaw.push({
           ts: a.created_at,
           hora: formatColombiaTime(a.created_at),
@@ -422,6 +504,7 @@ export async function GET(request: Request) {
       }
     }
     for (const s of salidasCaja || []) {
+      if (!matchesActiveScope(s)) continue;
       const ts = s.created_at || `${fecha}T17:00:00Z`;
       flujoRaw.push({
         ts,
@@ -431,7 +514,7 @@ export async function GET(request: Request) {
       });
     }
     for (const d of devolucionesDia || []) {
-      if (d.metodo_reembolso === 'EFECTIVO') {
+      if (d.metodo_reembolso === 'EFECTIVO' && matchesActiveScope(d)) {
         flujoRaw.push({
           ts: d.created_at,
           hora: formatColombiaTime(d.created_at),
@@ -455,9 +538,7 @@ export async function GET(request: Request) {
     const ultimaSesionCaja = (sesiones || []).find(
       (s: any) => (s.caja_nombre || 'Caja 1').toLowerCase() === cajaNombre.toLowerCase()
     );
-    const jornadaCerradaTotal =
-      !sesionActiva &&
-      (diarioHoy?.estado === 'CERRADA' || ultimaSesionCaja?.estado === 'CERRADA_TOTAL');
+    const jornadaCerradaTotal = !sesionActiva && ultimaSesionCaja?.estado === 'CERRADA_TOTAL';
 
     return NextResponse.json({
       success: true,
@@ -467,12 +548,15 @@ export async function GET(request: Request) {
       ordenes: ordenesEnriquecidas,
       ...(productos !== null ? { productos } : {}),
       sesiones: sesiones || [],
+      sesionesHoy,
       sesionActiva,
       jornadaCerradaTotal,
       salidasDiaCaja,
       abonosEfectivoHoy,
       entradasEfectivoHoy,
       devolucionesEfectivoHoy,
+      resumenTurnoCaja,
+      consolidadoDia,
       eventosTurno: alertas || [],
       ...(creditosClientes !== null ? { creditosClientes } : {}),
       devolucionesDia: devolucionesDia || [],
@@ -686,7 +770,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: true, sesion: abiertaActual, caja: targetCajaRow });
       }
       const ultimaCaja = sesionesCaja[0];
-      if (diarioHoy?.estado === 'CERRADA' || ultimaCaja?.estado === 'CERRADA_TOTAL') {
+      if (ultimaCaja?.estado === 'CERRADA_TOTAL') {
         return NextResponse.json(
           {
             success: false,
@@ -818,10 +902,18 @@ export async function POST(request: NextRequest) {
         .eq('canal_venta', 'DOMICILIO')
         .eq('estado_domicilio', 'RECIBIDO');
 
+      const porEstacion: Record<string, any[]> = {};
+      for (const item of pendientes || []) {
+        const est = item.estacion_comanda || inferEstacionComanda(item.categoria || '', item.nombre_producto || '');
+        if (!porEstacion[est]) porEstacion[est] = [];
+        porEstacion[est].push(item);
+      }
+
       const recalc = await recalcularTotalesOrden(orden_id);
       return NextResponse.json({
         success: true,
         comandados: pendientes || [],
+        porEstacion,
         ...recalc,
       });
     }
@@ -2082,11 +2174,11 @@ export async function POST(request: NextRequest) {
         })
         .eq('id', orden_origen_id);
 
-      if (orig.mesa_numero) {
+      if (orig.mesa_numero || orig.canal_venta === 'SALON_MESA') {
         await supabase
           .from('pos_mesas')
           .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
-          .eq('numero', orig.mesa_numero);
+          .or(`orden_activa_id.eq.${orden_origen_id}${orig.mesa_numero ? `,numero.eq.${orig.mesa_numero}` : ''}`);
       }
 
       await supabase.from('pos_auditoria_eventos').insert({
