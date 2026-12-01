@@ -4,19 +4,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App as CapacitorApp } from '@capacitor/app';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { StatusBar, Style } from '@capacitor/status-bar';
+import { Loader2, RefreshCw, Settings, WifiOff } from 'lucide-react';
 import ComanderoLanSetupScreen from '@/components/comandero/ComanderoLanSetupScreen';
 import ComanderoPinScreen from '@/components/comandero/ComanderoPinScreen';
 import ComanderoTablesScreen from '@/components/comandero/ComanderoTablesScreen';
 import ComanderoOrderScreen from '@/components/comandero/ComanderoOrderScreen';
+import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
 import {
   fetchComanderoStateSmart,
-  flushComanderoOutbox,
-  getComanderoOutbox,
   loadComanderoLanConfig,
   printComandaSmart,
   saveComanderoLanConfig,
   sendComanderoOpSmart,
+  triggerLanAutoHeal,
   type ComanderoLanConfig,
   type ComanderoLanState,
   type ConnectionTransportMode,
@@ -40,11 +41,12 @@ async function triggerHaptic(style: ImpactStyle = ImpactStyle.Light) {
 
 export default function ComanderoMobileApp() {
   const [lanConfig, setLanConfig] = useState<ComanderoLanConfig>(() => loadComanderoLanConfig());
-  const [showLanSetup, setShowLanSetup] = useState(
-    () => !loadComanderoLanConfig().hostIp && !loadComanderoLanConfig().cloudToken
-  );
-  const [transportMode, setTransportMode] = useState<ConnectionTransportMode>('OFFLINE_QUEUE');
-  const [outboxCount, setOutboxCount] = useState(() => getComanderoOutbox().length);
+  const [showLanSetup, setShowLanSetup] = useState(() => {
+    const cfg = loadComanderoLanConfig();
+    return !cfg.hostIp || !cfg.boundCajaId;
+  });
+  const [transportMode, setTransportMode] = useState<ConnectionTransportMode>('WAITING_ESTABLISHMENT_WIFI');
+  const [consecutiveMisses, setConsecutiveMisses] = useState(0);
   const [state, setState] = useState<ComanderoLanState>({
     mesas: [],
     ordenes: [],
@@ -55,6 +57,7 @@ export default function ComanderoMobileApp() {
   const [activeOrdenId, setActiveOrdenId] = useState<string | null>(null);
   const [compoundTarget, setCompoundTarget] = useState<ProductoVenta | null>(null);
   const [busy, setBusy] = useState(false);
+  const [retryingWifi, setRetryingWifi] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -64,6 +67,7 @@ export default function ComanderoMobileApp() {
   }, []);
 
   const themeMode = lanConfig.theme || 'LIGHT';
+  const t = getComanderoTheme(themeMode);
 
   useEffect(() => {
     try {
@@ -75,47 +79,71 @@ export default function ComanderoMobileApp() {
     }
   }, [themeMode]);
 
-  const handleIpAutoHealed = useCallback((newIp: string) => {
-    setLanConfig((prev) => {
-      if (!newIp || prev.hostIp === newIp) return prev;
-      const updated: ComanderoLanConfig = { ...prev, hostIp: newIp };
-      saveComanderoLanConfig(updated);
-      return updated;
-    });
-    notify('ok', `IP de Caja Principal actualizada automáticamente: ${newIp}`);
-  }, [notify]);
+  const handleIpAutoHealed = useCallback(
+    (newIp: string) => {
+      setLanConfig((prev) => {
+        if (!newIp || prev.hostIp === newIp) return prev;
+        const updated: ComanderoLanConfig = { ...prev, hostIp: newIp };
+        saveComanderoLanConfig(updated);
+        return updated;
+      });
+      notify('ok', `IP de Caja Principal actualizada automáticamente: ${newIp}`);
+    },
+    [notify]
+  );
 
   const syncFromServer = useCallback(async (): Promise<ComanderoLanState | null> => {
-    if (!lanConfig.hostIp && !lanConfig.cloudToken) return null;
-
-    // Drenar operaciones pendientes en cola si regresó Wi-Fi o 4G
-    if (getComanderoOutbox().length > 0) {
-      await flushComanderoOutbox(lanConfig);
-      setOutboxCount(getComanderoOutbox().length);
-    }
+    if (!lanConfig.hostIp || !lanConfig.boundCajaId) return null;
 
     const res = await fetchComanderoStateSmart(lanConfig, handleIpAutoHealed);
     setTransportMode(res.transport);
     if (res.ok) {
+      setConsecutiveMisses(0);
+      if (res.unboundByAdmin) {
+        const cleared: ComanderoLanConfig = {
+          ...lanConfig,
+          boundCajaId: '',
+          boundCajaNombre: '',
+        };
+        saveComanderoLanConfig(cleared);
+        setLanConfig(cleared);
+        setActiveOrdenId(null);
+        setActiveWaiter(null);
+        setShowLanSetup(true);
+        notify('err', 'Este dispositivo fue liberado desde Administración POS.');
+        return null;
+      }
       setState(res.state);
       return res.state;
     }
+
+    setConsecutiveMisses((c) => c + 1);
     return null;
-  }, [lanConfig, handleIpAutoHealed]);
+  }, [lanConfig, handleIpAutoHealed, notify]);
 
   useEffect(() => {
-    if (!lanConfig.hostIp && !lanConfig.cloudToken) return;
+    if (!lanConfig.hostIp || !lanConfig.boundCajaId) return;
     void syncFromServer();
     const poll = setInterval(() => {
       void syncFromServer();
-    }, 2800);
+    }, 2000);
     return () => clearInterval(poll);
-  }, [lanConfig.hostIp, lanConfig.cloudToken, syncFromServer]);
+  }, [lanConfig.hostIp, lanConfig.boundCajaId, syncFromServer]);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 5000);
     return () => clearInterval(timer);
   }, []);
+
+  // Si la orden abierta en pantalla fue cobrada o anulada en Caja Principal, regresar al mapa de mesas al instante
+  useEffect(() => {
+    if (!activeOrdenId) return;
+    const found = state.ordenes.find((o) => o.id === activeOrdenId);
+    if (!found || (found.estado !== 'ABIERTA' && found.estado !== 'PRECUENTA')) {
+      setActiveOrdenId(null);
+      notify('ok', 'Mesa actualizada o liberada desde Caja.');
+    }
+  }, [state.ordenes, activeOrdenId, notify]);
 
   // Botón físico / gesto Atrás nativo en Android
   const navStateRef = useRef({ showLanSetup, compoundTarget, activeOrdenId, activeWaiter });
@@ -130,7 +158,7 @@ export default function ComanderoMobileApp() {
           setCompoundTarget(null);
           return;
         }
-        if (cur.showLanSetup && (lanConfig.hostIp || lanConfig.cloudToken)) {
+        if (cur.showLanSetup && lanConfig.hostIp && lanConfig.boundCajaId) {
           setShowLanSetup(false);
           return;
         }
@@ -150,7 +178,7 @@ export default function ComanderoMobileApp() {
     return () => {
       if (listenerHandle) void listenerHandle.remove();
     };
-  }, [lanConfig.hostIp, lanConfig.cloudToken]);
+  }, [lanConfig.hostIp, lanConfig.boundCajaId]);
 
   const activeOrden = useMemo(
     () => state.ordenes.find((o) => o.id === activeOrdenId) || null,
@@ -167,6 +195,19 @@ export default function ComanderoMobileApp() {
     const nextCfg: ComanderoLanConfig = { ...lanConfig, theme: nextTheme };
     setLanConfig(nextCfg);
     saveComanderoLanConfig(nextCfg);
+  };
+
+  const handleManualRetryWifi = async () => {
+    setRetryingWifi(true);
+    try {
+      const ok = await syncFromServer();
+      if (!ok) {
+        await triggerLanAutoHeal(lanConfig, handleIpAutoHealed);
+        await syncFromServer();
+      }
+    } finally {
+      setRetryingWifi(false);
+    }
   };
 
   const handleOpenMesa = async (mesa: PosMesa) => {
@@ -194,7 +235,6 @@ export default function ComanderoMobileApp() {
         cajero_nombre: activeWaiter.nombre_cajero,
         items: [],
       });
-      setOutboxCount(getComanderoOutbox().length);
       if (!res.success) {
         notify('err', res.error || 'No se pudo abrir la mesa.');
         return;
@@ -210,8 +250,6 @@ export default function ComanderoMobileApp() {
         )?.id;
       if (targetId) {
         setActiveOrdenId(targetId);
-      } else if (res.queuedOffline) {
-        notify('ok', 'Mesa guardada en cola offline; se sincronizará al volver la señal.');
       }
     } finally {
       setBusy(false);
@@ -228,7 +266,6 @@ export default function ComanderoMobileApp() {
         cajero_nombre: activeWaiter.nombre_cajero,
         items: [],
       });
-      setOutboxCount(getComanderoOutbox().length);
       if (!res.success) {
         notify('err', res.error || 'No se pudo crear el pedido.');
         return;
@@ -267,15 +304,11 @@ export default function ComanderoMobileApp() {
           },
         ],
       });
-      setOutboxCount(getComanderoOutbox().length);
       if (!res.success) {
         notify('err', res.error || 'No se pudo agregar el producto.');
         return;
       }
       await triggerHaptic(ImpactStyle.Light);
-      if (res.queuedOffline) {
-        notify('ok', `${prod.nombre} guardado en cola offline.`);
-      }
       await syncFromServer();
     } finally {
       setBusy(false);
@@ -309,7 +342,6 @@ export default function ComanderoMobileApp() {
           precio_unitario: Number(item.precio_unitario || 0),
         });
       }
-      setOutboxCount(getComanderoOutbox().length);
       if (!res.success) {
         notify('err', res.error || 'No se pudo actualizar la cantidad.');
         return;
@@ -330,7 +362,6 @@ export default function ComanderoMobileApp() {
         item_id: item.id,
         notas_comanda: note.trim(),
       });
-      setOutboxCount(getComanderoOutbox().length);
       if (!res.success) notify('err', res.error || 'No se pudo guardar la nota.');
       await syncFromServer();
     } finally {
@@ -346,7 +377,6 @@ export default function ComanderoMobileApp() {
         orden_id: activeOrden.id,
         item_id: item.id,
       });
-      setOutboxCount(getComanderoOutbox().length);
       if (!res.success) notify('err', res.error || 'No se pudo quitar el producto.');
       await syncFromServer();
     } finally {
@@ -365,7 +395,6 @@ export default function ComanderoMobileApp() {
         orden_id: activeOrden.id,
         solo_pendientes: true,
       });
-      setOutboxCount(getComanderoOutbox().length);
       if (!res.success) {
         notify('err', res.error || 'No se pudo enviar la comanda.');
         return;
@@ -379,7 +408,7 @@ export default function ComanderoMobileApp() {
             : activeOrden.consecutivo,
           consecutivo: activeOrden.consecutivo,
           fecha: new Date().toLocaleString('es-CO'),
-          caja: lanConfig.terminalAlias || 'Comandero Móvil',
+          caja: lanConfig.boundCajaNombre || 'Comandero Móvil',
           cajero: activeWaiter.nombre_cajero,
           canal: activeOrden.canal_venta,
           mesaNumero: activeOrden.mesa_numero,
@@ -395,18 +424,11 @@ export default function ComanderoMobileApp() {
           total: pendingItems.reduce((a, b) => a + Number(b.subtotal || 0), 0),
           footer: `Mesero: ${activeWaiter.nombre_cajero}`,
         });
-        await printComandaSmart(lanConfig, ticket, activeOrden.id, 'COCINA');
+        await printComandaSmart(lanConfig, ticket);
       }
 
       await triggerHaptic(ImpactStyle.Medium);
-      notify(
-        'ok',
-        res.queuedOffline
-          ? 'Comanda en cola offline; se enviará al volver la señal.'
-          : res.transport === 'CLOUD_4G'
-            ? 'Comanda enviada por 4G (imprimiendo en cocina).'
-            : 'Comanda enviada a cocina.'
-      );
+      notify('ok', 'Comanda enviada a cocina.');
       await syncFromServer();
       setActiveOrdenId(null);
     } finally {
@@ -468,7 +490,12 @@ export default function ComanderoMobileApp() {
     }
   };
 
-  const hostLabel = lanConfig.hostIp ? `${lanConfig.hostIp}:${lanConfig.port}` : 'Solo 4G';
+  const hostLabel = lanConfig.hostIp ? `${lanConfig.hostIp}:${lanConfig.port}` : 'Sin IP';
+  const showWifiLockOverlay =
+    !showLanSetup &&
+    Boolean(lanConfig.hostIp && lanConfig.boundCajaId) &&
+    transportMode === 'WAITING_ESTABLISHMENT_WIFI' &&
+    consecutiveMisses >= 2;
 
   return (
     <>
@@ -488,11 +515,12 @@ export default function ComanderoMobileApp() {
         <ComanderoLanSetupScreen
           initialConfig={lanConfig}
           themeMode={themeMode}
-          canCancel={Boolean(lanConfig.hostIp || lanConfig.cloudToken)}
+          canCancel={Boolean(lanConfig.hostIp && lanConfig.boundCajaId)}
           onCancel={() => setShowLanSetup(false)}
           onConnected={(nextCfg) => {
             saveComanderoLanConfig(nextCfg);
             setLanConfig(nextCfg);
+            setConsecutiveMisses(0);
             setShowLanSetup(false);
           }}
         />
@@ -500,8 +528,8 @@ export default function ComanderoMobileApp() {
         <ComanderoPinScreen
           operarios={state.operarios}
           hostLabel={hostLabel}
+          boundCajaNombre={lanConfig.boundCajaNombre}
           transportMode={transportMode}
-          outboxCount={outboxCount}
           themeMode={themeMode}
           onToggleTheme={handleToggleTheme}
           onOpenLanSetup={() => setShowLanSetup(true)}
@@ -535,8 +563,8 @@ export default function ComanderoMobileApp() {
           mesas={state.mesas}
           ordenes={state.ordenes}
           hostLabel={hostLabel}
+          boundCajaNombre={lanConfig.boundCajaNombre}
           transportMode={transportMode}
-          outboxCount={outboxCount}
           nowMs={nowMs}
           themeMode={themeMode}
           onToggleTheme={handleToggleTheme}
@@ -547,6 +575,53 @@ export default function ComanderoMobileApp() {
           onSelectOrdenParaLlevar={(o) => setActiveOrdenId(o.id)}
           onCreateParaLlevar={() => void handleCreateParaLlevar()}
         />
+      )}
+
+      {showWifiLockOverlay && (
+        <div
+          data-pos-theme={themeMode}
+          className={`fixed inset-0 z-[90] ${t.canvas} bg-opacity-95 flex items-center justify-center p-5`}
+        >
+          <div className={`w-full max-w-sm ${t.surface} border ${t.border} p-5 space-y-4 text-center`}>
+            <div className="w-12 h-12 mx-auto border border-rose-500/40 bg-rose-500/10 text-rose-500 flex items-center justify-center">
+              <WifiOff className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <div className={`font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-rose-500`}>
+                FUERA DE LA RED LOCAL
+              </div>
+              <h2 className="text-base font-bold">
+                Esperando que se restablezca la conexión Wi-Fi del establecimiento
+              </h2>
+              <p className={`text-xs ${t.muted} leading-relaxed`}>
+                La comandera <span className="font-bold">{lanConfig.boundCajaNombre}</span> solo opera dentro del Wi-Fi local del restaurante ({hostLabel}).
+              </p>
+              <p className={`text-[11px] ${t.muted} pt-1`}>
+                Si el internet del local falló, desactiva temporalmente los <strong>Datos Móviles</strong> del celular para que Android mantenga el tráfico en la red Wi-Fi local.
+              </p>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                disabled={retryingWifi}
+                onClick={() => void handleManualRetryWifi()}
+                className={`w-full h-11 ${t.primaryBtn} font-mono text-xs font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60`}
+              >
+                {retryingWifi ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+                <span>{retryingWifi ? 'Buscando Caja Principal...' : 'Reintentar Conexión'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowLanSetup(true)}
+                className={`w-full h-10 border ${t.secondaryBtn} font-mono text-xs font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 cursor-pointer`}
+              >
+                <Settings className="w-4 h-4" />
+                <span>Ajustes de Red / Terminal</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {compoundTarget && (

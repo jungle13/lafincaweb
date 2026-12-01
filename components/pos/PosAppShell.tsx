@@ -193,6 +193,8 @@ export default function PosAppShell({
   const canEditProducts = user?.role !== 'OPERATIVO_POS';
 
   const [posConfig, setPosConfig] = useState<ElianaPosConfig>(DEFAULT_ELIANA_POS_CONFIG);
+  const effectiveLanHost = posConfig.rolTerminal === 'PRINCIPAL' ? '127.0.0.1:4545' : posConfig.ipCajaPrincipal;
+  const failedLanOpRetriesRef = useRef<Map<string, number>>(new Map());
   const [activeTab, setActiveTab] = useState<PosTab>(initialTab);
 
   useEffect(() => {
@@ -464,11 +466,24 @@ export default function PosAppShell({
         setBoundCaja(bound);
         setCajasLibres((data.cajasLibres as PosCaja[]) || []);
         if (Array.isArray(data.cajasCatalogo)) {
-          setCajasCatalogo(data.cajasCatalogo as PosCaja[]);
+          const cat = data.cajasCatalogo as PosCaja[];
+          setCajasCatalogo(cat);
           try {
-            localStorage.setItem('eliana_cajas_catalogo_v1', JSON.stringify(data.cajasCatalogo));
+            localStorage.setItem('eliana_cajas_catalogo_v1', JSON.stringify(cat));
           } catch {
             // ignore
+          }
+          const principalRow = cat.find((c) => c.es_principal && c.ip_local);
+          if (principalRow?.ip_local && !bound?.es_principal) {
+            const nextHost = principalRow.ip_local.includes(':')
+              ? principalRow.ip_local
+              : `${principalRow.ip_local}:4545`;
+            setPosConfig((prev) => {
+              if (prev.rolTerminal === 'PRINCIPAL' || prev.ipCajaPrincipal === nextHost) return prev;
+              const updated = { ...prev, ipCajaPrincipal: nextHost };
+              saveElianaPosConfig(updated);
+              return updated;
+            });
           }
         }
         if (bound?.nombre) {
@@ -483,7 +498,7 @@ export default function PosAppShell({
             if (prev.rolTerminal === derivedRole && prev.nombreCaja === bound.nombre) return prev;
             const next = { ...prev, rolTerminal: derivedRole, nombreCaja: bound.nombre };
             saveElianaPosConfig(next);
-            void syncLanNodeConfigToRust(next);
+            void syncLanNodeConfigToRust(next, devId);
             return next;
           });
           try {
@@ -518,9 +533,9 @@ export default function PosAppShell({
       saveElianaPosConfig(cfg);
     }
     setPosConfig(cfg);
-    void syncLanNodeConfigToRust(cfg);
     const dId = getOrCreateDeviceId();
     setDeviceId(dId);
+    void syncLanNodeConfigToRust(cfg, dId);
     getLocalIpAddress().then((ip) => {
       setIpLocal(ip);
       void refreshTerminalCajas(dId, ip);
@@ -598,11 +613,10 @@ export default function PosAppShell({
           // ignore quota error
         }
         if (posConfig.rolTerminal === 'PRINCIPAL') {
-          const ops = await lanGetPendingOps(posConfig.ipCajaPrincipal);
+          const ops = await lanGetPendingOps(effectiveLanHost);
           setPendingLanCount(ops.length);
-          if (ops.length === 0) {
-            void lanSyncSnapshot(posConfig.ipCajaPrincipal, data);
-          }
+          // Rust LanStore::write_state fusiona el snapshot preservando catálogos y re-aplicando pendingOps
+          void lanSyncSnapshot(effectiveLanHost, data);
 
           if (Array.isArray(data.impresionesRemotasPendientes) && data.impresionesRemotasPendientes.length > 0) {
             const printedIds: string[] = [];
@@ -630,11 +644,11 @@ export default function PosAppShell({
       }
     } catch {
       setIsOnline(false);
-      const lanData = await lanGetState(posConfig.ipCajaPrincipal, cajaNombre);
+      const lanData = await lanGetState(effectiveLanHost, cajaNombre);
       if (lanData) {
         applyPosPayload(lanData);
         setLanConnected(true);
-        const ops = await lanGetPendingOps(posConfig.ipCajaPrincipal);
+        const ops = await lanGetPendingOps(effectiveLanHost);
         setPendingLanCount(ops.length);
       } else {
         let restoredLocal = false;
@@ -654,7 +668,7 @@ export default function PosAppShell({
     } finally {
       setLoading(false);
     }
-  }, [isLanHostedWeb, cajaNombre, posConfig.rolTerminal, posConfig.ipCajaPrincipal, applyPosPayload, notify]);
+  }, [isLanHostedWeb, cajaNombre, posConfig.rolTerminal, effectiveLanHost, applyPosPayload, notify]);
 
   useEffect(() => {
     void fetchPosState('full');
@@ -665,7 +679,7 @@ export default function PosAppShell({
     const intervalMs = !isOnline || lanConnected || isLanHostedWeb ? 2500 : 5000;
     const timer = setInterval(() => {
       if (!isOnline || lanConnected || isLanHostedWeb) {
-        void lanGetState(posConfig.ipCajaPrincipal, cajaNombre).then((lanData) => {
+        void lanGetState(effectiveLanHost, cajaNombre).then((lanData) => {
           if (lanData) {
             applyPosPayload(lanData);
             setLanConnected(true);
@@ -676,7 +690,7 @@ export default function PosAppShell({
       }
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [isOnline, lanConnected, isLanHostedWeb, posConfig.ipCajaPrincipal, cajaNombre, applyPosPayload, fetchPosState]);
+  }, [isOnline, lanConnected, isLanHostedWeb, effectiveLanHost, cajaNombre, applyPosPayload, fetchPosState]);
 
   // Auto-bloqueo de seguridad para cambio rápido de mesero en terminales Comandero
   useEffect(() => {
@@ -746,7 +760,7 @@ export default function PosAppShell({
       };
 
       const runLanFallback = async () => {
-        const lanRes = await lanPostAction(posConfig.ipCajaPrincipal, fullPayload);
+        const lanRes = await lanPostAction(effectiveLanHost, fullPayload);
         if (lanRes && lanRes.success === false) {
           throw new Error(String(lanRes.error || 'Operación rechazada por Caja Principal LAN.'));
         }
@@ -754,7 +768,7 @@ export default function PosAppShell({
           setIsOnline(false);
           setLanConnected(true);
           setPendingLanCount((c) => c + 1);
-          const freshLan = await lanGetState(posConfig.ipCajaPrincipal, cajaNombre);
+          const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
           if (freshLan) applyPosPayload(freshLan);
           return { ...lanRes, success: true, lan: true };
         }
@@ -792,6 +806,9 @@ export default function PosAppShell({
           data = await sendReq({ ...fullPayload, supervisor_pin: pin });
         }
         if (!data.success) throw new Error(data.error || 'Error en operación POS');
+        if (posConfig.rolTerminal === 'PRINCIPAL') {
+          void fetchPosState('live');
+        }
         return data;
       } catch (err: unknown) {
         // Si falló por error de red / timeout (no por validación de negocio), conmutar a LAN
@@ -828,7 +845,8 @@ export default function PosAppShell({
       lanConnected,
       isLanHostedWeb,
       posConfig.rolTerminal,
-      posConfig.ipCajaPrincipal,
+      effectiveLanHost,
+      fetchPosState,
       offlineQueue,
       notify,
       requestSupervisorPin,
@@ -849,12 +867,12 @@ export default function PosAppShell({
 
     // Solo la Caja Principal drena la cola LAN hacia Supabase para evitar duplicados multi-caja
     const isPrincipal = posConfig.rolTerminal === 'PRINCIPAL';
-    const lanOps = isPrincipal ? await lanGetPendingOps(posConfig.ipCajaPrincipal) : [];
+    const lanOps = isPrincipal ? await lanGetPendingOps(effectiveLanHost) : [];
     const totalOps = lanOps.length + offlineQueue.length;
 
     if (totalOps > 0) {
       setSyncingProgress({ current: 0, total: totalOps });
-      const persistedMap = isPrincipal ? await lanGetIdMap(posConfig.ipCajaPrincipal) : {};
+      const persistedMap = isPrincipal ? await lanGetIdMap(effectiveLanHost) : {};
       const tempIdMap: Record<string, string> = { ...persistedMap };
       const newMappings: Record<string, string> = {};
       const ackedIds: string[] = [];
@@ -919,7 +937,18 @@ export default function PosAppShell({
             }
           } else if (res.status >= 400 && res.status < 500) {
             console.warn('[SyncFIFO] Operación rechazada por servidor:', payload.action, data?.error);
-            if (opId) ackedIds.push(opId);
+            if (opId) {
+              ackedIds.push(opId);
+              failedLanOpRetriesRef.current.delete(opId);
+            }
+          } else if (opId) {
+            const tries = (failedLanOpRetriesRef.current.get(opId) || 0) + 1;
+            failedLanOpRetriesRef.current.set(opId, tries);
+            console.warn('[SyncFIFO] Error 5xx en operación LAN (intento ' + tries + '/3):', payload.action, data?.error);
+            if (tries >= 3) {
+              ackedIds.push(opId);
+              failedLanOpRetriesRef.current.delete(opId);
+            }
           }
         } catch {
           break; // Cortar en orden FIFO si vuelve a caer la red
@@ -927,12 +956,12 @@ export default function PosAppShell({
       }
 
       if (isPrincipal && Object.keys(newMappings).length > 0) {
-        await lanMergeIdMap(posConfig.ipCajaPrincipal, newMappings);
+        await lanMergeIdMap(effectiveLanHost, newMappings);
       }
       if (ackedIds.length > 0) {
-        await lanAckPendingOps(posConfig.ipCajaPrincipal, ackedIds);
+        await lanAckPendingOps(effectiveLanHost, ackedIds);
       }
-      const afterAckOps = isPrincipal ? await lanGetPendingOps(posConfig.ipCajaPrincipal) : [];
+      const afterAckOps = isPrincipal ? await lanGetPendingOps(effectiveLanHost) : [];
       setPendingLanCount(afterAckOps.length);
 
       // Paso 1B: Drenar cola residual en localStorage
@@ -966,7 +995,7 @@ export default function PosAppShell({
 
     // Paso 2 (PULL): Descargar estado actualizado desde el servidor solo si la cola quedó limpia
     await fetchPosState('full');
-  }, [syncingProgress, isLanHostedWeb, posConfig.rolTerminal, posConfig.ipCajaPrincipal, offlineQueue, notify, fetchPosState]);
+  }, [syncingProgress, isLanHostedWeb, posConfig.rolTerminal, effectiveLanHost, offlineQueue, notify, fetchPosState]);
 
   useEffect(() => {
     if (isLanHostedWeb) return;
@@ -983,12 +1012,41 @@ export default function PosAppShell({
         void syncBidirectionalWithCloud();
       }
     }, 4000);
+    // Monitor rápido cada 1.5s en Caja Principal: detecta pedidos nuevos de Comanderos/Auxiliares en :4545 y los sube al instante
+    const lanDrainTimer =
+      posConfig.rolTerminal === 'PRINCIPAL'
+        ? setInterval(() => {
+            if (!isOnline || syncingProgress) return;
+            void lanGetPendingOps(effectiveLanHost).then((ops) => {
+              if (ops.length > 0) {
+                setPendingLanCount(ops.length);
+                void syncBidirectionalWithCloud();
+              }
+            });
+          }, 1500)
+        : null;
     return () => {
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
       clearInterval(reconnectTimer);
+      if (lanDrainTimer) clearInterval(lanDrainTimer);
     };
-  }, [isLanHostedWeb, isOnline, pendingLanCount, offlineQueue.length, syncBidirectionalWithCloud]);
+  }, [isLanHostedWeb, isOnline, pendingLanCount, offlineQueue.length, posConfig.rolTerminal, effectiveLanHost, syncingProgress, syncBidirectionalWithCloud]);
+
+  // Heartbeat cada 60s en Caja Principal: detecta cambio de IP por DHCP y actualiza pos_cajas en Cloud
+  useEffect(() => {
+    if (isLanHostedWeb || posConfig.rolTerminal !== 'PRINCIPAL' || !deviceId) return;
+    const ipTimer = setInterval(() => {
+      if (!isOnline) return;
+      void getLocalIpAddress().then((curIp) => {
+        if (curIp && curIp !== ipLocal && curIp !== '127.0.0.1') {
+          setIpLocal(curIp);
+          void refreshTerminalCajas(deviceId, curIp);
+        }
+      });
+    }, 60000);
+    return () => clearInterval(ipTimer);
+  }, [isLanHostedWeb, posConfig.rolTerminal, deviceId, ipLocal, isOnline, refreshTerminalCajas]);
 
   const prodStockMap = useMemo(() => {
     const m = new Map<string, number>();

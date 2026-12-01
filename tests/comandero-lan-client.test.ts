@@ -1,10 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
+  bindLanTerminal,
   buildLanBaseUrl,
   discoverPrimaryServerOnSubnet,
   fetchComanderoStateSmart,
-  flushComanderoOutbox,
-  getComanderoOutbox,
   normalizeHostIp,
   probeLanHost,
   sendComanderoOpSmart,
@@ -14,14 +13,15 @@ import {
 const BASE_CFG: ComanderoLanConfig = {
   hostIp: '192.168.80.18',
   port: 4545,
+  establishmentNodeId: 'pc-principal-uuid',
+  deviceId: 'apk-device-1',
+  boundCajaId: 'caja-cmd-1',
+  boundCajaNombre: 'COMANDERO CELULAR 1',
   lanKey: 'mi-llave-lan',
-  terminalAlias: 'Comandero Mesero 1',
   theme: 'LIGHT',
-  cloudUrl: 'https://lafincaweb.vercel.app',
-  cloudToken: 'jwt-test-token',
 };
 
-describe('comanderoLanClient', () => {
+describe('comanderoLanClient (Strict Establishment LAN)', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     const store = new Map<string, string>();
@@ -40,7 +40,7 @@ describe('comanderoLanClient', () => {
     expect(buildLanBaseUrl('http://192.168.80.18:4545', 4545)).toBe('http://192.168.80.18:4545');
   });
 
-  it('probes /lan/health and identifies primary server metadata', async () => {
+  it('probes /lan/health and reads establishmentNodeId', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
@@ -48,9 +48,10 @@ describe('comanderoLanClient', () => {
         json: async () => ({
           ok: true,
           service: 'Eliana POS LAN',
-          version: '1.0.9',
+          version: '1.1.0',
           isPrimaryServer: true,
           cajaNombre: 'CAJA PRINCIPAL',
+          establishmentNodeId: 'pc-principal-uuid',
           requiresLanKey: true,
         }),
       })
@@ -59,36 +60,44 @@ describe('comanderoLanClient', () => {
     const res = await probeLanHost('192.168.80.18', 4545);
     expect(res).not.toBeNull();
     expect(res?.isPrimaryServer).toBe(true);
-    expect(res?.cajaNombre).toBe('CAJA PRINCIPAL');
+    expect(res?.establishmentNodeId).toBe('pc-principal-uuid');
     expect(res?.requiresLanKey).toBe(true);
   });
 
-  it('discovers primary server across /24 subnet skipping non-primary terminals', async () => {
+  it('discovers primary server matching expected establishmentNodeId', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation(async (url: string) => {
         if (url.includes('192.168.80.10:')) {
           return {
             ok: true,
-            json: async () => ({ ok: true, isPrimaryServer: false, cajaNombre: 'CAJA AUXILIAR' }),
+            json: async () => ({
+              ok: true,
+              isPrimaryServer: true,
+              establishmentNodeId: 'otro-restaurante',
+            }),
           };
         }
         if (url.includes('192.168.80.18:')) {
           return {
             ok: true,
-            json: async () => ({ ok: true, isPrimaryServer: true, cajaNombre: 'CAJA PRINCIPAL' }),
+            json: async () => ({
+              ok: true,
+              isPrimaryServer: true,
+              cajaNombre: 'CAJA PRINCIPAL',
+              establishmentNodeId: 'pc-principal-uuid',
+            }),
           };
         }
         throw new Error('timeout');
       })
     );
 
-    const found = await discoverPrimaryServerOnSubnet('192.168.80', 4545);
+    const found = await discoverPrimaryServerOnSubnet('192.168.80', 4545, undefined, 'pc-principal-uuid');
     expect(found?.hostIp).toBe('192.168.80.18');
-    expect(found?.isPrimaryServer).toBe(true);
   });
 
-  it('sends /lan/action (never /lan/op) with X-Eliana-Lan-Key header', async () => {
+  it('sends /lan/action with boundCajaNombre and X-Eliana-Lan-Key header', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ success: true, lanQueued: true }),
@@ -97,81 +106,76 @@ describe('comanderoLanClient', () => {
 
     const out = await sendComanderoOpSmart(BASE_CFG, 'ENVIAR_COMANDA', { orden_id: 'ord-1' });
     expect(out.success).toBe(true);
-    expect(out.transport).toBe('LAN_WIFI');
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('http://192.168.80.18:4545/lan/action');
     expect(init.headers['X-Eliana-Lan-Key']).toBe('mi-llave-lan');
+    expect(JSON.parse(init.body).caja_nombre).toBe('COMANDERO CELULAR 1');
   });
 
-  it('falls back automatically to CLOUD_4G when LAN :4545 is unreachable', async () => {
-    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
-      if (url.startsWith('http://192.168.80.18:4545')) {
-        throw new Error('LAN timeout');
-      }
-      return {
-        ok: true,
-        json: async () => ({ success: true, orden: { id: 'ord-cloud-1' } }),
-      };
-    });
-    vi.stubGlobal('fetch', fetchMock);
+  it('blocks operations outside establishment Wi-Fi instead of using 4G', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('LAN unreachable')));
 
-    const out = await sendComanderoOpSmart(BASE_CFG, 'ABRIR_O_AGREGAR_ORDEN', { mesa_numero: 4 });
-    expect(out.success).toBe(true);
-    expect(out.transport).toBe('CLOUD_4G');
-    expect(fetchMock.mock.calls[1][0]).toBe('https://lafincaweb.vercel.app/api/pos');
+    const stateRes = await fetchComanderoStateSmart(BASE_CFG);
+    expect(stateRes.ok).toBe(false);
+    expect(stateRes.transport).toBe('WAITING_ESTABLISHMENT_WIFI');
+
+    const opRes = await sendComanderoOpSmart(BASE_CFG, 'ABRIR_O_AGREGAR_ORDEN', { mesa_numero: 4 });
+    expect(opRes.success).toBe(false);
+    expect(opRes.code).toBe('WAITING_ESTABLISHMENT_WIFI');
   });
 
-  it('queues operation in Outbox during total blackout and flushes FIFO when network returns', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No network')));
-
-    const queued = await sendComanderoOpSmart(BASE_CFG, 'ENVIAR_COMANDA', { orden_id: 'ord-9' });
-    expect(queued.success).toBe(true);
-    expect(queued.queuedOffline).toBe(true);
-    expect(getComanderoOutbox().length).toBe(1);
-
+  it('detects when Admin POS releases the device binding', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ success: true }),
+        json: async () => ({
+          mesas: [],
+          ordenes: [],
+          productos: [],
+          operarios: [],
+          cajasCatalogo: [
+            {
+              id: 'caja-cmd-1',
+              nombre: 'COMANDERO CELULAR 1',
+              device_id: null,
+            },
+          ],
+        }),
       })
     );
-    const flushed = await flushComanderoOutbox(BASE_CFG);
-    expect(flushed).toBe(1);
-    expect(getComanderoOutbox().length).toBe(0);
+
+    const res = await fetchComanderoStateSmart(BASE_CFG);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.unboundByAdmin).toBe(true);
+    }
   });
 
-  it('fetches state via CLOUD_4G when LAN fails and auto-heals dynamic DHCP IP', async () => {
-    const healed = vi.fn();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockImplementation(async (url: string) => {
-        if (url.startsWith('http://192.168.80.18:4545')) throw new Error('offline');
-        if (url.includes('/api/pos/cajas')) {
-          return {
-            ok: true,
-            json: async () => ({
-              cajas: [{ es_principal: true, ip_local: '192.168.80.25' }],
-            }),
-          };
-        }
-        return {
-          ok: true,
-          json: async () => ({
-            success: true,
-            mesas: [{ id: 'm1', numero: 1, nombre: 'Mesa 1', zona: 'Salón', estado: 'LIBRE', capacidad: 4 }],
-            ordenes: [],
-            productos: [],
-            operarios: [],
-          }),
-        };
-      })
-    );
+  it('binds terminal via POST /lan/bind-terminal with hashed password', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        terminal: {
+          id: 'caja-cmd-1',
+          nombre: 'COMANDERO CELULAR 1',
+          tipo_terminal: 'COMANDERO_SALON',
+          vinculada: true,
+          device_id: 'apk-device-1',
+        },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
 
-    const stateRes = await fetchComanderoStateSmart(BASE_CFG, healed);
-    expect(stateRes.ok).toBe(true);
-    expect(stateRes.transport).toBe('CLOUD_4G');
-    await new Promise((r) => setTimeout(r, 20));
-    expect(healed).toHaveBeenCalledWith('192.168.80.25');
+    const res = await bindLanTerminal('192.168.80.18', 4545, 'mi-llave-lan', {
+      cajaId: 'caja-cmd-1',
+      password: '123',
+      deviceId: 'apk-device-1',
+    });
+    expect(res.ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://192.168.80.18:4545/lan/bind-terminal');
+    expect(JSON.parse(init.body).passwordHash).toMatch(/^[a-f0-9]{64}$/);
   });
 });

@@ -257,7 +257,7 @@ export default function AdminPosPage() {
                       <tr>
                         <th className="py-3 px-4">Nombre de Caja</th>
                         <th className="py-3 px-4">Tipo</th>
-                        <th className="py-3 px-4">Vinculación PC</th>
+                        <th className="py-3 px-4">Vinculación Dispositivo</th>
                         <th className="py-3 px-4">IP Local</th>
                         <th className="py-3 px-4">Turno Hoy</th>
                         <th className="py-3 px-4 text-right">Acciones</th>
@@ -290,7 +290,11 @@ export default function AdminPosPage() {
                                   : 'bg-zinc-100 text-zinc-600'
                               }`}
                             >
-                              {c.vinculada ? 'Vinculada a PC' : 'Libre'}
+                              {c.vinculada
+                                ? c.tipo_terminal === 'COMANDERO_SALON'
+                                  ? 'Vinculado (Comandero)'
+                                  : 'Vinculada a PC'
+                                : 'Libre'}
                             </span>
                           </td>
                           <td className="py-3 px-4 font-mono text-slate-600">{c.ip_local || '—'}</td>
@@ -318,7 +322,7 @@ export default function AdminPosPage() {
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
                               >
-                                <Unlink className="w-3 h-3" /> Liberar PC
+                                <Unlink className="w-3 h-3" /> Liberar Dispositivo
                               </button>
                             )}
                             <button

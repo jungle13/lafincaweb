@@ -54,17 +54,10 @@ export function getComanderoTheme(themeMode: 'LIGHT' | 'DARK'): ComanderoThemeTo
 
 export function getTransportBadgeInfo(
   transport: ConnectionTransportMode,
-  hostLabel: string,
-  outboxCount: number
+  hostLabel: string
 ): { dotClass: string; label: string } {
-  if (outboxCount > 0 && transport === 'OFFLINE_QUEUE') {
-    return { dotClass: 'bg-amber-500', label: `Cola Offline (${outboxCount} pend.)` };
+  if (transport === 'LAN_CONNECTED') {
+    return { dotClass: 'bg-emerald-500', label: `Wi-Fi Establecimiento · ${hostLabel}` };
   }
-  if (transport === 'LAN_WIFI') {
-    return { dotClass: 'bg-emerald-500', label: `Wi-Fi LAN · ${hostLabel}` };
-  }
-  if (transport === 'CLOUD_4G') {
-    return { dotClass: 'bg-blue-500', label: '4G / Nube Conectado' };
-  }
-  return { dotClass: 'bg-rose-500', label: `Sin red (${hostLabel})` };
+  return { dotClass: 'bg-rose-500', label: `Esperando Wi-Fi (${hostLabel})` };
 }

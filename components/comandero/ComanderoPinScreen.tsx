@@ -11,8 +11,8 @@ import type { OperarioPos } from '@/components/pos/types';
 interface ComanderoPinScreenProps {
   operarios: OperarioPos[];
   hostLabel: string;
+  boundCajaNombre?: string;
   transportMode: ConnectionTransportMode;
-  outboxCount: number;
   themeMode: 'LIGHT' | 'DARK';
   onToggleTheme: () => void;
   onOpenLanSetup: () => void;
@@ -23,8 +23,8 @@ interface ComanderoPinScreenProps {
 export default function ComanderoPinScreen({
   operarios,
   hostLabel,
+  boundCajaNombre,
   transportMode,
-  outboxCount,
   themeMode,
   onToggleTheme,
   onOpenLanSetup,
@@ -32,7 +32,7 @@ export default function ComanderoPinScreen({
   onSelectWaiter,
 }: ComanderoPinScreenProps) {
   const t = getComanderoTheme(themeMode);
-  const badge = getTransportBadgeInfo(transportMode, hostLabel, outboxCount);
+  const badge = getTransportBadgeInfo(transportMode, hostLabel);
 
   const meseros = useMemo(() => {
     const servicio = operarios.filter((o) => {
@@ -114,7 +114,9 @@ export default function ComanderoPinScreen({
           <ElianaBrandLogo variant="pos" theme={t.isDark ? 'dark' : 'light'} size="sm" />
           <div className="flex items-center gap-1.5 mt-0.5">
             <span className={`eliana-status-dot w-2 h-2 ${badge.dotClass}`} />
-            <span className={`font-mono text-[10px] ${t.muted} truncate`}>{badge.label}</span>
+            <span className={`font-mono text-[10px] ${t.muted} truncate`}>
+              {boundCajaNombre ? `${boundCajaNombre} · ${badge.label}` : badge.label}
+            </span>
           </div>
         </div>
 

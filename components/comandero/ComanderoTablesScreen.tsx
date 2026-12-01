@@ -14,8 +14,8 @@ interface ComanderoTablesScreenProps {
   mesas: PosMesa[];
   ordenes: PosOrden[];
   hostLabel: string;
+  boundCajaNombre?: string;
   transportMode: ConnectionTransportMode;
-  outboxCount: number;
   nowMs: number;
   themeMode: 'LIGHT' | 'DARK';
   onToggleTheme: () => void;
@@ -34,8 +34,8 @@ export default function ComanderoTablesScreen({
   mesas,
   ordenes,
   hostLabel,
+  boundCajaNombre,
   transportMode,
-  outboxCount,
   nowMs,
   themeMode,
   onToggleTheme,
@@ -47,7 +47,7 @@ export default function ComanderoTablesScreen({
   onCreateParaLlevar,
 }: ComanderoTablesScreenProps) {
   const t = getComanderoTheme(themeMode);
-  const badge = getTransportBadgeInfo(transportMode, hostLabel, outboxCount);
+  const badge = getTransportBadgeInfo(transportMode, hostLabel);
 
   const [zonaFiltro, setZonaFiltro] = useState('Todas');
   const [statusFiltro, setStatusFiltro] = useState<TableFilter>('TODAS');
@@ -108,7 +108,9 @@ export default function ComanderoTablesScreen({
           </div>
           <div className="flex items-center gap-1.5 mt-0.5">
             <span className={`eliana-status-dot w-2 h-2 ${badge.dotClass}`} />
-            <span className={`font-mono text-[10px] ${t.muted} truncate`}>{badge.label}</span>
+            <span className={`font-mono text-[10px] ${t.muted} truncate`}>
+              {boundCajaNombre ? `${boundCajaNombre} · ${badge.label}` : badge.label}
+            </span>
           </div>
         </div>
 
@@ -124,7 +126,7 @@ export default function ComanderoTablesScreen({
           <button
             type="button"
             onClick={onOpenLanSetup}
-            title="Red LAN / 4G"
+            title="Configuración Wi-Fi del Establecimiento"
             className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
           >
             <Settings className="w-4 h-4" />

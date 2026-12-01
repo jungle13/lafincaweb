@@ -1,17 +1,17 @@
-import type { OperarioPos, PosMesa, PosOrden, ProductoVenta } from '@/components/pos/types';
-import { getColombiaDateStr } from '@/lib/dateUtils';
+import type { OperarioPos, PosCaja, PosMesa, PosOrden, ProductoVenta } from '@/components/pos/types';
+import { sha256PureHex } from '@/lib/sha256Pure';
 
-export type ConnectionTransportMode = 'LAN_WIFI' | 'CLOUD_4G' | 'OFFLINE_QUEUE';
+export type ConnectionTransportMode = 'LAN_CONNECTED' | 'WAITING_ESTABLISHMENT_WIFI';
 
 export interface ComanderoLanConfig {
   hostIp: string;
   port: number;
+  establishmentNodeId: string;
+  deviceId: string;
+  boundCajaId: string;
+  boundCajaNombre: string;
   lanKey: string;
-  terminalAlias: string;
   theme: 'LIGHT' | 'DARK';
-  cloudUrl: string;
-  cloudToken: string;
-  cloudUserLabel?: string;
 }
 
 export interface ComanderoHealthResult {
@@ -21,9 +21,22 @@ export interface ComanderoHealthResult {
   isPrimaryServer: boolean;
   rolTerminal?: string;
   cajaNombre?: string;
+  establishmentNodeId?: string;
+  localIp?: string;
   requiresLanKey?: boolean;
   hostIp: string;
   port: number;
+}
+
+export interface LanTerminalInfo {
+  id: string;
+  nombre: string;
+  es_principal: boolean;
+  tipo_terminal: 'CAJA_COBRO' | 'COMANDERO_SALON';
+  vinculada: boolean;
+  device_id: string | null;
+  ip_local: string | null;
+  ultima_conexion_at?: string | null;
 }
 
 export interface ComanderoLanState {
@@ -31,32 +44,40 @@ export interface ComanderoLanState {
   ordenes: PosOrden[];
   productos: ProductoVenta[];
   operarios: OperarioPos[];
+  cajasCatalogo?: PosCaja[];
   lanVersion?: number;
   syncedAt?: string;
 }
 
-export interface OutboxOp {
-  id: string;
-  action: string;
-  payload: Record<string, unknown>;
-  createdAt: number;
+const STORAGE_KEY = 'eliana_apk_lan_config_v2';
+const LEGACY_STORAGE_KEY = 'eliana_apk_lan_config_v1';
+const DEVICE_ID_KEY = 'eliana_apk_device_id_v1';
+
+export function getOrCreateComanderoDeviceId(): string {
+  if (typeof window === 'undefined') return 'apk-device-ssr';
+  try {
+    const existing = window.localStorage.getItem(DEVICE_ID_KEY);
+    if (existing && existing.trim()) return existing.trim();
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `apk-${crypto.randomUUID()}`
+        : `apk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(DEVICE_ID_KEY, generated);
+    return generated;
+  } catch {
+    return `apk-${Date.now()}`;
+  }
 }
-
-const STORAGE_KEY = 'eliana_apk_lan_config_v1';
-const CACHE_STATE_KEY = 'eliana_apk_cached_state_v1';
-const OUTBOX_KEY = 'eliana_apk_outbox_v1';
-
-export const DEFAULT_CLOUD_URL = 'https://lafincaweb.vercel.app';
 
 export const DEFAULT_COMANDERO_LAN_CONFIG: ComanderoLanConfig = {
   hostIp: '',
   port: 4545,
+  establishmentNodeId: '',
+  deviceId: '',
+  boundCajaId: '',
+  boundCajaNombre: '',
   lanKey: '',
-  terminalAlias: 'Comandero Móvil',
   theme: 'LIGHT',
-  cloudUrl: DEFAULT_CLOUD_URL,
-  cloudToken: '',
-  cloudUserLabel: '',
 };
 
 export function normalizeHostIp(raw: string): string {
@@ -74,30 +95,25 @@ export function buildLanBaseUrl(hostIp: string, port = 4545): string {
   return `http://${cleanHost}:${cleanPort}`;
 }
 
-export function normalizeCloudUrl(raw?: string): string {
-  const s = String(raw || DEFAULT_CLOUD_URL).trim().replace(/\/+$/, '');
-  if (!s) return DEFAULT_CLOUD_URL;
-  return s.startsWith('http') ? s : `https://${s}`;
-}
-
 export function loadComanderoLanConfig(): ComanderoLanConfig {
   if (typeof window === 'undefined') return { ...DEFAULT_COMANDERO_LAN_CONFIG };
+  const devId = getOrCreateComanderoDeviceId();
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_COMANDERO_LAN_CONFIG };
+    const raw = window.localStorage.getItem(STORAGE_KEY) || window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_COMANDERO_LAN_CONFIG, deviceId: devId };
     const parsed = JSON.parse(raw) as Partial<ComanderoLanConfig>;
     return {
       hostIp: normalizeHostIp(parsed.hostIp || ''),
       port: Number(parsed.port) > 0 ? Number(parsed.port) : 4545,
+      establishmentNodeId: String(parsed.establishmentNodeId || ''),
+      deviceId: String(parsed.deviceId || devId),
+      boundCajaId: String(parsed.boundCajaId || ''),
+      boundCajaNombre: String(parsed.boundCajaNombre || ''),
       lanKey: String(parsed.lanKey || ''),
-      terminalAlias: String(parsed.terminalAlias || 'Comandero Móvil'),
       theme: parsed.theme === 'DARK' ? 'DARK' : 'LIGHT',
-      cloudUrl: normalizeCloudUrl(parsed.cloudUrl),
-      cloudToken: String(parsed.cloudToken || ''),
-      cloudUserLabel: String(parsed.cloudUserLabel || ''),
     };
   } catch {
-    return { ...DEFAULT_COMANDERO_LAN_CONFIG };
+    return { ...DEFAULT_COMANDERO_LAN_CONFIG, deviceId: devId };
   }
 }
 
@@ -108,64 +124,12 @@ export function saveComanderoLanConfig(cfg: ComanderoLanConfig): void {
       ...cfg,
       hostIp: normalizeHostIp(cfg.hostIp),
       port: Number(cfg.port) > 0 ? Number(cfg.port) : 4545,
-      cloudUrl: normalizeCloudUrl(cfg.cloudUrl),
+      deviceId: cfg.deviceId || getOrCreateComanderoDeviceId(),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
   } catch {
     // ignore storage errors
   }
-}
-
-function loadCachedState(): ComanderoLanState | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(CACHE_STATE_KEY);
-    return raw ? (JSON.parse(raw) as ComanderoLanState) : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveCachedState(state: ComanderoLanState): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(CACHE_STATE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore quota errors
-  }
-}
-
-export function getComanderoOutbox(): OutboxOp[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(OUTBOX_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveComanderoOutbox(ops: OutboxOp[]): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(OUTBOX_KEY, JSON.stringify(ops));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function enqueueOutboxOp(action: string, payload: Record<string, unknown>): OutboxOp {
-  const list = getComanderoOutbox();
-  const entry: OutboxOp = {
-    id: `outbox-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    action,
-    payload,
-    createdAt: Date.now(),
-  };
-  list.push(entry);
-  saveComanderoOutbox(list);
-  return entry;
 }
 
 function buildLanHeaders(lanKey?: string, includeJson = false): Record<string, string> {
@@ -180,16 +144,6 @@ function buildLanHeaders(lanKey?: string, includeJson = false): Record<string, s
   return headers;
 }
 
-function buildCloudHeaders(token: string, includeJson = false): Record<string, string> {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-  };
-  if (includeJson) {
-    headers['Content-Type'] = 'application/json';
-  }
-  return headers;
-}
-
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
@@ -197,36 +151,6 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
     return await fetch(url, { ...init, signal: controller?.signal });
   } finally {
     if (timer) clearTimeout(timer);
-  }
-}
-
-export async function loginCloudBackup(
-  cloudUrl: string,
-  username: string,
-  password: string
-): Promise<{ ok: true; token: string; userLabel: string } | { ok: false; error: string }> {
-  const base = normalizeCloudUrl(cloudUrl);
-  try {
-    const res = await fetchWithTimeout(
-      `${base}/api/auth/login`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username.trim(), password: password.trim() }),
-      },
-      7000
-    );
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.success || !data?.token) {
-      return { ok: false, error: data?.error || 'Credenciales inválidas en Nube.' };
-    }
-    return {
-      ok: true,
-      token: String(data.token),
-      userLabel: String(data.user?.name || data.user?.username || username),
-    };
-  } catch {
-    return { ok: false, error: 'Sin acceso a Internet / Nube para validar respaldo 4G.' };
   }
 }
 
@@ -253,6 +177,8 @@ export async function probeLanHost(
       isPrimaryServer: data.isPrimaryServer === true,
       rolTerminal: data.rolTerminal ? String(data.rolTerminal) : undefined,
       cajaNombre: data.cajaNombre ? String(data.cajaNombre) : undefined,
+      establishmentNodeId: data.establishmentNodeId ? String(data.establishmentNodeId) : undefined,
+      localIp: data.localIp ? String(data.localIp) : undefined,
       requiresLanKey: data.requiresLanKey === true,
       hostIp: cleanHost,
       port,
@@ -262,14 +188,11 @@ export async function probeLanHost(
   }
 }
 
-/**
- * Escanea un prefijo de subred /24 (ej: "192.168.80") en lotes concurrentes
- * buscando el PC con `isPrimaryServer: true` en el puerto `:4545`.
- */
 export async function discoverPrimaryServerOnSubnet(
   subnetPrefix: string,
   port = 4545,
-  onProgress?: (checked: number, total: number) => void
+  onProgress?: (checked: number, total: number) => void,
+  expectedNodeId?: string
 ): Promise<ComanderoHealthResult | null> {
   const cleanPrefix = String(subnetPrefix || '')
     .trim()
@@ -282,17 +205,85 @@ export async function discoverPrimaryServerOnSubnet(
     hosts.push(`${cleanPrefix}.${i}`);
   }
 
-  const batchSize = 26;
+  const batchSize = 28;
   let checked = 0;
   for (let offset = 0; offset < hosts.length; offset += batchSize) {
     const slice = hosts.slice(offset, offset + batchSize);
-    const results = await Promise.all(slice.map((ip) => probeLanHost(ip, port, 950)));
+    const results = await Promise.all(slice.map((ip) => probeLanHost(ip, port, 900)));
     checked += slice.length;
     onProgress?.(checked, hosts.length);
-    const primary = results.find((r) => r && r.ok && r.isPrimaryServer);
+    const primary = results.find((r) => {
+      if (!r || !r.ok || !r.isPrimaryServer) return false;
+      if (expectedNodeId && r.establishmentNodeId) {
+        return r.establishmentNodeId === expectedNodeId;
+      }
+      return true;
+    });
     if (primary) return primary;
   }
   return null;
+}
+
+export async function fetchLanTerminals(
+  hostIp: string,
+  port = 4545,
+  lanKey = ''
+): Promise<{ ok: boolean; terminals: LanTerminalInfo[]; error?: string }> {
+  const baseUrl = buildLanBaseUrl(hostIp, port);
+  try {
+    const res = await fetchWithTimeout(
+      `${baseUrl}/lan/terminals`,
+      { method: 'GET', headers: buildLanHeaders(lanKey), cache: 'no-store' },
+      2500
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return {
+        ok: false,
+        terminals: [],
+        error: data?.error || `HTTP ${res.status}`,
+      };
+    }
+    const list = Array.isArray(data.terminals) ? (data.terminals as LanTerminalInfo[]) : [];
+    return { ok: true, terminals: list };
+  } catch {
+    return { ok: false, terminals: [], error: 'No se pudo consultar la lista de comanderos en Caja Principal.' };
+  }
+}
+
+export async function bindLanTerminal(
+  hostIp: string,
+  port: number,
+  lanKey: string,
+  params: { cajaId: string; password: string; deviceId: string }
+): Promise<{ ok: true; terminal: LanTerminalInfo } | { ok: false; error: string }> {
+  const baseUrl = buildLanBaseUrl(hostIp, port);
+  try {
+    const passwordHash = params.password.trim()
+      ? await sha256PureHex(params.password.trim())
+      : '';
+    const res = await fetchWithTimeout(
+      `${baseUrl}/lan/bind-terminal`,
+      {
+        method: 'POST',
+        headers: buildLanHeaders(lanKey, true),
+        body: JSON.stringify({
+          cajaId: params.cajaId,
+          passwordHash,
+          deviceId: params.deviceId,
+          deviceKind: 'ANDROID_APK',
+        }),
+      },
+      3000
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success || !data?.terminal) {
+      return { ok: false, error: data?.error || `No se pudo vincular (HTTP ${res.status}).` };
+    }
+    return { ok: true, terminal: data.terminal as LanTerminalInfo };
+  } catch {
+    return { ok: false, error: 'Sin conexión con Caja Principal para vincular el dispositivo.' };
+  }
 }
 
 function normalizeStatePayload(data: Record<string, unknown>): ComanderoLanState {
@@ -301,130 +292,134 @@ function normalizeStatePayload(data: Record<string, unknown>): ComanderoLanState
     ordenes: Array.isArray(data?.ordenes) ? (data.ordenes as PosOrden[]) : [],
     productos: Array.isArray(data?.productos) ? (data.productos as ProductoVenta[]) : [],
     operarios: Array.isArray(data?.operarios) ? (data.operarios as OperarioPos[]) : [],
+    cajasCatalogo: Array.isArray(data?.cajasCatalogo) ? (data.cajasCatalogo as PosCaja[]) : undefined,
     lanVersion: typeof data?.lanVersion === 'number' ? data.lanVersion : undefined,
     syncedAt: data?.syncedAt ? String(data.syncedAt) : undefined,
   };
 }
 
 let consecutiveLanFailures = 0;
+let autoHealRunning = false;
 let lastAutoHealTs = 0;
-let lastCloudIpCheckTs = 0;
+
+const AUTO_HEAL_SUBNETS = ['192.168.80', '192.168.1', '192.168.0', '192.168.10', '192.168.20', '192.168.100', '10.0.0'];
+
+export async function triggerLanAutoHeal(
+  cfg: ComanderoLanConfig,
+  onIpAutoHealed?: (newIp: string) => void
+): Promise<string | null> {
+  if (autoHealRunning) return null;
+  autoHealRunning = true;
+  try {
+    const parts = normalizeHostIp(cfg.hostIp).split('.');
+    const currentPrefix = parts.length === 4 ? `${parts[0]}.${parts[1]}.${parts[2]}` : '';
+    const prefixes = currentPrefix
+      ? [currentPrefix, ...AUTO_HEAL_SUBNETS.filter((p) => p !== currentPrefix)]
+      : AUTO_HEAL_SUBNETS;
+
+    for (const prefix of prefixes) {
+      const found = await discoverPrimaryServerOnSubnet(
+        prefix,
+        cfg.port,
+        undefined,
+        cfg.establishmentNodeId || undefined
+      );
+      if (found?.hostIp) {
+        if (found.hostIp !== cfg.hostIp) {
+          onIpAutoHealed?.(found.hostIp);
+        }
+        return found.hostIp;
+      }
+    }
+    return null;
+  } finally {
+    autoHealRunning = false;
+  }
+}
 
 export async function fetchComanderoStateSmart(
   cfg: ComanderoLanConfig,
   onIpAutoHealed?: (newIp: string) => void
 ): Promise<
-  | { ok: true; transport: ConnectionTransportMode; state: ComanderoLanState }
-  | { ok: false; transport: ConnectionTransportMode; error: string }
+  | { ok: true; transport: 'LAN_CONNECTED'; state: ComanderoLanState; unboundByAdmin?: boolean }
+  | { ok: false; transport: 'WAITING_ESTABLISHMENT_WIFI'; error: string }
 > {
-  // 1. Prioridad 1: Wi-Fi Local (:4545)
-  if (cfg.hostIp) {
-    const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
-    try {
-      const res = await fetchWithTimeout(
-        `${baseUrl}/lan/state`,
-        { method: 'GET', headers: buildLanHeaders(cfg.lanKey), cache: 'no-store' },
-        1500
-      );
-      if (res.ok) {
-        const data = await res.json();
-        const normalized = normalizeStatePayload(data);
-        consecutiveLanFailures = 0;
-        saveCachedState(normalized);
-        return { ok: true, transport: 'LAN_WIFI', state: normalized };
-      }
-    } catch {
-      consecutiveLanFailures += 1;
-    }
+  if (!cfg.hostIp) {
+    return {
+      ok: false,
+      transport: 'WAITING_ESTABLISHMENT_WIFI',
+      error: 'Configura la conexión Wi-Fi con Caja Principal.',
+    };
   }
 
-  // 2. Prioridad 2: Respaldo automático por Datos Móviles 4G / Nube
-  if (cfg.cloudToken) {
-    const cloudBase = normalizeCloudUrl(cfg.cloudUrl);
-    try {
-      const fecha = getColombiaDateStr();
-      const res = await fetchWithTimeout(
-        `${cloudBase}/api/pos?fecha=${encodeURIComponent(fecha)}&scope=full`,
-        { method: 'GET', headers: buildCloudHeaders(cfg.cloudToken), cache: 'no-store' },
-        6500
-      );
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.success) {
-          const normalized = normalizeStatePayload(data);
-          saveCachedState(normalized);
+  const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
+  const qs = cfg.boundCajaNombre ? `?caja=${encodeURIComponent(cfg.boundCajaNombre)}` : '';
+  try {
+    const res = await fetchWithTimeout(
+      `${baseUrl}/lan/state${qs}`,
+      { method: 'GET', headers: buildLanHeaders(cfg.lanKey), cache: 'no-store' },
+      1600
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const normalized = normalizeStatePayload(data);
+      consecutiveLanFailures = 0;
 
-          // Auto-curación DHCP vía nube cada 30s si Caja Principal reportó nueva IP local
-          const now = Date.now();
-          if (now - lastCloudIpCheckTs > 30000) {
-            lastCloudIpCheckTs = now;
-            void fetchWithTimeout(
-              `${cloudBase}/api/pos/cajas`,
-              { method: 'GET', headers: buildCloudHeaders(cfg.cloudToken), cache: 'no-store' },
-              3500
-            )
-              .then((r) => (r.ok ? r.json() : null))
-              .then((cj) => {
-                const cajas = Array.isArray(cj?.cajas) ? cj.cajas : [];
-                const principal = cajas.find((c: Record<string, unknown>) => c.es_principal === true);
-                const newIp = normalizeHostIp(String(principal?.ip_local || ''));
-                if (newIp && newIp !== cfg.hostIp) {
-                  onIpAutoHealed?.(newIp);
-                }
-              })
-              .catch(() => {});
-          }
-
-          return { ok: true, transport: 'CLOUD_4G', state: normalized };
+      let unboundByAdmin = false;
+      if (cfg.boundCajaId && Array.isArray(normalized.cajasCatalogo) && normalized.cajasCatalogo.length > 0) {
+        const myRow = normalized.cajasCatalogo.find((c) => c.id === cfg.boundCajaId);
+        if (!myRow || (myRow.device_id !== cfg.deviceId && myRow.device_id !== null)) {
+          unboundByAdmin = Boolean(myRow && myRow.device_id !== cfg.deviceId);
+        } else if (myRow && !myRow.device_id) {
+          // Liberada explícitamente en Administración POS
+          unboundByAdmin = true;
         }
       }
-    } catch {
-      // fallback a caché offline
+
+      return { ok: true, transport: 'LAN_CONNECTED', state: normalized, unboundByAdmin };
     }
+  } catch {
+    consecutiveLanFailures += 1;
   }
 
-  // 3. Auto-curación DHCP local en segundo plano si Wi-Fi cambió la IP de Caja Principal
   const now = Date.now();
-  if (cfg.hostIp && consecutiveLanFailures >= 2 && now - lastAutoHealTs > 25000) {
+  if (consecutiveLanFailures >= 2 && now - lastAutoHealTs > 15000) {
     lastAutoHealTs = now;
-    const parts = normalizeHostIp(cfg.hostIp).split('.');
-    if (parts.length === 4) {
-      const prefix = `${parts[0]}.${parts[1]}.${parts[2]}`;
-      void discoverPrimaryServerOnSubnet(prefix, cfg.port).then((found) => {
-        if (found?.hostIp && found.hostIp !== cfg.hostIp) {
-          onIpAutoHealed?.(found.hostIp);
-        }
-      });
-    }
+    void triggerLanAutoHeal(cfg, onIpAutoHealed);
   }
 
-  const cached = loadCachedState();
-  if (cached) {
-    return { ok: true, transport: 'OFFLINE_QUEUE', state: cached };
-  }
   return {
     ok: false,
-    transport: 'OFFLINE_QUEUE',
-    error: 'Sin conexión LAN ni 4G con la Caja Principal.',
+    transport: 'WAITING_ESTABLISHMENT_WIFI',
+    error: 'Esperando conexión a la red Wi-Fi del establecimiento.',
   };
 }
 
-async function dispatchDirectOp(
+export async function sendComanderoOpSmart(
   cfg: ComanderoLanConfig,
   action: string,
-  payload: Record<string, unknown>,
-  preferCloud = false
+  payload: Record<string, unknown>
 ): Promise<{
   success: boolean;
-  transport?: ConnectionTransportMode;
   code?: string;
   error?: string;
   orden?: PosOrden;
   [k: string]: unknown;
 }> {
+  if (!cfg.hostIp) {
+    return {
+      success: false,
+      code: 'WAITING_ESTABLISHMENT_WIFI',
+      error: 'Sin conexión a la red Wi-Fi del establecimiento.',
+    };
+  }
+
   const bodyObj = {
     action,
-    caja_nombre: cfg.terminalAlias || 'Comandero Móvil',
+    caja_nombre: cfg.boundCajaNombre || 'COMANDERO',
+    caja_id: cfg.boundCajaId || null,
+    device_id: cfg.deviceId || null,
+    rol_terminal: 'COMANDERO',
     idempotency_key:
       typeof payload.idempotency_key === 'string' && payload.idempotency_key
         ? payload.idempotency_key
@@ -432,173 +427,59 @@ async function dispatchDirectOp(
     ...payload,
   };
 
-  // Vía 1: LAN Wi-Fi (/lan/action)
-  if (!preferCloud && cfg.hostIp) {
-    const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
-    try {
-      const res = await fetchWithTimeout(
-        `${baseUrl}/lan/action`,
-        {
-          method: 'POST',
-          headers: buildLanHeaders(cfg.lanKey, true),
-          body: JSON.stringify(bodyObj),
-        },
-        2200
-      );
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.success !== false) {
-        consecutiveLanFailures = 0;
-        return { success: true, transport: 'LAN_WIFI', ...data };
-      }
-      if (res.status === 401 || res.status === 421) {
-        return {
-          success: false,
-          code: data?.code,
-          error: data?.error || `Error HTTP ${res.status}`,
-        };
-      }
-    } catch {
-      consecutiveLanFailures += 1;
+  const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
+  try {
+    const res = await fetchWithTimeout(
+      `${baseUrl}/lan/action`,
+      {
+        method: 'POST',
+        headers: buildLanHeaders(cfg.lanKey, true),
+        body: JSON.stringify(bodyObj),
+      },
+      2500
+    );
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.success !== false) {
+      consecutiveLanFailures = 0;
+      return { success: true, ...data };
     }
-  }
-
-  // Vía 2: Failover 4G / Nube (/api/pos)
-  if (cfg.cloudToken) {
-    const cloudBase = normalizeCloudUrl(cfg.cloudUrl);
-    try {
-      const res = await fetchWithTimeout(
-        `${cloudBase}/api/pos`,
-        {
-          method: 'POST',
-          headers: buildCloudHeaders(cfg.cloudToken, true),
-          body: JSON.stringify(bodyObj),
-        },
-        7000
-      );
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.success !== false) {
-        return { success: true, transport: 'CLOUD_4G', ...data };
-      }
-      if (res.status >= 400 && res.status < 500) {
-        return {
-          success: false,
-          code: data?.code,
-          error: data?.error || `Error HTTP ${res.status}`,
-        };
-      }
-    } catch {
-      // network error -> fallback outbox
-    }
-  }
-
-  return {
-    success: false,
-    code: 'NETWORK_UNAVAILABLE',
-    error: 'Sin conexión LAN ni 4G en este momento.',
-  };
-}
-
-export async function sendComanderoOpSmart(
-  cfg: ComanderoLanConfig,
-  action: string,
-  payload: Record<string, unknown>,
-  options?: { allowQueue?: boolean }
-): Promise<{
-  success: boolean;
-  transport?: ConnectionTransportMode;
-  queuedOffline?: boolean;
-  code?: string;
-  error?: string;
-  orden?: PosOrden;
-  [k: string]: unknown;
-}> {
-  const direct = await dispatchDirectOp(cfg, action, payload);
-  if (direct.success) return direct;
-
-  if (direct.code === 'NETWORK_UNAVAILABLE' && options?.allowQueue !== false) {
-    const idempotency_key =
-      typeof payload.idempotency_key === 'string' && payload.idempotency_key
-        ? payload.idempotency_key
-        : `apk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    enqueueOutboxOp(action, { ...payload, idempotency_key });
     return {
-      success: true,
-      transport: 'OFFLINE_QUEUE',
-      queuedOffline: true,
+      success: false,
+      code: data?.code,
+      error: data?.error || `Error HTTP ${res.status}`,
+    };
+  } catch {
+    consecutiveLanFailures += 1;
+    return {
+      success: false,
+      code: 'WAITING_ESTABLISHMENT_WIFI',
+      error: 'Sin conexión con Caja Principal en la red Wi-Fi del establecimiento.',
     };
   }
-
-  return direct;
-}
-
-export async function flushComanderoOutbox(cfg: ComanderoLanConfig): Promise<number> {
-  const queue = getComanderoOutbox();
-  if (queue.length === 0) return 0;
-
-  const remaining: OutboxOp[] = [];
-  let flushed = 0;
-
-  for (let i = 0; i < queue.length; i += 1) {
-    const op = queue[i];
-    const res = await dispatchDirectOp(cfg, op.action, op.payload);
-    if (res.success) {
-      flushed += 1;
-    } else if (res.code === 'NETWORK_UNAVAILABLE') {
-      remaining.push(...queue.slice(i));
-      break;
-    } else {
-      // Error de negocio definitivo (ej: ítem ya no existe); descartar para no atascar la cola
-    }
-  }
-
-  saveComanderoOutbox(remaining);
-  return flushed;
 }
 
 export async function printComandaSmart(
   cfg: ComanderoLanConfig,
   content: string,
-  ordenId?: string | null,
-  estacion = 'COCINA',
   printerIp = ''
 ): Promise<{ success: boolean; error?: string }> {
-  if (!content.trim()) return { success: true };
+  if (!content.trim() || !cfg.hostIp) return { success: true };
 
-  // 1. Directo por LAN (:4545/lan/print)
-  if (cfg.hostIp) {
-    const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
-    try {
-      const res = await fetchWithTimeout(
-        `${baseUrl}/lan/print`,
-        {
-          method: 'POST',
-          headers: buildLanHeaders(cfg.lanKey, true),
-          body: JSON.stringify({ printerIp, content }),
-        },
-        2200
-      );
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.success) return { success: true };
-    } catch {
-      // fallback a cola en nube si hay 4G
-    }
-  }
-
-  // 2. Cola remota vía 4G / Nube para que Caja Principal imprima en Cocina
-  if (cfg.cloudToken) {
-    const cloudRes = await dispatchDirectOp(
-      cfg,
-      'ENCOLAR_IMPRESION_COMANDA',
+  const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
+  try {
+    const res = await fetchWithTimeout(
+      `${baseUrl}/lan/print`,
       {
-        orden_id: ordenId || null,
-        estacion,
-        printer_ip: printerIp || null,
-        contenido_escpos: content,
+        method: 'POST',
+        headers: buildLanHeaders(cfg.lanKey, true),
+        body: JSON.stringify({ printerIp, content }),
       },
-      true
+      2500
     );
-    return { success: cloudRes.success, error: cloudRes.error };
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.success) return { success: true };
+    return { success: false, error: data?.error || 'Error imprimiendo en cocina.' };
+  } catch {
+    return { success: false, error: 'Sin conexión Wi-Fi con Caja Principal para imprimir.' };
   }
-
-  return { success: false, error: 'Sin conexión LAN ni 4G para imprimir comanda.' };
 }

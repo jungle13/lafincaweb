@@ -770,13 +770,17 @@ function getLanHeaders(): Record<string, string> {
   return h;
 }
 
-export async function syncLanNodeConfigToRust(cfg: ElianaPosConfig): Promise<void> {
+export async function syncLanNodeConfigToRust(
+  cfg: ElianaPosConfig,
+  establishmentNodeId?: string
+): Promise<void> {
   if (!isTauriDesktop()) return;
   await invokeTauri('configure_lan_node', {
     rolTerminal: cfg.rolTerminal || 'PRINCIPAL',
     cajaNombre: cfg.nombreCaja || 'Caja 1',
     lanSharedKey: cfg.lanSharedKey || '',
     defaultPrinterIp: cfg.ipImpresora || '127.0.0.1:9100',
+    establishmentNodeId: establishmentNodeId || '',
   });
 }
 
@@ -785,6 +789,8 @@ export interface LanHealthResult {
   isPrimaryServer?: boolean;
   rolTerminal?: string;
   cajaNombre?: string;
+  establishmentNodeId?: string;
+  localIp?: string;
   error?: string;
 }
 
@@ -799,12 +805,16 @@ export async function checkLanHealth(ipCajaPrincipal: string): Promise<LanHealth
       isPrimaryServer?: boolean;
       rolTerminal?: string;
       cajaNombre?: string;
+      establishmentNodeId?: string;
+      localIp?: string;
     };
     return {
       ok: Boolean(data?.ok),
       isPrimaryServer: data?.isPrimaryServer,
       rolTerminal: data?.rolTerminal,
       cajaNombre: data?.cajaNombre,
+      establishmentNodeId: data?.establishmentNodeId,
+      localIp: data?.localIp,
     };
   } catch {
     return { ok: false, error: 'Sin respuesta del servidor LAN' };

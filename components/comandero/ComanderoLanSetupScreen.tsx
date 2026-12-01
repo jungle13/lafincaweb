@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Wifi,
   Search,
@@ -10,17 +10,22 @@ import {
   Server,
   Loader2,
   ArrowLeft,
-  Cloud,
+  Smartphone,
+  Lock,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
 import {
-  DEFAULT_CLOUD_URL,
+  bindLanTerminal,
   discoverPrimaryServerOnSubnet,
-  loginCloudBackup,
+  fetchLanTerminals,
+  getOrCreateComanderoDeviceId,
   normalizeHostIp,
   probeLanHost,
   type ComanderoLanConfig,
+  type LanTerminalInfo,
 } from '@/lib/comanderoLanClient';
 
 interface ComanderoLanSetupScreenProps {
@@ -31,7 +36,7 @@ interface ComanderoLanSetupScreenProps {
   onConnected: (nextConfig: ComanderoLanConfig) => void;
 }
 
-const SUBNET_PRESETS = ['192.168.80', '192.168.1', '192.168.0', '10.0.0'];
+const SUBNET_PRESETS = ['192.168.80', '192.168.1', '192.168.0', '192.168.10', '192.168.20', '192.168.100', '10.0.0'];
 
 export default function ComanderoLanSetupScreen({
   initialConfig,
@@ -41,40 +46,63 @@ export default function ComanderoLanSetupScreen({
   onConnected,
 }: ComanderoLanSetupScreenProps) {
   const t = getComanderoTheme(themeMode);
+  const deviceId = initialConfig.deviceId || getOrCreateComanderoDeviceId();
 
   const [hostIp, setHostIp] = useState(initialConfig.hostIp || '');
   const [port, setPort] = useState(String(initialConfig.port || 4545));
   const [lanKey, setLanKey] = useState(initialConfig.lanKey || '');
-  const [terminalAlias, setTerminalAlias] = useState(initialConfig.terminalAlias || 'Comandero Móvil');
+  const [showAdvancedKey, setShowAdvancedKey] = useState(Boolean(initialConfig.lanKey));
+  const [establishmentNodeId, setEstablishmentNodeId] = useState(initialConfig.establishmentNodeId || '');
   const [subnetPrefix, setSubnetPrefix] = useState(() => {
     const parts = normalizeHostIp(initialConfig.hostIp).split('.');
     return parts.length === 4 ? `${parts[0]}.${parts[1]}.${parts[2]}` : '192.168.80';
   });
 
-  const [cloudUrl] = useState(initialConfig.cloudUrl || DEFAULT_CLOUD_URL);
-  const [cloudToken, setCloudToken] = useState(initialConfig.cloudToken || '');
-  const [cloudUserLabel, setCloudUserLabel] = useState(initialConfig.cloudUserLabel || '');
-  const [cloudUser, setCloudUser] = useState('');
-  const [cloudPass, setCloudPass] = useState('');
-  const [cloudLoading, setCloudLoading] = useState(false);
-
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState(0);
   const [testing, setTesting] = useState(false);
+  const [binding, setBinding] = useState(false);
   const [requiresKeyHint, setRequiresKeyHint] = useState(false);
   const [detectedServerName, setDetectedServerName] = useState<string | null>(null);
+  const [terminals, setTerminals] = useState<LanTerminalInfo[]>([]);
+  const [selectedCajaId, setSelectedCajaId] = useState(initialConfig.boundCajaId || '');
+  const [terminalPassword, setTerminalPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const buildNextCfg = (ipVal: string, tokenVal = cloudToken, labelVal = cloudUserLabel): ComanderoLanConfig => ({
-    hostIp: ipVal,
-    port: Number(port) || 4545,
-    lanKey: lanKey.trim(),
-    terminalAlias: terminalAlias.trim() || 'Comandero Móvil',
-    theme: themeMode,
-    cloudUrl,
-    cloudToken: tokenVal,
-    cloudUserLabel: labelVal,
-  });
+  const loadTerminalsFromHost = async (ipVal: string, portVal: number, keyVal: string) => {
+    const res = await fetchLanTerminals(ipVal, portVal, keyVal);
+    if (!res.ok) {
+      setErrorMsg(res.error || 'No se pudo cargar la lista de terminales desde Caja Principal.');
+      return;
+    }
+    const comanderos = res.terminals.filter((item) => item.tipo_terminal === 'COMANDERO_SALON');
+    setTerminals(comanderos);
+
+    const alreadyMine = comanderos.find((c) => c.device_id === deviceId);
+    if (alreadyMine) {
+      setSelectedCajaId(alreadyMine.id);
+    } else if (!comanderos.some((c) => c.id === selectedCajaId)) {
+      const firstFree = comanderos.find((c) => !c.vinculada);
+      setSelectedCajaId(firstFree?.id || '');
+    }
+  };
+
+  useEffect(() => {
+    if (!initialConfig.hostIp) return;
+    const parsedPort = Number(initialConfig.port) || 4545;
+    void probeLanHost(initialConfig.hostIp, parsedPort, 1500).then((health) => {
+      if (health && health.isPrimaryServer) {
+        setDetectedServerName(`${health.cajaNombre || 'CAJA PRINCIPAL'} (${health.hostIp})`);
+        if (health.establishmentNodeId) setEstablishmentNodeId(health.establishmentNodeId);
+        if (health.requiresLanKey) {
+          setRequiresKeyHint(true);
+          setShowAdvancedKey(true);
+        }
+        void loadTerminalsFromHost(health.hostIp, parsedPort, initialConfig.lanKey);
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleAutoDiscover = async () => {
     setScanning(true);
@@ -98,35 +126,34 @@ export default function ComanderoLanSetupScreen({
 
       if (!found) {
         setErrorMsg(
-          `No se detectó Caja Principal en ${subnetPrefix}.x:${parsedPort}. Si estás con datos móviles 4G, activa el Respaldo 4G abajo.`
+          `No se detectó Caja Principal en la red Wi-Fi (${subnetPrefix}.x:${parsedPort}). Verifica que este teléfono esté conectado al Wi-Fi del restaurante.`
         );
         return;
       }
 
       setHostIp(found.hostIp);
       setDetectedServerName(`${found.cajaNombre || 'CAJA PRINCIPAL'} (${found.hostIp})`);
-      setRequiresKeyHint(Boolean(found.requiresLanKey));
-
-      if (!found.requiresLanKey || lanKey.trim()) {
-        onConnected(buildNextCfg(found.hostIp));
+      if (found.establishmentNodeId) setEstablishmentNodeId(found.establishmentNodeId);
+      if (found.requiresLanKey) {
+        setRequiresKeyHint(true);
+        setShowAdvancedKey(true);
+        if (!lanKey.trim()) {
+          setErrorMsg('Caja Principal solicita Llave LAN adicional. Ingrésala abajo para ver los terminales.');
+          return;
+        }
       }
+
+      await loadTerminalsFromHost(found.hostIp, parsedPort, lanKey);
     } finally {
       setScanning(false);
     }
   };
 
-  const handleConnectManual = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleVerifyHostManual = async () => {
     const cleanIp = normalizeHostIp(hostIp);
     const parsedPort = Number(port) || 4545;
-
-    if (!cleanIp && cloudToken) {
-      onConnected(buildNextCfg(''));
-      return;
-    }
-
     if (!cleanIp) {
-      setErrorMsg('Ingresa la IP de la Caja Principal (ej: 192.168.80.18) o activa Respaldo 4G.');
+      setErrorMsg('Ingresa la IP de la Caja Principal (ej: 192.168.80.18).');
       return;
     }
 
@@ -135,13 +162,7 @@ export default function ComanderoLanSetupScreen({
     try {
       const health = await probeLanHost(cleanIp, parsedPort, 2000);
       if (!health) {
-        if (cloudToken) {
-          onConnected(buildNextCfg(cleanIp));
-          return;
-        }
-        setErrorMsg(
-          `No hay respuesta en ${cleanIp}:${parsedPort}. Verifica que el Wi-Fi sea el mismo o activa Respaldo 4G.`
-        );
+        setErrorMsg(`No hay respuesta en ${cleanIp}:${parsedPort}. Asegúrate de estar conectado al Wi-Fi del establecimiento.`);
         return;
       }
       if (!health.isPrimaryServer) {
@@ -150,38 +171,83 @@ export default function ComanderoLanSetupScreen({
         );
         return;
       }
-      if (health.requiresLanKey && !lanKey.trim()) {
+      setDetectedServerName(`${health.cajaNombre || 'CAJA PRINCIPAL'} (${cleanIp})`);
+      if (health.establishmentNodeId) setEstablishmentNodeId(health.establishmentNodeId);
+      if (health.requiresLanKey) {
         setRequiresKeyHint(true);
-        setDetectedServerName(`${health.cajaNombre || 'CAJA PRINCIPAL'} (${cleanIp})`);
-        setErrorMsg('La Caja Principal solicita Llave LAN. Ingrésala abajo para continuar.');
-        return;
+        setShowAdvancedKey(true);
+        if (!lanKey.trim()) {
+          setErrorMsg('La Caja Principal solicita Llave LAN adicional. Ingrésala abajo.');
+          return;
+        }
       }
-
-      onConnected(buildNextCfg(cleanIp));
+      await loadTerminalsFromHost(cleanIp, parsedPort, lanKey);
     } finally {
       setTesting(false);
     }
   };
 
-  const handleActivateCloud = async () => {
-    if (!cloudUser.trim() || !cloudPass.trim()) {
-      setErrorMsg('Ingresa usuario y contraseña del sistema para activar Respaldo 4G / Nube.');
+  const selectedTerminal = terminals.find((x) => x.id === selectedCajaId) || null;
+  const isAlreadyMine = Boolean(selectedTerminal && selectedTerminal.device_id === deviceId);
+
+  const handleBindAndConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanIp = normalizeHostIp(hostIp);
+    const parsedPort = Number(port) || 4545;
+
+    if (!cleanIp) {
+      setErrorMsg('Primero busca o ingresa la IP de la Caja Principal.');
       return;
     }
-    setCloudLoading(true);
+
+    if (terminals.length === 0) {
+      await handleVerifyHostManual();
+      return;
+    }
+
+    if (!selectedTerminal) {
+      setErrorMsg('Selecciona una terminal Comandero de Administración POS (ej: COMANDERO CELULAR 1).');
+      return;
+    }
+
+    if (isAlreadyMine) {
+      onConnected({
+        hostIp: cleanIp,
+        port: parsedPort,
+        establishmentNodeId,
+        deviceId,
+        boundCajaId: selectedTerminal.id,
+        boundCajaNombre: selectedTerminal.nombre,
+        lanKey: lanKey.trim(),
+        theme: themeMode,
+      });
+      return;
+    }
+
+    setBinding(true);
     setErrorMsg(null);
     try {
-      const res = await loginCloudBackup(cloudUrl, cloudUser, cloudPass);
+      const res = await bindLanTerminal(cleanIp, parsedPort, lanKey.trim(), {
+        cajaId: selectedTerminal.id,
+        password: terminalPassword,
+        deviceId,
+      });
       if (!res.ok) {
         setErrorMsg(res.error);
         return;
       }
-      setCloudToken(res.token);
-      setCloudUserLabel(res.userLabel);
-      setCloudPass('');
-      onConnected(buildNextCfg(normalizeHostIp(hostIp), res.token, res.userLabel));
+      onConnected({
+        hostIp: cleanIp,
+        port: parsedPort,
+        establishmentNodeId,
+        deviceId,
+        boundCajaId: res.terminal.id,
+        boundCajaNombre: res.terminal.nombre,
+        lanKey: lanKey.trim(),
+        theme: themeMode,
+      });
     } finally {
-      setCloudLoading(false);
+      setBinding(false);
     }
   };
 
@@ -204,7 +270,7 @@ export default function ComanderoLanSetupScreen({
           <ElianaBrandLogo variant="pos" theme={t.isDark ? 'dark' : 'light'} size="sm" />
         </div>
         <span className={`font-mono text-[10px] font-bold uppercase tracking-[0.12em] px-2 py-1 border ${t.border} ${t.panel}`}>
-          RED HÍBRIDA LAN + 4G
+          SOLO WI-FI ESTABLECIMIENTO
         </span>
       </header>
 
@@ -212,11 +278,11 @@ export default function ComanderoLanSetupScreen({
         <div className={`w-full max-w-md ${t.surface} border ${t.border} p-4 sm:p-5 space-y-4`}>
           <div className={`space-y-1 border-b ${t.border} pb-3`}>
             <div className={`font-mono text-[10px] font-bold uppercase tracking-[0.14em] ${t.micro}`}>
-              CONEXIÓN PRINCIPAL WI-FI (:4545)
+              VINCULACIÓN DE COMANDERA (:4545)
             </div>
-            <h1 className="text-base font-bold">Conectar con Caja Principal</h1>
+            <h1 className="text-base font-bold">Conectar a Red Local del Restaurante</h1>
             <p className={`text-xs ${t.muted}`}>
-              Prioriza Wi-Fi local (0ms, sin internet) y conmuta solo a 4G si sales de cobertura Wi-Fi.
+              Este dispositivo opera exclusivamente dentro de la red Wi-Fi del establecimiento y se vincula a una terminal de Administración POS.
             </p>
           </div>
 
@@ -236,7 +302,7 @@ export default function ComanderoLanSetupScreen({
 
             <button
               type="button"
-              disabled={scanning || testing}
+              disabled={scanning || testing || binding}
               onClick={() => void handleAutoDiscover()}
               className={`w-full h-11 ${t.primaryBtn} font-mono text-xs font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60`}
             >
@@ -268,7 +334,7 @@ export default function ComanderoLanSetupScreen({
             </div>
           )}
 
-          <form onSubmit={handleConnectManual} className="space-y-3 pt-1">
+          <form onSubmit={(e) => void handleBindAndConnect(e)} className="space-y-3 pt-1">
             <div className="grid grid-cols-3 gap-2">
               <div className="col-span-2">
                 <label className={`block font-mono text-[10px] font-bold uppercase tracking-[0.08em] ${t.muted} mb-1`}>
@@ -299,88 +365,131 @@ export default function ComanderoLanSetupScreen({
               </div>
             </div>
 
-            <div>
-              <label className={`block font-mono text-[10px] font-bold uppercase tracking-[0.08em] ${t.muted} mb-1`}>
-                Llave LAN {requiresKeyHint ? '(Requerida)' : '(Opcional)'}
-              </label>
-              <div className="relative">
-                <KeyRound className={`w-3.5 h-3.5 ${t.micro} absolute left-2.5 top-1/2 -translate-y-1/2`} />
-                <input
-                  type="password"
-                  value={lanKey}
-                  onChange={(e) => setLanKey(e.target.value)}
-                  placeholder="Solo si configuraste llave en Caja Principal"
-                  className={`w-full h-10 pl-8 pr-3 border text-sm outline-none ${t.input}`}
-                />
+            {terminals.length === 0 ? (
+              <button
+                type="button"
+                disabled={testing || scanning}
+                onClick={() => void handleVerifyHostManual()}
+                className={`w-full h-10 border ${t.secondaryBtn} font-mono text-xs font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60`}
+              >
+                {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
+                <span>{testing ? 'Verificando...' : 'Cargar Comanderos de Admin POS'}</span>
+              </button>
+            ) : (
+              <div className={`p-3 border ${t.border} ${t.panel} space-y-2.5`}>
+                <div className="flex items-center gap-1.5">
+                  <Smartphone className="w-4 h-4 text-blue-500" />
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-[0.08em]">
+                    Selecciona Terminal de Administración POS
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  {terminals.map((term) => {
+                    const mine = term.device_id === deviceId;
+                    const takenByOther = term.vinculada && !mine;
+                    const active = selectedCajaId === term.id;
+                    return (
+                      <button
+                        key={term.id}
+                        type="button"
+                        disabled={takenByOther}
+                        onClick={() => {
+                          setSelectedCajaId(term.id);
+                          setErrorMsg(null);
+                        }}
+                        className={`w-full px-3 py-2.5 border text-left flex items-center justify-between gap-2 transition-colors ${
+                          active
+                            ? 'border-[#1D4ED8] bg-[#1D4ED8]/10'
+                            : `${t.border} ${t.surface}`
+                        } ${takenByOther ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate">{term.nombre}</div>
+                          <div className={`font-mono text-[10px] ${t.muted}`}>
+                            {mine
+                              ? 'Vinculado a este dispositivo'
+                              : takenByOther
+                                ? `En uso (${term.ip_local || 'Otro equipo'})`
+                                : 'Disponible para vincular'}
+                          </div>
+                        </div>
+                        <span
+                          className={`font-mono text-[10px] font-bold px-2 py-0.5 border shrink-0 ${
+                            mine
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
+                              : takenByOther
+                                ? 'border-amber-500/40 bg-amber-500/10 text-amber-500'
+                                : 'border-blue-500/40 bg-blue-500/10 text-blue-500'
+                          }`}
+                        >
+                          {mine ? 'TUYO' : takenByOther ? 'OCUPADO' : 'LIBRE'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedTerminal && !isAlreadyMine && (
+                  <div>
+                    <label className={`block font-mono text-[10px] font-bold uppercase tracking-[0.08em] ${t.muted} mb-1`}>
+                      Contraseña de {selectedTerminal.nombre}
+                    </label>
+                    <div className="relative">
+                      <Lock className={`w-3.5 h-3.5 ${t.micro} absolute left-2.5 top-1/2 -translate-y-1/2`} />
+                      <input
+                        type="password"
+                        value={terminalPassword}
+                        onChange={(e) => setTerminalPassword(e.target.value)}
+                        placeholder="Contraseña configurada en Admin POS"
+                        className={`w-full h-10 pl-8 pr-3 border text-sm outline-none ${t.input}`}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
+            )}
 
             <div>
-              <label className={`block font-mono text-[10px] font-bold uppercase tracking-[0.08em] ${t.muted} mb-1`}>
-                Nombre de este Teléfono
-              </label>
-              <input
-                type="text"
-                value={terminalAlias}
-                onChange={(e) => setTerminalAlias(e.target.value)}
-                placeholder="Ej: Comandero Salón 1"
-                className={`w-full h-10 px-3 border text-sm outline-none ${t.input}`}
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={testing || scanning}
-              className="w-full h-11 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-mono text-xs font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-            >
-              {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
-              <span>{testing ? 'Conectando...' : 'Guardar y Conectar'}</span>
-            </button>
-          </form>
-
-          {/* Respaldo Automático por Datos Móviles 4G / Nube */}
-          <div className={`p-3 border ${t.border} ${t.panel} space-y-2.5`}>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <Cloud className="w-4 h-4 text-blue-500" />
-                <span className="font-mono text-[10px] font-bold uppercase tracking-[0.08em]">
-                  Respaldo Datos Móviles 4G (Opcional)
-                </span>
-              </div>
-              {cloudToken && (
-                <span className="font-mono text-[10px] font-bold text-emerald-500">
-                  ACTIVO ({cloudUserLabel || 'OK'})
-                </span>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedKey((v) => !v)}
+                className={`w-full flex items-center justify-between text-[11px] font-mono ${t.muted} py-1 cursor-pointer`}
+              >
+                <span>¿Usas Llave LAN adicional? (Avanzado)</span>
+                {showAdvancedKey ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+              {showAdvancedKey && (
+                <div className="relative mt-1.5">
+                  <KeyRound className={`w-3.5 h-3.5 ${t.micro} absolute left-2.5 top-1/2 -translate-y-1/2`} />
+                  <input
+                    type="password"
+                    value={lanKey}
+                    onChange={(e) => setLanKey(e.target.value)}
+                    placeholder={requiresKeyHint ? 'Llave LAN requerida por Caja Principal' : 'Solo si configuraste llave en Caja Principal'}
+                    className={`w-full h-10 pl-8 pr-3 border text-sm outline-none ${t.input}`}
+                  />
+                </div>
               )}
             </div>
-            <p className={`text-[11px] ${t.muted}`}>
-              Permite seguir comandando por 4G si se pierde el Wi-Fi o en zonas alejadas.
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="text"
-                value={cloudUser}
-                onChange={(e) => setCloudUser(e.target.value)}
-                placeholder="Usuario (ej: admin)"
-                className={`h-9 px-2.5 border text-xs outline-none ${t.input}`}
-              />
-              <input
-                type="password"
-                value={cloudPass}
-                onChange={(e) => setCloudPass(e.target.value)}
-                placeholder="Contraseña"
-                className={`h-9 px-2.5 border text-xs outline-none ${t.input}`}
-              />
-            </div>
-            <button
-              type="button"
-              disabled={cloudLoading}
-              onClick={() => void handleActivateCloud()}
-              className={`w-full h-9 border ${t.secondaryBtn} font-mono text-[10px] font-bold uppercase tracking-[0.08em] cursor-pointer disabled:opacity-50`}
-            >
-              {cloudLoading ? 'Validando en Nube...' : cloudToken ? 'Renovar Token 4G / Nube' : 'Activar Respaldo 4G'}
-            </button>
-          </div>
+
+            {terminals.length > 0 && (
+              <button
+                type="submit"
+                disabled={binding || scanning || !selectedCajaId}
+                className="w-full h-11 bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-mono text-xs font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                {binding ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wifi className="w-4 h-4" />}
+                <span>
+                  {binding
+                    ? 'Vinculando dispositivo...'
+                    : isAlreadyMine
+                      ? `Reconectar como ${selectedTerminal?.nombre}`
+                      : 'Vincular y Conectar'}
+                </span>
+              </button>
+            )}
+          </form>
         </div>
       </div>
     </div>

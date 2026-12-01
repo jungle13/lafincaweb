@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createHash } from 'crypto';
 import { supabase } from '@/lib/supabase';
 import { invalidateVentasCache } from '@/lib/ventasCache';
 import { recalcularHojaDiaria } from '@/services/libroCajaService';
@@ -554,6 +555,35 @@ export async function GET(request: Request) {
       impresionesRemotasPendientes = [];
     }
 
+    let cajasCatalogo: Array<Record<string, unknown>> = [];
+    try {
+      const { data: cajasData } = await supabase
+        .from('pos_cajas')
+        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, ultima_conexion_at')
+        .eq('activa', true)
+        .order('es_principal', { ascending: false })
+        .order('nombre', { ascending: true });
+      cajasCatalogo = (cajasData || []).map((c: any) => ({
+        id: c.id,
+        nombre: c.nombre,
+        es_principal: Boolean(c.es_principal),
+        tipo_terminal: c.tipo_terminal || 'CAJA_COBRO',
+        device_id: c.device_id || null,
+        ip_local: c.ip_local || null,
+        vinculada: Boolean(c.device_id),
+        ultima_conexion_at: c.ultima_conexion_at || null,
+        ...(c.password_caja
+          ? {
+              password_hash: createHash('sha256')
+                .update(String(c.password_caja).trim())
+                .digest('hex'),
+            }
+          : {}),
+      }));
+    } catch {
+      cajasCatalogo = [];
+    }
+
     return NextResponse.json({
       success: true,
       scope,
@@ -561,6 +591,7 @@ export async function GET(request: Request) {
       mesas: mesasEnriquecidas,
       ordenes: ordenesEnriquecidas,
       ...(productos !== null ? { productos } : {}),
+      cajasCatalogo,
       sesiones: sesiones || [],
       sesionesHoy,
       sesionActiva,
@@ -717,6 +748,36 @@ export async function POST(request: NextRequest) {
         .update({ bloqueada_cobro_por: cajaNombre, bloqueada_cobro_hasta: untilIso })
         .eq('id', orden_id);
       return NextResponse.json({ success: true, lockedBy: cajaNombre, lockedUntil: untilIso });
+    }
+
+    if (action === 'VINCULAR_TERMINAL_LAN') {
+      const cajaId = String(body.caja_id || '').trim();
+      const devId = String(body.device_id || '').trim();
+      const ipLocal = String(body.ip_local || '').trim();
+      if (!cajaId || !devId) {
+        return NextResponse.json({ success: false, error: 'caja_id y device_id son requeridos.' }, { status: 422 });
+      }
+      const { data: targetCaja } = await supabase
+        .from('pos_cajas')
+        .select('id, device_id')
+        .eq('id', cajaId)
+        .eq('activa', true)
+        .maybeSingle();
+      if (!targetCaja) {
+        return NextResponse.json({ success: false, error: 'Terminal no encontrada.' }, { status: 422 });
+      }
+      if (targetCaja.device_id && targetCaja.device_id !== devId) {
+        return NextResponse.json({ success: false, error: 'Terminal ya vinculada a otro dispositivo.' }, { status: 409 });
+      }
+      await supabase
+        .from('pos_cajas')
+        .update({
+          device_id: devId,
+          ip_local: ipLocal || '',
+          ultima_conexion_at: new Date().toISOString(),
+        })
+        .eq('id', cajaId);
+      return NextResponse.json({ success: true });
     }
 
     if (action === 'LIBERAR_ORDEN_COBRO') {
@@ -884,7 +945,13 @@ export async function POST(request: NextRequest) {
           cajero_nombre: cajeroNombre,
         },
       });
-      if (rpcErr) throw rpcErr;
+      if (rpcErr) {
+        const msg = String(rpcErr.message || '');
+        if (/uuid|not found|no existe|cerrada|facturada|anulada/i.test(msg)) {
+          return NextResponse.json({ success: false, error: msg }, { status: 422 });
+        }
+        throw rpcErr;
+      }
       return NextResponse.json({
         success: true,
         orden: rpcRes?.orden || null,

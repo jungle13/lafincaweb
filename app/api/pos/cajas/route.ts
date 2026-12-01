@@ -20,6 +20,7 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const deviceId = String(searchParams.get('device_id') || '').trim();
     const ipLocal = String(searchParams.get('ip') || '').trim();
+    const includeComanderos = searchParams.get('include_comanderos') === '1';
     const supabase = getSupabase();
 
     if (deviceId) {
@@ -66,6 +67,7 @@ export async function GET(req: NextRequest) {
       const { password_caja, ...rest } = c;
       return {
         ...rest,
+        vinculada: Boolean(c.device_id),
         password_hash: password_caja
           ? hashCajaPassword(String(c.id), String(password_caja))
           : undefined,
@@ -73,7 +75,7 @@ export async function GET(req: NextRequest) {
     });
 
     const cajasLibres = safeCajas.filter(
-      (c) => !c.device_id && c.tipo_terminal !== 'COMANDERO_SALON'
+      (c) => !c.device_id && (includeComanderos || c.tipo_terminal !== 'COMANDERO_SALON')
     );
     const existePrincipalVinculada = safeCajas.some(
       (c) => c.es_principal && Boolean(c.device_id)
