@@ -93,11 +93,9 @@ export function isLoopbackOrSelfLanHost(targetIpPort: string, selfLocalIp?: stri
   return false;
 }
 
+import { sha256HexSafe } from './sha256Pure';
+
 export async function hashWaiterPin(userId: string, pin: string): Promise<string> {
   const input = `pospin:${userId}:${pin.trim()}`;
-  const bytes = new TextEncoder().encode(input);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  return sha256HexSafe(input);
 }

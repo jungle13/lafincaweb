@@ -783,7 +783,7 @@ export default function PosAppShell({
           ) {
             const pin = await requestSupervisorPin(action);
             if (!pin) throw new Error('Operación cancelada: requiere PIN de Supervisor.');
-            const supOk = await verifySupervisorPinOffline(pin);
+            const supOk = await verifySupervisorPinOffline(pin, operarios);
             if (!supOk.ok) throw new Error('PIN de supervisor inválido en modo offline.');
             fullPayload.supervisor_pin = pin;
           }
@@ -2626,7 +2626,7 @@ export default function PosAppShell({
           onOpenSettingsAdmin={async () => {
             const pin = await requestSupervisorPin('Configuración de Terminal');
             if (!pin) return;
-            const ok = await verifySupervisorPinOffline(pin);
+            const ok = await verifySupervisorPinOffline(pin, operarios);
             if (!ok.ok) {
               notify('err', 'PIN de Administrador incorrecto.');
               return;

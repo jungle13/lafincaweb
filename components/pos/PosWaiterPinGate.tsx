@@ -80,14 +80,18 @@ export default function PosWaiterPinGate({
       onSelectWaiter(pendingWaiter);
       return;
     }
-    const computed = await hashWaiterPin(pendingWaiter.id, cleanPin);
-    if (computed === pendingWaiter.pin_hash) {
-      setPinError(null);
-      onSelectWaiter(pendingWaiter);
-    } else {
-      setPinError('PIN incorrecto. Intenta de nuevo.');
-      setPinInput('');
-      pinInputRef.current?.focus();
+    try {
+      const computed = await hashWaiterPin(pendingWaiter.id, cleanPin);
+      if (computed === pendingWaiter.pin_hash) {
+        setPinError(null);
+        onSelectWaiter(pendingWaiter);
+      } else {
+        setPinError('PIN incorrecto. Intenta de nuevo.');
+        setPinInput('');
+        pinInputRef.current?.focus();
+      }
+    } catch {
+      setPinError('No se pudo verificar el PIN en este navegador.');
     }
   };
 

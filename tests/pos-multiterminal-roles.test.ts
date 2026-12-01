@@ -5,6 +5,7 @@ import {
   isComanderoActionAllowed,
   isLoopbackOrSelfLanHost,
 } from '../lib/posMultiTerminal';
+import { sha256PureHex } from '../lib/sha256Pure';
 
 describe('posMultiTerminal (Roles, Candado Anti-Doble-Cobro y PIN Mesero)', () => {
   it('bloquea acciones de dinero y cobro en terminales COMANDERO pero permite pedidos y comandas', () => {
@@ -76,5 +77,11 @@ describe('posMultiTerminal (Roles, Candado Anti-Doble-Cobro y PIN Mesero)', () =
     expect(isLoopbackOrSelfLanHost('localhost:4545', '192.168.1.50')).toBe(true);
     expect(isLoopbackOrSelfLanHost('192.168.1.50:4545', '192.168.1.50')).toBe(true);
     expect(isLoopbackOrSelfLanHost('192.168.1.100:4545', '192.168.1.50')).toBe(false);
+  });
+
+  it('calcula SHA-256 puro idéntico a crypto.subtle para operar en HTTP LAN sin HTTPS', async () => {
+    const subtleHash = await hashWaiterPin('op-uuid-1', '1234');
+    const pureHash = sha256PureHex('pospin:op-uuid-1:1234');
+    expect(pureHash).toBe(subtleHash);
   });
 });
