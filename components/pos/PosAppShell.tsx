@@ -50,6 +50,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
+import PosTableActionsDropdown, { type TableActionOption } from './PosTableActionsDropdown';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import {
   DEFAULT_ELIANA_POS_CONFIG,
@@ -98,12 +99,15 @@ import PosInventoryModule from '@/components/pos/PosInventoryModule';
 import PosCheckoutModal from '@/components/pos/PosCheckoutModal';
 import PosSupervisorPinModal from '@/components/pos/PosSupervisorPinModal';
 import PosCancelCommandedItemModal from '@/components/pos/PosCancelCommandedItemModal';
+import PosManualDrawerModal from '@/components/pos/PosManualDrawerModal';
+import PosUncommandedKitchenModal from '@/components/pos/PosUncommandedKitchenModal';
 import KitchenKanbanBoard from '@/components/cocina/KitchenKanbanBoard';
 import PosWaiterPinGate from '@/components/pos/PosWaiterPinGate';
 import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
 import {
   getMenuDelDiaItems,
   MENU_DEL_DIA_STEPS,
+  SIN_SOPA_VIRTUAL_ID,
   type MenuDelDiaStep,
 } from '@/lib/menuDelDiaClassifier';
 import { PosExitConfirmModal, PosOpenShiftGate } from '@/components/pos/PosShiftGateModal';
@@ -127,6 +131,7 @@ import type {
   OperarioPos,
   PosCaja,
   PosCategoria,
+  PosCliente,
   PosDispositivo,
   PosMesa,
   PosOrden,
@@ -328,13 +333,15 @@ export default function PosAppShell({
   const [domDireccion, setDomDireccion] = useState('');
   const [domCostoEnvio, setDomCostoEnvio] = useState(4000);
   const [domRepartidor, setDomRepartidor] = useState('');
+  const [clientesDomicilioCache, setClientesDomicilioCache] = useState<PosCliente[]>([]);
+  const [domClienteEncontrado, setDomClienteEncontrado] = useState<PosCliente | null>(null);
 
-  const [showBuscarModal, setShowBuscarModal] = useState(false);
-  const [buscarQuery, setBuscarQuery] = useState('');
-  const [buscarIndex, setBuscarIndex] = useState(0);
-
-  const [showVerificadorModal, setShowVerificadorModal] = useState(false);
-  const [verificadorQuery, setVerificadorQuery] = useState('');
+  const [showTableActionsMenu, setShowTableActionsMenu] = useState(false);
+  const [showManualDrawerModal, setShowManualDrawerModal] = useState(false);
+  const [pendingUncommandedCheckout, setPendingUncommandedCheckout] = useState<{
+    payload: Parameters<typeof executeConfirmarCobro>[0];
+    pendingItems: PosOrdenItem[];
+  } | null>(null);
 
   const [showVariosModal, setShowVariosModal] = useState(false);
   const [variosNombre, setVariosNombre] = useState('Artículo Varios');
@@ -409,8 +416,7 @@ export default function PosAppShell({
   const [cashFlowModal, setCashFlowModal] = useState<'ENTRADA' | 'SALIDA' | null>(null);
 
   const captureInputRef = useRef<HTMLInputElement | null>(null);
-  const buscarInputRef = useRef<HTMLInputElement | null>(null);
-  const verificadorInputRef = useRef<HTMLInputElement | null>(null);
+  const domTelefonoInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [failedPrints, setFailedPrints] = useState<Array<{ id: string; ticket: ThermalTicketData; error: string }>>([]);
   const [supervisorPrompt, setSupervisorPrompt] = useState<{
@@ -1182,23 +1188,7 @@ export default function PosAppShell({
     return [...suggestions, ...extraMatches];
   }, [productos, menuDiaStep, captureInput]);
 
-  const productosBusquedaModal = useMemo(() => {
-    const q = buscarQuery.trim().toLowerCase();
-    if (!q) return productos.slice(0, 30);
-    return productos
-      .filter((p) => p.nombre.toLowerCase().includes(q) || (p.codigo || '').toLowerCase().includes(q))
-      .slice(0, 30);
-  }, [productos, buscarQuery]);
-
   const productosComunes = useMemo(() => productos.slice(0, 12), [productos]);
-
-  const verificadorMatch = useMemo(() => {
-    const q = verificadorQuery.trim().toLowerCase();
-    if (!q) return [];
-    return productos
-      .filter((p) => p.nombre.toLowerCase().includes(q) || (p.codigo || '').toLowerCase().includes(q))
-      .slice(0, 8);
-  }, [productos, verificadorQuery]);
 
   const zonasDisponibles = useMemo(() => {
     if (zonasReales.length > 0) {
@@ -1745,6 +1735,9 @@ export default function PosAppShell({
                   canal: ordenActiva.canal_venta,
                   mesaNumero: ordenActiva.mesa_numero,
                   clienteNombre: ordenActiva.cliente_nombre,
+                  clienteTelefono: ordenActiva.cliente_telefono,
+                  clienteDireccion: ordenActiva.cliente_direccion,
+                  domiciliarioNombre: ordenActiva.domiciliario_nombre,
                   items: its.map((x) => ({
                     nombre: x.nombre_producto,
                     cantidad: x.cantidad,
@@ -1774,6 +1767,9 @@ export default function PosAppShell({
               canal: ordenActiva.canal_venta,
               mesaNumero: ordenActiva.mesa_numero,
               clienteNombre: ordenActiva.cliente_nombre,
+              clienteTelefono: ordenActiva.cliente_telefono,
+              clienteDireccion: ordenActiva.cliente_direccion,
+              domiciliarioNombre: ordenActiva.domiciliario_nombre,
               items: itemsActivos.map((x) => ({
                 nombre: x.nombre_producto,
                 cantidad: x.cantidad,
@@ -1839,6 +1835,9 @@ export default function PosAppShell({
           canal: ordenActiva.canal_venta,
           mesaNumero: ordenActiva.mesa_numero,
           clienteNombre: ordenActiva.cliente_nombre,
+          clienteTelefono: ordenActiva.cliente_telefono,
+          clienteDireccion: ordenActiva.cliente_direccion,
+          domiciliarioNombre: ordenActiva.domiciliario_nombre,
           items: precuentaItems,
           subtotal: ordenActiva.subtotal_bruto,
           propina: 0,
@@ -1894,7 +1893,7 @@ export default function PosAppShell({
     return () => clearInterval(t);
   }, [showCobroModal, ordenActiva?.id, isComanderoMode, executePosAction]);
 
-  const handleConfirmarCobro = async (payload: {
+  const executeConfirmarCobro = async (payload: {
     metodo_pago: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO' | 'MIXTO' | 'CONSUMO_INTERNO';
     propina: number;
     descuento: number;
@@ -1955,6 +1954,7 @@ export default function PosAppShell({
         clienteNombre: payload.cliente_nombre || ordenActiva.cliente_nombre,
         clienteTelefono: payload.cliente_telefono || ordenActiva.cliente_telefono,
         clienteDireccion: ordenActiva.cliente_direccion,
+        domiciliarioNombre: ordenActiva.domiciliario_nombre,
         items: itemsActivos.map((it) => ({
           nombre: it.nombre_producto,
           cantidad: it.cantidad,
@@ -2002,6 +2002,16 @@ export default function PosAppShell({
     } finally {
       setBusyAction(false);
     }
+  };
+
+  const handleConfirmarCobro = async (payload: Parameters<typeof executeConfirmarCobro>[0]) => {
+    if (!ordenActiva) return;
+    const pendientesCocina = itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE');
+    if (posConfig.habilitaComandasCocina && pendientesCocina.length > 0) {
+      setPendingUncommandedCheckout({ payload, pendingItems: pendientesCocina });
+      return;
+    }
+    await executeConfirmarCobro(payload);
   };
 
   const openAsignarMesaModal = useCallback(() => {
@@ -2096,6 +2106,56 @@ export default function PosAppShell({
     });
     notify('ok', `Copia de ${lastPayment.consecutivo} enviada a impresora.`);
   };
+
+  useEffect(() => {
+    if (!showDomicilioModal) {
+      setDomClienteEncontrado(null);
+      return;
+    }
+    setTimeout(() => domTelefonoInputRef.current?.focus(), 60);
+    posFetch('/api/admin-pos/clientes')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.success && Array.isArray(d.clientes)) {
+          setClientesDomicilioCache(d.clientes);
+        }
+      })
+      .catch(() => {});
+  }, [showDomicilioModal]);
+
+  const handleDomTelefonoChange = useCallback(
+    (rawVal: string) => {
+      setDomTelefono(rawVal);
+      const digits = rawVal.replace(/\D/g, '');
+      if (digits.length < 7) {
+        setDomClienteEncontrado(null);
+        return;
+      }
+      const localMatch = clientesDomicilioCache.find(
+        (c) => (c.telefono_normalizado || (c.telefono || '').replace(/\D/g, '')) === digits
+      );
+      if (localMatch) {
+        setDomClienteEncontrado(localMatch);
+        if (localMatch.nombre) setDomNombre(localMatch.nombre);
+        if (localMatch.direccion) setDomDireccion(localMatch.direccion);
+        return;
+      }
+      posFetch(`/api/admin-pos/clientes?telefono=${encodeURIComponent(digits)}`)
+        .then((r) => r.json())
+        .then((d) => {
+          if (d?.success && d.cliente) {
+            const c = d.cliente as PosCliente;
+            setDomClienteEncontrado(c);
+            if (c.nombre) setDomNombre(c.nombre);
+            if (c.direccion) setDomDireccion(c.direccion);
+          } else {
+            setDomClienteEncontrado(null);
+          }
+        })
+        .catch(() => {});
+    },
+    [clientesDomicilioCache]
+  );
 
   const handleCrearDomicilio = async () => {
     if (!domNombre.trim() || !domTelefono.trim() || !domDireccion.trim()) {
@@ -2198,6 +2258,31 @@ export default function PosAppShell({
 
   const handlePickMenuDiaProduct = useCallback(
     (prod: ProductoVenta) => {
+      if (prod.id === SIN_SOPA_VIRTUAL_ID) {
+        const ultimoItem = itemsActivos[itemsActivos.length - 1];
+        if (ultimoItem) {
+          const prevNote = (ultimoItem.notas_comanda || '').trim();
+          const nextNote = prevNote.toUpperCase().includes('SIN SOPA')
+            ? prevNote
+            : prevNote
+              ? `${prevNote} · SIN SOPA`
+              : 'SIN SOPA';
+          void executePosAction('ACTUALIZAR_NOTA_ITEM', {
+            item_id: ultimoItem.id,
+            notas_comanda: nextNote,
+          })
+            .then(() => fetchPosState('live'))
+            .catch(() => {});
+        }
+        setCaptureInput('');
+        setFocusedProductIndex(0);
+        setMenuDiaBanner('Menú del Día armado (SIN SOPA · $0). Listo para otro menú.');
+        if (menuDiaBannerTimerRef.current) clearTimeout(menuDiaBannerTimerRef.current);
+        menuDiaBannerTimerRef.current = setTimeout(() => setMenuDiaBanner(null), 3200);
+        setMenuDiaStep('PROTEINA');
+        setMenuDiaCompleted({});
+        return;
+      }
       void handleAgregarProducto(prod, 1);
       setCaptureInput('');
       setFocusedProductIndex(0);
@@ -2214,7 +2299,7 @@ export default function PosAppShell({
         setMenuDiaCompleted({});
       }
     },
-    [handleAgregarProducto, menuDiaStep]
+    [handleAgregarProducto, menuDiaStep, itemsActivos, executePosAction, fetchPosState]
   );
 
   const handleResetMenuDia = useCallback(() => {
@@ -2255,8 +2340,6 @@ export default function PosAppShell({
       const isAnyModalOpen =
         showCobroModal ||
         showAsignarClienteModal ||
-        showBuscarModal ||
-        showVerificadorModal ||
         showVariosModal ||
         showMayoreoModal ||
         showArtComunModal ||
@@ -2264,6 +2347,7 @@ export default function PosAppShell({
         showVentasDiaModal ||
         showCreditosModal ||
         showSettingsModal ||
+        showManualDrawerModal ||
         showExitModal ||
         showCancelarTicketModal ||
         showAsignarMeseroModal ||
@@ -2278,8 +2362,8 @@ export default function PosAppShell({
           cerrarModalCobro();
         }
         setShowAsignarClienteModal(false);
-        setShowBuscarModal(false);
-        setShowVerificadorModal(false);
+        setShowTableActionsMenu(false);
+        setShowManualDrawerModal(false);
         setShowVariosModal(false);
         setShowMayoreoModal(false);
         setShowArtComunModal(false);
@@ -2421,8 +2505,7 @@ export default function PosAppShell({
         Boolean(cancelCommandedTarget) ||
         showCreditosModal ||
         showSettingsModal ||
-        showBuscarModal ||
-        showVerificadorModal ||
+        showManualDrawerModal ||
         Boolean(notaItemTarget) ||
         showCancelarTicketModal ||
         showExitModal ||
@@ -2473,22 +2556,21 @@ export default function PosAppShell({
       }
       if (e.key === 'F7') { e.preventDefault(); if (!isComanderoMode) setCashFlowModal('ENTRADA'); return; }
       if (e.key === 'F8') { e.preventDefault(); if (!isComanderoMode) setCashFlowModal('SALIDA'); return; }
-      if (e.key === 'F9') {
-        e.preventDefault();
-        setVerificadorQuery('');
-        setShowVerificadorModal(true);
-        setTimeout(() => verificadorInputRef.current?.focus(), 60);
-        return;
-      }
-      if (e.key === 'F10') {
-        e.preventDefault();
-        setBuscarQuery('');
-        setBuscarIndex(0);
-        setShowBuscarModal(true);
-        setTimeout(() => buscarInputRef.current?.focus(), 60);
-        return;
-      }
       if (e.key === 'F12') { e.preventDefault(); if (!isComanderoMode) void abrirModalCobro(); return; }
+
+      // Shift + Enter: Nuevo Ticket rápido en Ventas
+      if (!isAnyModalOpen && activeTab === 'VENTAS' && e.key === 'Enter' && e.shiftKey) {
+        e.preventDefault();
+        handleNuevaVentaMostrador();
+        return;
+      }
+
+      // Alt + A: Abrir/cerrar dropdown de Acciones de Mesa
+      if (!isAnyModalOpen && activeTab === 'VENTAS' && ordenActiva && e.altKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setShowTableActionsMenu((v) => !v);
+        return;
+      }
 
       // Atajo rápido: Alt+P o Shift+F6 (Imprimir Precuenta)
       if (
@@ -2981,7 +3063,7 @@ export default function PosAppShell({
     navZone, focusedProductIndex, categoriasProductos, catFiltro, productosFiltrados, touchMode,
     menuDiaStep, menuDiaFlatItems, handlePickMenuDiaProduct,
     mesasNavZone, focusedMesaIndex, zonasDisponibles, zonaFiltro, mesasFiltradas,
-    showCobroModal, showAsignarClienteModal, showBuscarModal, showVerificadorModal, showVariosModal,
+    showCobroModal, showAsignarClienteModal, showVariosModal,
     showMayoreoModal, showArtComunModal, showDomicilioModal, showVentasDiaModal, showCreditosModal,
     showSettingsModal, showExitModal, showCancelarTicketModal, showAsignarMeseroModal, showAsignarMesaModal, showReenviarComandaModal,
     reenviarComandaFocusBtn, focusedMeseroIdx, focusedAsignarMesaIdx, mesas, operarios,
@@ -3026,6 +3108,15 @@ export default function PosAppShell({
         icon: Bike,
       });
     }
+    if (!isComanderoMode) {
+      mods.push({ key: 'VENTAS_DIA', fKey: 'F5', label: 'Ventas / Dev.', icon: Receipt });
+      mods.push({ key: 'CORTE', fKey: 'Shift+F4', label: 'Corte de Caja', icon: Lock });
+    }
+    return mods;
+  }, [isComanderoMode, posConfig.habilitaMesas, posConfig.habilitaDomicilios, mesas, ordenesDomicilio]);
+
+  const secondaryNavModules = useMemo(() => {
+    const mods: Array<{ key: PosTab; fKey?: string; label: string; icon: typeof ScanBarcode }> = [];
     if (posConfig.habilitaComandasCocina) {
       mods.push({
         key: 'COCINA',
@@ -3037,11 +3128,9 @@ export default function PosAppShell({
     if (!isComanderoMode) {
       mods.push({ key: 'PRODUCTOS', fKey: 'F3', label: 'Productos', icon: Package });
       mods.push({ key: 'INVENTARIO', fKey: 'F4', label: 'Inventario', icon: Boxes });
-      mods.push({ key: 'VENTAS_DIA', fKey: 'F5', label: 'Ventas / Dev.', icon: Receipt });
-      mods.push({ key: 'CORTE', fKey: 'Shift+F4', label: 'Corte de Caja', icon: Lock });
     }
     return mods;
-  }, [isComanderoMode, posConfig.habilitaMesas, posConfig.habilitaDomicilios, mesas, ordenesDomicilio]);
+  }, [isComanderoMode, posConfig.habilitaComandasCocina]);
 
   // Leer parámetros ?tab=CORTE&forceClose=1 cuando se intercepta el cierre del aplicativo
   useEffect(() => {
@@ -3405,12 +3494,8 @@ export default function PosAppShell({
               </button>
             ) : (
               <button
-                onClick={async () => {
-                  await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
-                  await executePosAction('REGISTRAR_APERTURA_CAJON_SIN_VENTA', {});
-                  notify('ok', 'Cajón monedero abierto.');
-                }}
-                title="Abrir Caja Registradora"
+                onClick={() => setShowManualDrawerModal(true)}
+                title="Abrir Caja Registradora (con nota y soporte)"
                 className="px-2.5 h-8 bg-amber-500 border border-amber-600 text-zinc-950 font-bold flex items-center gap-1 cursor-pointer"
               >
                 <Unlock className="w-3.5 h-3.5" />
@@ -3516,12 +3601,8 @@ export default function PosAppShell({
             </button>
           ) : (
             <button
-              onClick={async () => {
-                await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
-                await executePosAction('REGISTRAR_APERTURA_CAJON_SIN_VENTA', {});
-                notify('ok', 'Cajón monedero abierto.');
-              }}
-              title="Abrir Caja Registradora"
+              onClick={() => setShowManualDrawerModal(true)}
+              title="Abrir Caja Registradora (con nota y soporte PDF)"
               className="px-3 h-8 rounded-lg bg-amber-500 hover:bg-amber-400 border border-amber-600 text-zinc-950 font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition"
             >
               <Unlock className="w-3.5 h-3.5 text-zinc-950" />
@@ -3533,27 +3614,16 @@ export default function PosAppShell({
             <button
               type="button"
               onClick={() => setShowMoreToolsMenu((v) => !v)}
-              title="Más herramientas (Gramera, Panel táctil, Pantalla completa, Configuración)"
-              className="p-2 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-700 cursor-pointer"
+              title="Más opciones y módulos (Cocina, Productos, Inventario, Módulos, Configuración)"
+              className="relative px-2.5 h-8 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <MoreVertical className="w-4 h-4" />
-            </button>
-          </div>
-
-          {!isComanderoMode && isStandaloneDesktop && onOpenAdminPanel && (
-            <button
-              type="button"
-              onClick={onOpenAdminPanel}
-              title="Volver al Hub de Módulos"
-              className="relative px-2.5 py-1.5 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-bold flex items-center gap-1 cursor-pointer"
-            >
-              <Boxes className="w-4 h-4 text-blue-600" />
-              <span className="hidden xl:inline">Módulos</span>
+              <span className="hidden xl:inline text-xs">Más</span>
               {hasPendingUpdate && (
                 <span className="w-2 h-2 rounded-full bg-blue-600 animate-pulse" />
               )}
             </button>
-          )}
+          </div>
 
           {isStandaloneDesktop && (
             <button
@@ -3587,7 +3657,55 @@ export default function PosAppShell({
         </div>
 
         {showMoreToolsMenu && (
-          <div className="absolute right-2.5 top-12 w-56 bg-white border border-zinc-300 py-1.5 z-[10002]">
+          <div className="absolute right-2.5 top-12 w-60 bg-white border border-zinc-300 shadow-lg py-1.5 z-[10002]">
+            {secondaryNavModules.length > 0 && (
+              <div className="border-b border-zinc-200 pb-1 mb-1">
+                {secondaryNavModules.map((mod) => {
+                  const Icon = mod.icon;
+                  const active = activeTab === mod.key;
+                  return (
+                    <button
+                      key={`more-${mod.key}`}
+                      type="button"
+                      onClick={() => {
+                        setShowMoreToolsMenu(false);
+                        setActiveTab(mod.key);
+                      }}
+                      className={`w-full px-3.5 py-2 text-left text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer ${
+                        active ? 'bg-zinc-900 text-white' : 'text-zinc-800 hover:bg-zinc-100'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Icon className="w-4 h-4" />
+                        <span>{mod.label}</span>
+                      </span>
+                      {mod.fKey && (
+                        <span className={`text-[10px] font-mono px-1 py-0.5 border ${active ? 'border-white/30 text-white' : 'border-zinc-200 bg-zinc-50 text-zinc-500'}`}>
+                          {mod.fKey}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {!isComanderoMode && isStandaloneDesktop && onOpenAdminPanel && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreToolsMenu(false);
+                  onOpenAdminPanel();
+                }}
+                className="w-full px-3.5 py-2 text-left text-xs font-bold text-blue-700 hover:bg-blue-50 flex items-center justify-between gap-2 cursor-pointer border-b border-zinc-200 mb-1"
+              >
+                <span className="flex items-center gap-2">
+                  <Boxes className="w-4 h-4" /> Hub de Módulos
+                </span>
+                {hasPendingUpdate && (
+                  <span className="px-1.5 py-0.5 bg-blue-600 text-white text-[9px] font-bold">ACT.</span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => { setShowMoreToolsMenu(false); setTouchMode((v) => !v); }}
@@ -3673,18 +3791,6 @@ export default function PosAppShell({
 
             <div className="flex items-center gap-1.5 overflow-x-auto eliana-touch-scroll pb-0.5">
               {[
-                {
-                  key: 'F10',
-                  label: 'Buscar',
-                  icon: Search,
-                  onClick: () => {
-                    setBuscarQuery('');
-                    setBuscarIndex(0);
-                    setShowBuscarModal(true);
-                    setTimeout(() => buscarInputRef.current?.focus(), 60);
-                  },
-                  disabled: false,
-                },
                 { key: 'F7', label: 'Entradas', icon: ArrowDownCircle, onClick: () => setCashFlowModal('ENTRADA'), disabled: false },
                 { key: 'F8', label: 'Salidas', icon: ArrowUpCircle, onClick: () => setCashFlowModal('SALIDA'), disabled: false },
                 { key: 'CARTERA', label: 'Créditos', icon: UserCheck, onClick: () => setShowCreditosModal(true), disabled: false },
@@ -3697,17 +3803,6 @@ export default function PosAppShell({
                     if (sel) handleAnularItem(sel);
                   },
                   disabled: !selectedItemId,
-                },
-                {
-                  key: 'F9',
-                  label: 'Verificador',
-                  icon: DollarSign,
-                  onClick: () => {
-                    setVerificadorQuery('');
-                    setShowVerificadorModal(true);
-                    setTimeout(() => verificadorInputRef.current?.focus(), 60);
-                  },
-                  disabled: false,
                 },
               ]
                 .filter((btn) => !isComanderoMode || !['F7', 'F8', 'CARTERA'].includes(btn.key))
@@ -3770,9 +3865,13 @@ export default function PosAppShell({
             <button
               ref={nuevoTicketBtnRef}
               onClick={handleNuevaVentaMostrador}
-              className="px-3 py-1.5 mb-1 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              className="px-3 py-1.5 mb-1 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             >
-              <Plus className="w-3.5 h-3.5" /> Nuevo Ticket
+              <Plus className="w-3.5 h-3.5" />
+              <span>Nuevo Ticket</span>
+              <span className="eliana-kbd px-1 py-0.5 bg-zinc-100 border border-zinc-200 text-[9.5px] font-mono text-zinc-500">
+                SHIFT+ENTER
+              </span>
             </button>
           </div>
 
@@ -3841,98 +3940,92 @@ export default function PosAppShell({
                     })()}
 
                     <div className={`${showMobileTicketActions ? 'flex' : 'hidden lg:flex'} items-center gap-1.5 flex-wrap`}>
-                      {posConfig.habilitaMesas && (
-                        <>
-                          <button
-                            type="button"
-                            data-testid="pos-btn-asignar-mesa"
-                            onClick={() => { setShowMobileTicketActions(false); openAsignarMesaModal(); }}
-                            className="px-2.5 py-1.5 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
-                          >
-                            <Utensils className="w-3.5 h-3.5 text-sky-700" />
-                            <span>{ordenActiva.mesa_numero ? 'Cambiar Mesa' : 'Asignar Mesa'}</span>
-                            <span className="eliana-kbd text-[9.5px] font-mono text-zinc-500">ALT+S</span>
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="pos-btn-mover-mesa"
-                            onClick={() => {
-                              setShowMobileTicketActions(false);
-                              setTableTransferInitialTab('MOVER');
-                              setShowTableTransferModal(true);
-                            }}
-                            className="px-2.5 py-1.5 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
-                          >
-                            <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-700" />
-                            <span>Mover</span>
-                            <span className="eliana-kbd text-[9.5px] font-mono text-zinc-500">ALT+V</span>
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="pos-btn-unir-mesa"
-                            onClick={() => {
-                              setShowMobileTicketActions(false);
-                              setTableTransferInitialTab('UNIR');
-                              setShowTableTransferModal(true);
-                            }}
-                            className="px-2.5 py-1.5 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
-                          >
-                            <Merge className="w-3.5 h-3.5 text-indigo-700" />
-                            <span>Unir Mesa</span>
-                            <span className="eliana-kbd text-[9.5px] font-mono text-zinc-500">ALT+U</span>
-                          </button>
-                        </>
-                      )}
-                      {ordenActiva.canal_venta !== 'MOSTRADOR_LLEVAR' && (
-                        <button
-                          type="button"
-                          data-testid="pos-btn-desasignar-mostrador"
-                          onClick={() => { setShowMobileTicketActions(false); void handleDesasignarAMostrador(); }}
-                          className="px-2.5 py-1.5 bg-white/90 hover:bg-red-50 border border-black/15 text-xs font-bold text-red-700 flex items-center gap-1 cursor-pointer"
-                        >
-                          <Unlink className="w-3.5 h-3.5" />
-                          <span>
-                            {ordenActiva.canal_venta === 'DOMICILIO' ? 'Desasignar Dom.' : 'Desasignar Mesa'}
-                          </span>
-                          <span className="eliana-kbd text-[9.5px] font-mono opacity-75">ALT+Q</span>
-                        </button>
-                      )}
-                      {ordenActiva.canal_venta === 'DOMICILIO' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowMobileTicketActions(false);
-                            setDomiciliarioDraftName(ordenActiva.domiciliario_nombre || '');
-                            setDomiciliarioTargetOrden(ordenActiva);
-                          }}
-                          className="px-2.5 py-1.5 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
-                        >
-                          <Bike className="w-3.5 h-3.5 text-emerald-700" />
-                          <span>
-                            {ordenActiva.domiciliario_nombre
-                              ? `Domiciliario: ${ordenActiva.domiciliario_nombre}`
-                              : 'Asignar Domiciliario'}
-                          </span>
-                        </button>
-                      )}
-                      {posConfig.habilitaDomicilios && ordenActiva.canal_venta !== 'DOMICILIO' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowMobileTicketActions(false);
-                            setDomNombre(ordenActiva.cliente_nombre || '');
-                            setDomTelefono(ordenActiva.cliente_telefono || '');
-                            setDomDireccion(ordenActiva.cliente_direccion || '');
-                            setDomModoConversion(true);
-                            setShowDomicilioModal(true);
-                          }}
-                          className="px-2.5 py-1.5 bg-white/90 hover:bg-white border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
-                        >
-                          <Bike className="w-3.5 h-3.5 text-emerald-700" />
-                          <span>Pasar a Domicilio</span>
-                          <span className="eliana-kbd text-[10px] font-mono text-zinc-500">ALT+D</span>
-                        </button>
-                      )}
+                      <PosTableActionsDropdown
+                        isOpen={showTableActionsMenu}
+                        onOpenChange={setShowTableActionsMenu}
+                        onCloseReturnFocus={focusCapture}
+                        options={[
+                          ...(posConfig.habilitaMesas
+                            ? [
+                                {
+                                  id: 'CAMBIAR_MESA',
+                                  label: ordenActiva.mesa_numero ? 'Cambiar Mesa' : 'Asignar Mesa',
+                                  shortcut: 'ALT+S',
+                                  onSelect: () => {
+                                    setShowMobileTicketActions(false);
+                                    openAsignarMesaModal();
+                                  },
+                                },
+                                {
+                                  id: 'MOVER_MESA',
+                                  label: 'Mover a otra Mesa',
+                                  shortcut: 'ALT+V',
+                                  onSelect: () => {
+                                    setShowMobileTicketActions(false);
+                                    setTableTransferInitialTab('MOVER');
+                                    setShowTableTransferModal(true);
+                                  },
+                                },
+                                {
+                                  id: 'UNIR_MESA',
+                                  label: 'Unir Mesa',
+                                  shortcut: 'ALT+U',
+                                  onSelect: () => {
+                                    setShowMobileTicketActions(false);
+                                    setTableTransferInitialTab('UNIR');
+                                    setShowTableTransferModal(true);
+                                  },
+                                },
+                              ] as TableActionOption[]
+                            : []),
+                          ...(ordenActiva.canal_venta !== 'MOSTRADOR_LLEVAR'
+                            ? [
+                                {
+                                  id: 'DESASIGNAR_MESA',
+                                  label: ordenActiva.canal_venta === 'DOMICILIO' ? 'Desasignar Domicilio' : 'Desasignar Mesa',
+                                  shortcut: 'ALT+Q',
+                                  danger: true,
+                                  onSelect: () => {
+                                    setShowMobileTicketActions(false);
+                                    void handleDesasignarAMostrador();
+                                  },
+                                },
+                              ] as TableActionOption[]
+                            : []),
+                          ...(ordenActiva.canal_venta === 'DOMICILIO'
+                            ? [
+                                {
+                                  id: 'ASIGNAR_DOMICILIARIO',
+                                  label: ordenActiva.domiciliario_nombre
+                                    ? `Domiciliario: ${ordenActiva.domiciliario_nombre}`
+                                    : 'Asignar Domiciliario',
+                                  onSelect: () => {
+                                    setShowMobileTicketActions(false);
+                                    setDomiciliarioDraftName(ordenActiva.domiciliario_nombre || '');
+                                    setDomiciliarioTargetOrden(ordenActiva);
+                                  },
+                                },
+                              ] as TableActionOption[]
+                            : []),
+                          ...(posConfig.habilitaDomicilios && ordenActiva.canal_venta !== 'DOMICILIO'
+                            ? [
+                                {
+                                  id: 'PASAR_DOMICILIO',
+                                  label: 'Pasar a Domicilio',
+                                  shortcut: 'ALT+D',
+                                  onSelect: () => {
+                                    setShowMobileTicketActions(false);
+                                    setDomNombre(ordenActiva.cliente_nombre || '');
+                                    setDomTelefono(ordenActiva.cliente_telefono || '');
+                                    setDomDireccion(ordenActiva.cliente_direccion || '');
+                                    setDomModoConversion(true);
+                                    setShowDomicilioModal(true);
+                                  },
+                                },
+                              ] as TableActionOption[]
+                            : []),
+                        ]}
+                      />
                       {/* Acciones adicionales accesibles en móvil/tablet desde el mismo menú */}
                       <button
                         type="button"
@@ -4694,6 +4787,18 @@ export default function PosAppShell({
           categorias={categorias}
           canEditProducts={canEditProducts}
           busyAction={busyAction}
+          onSaveMenuDiaStep={async (updates) => {
+            setBusyAction(true);
+            try {
+              await executePosAction('GUARDAR_SUGERENCIA_MENU_DIA', { items: updates });
+              await fetchPosState('full');
+              notify('ok', 'Sugerencias de Menú del Día actualizadas.');
+            } catch (e: unknown) {
+              notify('err', e instanceof Error ? e.message : 'Error actualizando Menú del Día');
+            } finally {
+              setBusyAction(false);
+            }
+          }}
           onSaveCompound={async (payload) => {
             setBusyAction(true);
             try {
@@ -4760,6 +4865,9 @@ export default function PosAppShell({
           config={posConfig}
           cajaNombre={cajaNombre}
           cajeroNombre={cajeroNombre}
+          onOpenDrawerForCount={async () => {
+            await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
+          }}
           canViewAllCajas={
             posConfig.rolTerminal === 'PRINCIPAL' ||
             user?.role === 'ADMIN' ||
@@ -4926,63 +5034,104 @@ export default function PosAppShell({
         </div>
       )}
 
-      {/* Modal F10 */}
-      {showBuscarModal && (
-        <div className="fixed inset-0 z-[10000] bg-zinc-200 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-zinc-300 max-w-2xl w-full p-5 space-y-3 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-base text-zinc-900">F10 — Buscador de Productos</h3>
-              <button onClick={() => setShowBuscarModal(false)} className="p-1 text-zinc-500 cursor-pointer"><X className="w-5 h-5" /></button>
-            </div>
-            <input
-              ref={buscarInputRef}
-              type="text"
-              value={buscarQuery}
-              onChange={(e) => { setBuscarQuery(e.target.value); setBuscarIndex(0); }}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowDown') { e.preventDefault(); setBuscarIndex((i) => Math.min(productosBusquedaModal.length - 1, i + 1)); }
-                else if (e.key === 'ArrowUp') { e.preventDefault(); setBuscarIndex((i) => Math.max(0, i - 1)); }
-                else if (e.key === 'Enter' && productosBusquedaModal[buscarIndex]) {
-                  e.preventDefault();
-                  handleAgregarProducto(productosBusquedaModal[buscarIndex], 1);
-                  setShowBuscarModal(false);
-                }
-              }}
-              placeholder="Escribe nombre o código... (↑/↓ y ENTER para agregar)"
-              className="w-full px-3 py-2 border border-zinc-300 rounded-md text-sm font-medium outline-none focus:border-blue-600"
-            />
-            <div className="max-h-80 overflow-y-auto divide-y divide-zinc-100 border border-zinc-200 rounded-md">
-              {productosBusquedaModal.map((p, idx) => (
-                <button key={p.id} onClick={() => { handleAgregarProducto(p, 1); setShowBuscarModal(false); }} className={`w-full px-3 py-2 text-left flex items-center justify-between text-xs cursor-pointer ${idx === buscarIndex ? 'bg-blue-50 font-semibold' : 'hover:bg-zinc-50'}`}>
-                  <div><span className="font-mono text-zinc-400 mr-2">{p.codigo}</span><span className="text-zinc-900">{p.nombre}</span></div>
-                  <span className="font-bold tabular-nums text-zinc-900">{formatMoney(p.precio_total)}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      <PosManualDrawerModal
+        isOpen={showManualDrawerModal}
+        busy={busyAction}
+        cajaNombre={cajaNombre}
+        cajeroNombre={cajeroNombre}
+        onClose={() => setShowManualDrawerModal(false)}
+        onConfirm={async (motivo) => {
+          setBusyAction(true);
+          try {
+            const res = await executePosAction('REGISTRAR_APERTURA_CAJON_SIN_VENTA', { motivo });
+            const consecutivo = String(res?.consecutivo || `AC-${Date.now().toString().slice(-6)}`);
+            await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
+            await safePrintTicket(
+              {
+                titulo: 'APERTURA MANUAL DE CAJÓN',
+                subtitulo: 'Sin venta ni movimiento de dinero',
+                consecutivo,
+                fecha: new Date().toLocaleString('es-CO'),
+                caja: cajaNombre,
+                cajero: cajeroNombre,
+                canal: 'MOSTRADOR_LLEVAR',
+                items: [
+                  {
+                    nombre: `Motivo: ${motivo}`,
+                    cantidad: 1,
+                    precioUnitario: 0,
+                    subtotal: 0,
+                  },
+                ],
+                subtotal: 0,
+                total: 0,
+                footer: `Soporte PDF: ${consecutivo}`,
+              },
+              'CAJA'
+            );
+            setShowManualDrawerModal(false);
+            focusCapture();
+            notify('ok', `Cajón abierto · Comprobante ${consecutivo} impreso y guardado en PDF.`);
+          } catch (err: unknown) {
+            notify('err', err instanceof Error ? err.message : 'Error registrando apertura de cajón');
+          } finally {
+            setBusyAction(false);
+          }
+        }}
+      />
 
-      {/* Modal F9 */}
-      {showVerificadorModal && (
-        <div className="fixed inset-0 z-[10000] bg-zinc-200 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-zinc-300 max-w-md w-full p-5 space-y-3 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-base text-zinc-900">F9 — Verificador de Precios</h3>
-              <button onClick={() => setShowVerificadorModal(false)} className="p-1 text-zinc-500 cursor-pointer"><X className="w-5 h-5" /></button>
-            </div>
-            <input ref={verificadorInputRef} type="text" value={verificadorQuery} onChange={(e) => setVerificadorQuery(e.target.value)} placeholder="Escanea código o escribe nombre..." className="w-full px-3 py-2 border border-zinc-300 rounded-md text-sm font-medium outline-none focus:border-blue-600" />
-            <div className="space-y-2 max-h-64 overflow-y-auto">
-              {verificadorMatch.map((p) => (
-                <div key={p.id} className="p-3 rounded-lg bg-zinc-50 border border-zinc-200 flex items-center justify-between">
-                  <div><div className="text-xs font-mono text-zinc-500">{p.codigo}</div><div className="font-semibold text-sm text-zinc-900">{p.nombre}</div></div>
-                  <div className="text-xl font-extrabold tabular-nums text-zinc-950">{formatMoney(p.precio_total)}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+      <PosUncommandedKitchenModal
+        isOpen={Boolean(pendingUncommandedCheckout)}
+        busy={busyAction}
+        pendingItems={pendingUncommandedCheckout?.pendingItems || []}
+        onClose={() => setPendingUncommandedCheckout(null)}
+        onConfirmAndSend={async (notaCocina) => {
+          if (!ordenActiva || !pendingUncommandedCheckout) return;
+          const { payload, pendingItems } = pendingUncommandedCheckout;
+          setBusyAction(true);
+          try {
+            const res = await executePosAction('ENVIAR_COMANDA', {
+              orden_id: ordenActiva.id,
+              nota_comanda_general: notaCocina,
+            });
+            const comandados =
+              Array.isArray(res.comandados) && res.comandados.length > 0
+                ? (res.comandados as PosOrdenItem[])
+                : pendingItems;
+            await safePrintTicket(
+              {
+                titulo: 'COMANDA COCINA',
+                subtitulo: notaCocina ? `NOTA: ${notaCocina}` : undefined,
+                consecutivo: ordenActiva.consecutivo,
+                fecha: new Date().toLocaleString('es-CO'),
+                caja: cajaNombre,
+                cajero: cajeroNombre,
+                canal: ordenActiva.canal_venta,
+                mesaNumero: ordenActiva.mesa_numero,
+                clienteNombre: payload.cliente_nombre || ordenActiva.cliente_nombre,
+                clienteTelefono: payload.cliente_telefono || ordenActiva.cliente_telefono,
+                clienteDireccion: ordenActiva.cliente_direccion,
+                domiciliarioNombre: ordenActiva.domiciliario_nombre,
+                items: comandados.map((x) => ({
+                  nombre: x.nombre_producto,
+                  cantidad: x.cantidad,
+                  precioUnitario: x.precio_unitario,
+                  subtotal: x.subtotal,
+                  notas: x.notas_comanda || (notaCocina || null),
+                })),
+                subtotal: comandados.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+                total: comandados.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+              },
+              'COCINA'
+            );
+            setPendingUncommandedCheckout(null);
+            await executeConfirmarCobro(payload);
+          } catch (err: unknown) {
+            notify('err', err instanceof Error ? err.message : 'Error enviando comanda antes de cobrar');
+            setBusyAction(false);
+          }
+        }}
+      />
 
       {/* Modal INS */}
       {showVariosModal && (
@@ -5059,6 +5208,9 @@ export default function PosAppShell({
               canal: orden.canal_venta,
               mesaNumero: orden.mesa_numero,
               clienteNombre: orden.cliente_nombre,
+              clienteTelefono: orden.cliente_telefono,
+              clienteDireccion: orden.cliente_direccion,
+              domiciliarioNombre: orden.domiciliario_nombre,
               items: orden.items.map((it) => ({
                 nombre: it.nombre_producto,
                 cantidad: it.cantidad,
@@ -5078,8 +5230,9 @@ export default function PosAppShell({
             setBusyAction(true);
             try {
               await executePosAction('DEVOLVER_ITEM_FACTURADO', payload);
+              await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
               await fetchPosState();
-              notify('ok', 'Devolución registrada y descontada del cuadre.');
+              notify('ok', 'Devolución en efectivo registrada y descontada del cuadre.');
             } catch (e: unknown) {
               notify('err', e instanceof Error ? e.message : 'Error procesando devolución');
             } finally {
@@ -5090,8 +5243,9 @@ export default function PosAppShell({
             setBusyAction(true);
             try {
               await executePosAction('DEVOLVER_TICKET_COMPLETO', payload);
+              await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
               await fetchPosState();
-              notify('ok', 'Devolución completa del ticket registrada.');
+              notify('ok', 'Devolución completa en efectivo registrada.');
             } catch (e: unknown) {
               notify('err', e instanceof Error ? e.message : 'Error devolviendo ticket');
             } finally {
@@ -5419,9 +5573,40 @@ export default function PosAppShell({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <input type="text" placeholder="Nombre del cliente" value={domNombre} onChange={(e) => setDomNombre(e.target.value)} className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm" />
-              <input type="text" placeholder="Teléfono / WhatsApp" value={domTelefono} onChange={(e) => setDomTelefono(e.target.value)} className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm" />
+              <div>
+                <label className="text-[11px] font-bold text-zinc-700 block mb-1">
+                  Celular / WhatsApp (ID único) *
+                </label>
+                <input
+                  ref={domTelefonoInputRef}
+                  type="text"
+                  placeholder="Ej: 3101234567"
+                  value={domTelefono}
+                  onChange={(e) => handleDomTelefonoChange(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-zinc-300 focus:border-zinc-900 rounded-xl text-sm font-semibold outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-zinc-700 block mb-1">
+                  Nombre del cliente *
+                </label>
+                <input
+                  type="text"
+                  placeholder="Nombre del cliente"
+                  value={domNombre}
+                  onChange={(e) => setDomNombre(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-zinc-300 focus:border-zinc-900 rounded-xl text-sm outline-none"
+                />
+              </div>
             </div>
+
+            {domClienteEncontrado && (
+              <div className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold flex items-center justify-between gap-2">
+                <span>
+                  Cliente frecuente encontrado ({domClienteEncontrado.total_pedidos || 1} pedido(s)). Puedes editar nombre o dirección para este pedido.
+                </span>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <div className="flex gap-2">

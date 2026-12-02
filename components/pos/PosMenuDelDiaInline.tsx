@@ -6,6 +6,7 @@ import { formatMoney } from '@/lib/formatters';
 import {
   getMenuDelDiaItems,
   MENU_DEL_DIA_STEPS,
+  SIN_SOPA_VIRTUAL_ID,
   type MenuDelDiaStep,
 } from '@/lib/menuDelDiaClassifier';
 import type { ProductoVenta } from '@/components/pos/types';
@@ -221,6 +222,7 @@ export default function PosMenuDelDiaInline({
             <div className={`border-t border-l ${borderCls} grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3`}>
               {suggestions.map((p, idx) => {
                 const isFocused = isGridFocused && focusedItemIndex === idx;
+                const isSinSopa = p.id === SIN_SOPA_VIRTUAL_ID;
                 return (
                   <button
                     key={p.id}
@@ -237,12 +239,18 @@ export default function PosMenuDelDiaInline({
                         ? isDark
                           ? 'bg-blue-950/60 shadow-[inset_0_0_0_2px_#3B82F6] text-white'
                           : 'bg-blue-50/80 shadow-[inset_0_0_0_2px_#2563EB] text-zinc-900'
-                        : `${surfaceCls} hover:opacity-90 active:scale-[0.99]`
+                        : isSinSopa
+                          ? isDark
+                            ? 'bg-amber-950/30 text-amber-200 hover:bg-amber-950/50'
+                            : 'bg-amber-50/70 text-amber-950 hover:bg-amber-100/70'
+                          : `${surfaceCls} hover:opacity-90 active:scale-[0.99]`
                     }`}
                   >
                     <span className="font-semibold text-xs leading-snug line-clamp-2">{p.nombre}</span>
                     <div className="flex items-center justify-between mt-2 gap-1">
-                      <span className="text-[10px] font-mono text-zinc-400 truncate">{p.codigo}</span>
+                      <span className="text-[10px] font-mono text-zinc-400 truncate">
+                        {isSinSopa ? 'Nota cocina' : p.codigo}
+                      </span>
                       <span
                         className={`text-xs font-mono font-bold tabular-nums px-1.5 py-0.5 border ${
                           isDark ? 'border-[#2E2E38] bg-[#1B1B22]' : 'border-zinc-200 bg-zinc-100'

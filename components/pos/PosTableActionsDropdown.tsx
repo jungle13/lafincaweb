@@ -1,0 +1,179 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowRightLeft,
+  Bike,
+  ChevronDown,
+  Merge,
+  Unlink,
+  Utensils,
+} from 'lucide-react';
+
+export interface TableActionOption {
+  id: 'CAMBIAR_MESA' | 'MOVER_MESA' | 'UNIR_MESA' | 'DESASIGNAR_MESA' | 'PASAR_DOMICILIO' | 'ASIGNAR_DOMICILIARIO';
+  label: string;
+  shortcut?: string;
+  danger?: boolean;
+  onSelect: () => void;
+}
+
+interface PosTableActionsDropdownProps {
+  options: TableActionOption[];
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCloseReturnFocus?: () => void;
+}
+
+function getOptionIcon(id: TableActionOption['id']) {
+  switch (id) {
+    case 'CAMBIAR_MESA':
+      return <Utensils className="w-3.5 h-3.5 text-sky-700 shrink-0" />;
+    case 'MOVER_MESA':
+      return <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-700 shrink-0" />;
+    case 'UNIR_MESA':
+      return <Merge className="w-3.5 h-3.5 text-indigo-700 shrink-0" />;
+    case 'DESASIGNAR_MESA':
+      return <Unlink className="w-3.5 h-3.5 text-red-600 shrink-0" />;
+    case 'PASAR_DOMICILIO':
+    case 'ASIGNAR_DOMICILIARIO':
+      return <Bike className="w-3.5 h-3.5 text-emerald-700 shrink-0" />;
+  }
+}
+
+export default function PosTableActionsDropdown({
+  options,
+  isOpen,
+  onOpenChange,
+  onCloseReturnFocus,
+}: PosTableActionsDropdownProps) {
+  const [activeIdx, setActiveIdx] = useState(0);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setActiveIdx(0);
+    const t = setTimeout(() => {
+      itemRefs.current[0]?.focus();
+    }, 15);
+    return () => clearTimeout(t);
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        onOpenChange(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isOpen, onOpenChange]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (!isOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenChange(true);
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = (activeIdx + 1) % Math.max(1, options.length);
+      setActiveIdx(next);
+      itemRefs.current[next]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      const prev = (activeIdx - 1 + options.length) % Math.max(1, options.length);
+      setActiveIdx(prev);
+      itemRefs.current[prev]?.focus();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      const opt = options[activeIdx];
+      if (opt) {
+        onOpenChange(false);
+        opt.onSelect();
+      }
+    } else if (e.key === 'Escape' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenChange(false);
+      onCloseReturnFocus?.();
+    }
+  };
+
+  if (options.length === 0) return null;
+
+  return (
+    <div ref={containerRef} className="relative inline-block" onKeyDown={handleKeyDown}>
+      <button
+        type="button"
+        data-testid="pos-btn-acciones-mesa"
+        onClick={() => onOpenChange(!isOpen)}
+        aria-expanded={isOpen}
+        aria-haspopup="menu"
+        className={`px-2.5 py-1.5 border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+          isOpen
+            ? 'bg-zinc-900 text-white border-zinc-900'
+            : 'bg-white/95 hover:bg-white border-black/15 text-zinc-900'
+        }`}
+      >
+        <Utensils className="w-3.5 h-3.5 shrink-0" />
+        <span>Acciones de Mesa</span>
+        <span className={`eliana-kbd text-[9.5px] font-mono ${isOpen ? 'text-zinc-300' : 'text-zinc-500'}`}>
+          ALT+A
+        </span>
+        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+      </button>
+
+      {isOpen && (
+        <div
+          role="menu"
+          className="absolute left-0 top-full mt-1 w-64 bg-white border border-zinc-300 shadow-xl py-1 z-[10005]"
+        >
+          {options.map((opt, idx) => (
+            <button
+              key={opt.id}
+              ref={(el) => {
+                itemRefs.current[idx] = el;
+              }}
+              type="button"
+              role="menuitem"
+              onMouseEnter={() => setActiveIdx(idx)}
+              onClick={() => {
+                onOpenChange(false);
+                opt.onSelect();
+              }}
+              className={`w-full px-3 py-2 text-left text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer outline-none ${
+                idx === activeIdx
+                  ? opt.danger
+                    ? 'bg-red-50 text-red-800'
+                    : 'bg-blue-50 text-blue-950'
+                  : opt.danger
+                    ? 'text-red-700 hover:bg-red-50'
+                    : 'text-zinc-800 hover:bg-zinc-50'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                {getOptionIcon(opt.id)}
+                <span className="truncate">{opt.label}</span>
+              </span>
+              {opt.shortcut && (
+                <span className="eliana-kbd px-1 py-0.5 bg-zinc-100 border border-zinc-200 text-[9.5px] font-mono text-zinc-600 shrink-0">
+                  {opt.shortcut}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

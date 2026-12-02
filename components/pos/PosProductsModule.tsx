@@ -2,10 +2,12 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { Download, Edit3, Layers, PackagePlus, Search, Trash2, X } from 'lucide-react';
+import { Download, Edit3, Layers, PackagePlus, Search, Trash2, Utensils, X } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
+import type { MenuDelDiaStep } from '@/lib/menuDelDiaClassifier';
 import type { PosCategoria, ProductoVenta } from './types';
 import PosCompoundConfigModal from './PosCompoundConfigModal';
+import PosMenuDelDiaAdminModal from './PosMenuDelDiaAdminModal';
 
 interface PosProductsModuleProps {
   productos: ProductoVenta[];
@@ -14,6 +16,9 @@ interface PosProductsModuleProps {
   busyAction: boolean;
   onSaveProducto: (payload: Partial<ProductoVenta>) => Promise<void>;
   onDeleteProducto: (id: string) => Promise<void>;
+  onSaveMenuDiaStep?: (
+    updates: Array<{ producto_id: string; paso_menu_dia: MenuDelDiaStep | null; orden_menu_dia?: number }>
+  ) => Promise<void>;
   onSaveCompound?: (payload: {
     producto_id: string;
     es_compuesto: boolean;
@@ -44,6 +49,7 @@ export default function PosProductsModule({
   busyAction,
   onSaveProducto,
   onDeleteProducto,
+  onSaveMenuDiaStep,
   onSaveCompound,
 }: PosProductsModuleProps) {
   const [search, setSearch] = useState('');
@@ -51,6 +57,7 @@ export default function PosProductsModule({
   const [focusedIdx, setFocusedIdx] = useState(0);
   const [focusArea, setFocusArea] = useState<'SEARCH' | 'CARDS'>('SEARCH');
   const [showFormModal, setShowFormModal] = useState(false);
+  const [showMenuDiaModal, setShowMenuDiaModal] = useState(false);
   const [editingProd, setEditingProd] = useState<Partial<ProductoVenta>>({});
   const [compoundTarget, setCompoundTarget] = useState<ProductoVenta | null>(null);
 
@@ -274,6 +281,14 @@ export default function PosProductsModule({
                 >
                   <Edit3 className="w-4 h-4" /> Modificar
                 </button>
+                {onSaveMenuDiaStep && (
+                  <button
+                    onClick={() => setShowMenuDiaModal(true)}
+                    className="px-3.5 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-300 text-xs font-bold text-blue-900 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Utensils className="w-4 h-4" /> Configurar Menú del Día
+                  </button>
+                )}
                 {onSaveCompound && (
                   <button
                     onClick={() => selectedProd && setCompoundTarget(selectedProd)}
@@ -487,6 +502,26 @@ export default function PosProductsModule({
                 </label>
               </div>
 
+              <div className="col-span-2">
+                <label className="font-semibold text-zinc-700 block mb-1">
+                  Sugerencia en Menú del Día
+                </label>
+                <select
+                  value={editingProd.paso_menu_dia || ''}
+                  onChange={(e) =>
+                    setEditingProd({
+                      ...editingProd,
+                      paso_menu_dia: (e.target.value || null) as MenuDelDiaStep | null,
+                    })
+                  }
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-xl bg-white text-xs font-semibold"
+                >
+                  <option value="">Ninguno (No aparece en pasos de Menú del Día)</option>
+                  <option value="PROTEINA">1. PROTEÍNA</option>
+                  <option value="PRINCIPIO">2. PRINCIPIO</option>
+                  <option value="SOPA">3. SOPA</option>
+                </select>
+              </div>
               {editingProd.controla_inventario && (
                 <>
                   <div>
@@ -533,6 +568,16 @@ export default function PosProductsModule({
             await onSaveCompound(payload);
             setCompoundTarget(null);
           }}
+        />
+      )}
+
+      {onSaveMenuDiaStep && (
+        <PosMenuDelDiaAdminModal
+          isOpen={showMenuDiaModal}
+          productos={productos}
+          busy={busyAction}
+          onClose={() => setShowMenuDiaModal(false)}
+          onUpdateStep={onSaveMenuDiaStep}
         />
       )}
     </div>

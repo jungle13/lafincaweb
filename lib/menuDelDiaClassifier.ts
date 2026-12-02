@@ -65,17 +65,39 @@ const PRINCIPIO_KW = [
   'verdura',
 ];
 
-const SOPA_KW = ['sopa', 'sancocho', 'caldo', 'crema', 'mondongo', 'ajiaco', 'cazuela'];
+export const SIN_SOPA_VIRTUAL_ID = '__SIN_SOPA__';
+
+export const SIN_SOPA_VIRTUAL_PRODUCT: ProductoVenta = {
+  id: SIN_SOPA_VIRTUAL_ID,
+  codigo: '00',
+  nombre: 'Sin Sopa',
+  categoria: 'ENTRADAS',
+  precio_total: 0,
+  precio_neto: 0,
+  paso_menu_dia: 'SOPA',
+  orden_menu_dia: 0,
+};
+
+const SOPA_KW = ['sopa', 'sancocho', 'caldo', 'crema', 'mondongo', 'ajiaco'];
 
 function isPortionKeyword(n: string): boolean {
   return /\bporc?\b|\bpor\./i.test(n) || n.includes('porcion') || n.startsWith('por ');
 }
 
-export function isMenuDelDiaSuggestion(prod: ProductoVenta, step: MenuDelDiaStep): boolean {
+export function isMenuDelDiaSuggestion(
+  prod: ProductoVenta,
+  step: MenuDelDiaStep,
+  hasDbConfig = false
+): boolean {
+  if (hasDbConfig) {
+    return prod.paso_menu_dia === step;
+  }
+
   const n = normText(prod.nombre);
   const sub = normText(prod.subcategoria);
 
   if (step === 'SOPA') {
+    if (n.includes('cazuela')) return false;
     return SOPA_KW.some((k) => n.includes(k));
   }
 
@@ -99,9 +121,18 @@ export function getMenuDelDiaItems(
   searchQuery: string
 ): { suggestions: ProductoVenta[]; extraMatches: ProductoVenta[] } {
   const q = normText(searchQuery);
-  const allSuggestions = productos
-    .filter((p) => isMenuDelDiaSuggestion(p, step))
-    .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+  const hasDbConfig = productos.some((p) => Boolean(p.paso_menu_dia));
+  const baseSuggestions = productos
+    .filter((p) => isMenuDelDiaSuggestion(p, step, hasDbConfig))
+    .sort((a, b) => {
+      const ordDiff = Number(a.orden_menu_dia ?? 100) - Number(b.orden_menu_dia ?? 100);
+      if (ordDiff !== 0) return ordDiff;
+      return a.nombre.localeCompare(b.nombre, 'es');
+    });
+
+  // En 3. SOPA incluir siempre la opción integrada "Sin Sopa ($0)" de primero
+  const allSuggestions =
+    step === 'SOPA' ? [SIN_SOPA_VIRTUAL_PRODUCT, ...baseSuggestions] : baseSuggestions;
 
   if (!q) {
     return { suggestions: allSuggestions, extraMatches: [] };

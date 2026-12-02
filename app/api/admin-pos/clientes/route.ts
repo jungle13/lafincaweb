@@ -17,9 +17,23 @@ async function isAdminReq(req: NextRequest): Promise<boolean> {
   return normalizeSystemRole(session.role, session.username) === 'ADMIN';
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const supabase = getSupabase();
+    const { searchParams } = new URL(req.url);
+    const telRaw = String(searchParams.get('telefono') || '').trim();
+    const telNorm = telRaw.replace(/\D/g, '');
+
+    if (telNorm.length >= 7) {
+      const { data: match, error: mErr } = await supabase
+        .from('pos_clientes')
+        .select('*')
+        .eq('telefono_normalizado', telNorm)
+        .maybeSingle();
+      if (mErr) throw mErr;
+      return NextResponse.json({ success: true, cliente: match || null });
+    }
+
     const { data, error } = await supabase
       .from('pos_clientes')
       .select('*')
@@ -44,15 +58,19 @@ export async function POST(req: NextRequest) {
     if (!nombre) return NextResponse.json({ success: false, error: 'Nombre requerido.' }, { status: 400 });
 
     const supabase = getSupabase();
+    const telefono = String(body?.telefono || '').trim();
+    const telefonoNormalizado = telefono.replace(/\D/g, '') || null;
     const { data, error } = await supabase
       .from('pos_clientes')
       .insert({
         nombre,
-        telefono: String(body?.telefono || '').trim(),
+        telefono,
+        telefono_normalizado: telefonoNormalizado,
         direccion: String(body?.direccion || '').trim(),
         barrio: String(body?.barrio || '').trim(),
         correo: String(body?.correo || '').trim(),
         notas: String(body?.notas || '').trim(),
+        etiqueta: String(body?.etiqueta || 'DOMICILIO').trim() || 'DOMICILIO',
         activo: true,
       })
       .select('*')

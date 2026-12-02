@@ -96,9 +96,14 @@ export default function PosCheckoutModal({
     return itemsActivos.filter((it) => !paidIds.has(it.id)).map((it) => it.id);
   });
   const [drawerStepReady, setDrawerStepReady] = useState(false);
+  const [showPartialPanel, setShowPartialPanel] = useState(
+    () => (ordenActiva.pagos_detalle?.length || 0) > 0
+  );
 
   // Navegación teclado simplificada
-  const [focusZone, setFocusZone] = useState<FocusZone>('ITEMS');
+  const [focusZone, setFocusZone] = useState<FocusZone>(() =>
+    (ordenActiva.pagos_detalle?.length || 0) > 0 ? 'ITEMS' : 'RIGHT_BILLETES'
+  );
   const [focusedItemIdx, setFocusedItemIdx] = useState(0);
   const [rightBilleteIdx, setRightBilleteIdx] = useState(0);
   const [consumoAreaIdx, setConsumoAreaIdx] = useState(0);
@@ -711,6 +716,22 @@ export default function PosCheckoutModal({
         return;
       }
 
+      if (e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowPartialPanel((prev) => {
+          const next = !prev;
+          if (next) {
+            setFocusZone('ITEMS');
+          } else {
+            setSelectedItemIds(itemsPendientes.map((it) => it.id));
+            setFocusZone('RIGHT_BILLETES');
+          }
+          return next;
+        });
+        return;
+      }
+
       if (e.ctrlKey && e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
@@ -905,7 +926,7 @@ export default function PosCheckoutModal({
           }
           return;
         }
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' || e.key === ' ' || e.code === 'Space') {
           e.preventDefault();
           e.stopPropagation();
           setPagoConEfectivo(rightBilletesOpts[cur]);
@@ -1093,7 +1114,11 @@ export default function PosCheckoutModal({
       aria-modal="true"
       className="fixed inset-0 z-[10000] bg-zinc-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
-      <div className="bg-white border border-zinc-300 max-w-5xl w-full h-[96dvh] sm:h-auto sm:max-h-[92dvh] flex flex-col overflow-hidden safe-area-pb">
+      <div
+        className={`bg-white border border-zinc-300 w-full h-[96dvh] sm:h-auto sm:max-h-[92dvh] flex flex-col overflow-hidden safe-area-pb transition-all ${
+          showPartialPanel ? 'max-w-5xl' : 'max-w-2xl'
+        }`}
+      >
         {/* Cabecera */}
         <div className="px-4 sm:px-5 py-3 border-b border-zinc-200 bg-zinc-50 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
@@ -1101,17 +1126,44 @@ export default function PosCheckoutModal({
               <span className="eliana-kbd">F12 — </span>Cobrar / Cerrar {ordenActiva.mesa_numero ? `Mesa ${ordenActiva.mesa_numero}` : ordenActiva.consecutivo}
             </h3>
             <p className="text-[11px] text-zinc-500 hidden sm:block">
-              Todos los insumos vienen marcados para cobro total; desmarca para cobrar solo platos específicos con los controles de la derecha.
+              {showPartialPanel
+                ? 'Desmarca los platos que no se cobrarán ahora para registrar un pago parcial.'
+                : `Cobro total de ${itemsActivos.length} producto(s). Usa Pago Parcial si deseas dividir la cuenta.`}
             </p>
           </div>
-          <button onClick={onClose} className="w-8 h-8 border border-zinc-300 bg-white flex items-center justify-center text-zinc-600 hover:bg-zinc-100 cursor-pointer shrink-0">
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setShowPartialPanel((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    setFocusZone('ITEMS');
+                  } else {
+                    setSelectedItemIds(itemsPendientes.map((it) => it.id));
+                    setFocusZone('RIGHT_BILLETES');
+                  }
+                  return next;
+                });
+              }}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer transition ${
+                showPartialPanel
+                  ? 'bg-blue-600 text-white border-blue-700'
+                  : 'bg-white hover:bg-zinc-100 text-zinc-800 border-zinc-300'
+              }`}
+            >
+              {showPartialPanel ? 'Ocultar Ítems' : 'Pago Parcial / Dividir'}
+            </button>
+            <button onClick={onClose} className="w-8 h-8 border border-zinc-300 bg-white flex items-center justify-center text-zinc-600 hover:bg-zinc-100 cursor-pointer shrink-0">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        {/* Cuerpo en 2 Columnas (scroll fluido en < lg, split independiente en >= lg) */}
+        {/* Cuerpo en 1 o 2 Columnas según modo */}
         <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0 overflow-y-auto lg:overflow-hidden">
-          {/* COLUMNA IZQUIERDA: Checkbox Maestro único + lista limpia de insumos */}
+          {/* COLUMNA IZQUIERDA (Oculta por defecto hasta activar Pago Parcial) */}
+          {showPartialPanel && (
           <div
             onClick={() => setFocusZone('ITEMS')}
             className="lg:col-span-6 border-b lg:border-b-0 lg:border-r border-zinc-200 flex flex-col max-h-[38dvh] lg:max-h-none lg:min-h-0 overflow-hidden bg-white"
@@ -1235,9 +1287,10 @@ export default function PosCheckoutModal({
               })}
             </div>
           </div>
+          )}
 
           {/* COLUMNA DERECHA: Controles Únicos (Total o Selección Parcial) */}
-          <div className="lg:col-span-6 p-4 overflow-y-auto space-y-3">
+          <div className={`${showPartialPanel ? 'lg:col-span-6' : 'lg:col-span-12'} p-4 overflow-y-auto space-y-3`}>
             {/* Cuadre en Vivo */}
             <div className="grid grid-cols-3 gap-2 text-xs">
               <div className="p-2.5 rounded-xl bg-zinc-100 border border-zinc-200">
@@ -1488,19 +1541,9 @@ export default function PosCheckoutModal({
 
                     <div className="flex items-center justify-between font-semibold text-zinc-700">
                       <span>Dinero entregado ($):</span>
-                      {faltaDirecto > 0 ? (
-                        <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-extrabold tabular-nums">
-                          Falta: {formatMoney(faltaDirecto)}
-                        </span>
-                      ) : cambioDirecto === 0 ? (
-                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-extrabold tabular-nums">
-                          Exacto · Devolver: $0
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-extrabold tabular-nums">
-                          Devolver: {formatMoney(cambioDirecto)}
-                        </span>
-                      )}
+                      <span className="text-[11px] text-zinc-500">
+                        Usa flechas y <kbd className="px-1 py-0.5 bg-white border border-zinc-300 rounded font-mono text-[10px]">ESPACIO</kbd> para elegir billete
+                      </span>
                     </div>
                     <CurrencyInput
                       ref={rightEfInputRef}
@@ -1521,7 +1564,7 @@ export default function PosCheckoutModal({
                           setFocusZone('RIGHT_BILLETES');
                         } else if (e.key === 'ArrowLeft') {
                           const input = e.currentTarget;
-                          if ((input.selectionStart ?? 0) === 0) {
+                          if ((input.selectionStart ?? 0) === 0 && showPartialPanel) {
                             e.preventDefault();
                             e.stopPropagation();
                             setFocusZone('ITEMS_MASTER_CHECK');
@@ -1535,6 +1578,26 @@ export default function PosCheckoutModal({
                       placeholder="Ingresa monto entregado..."
                       className="w-full px-3 py-2 bg-white border border-zinc-300 focus:border-blue-600 rounded-xl text-lg font-extrabold tabular-nums outline-none"
                     />
+                    <div
+                      className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between ${
+                        faltaDirecto > 0
+                          ? 'bg-rose-50 border-rose-300 text-rose-900'
+                          : cambioDirecto > 0
+                            ? 'bg-emerald-600 border-emerald-700 text-white shadow-sm'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      }`}
+                    >
+                      <span className="text-xs font-extrabold uppercase tracking-wide">
+                        {faltaDirecto > 0
+                          ? 'Falta por recibir:'
+                          : cambioDirecto > 0
+                            ? 'Devuelta / Cambio a entregar:'
+                            : 'Pago Exacto · Devuelta:'}
+                      </span>
+                      <span className="text-2xl sm:text-3xl font-black tabular-nums leading-none">
+                        {faltaDirecto > 0 ? formatMoney(faltaDirecto) : formatMoney(cambioDirecto)}
+                      </span>
+                    </div>
                     <div
                       className={`grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-lg ${
                         focusZone === 'RIGHT_BILLETES' ? 'ring-2 ring-blue-500 bg-blue-50/60' : ''

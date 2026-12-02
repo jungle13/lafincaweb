@@ -21,6 +21,7 @@ export interface ThermalTicketData {
   clienteNombre?: string | null;
   clienteTelefono?: string | null;
   clienteDireccion?: string | null;
+  domiciliarioNombre?: string | null;
   items: Array<{
     nombre: string;
     cantidad: number;
@@ -115,7 +116,12 @@ export function formatThermalTicket(
 
   if (ticket.clienteNombre) lines.push(`Cliente: ${ticket.clienteNombre}`);
   if (ticket.clienteTelefono) lines.push(`Tel: ${ticket.clienteTelefono}`);
-  if (ticket.clienteDireccion) lines.push(`Dir: ${ticket.clienteDireccion}`);
+  if (ticket.clienteDireccion) {
+    lines.push(`DIRECCION ENTREGA: ${ticket.clienteDireccion}`);
+  } else if (ticket.canal === 'DOMICILIO') {
+    lines.push('DIRECCION ENTREGA: (Sin direccion)');
+  }
+  if (ticket.domiciliarioNombre) lines.push(`Domiciliario: ${ticket.domiciliarioNombre}`);
 
   lines.push(line);
   lines.push(cols === 32 ? 'CANT DESCRIPCION         TOTAL' : 'CANT  DESCRIPCION                  TOTAL');
@@ -334,7 +340,7 @@ function inferPdfCategoryFromTitle(title: string): PrintablePdfCategory {
   if (up.includes('PRECUENTA') || up.includes('PREFACTURA') || up.includes('PRE-CUENTA')) {
     return 'Prefacturas';
   }
-  if (up.includes('RECIBO DE CAJA') || up.startsWith('RECIBO RC-')) {
+  if (up.includes('RECIBO DE CAJA') || up.startsWith('RECIBO RC-') || up.includes('APERTURA')) {
     return 'Recibos_Caja';
   }
   if (up.includes('FACTURA') || up.includes('VENTA') || up.includes('TICKET DE VENTA')) {

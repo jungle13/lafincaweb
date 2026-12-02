@@ -1,12 +1,12 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { AlertTriangle, CheckCircle2, Download, Printer, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, Printer, ShieldCheck, Unlock } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import type { ElianaPosConfig } from '@/lib/posConfig';
-import { printThermalTicket } from '@/lib/posHardwareBridge';
+import { openCashDrawer, printThermalTicket } from '@/lib/posHardwareBridge';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import type {
   CierreResumen,
@@ -39,6 +39,7 @@ interface PosCashCutViewProps {
   consumosInternosHoy: PosOrden[];
   eventosTurno: EventoTurno[];
   busyAction: boolean;
+  onOpenDrawerForCount?: () => Promise<void> | void;
   onExecuteCierre: (
     tipo: 'CIERRE_PARCIAL_TURNO' | 'CIERRE_TOTAL_CAJA',
     efectivoContado: number,
@@ -67,6 +68,7 @@ export default function PosCashCutView({
   consumosInternosHoy,
   eventosTurno,
   busyAction,
+  onOpenDrawerForCount,
   onExecuteCierre,
 }: PosCashCutViewProps) {
   const [vistaTab, setVistaTab] = useState<'MI_TURNO' | 'CONSOLIDADO_CAJAS'>('MI_TURNO');
@@ -77,6 +79,18 @@ export default function PosCashCutView({
   const [transfContadas, setTransfContadas] = useState<number | null>(null);
   const [obsCierre, setObsCierre] = useState('');
   const [ultimoCierreResumen, setUltimoCierreResumen] = useState<CierreResumen | null>(null);
+  const autoOpenedForCutRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!sesionActiva || sesionActiva.estado !== 'ABIERTA') return;
+    if (autoOpenedForCutRef.current === sesionActiva.id) return;
+    autoOpenedForCutRef.current = sesionActiva.id;
+    if (onOpenDrawerForCount) {
+      void onOpenDrawerForCount();
+    } else {
+      void openCashDrawer(config.ipImpresora || undefined, '3NSTAR_CD350');
+    }
+  }, [sesionActiva, onOpenDrawerForCount, config.ipImpresora]);
 
   const baseInicial = Number(sesionActiva?.base_inicial ?? sesionActiva?.efectivo_inicial ?? 0);
   const efectivoEsperadoRaw = Math.round(
@@ -403,9 +417,25 @@ export default function PosCashCutView({
                 )}
 
                 <div>
-                  <label className="text-xs font-semibold text-zinc-700 block mb-1">
-                    Efectivo físico contado en cajón ($ COP) *
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-xs font-semibold text-zinc-700">
+                      Efectivo físico contado en cajón ($ COP) *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onOpenDrawerForCount) {
+                          void onOpenDrawerForCount();
+                        } else {
+                          void openCashDrawer(config.ipImpresora || undefined, '3NSTAR_CD350');
+                        }
+                      }}
+                      className="px-2 py-1 rounded bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Unlock className="w-3 h-3" />
+                      <span>Abrir Cajón para Conteo</span>
+                    </button>
+                  </div>
                   <CurrencyInput
                     value={efectivoTouched ? efectivoContado : ''}
                     onValueChange={(num) => {

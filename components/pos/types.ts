@@ -201,6 +201,8 @@ export interface ProductoVenta {
   es_compuesto?: boolean;
   precio_editable_pos?: boolean;
   grupos_compuesto?: PosProductoGrupo[];
+  paso_menu_dia?: 'PROTEINA' | 'PRINCIPIO' | 'SOPA' | null;
+  orden_menu_dia?: number;
 }
 
 export interface PosCategoria {
@@ -221,8 +223,14 @@ export interface PosCliente {
   id: string;
   nombre: string;
   telefono?: string;
+  telefono_normalizado?: string | null;
   direccion?: string;
   barrio?: string;
+  notas?: string;
+  etiqueta?: string;
+  total_pedidos?: number;
+  total_comprado?: number;
+  ultima_compra_at?: string | null;
 }
 
 export interface InventarioMovimiento {

@@ -6,16 +6,27 @@ export const revalidate = 0;
 
 export async function GET() {
   try {
-    const [{ data: clientes, error: errC }, { data: pedidos, error: errP }] = await Promise.all([
+    const [
+      { data: clientes, error: errC },
+      { data: pedidos, error: errP },
+      { data: clientesDomicilios, error: errD },
+    ] = await Promise.all([
       supabase.from('crm_clientes_b2b').select('*').order('created_at', { ascending: false }),
       supabase
         .from('crm_pedidos_b2b')
         .select('*, cliente:crm_clientes_b2b(id, codigo, empresa, contacto_nombre, telefono)')
         .order('created_at', { ascending: false }),
+      supabase
+        .from('pos_clientes')
+        .select('*')
+        .eq('etiqueta', 'DOMICILIO')
+        .order('ultima_compra_at', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false }),
     ]);
 
     if (errC) throw errC;
     if (errP) throw errP;
+    if (errD) throw errD;
 
     let maxCli = 0;
     for (const c of (clientes || [])) {
@@ -32,6 +43,7 @@ export async function GET() {
       success: true,
       clientes: clientes || [],
       pedidos: pedidos || [],
+      clientesDomicilios: clientesDomicilios || [],
       siguienteCodigoCliente: `B2B-${String(maxCli + 1).padStart(3, '0')}`,
       siguienteCodigoPedido: `PED-${String(maxPed + 1).padStart(3, '0')}`,
     });
@@ -171,6 +183,61 @@ export async function POST(request: Request) {
         .single();
       if (error) throw error;
       return NextResponse.json({ success: true, pedido: data });
+    }
+
+    if (action === 'GUARDAR_CLIENTE_DOMICILIO') {
+      const { id, nombre, telefono, direccion, barrio, notas } = body;
+      const cleanTel = String(telefono || '').trim();
+      const telNorm = cleanTel.replace(/\D/g, '');
+      if (!nombre || telNorm.length < 7) {
+        return NextResponse.json(
+          { success: false, error: 'Nombre y número de celular válido (mín. 7 dígitos) son obligatorios.' },
+          { status: 400 }
+        );
+      }
+
+      if (id) {
+        const { data, error } = await supabase
+          .from('pos_clientes')
+          .update({
+            nombre: String(nombre).trim(),
+            telefono: cleanTel,
+            telefono_normalizado: telNorm,
+            direccion: String(direccion || '').trim(),
+            barrio: String(barrio || '').trim(),
+            notas: String(notas || '').trim(),
+            etiqueta: 'DOMICILIO',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', id)
+          .select('*')
+          .single();
+        if (error) throw error;
+        return NextResponse.json({ success: true, cliente: data });
+      }
+
+      const { data: upserted, error: rpcErr } = await supabase.rpc('rpc_upsert_cliente_domicilio', {
+        p_telefono: cleanTel,
+        p_nombre: String(nombre).trim(),
+        p_direccion: String(direccion || '').trim(),
+        p_incrementar_pedido: false,
+      });
+      if (rpcErr) throw rpcErr;
+
+      if (upserted?.id && (barrio || notas)) {
+        const { data: patched } = await supabase
+          .from('pos_clientes')
+          .update({
+            barrio: String(barrio || '').trim(),
+            notas: String(notas || '').trim(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', upserted.id)
+          .select('*')
+          .single();
+        return NextResponse.json({ success: true, cliente: patched || upserted });
+      }
+      return NextResponse.json({ success: true, cliente: upserted });
     }
 
     return NextResponse.json({ success: false, error: 'Acción no reconocida.' }, { status: 400 });

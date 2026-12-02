@@ -1001,6 +1001,16 @@ export async function POST(request: NextRequest) {
         }
         throw rpcErr;
       }
+      if (String(body.canal_venta || '').toUpperCase() === 'DOMICILIO' && String(body.cliente_telefono || '').trim()) {
+        try {
+          await supabase.rpc('rpc_upsert_cliente_domicilio', {
+            p_telefono: String(body.cliente_telefono || '').trim(),
+            p_nombre: String(body.cliente_nombre || '').trim(),
+            p_direccion: String(body.cliente_direccion || '').trim(),
+            p_incrementar_pedido: !body.orden_id,
+          });
+        } catch {}
+      }
       return NextResponse.json({
         success: true,
         orden: rpcRes?.orden || null,
@@ -1010,8 +1020,9 @@ export async function POST(request: NextRequest) {
 
     // 3. Enviar Comanda a Cocina (Comanda única unificada + Kanban NUEVO)
     if (action === 'ENVIAR_COMANDA') {
-      const { orden_id } = body;
+      const { orden_id, nota_comanda_general = '' } = body;
       const nowIso = new Date().toISOString();
+      const notaExtra = String(nota_comanda_general || '').trim();
       const { data: pendientes } = await supabase
         .from('pos_orden_items')
         .select('*')
@@ -1019,24 +1030,52 @@ export async function POST(request: NextRequest) {
         .eq('estado_comanda', 'PENDIENTE');
 
       if (pendientes && pendientes.length > 0) {
-        const ids = pendientes.map((p: any) => p.id);
-        await supabase
-          .from('pos_orden_items')
-          .update({
-            estado_comanda: 'COMANDADO',
-            estado_kds: 'NUEVO',
-            comandado_at: nowIso,
-          })
-          .in('id', ids);
+        if (notaExtra) {
+          for (const p of pendientes) {
+            const notaUnida = p.notas_comanda ? `${p.notas_comanda} · ${notaExtra}` : notaExtra;
+            await supabase
+              .from('pos_orden_items')
+              .update({
+                estado_comanda: 'COMANDADO',
+                estado_kds: 'NUEVO',
+                comandado_at: nowIso,
+                notas_comanda: notaUnida,
+              })
+              .eq('id', p.id);
+            p.notas_comanda = notaUnida;
+          }
+        } else {
+          const ids = pendientes.map((p: any) => p.id);
+          await supabase
+            .from('pos_orden_items')
+            .update({
+              estado_comanda: 'COMANDADO',
+              estado_kds: 'NUEVO',
+              comandado_at: nowIso,
+            })
+            .in('id', ids);
+        }
+      }
+
+      const ordUpdate: Record<string, unknown> = {
+        estado_cocina: 'NUEVO',
+        cocina_updated_at: nowIso,
+        updated_at: nowIso,
+      };
+      if (notaExtra) {
+        const { data: ordCur } = await supabase
+          .from('pos_ordenes')
+          .select('observaciones')
+          .eq('id', orden_id)
+          .maybeSingle();
+        ordUpdate.observaciones = ordCur?.observaciones
+          ? `${ordCur.observaciones} · COCINA: ${notaExtra}`
+          : `COCINA: ${notaExtra}`;
       }
 
       await supabase
         .from('pos_ordenes')
-        .update({
-          estado_cocina: 'NUEVO',
-          cocina_updated_at: nowIso,
-          updated_at: nowIso,
-        })
+        .update(ordUpdate)
         .eq('id', orden_id);
 
       // Si es domicilio y estaba RECIBIDO, pasarlo a EN_COCINA
@@ -1401,18 +1440,41 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 9. Registrar apertura de cajón sin venta
+    // 9. Registrar apertura de cajón sin venta (con consecutivo único y motivo)
     if (action === 'REGISTRAR_APERTURA_CAJON_SIN_VENTA') {
+      const motivo = String(body.motivo || '').trim() || 'Apertura manual de cajón sin venta';
+      const { data: consecRaw } = await supabase.rpc('rpc_siguiente_apertura_cajon');
+      const consecutivo = String(consecRaw || `AC-${todayStr.replace(/-/g, '').slice(2)}-${Date.now().toString().slice(-4)}`);
+      const nowIso = new Date().toISOString();
       await supabase.from('pos_auditoria_eventos').insert({
         fecha: todayStr,
         caja_nombre: cajaNombre,
+        caja_id: body.caja_id || null,
+        sesion_caja_id: body.sesion_caja_id || body.sesion_id || null,
         usuario_cajero: cajeroNombre,
         tipo_alerta: 'APERTURA_CAJON_SIN_VENTA',
         nivel_riesgo: 'MEDIO',
+        documento_consecutivo: consecutivo,
+        orden_consecutivo: consecutivo,
         valor_afectado: 0,
-        descripcion: `Apertura manual del cajón monedero sin venta registrada en ${cajaNombre} por ${cajeroNombre}.`,
+        descripcion: `[${consecutivo}] Apertura manual del cajón en ${cajaNombre} por ${cajeroNombre}. Motivo: ${motivo}`,
+        metadata: {
+          consecutivo,
+          motivo,
+          caja_nombre: cajaNombre,
+          usuario_cajero: cajeroNombre,
+          hora: nowIso,
+        },
       });
-      return NextResponse.json({ success: true });
+      return NextResponse.json({
+        success: true,
+        consecutivo,
+        fecha: todayStr,
+        hora: formatColombiaTime(nowIso),
+        cajaNombre,
+        cajeroNombre,
+        motivo,
+      });
     }
 
     // 9.5 Creación rápida de insumo desde el modal F8 de Caja
@@ -1792,6 +1854,7 @@ export async function POST(request: NextRequest) {
       const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_devolver_item_o_ticket', {
         p_payload: {
           ...body,
+          metodo_reembolso: 'EFECTIVO',
           es_ticket_completo: false,
           fecha: todayStr,
           caja_nombre: cajaNombre,
@@ -1982,6 +2045,7 @@ export async function POST(request: NextRequest) {
       const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_devolver_item_o_ticket', {
         p_payload: {
           ...body,
+          metodo_reembolso: 'EFECTIVO',
           es_ticket_completo: true,
           fecha: todayStr,
           caja_nombre: cajaNombre,
@@ -2163,6 +2227,17 @@ export async function POST(request: NextRequest) {
           })
           .eq('id', orden_id);
 
+        if (String(cliente_telefono || '').trim()) {
+          try {
+            await supabase.rpc('rpc_upsert_cliente_domicilio', {
+              p_telefono: String(cliente_telefono || '').trim(),
+              p_nombre: String(cliente_nombre || '').trim() || String(ordActual.cliente_nombre || '').trim(),
+              p_direccion: String(cliente_direccion || '').trim() || String(ordActual.cliente_direccion || '').trim(),
+              p_incrementar_pedido: true,
+            });
+          } catch {}
+        }
+
         const updated = await recalcularTotalesOrden(orden_id);
         return NextResponse.json({ success: true, ...(updated || {}) });
       }
@@ -2186,11 +2261,16 @@ export async function POST(request: NextRequest) {
         inv_minimo = 0,
         inv_maximo = 0,
         controla_inventario,
+        paso_menu_dia,
+        orden_menu_dia,
       } = body;
       if (!nombre || Number(precio_total) < 0) {
         return NextResponse.json({ success: false, error: 'Nombre y precio de venta son obligatorios' }, { status: 400 });
       }
       const catUpper = String(categoria).trim().toUpperCase() || 'GENERAL';
+      const validPaso = ['PROTEINA', 'PRINCIPIO', 'SOPA'].includes(String(paso_menu_dia || '').toUpperCase())
+        ? String(paso_menu_dia).toUpperCase()
+        : null;
       const payload = {
         codigo: String(codigo || `P-${Date.now().toString().slice(-4)}`).trim(),
         nombre: String(nombre).trim(),
@@ -2205,6 +2285,8 @@ export async function POST(request: NextRequest) {
         controla_inventario: typeof controla_inventario === 'boolean'
           ? controla_inventario
           : ['BEBIDAS', 'DESECHABLES', 'INSUMOS'].includes(catUpper),
+        ...(paso_menu_dia !== undefined ? { paso_menu_dia: validPaso } : {}),
+        ...(orden_menu_dia !== undefined ? { orden_menu_dia: Number(orden_menu_dia || 100) } : {}),
         activo: true,
       };
       const { data, error } = id
@@ -2588,6 +2670,35 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      return NextResponse.json({ success: true });
+    }
+
+    // 20B. Configurar sugerencias del Menú del Día en productos_venta (Proteína, Principio, Sopa)
+    if (action === 'GUARDAR_SUGERENCIA_MENU_DIA') {
+      const denied = requireManagerRole();
+      if (denied) return denied;
+      const items = Array.isArray(body.items)
+        ? body.items
+        : body.producto_id
+          ? [{ producto_id: body.producto_id, paso_menu_dia: body.paso_menu_dia ?? null, orden_menu_dia: body.orden_menu_dia ?? 100 }]
+          : [];
+      if (items.length === 0) {
+        return NextResponse.json({ success: false, error: 'Se requiere al menos un producto a configurar.' }, { status: 400 });
+      }
+      for (const it of items) {
+        if (!it?.producto_id) continue;
+        const paso = ['PROTEINA', 'PRINCIPIO', 'SOPA'].includes(String(it.paso_menu_dia || '').toUpperCase())
+          ? String(it.paso_menu_dia).toUpperCase()
+          : null;
+        await supabase
+          .from('productos_venta')
+          .update({
+            paso_menu_dia: paso,
+            orden_menu_dia: Number(it.orden_menu_dia ?? 100),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', it.producto_id);
+      }
       return NextResponse.json({ success: true });
     }
 

@@ -78,6 +78,13 @@ export async function PUT(req: NextRequest) {
     if (!id || !nombre) return NextResponse.json({ success: false, error: 'ID y nombre requeridos.' }, { status: 400 });
 
     const supabase = getSupabase();
+    const { data: prevCat } = await supabase
+      .from('pos_categorias')
+      .select('nombre')
+      .eq('id', id)
+      .maybeSingle();
+    const prevNombre = String(oldNombre || prevCat?.nombre || '').trim().toUpperCase();
+
     const { data, error } = await supabase
       .from('pos_categorias')
       .update({ nombre, es_inventariable: esInventariable, orden: Number(body?.orden || 0) })
@@ -87,11 +94,11 @@ export async function PUT(req: NextRequest) {
     if (error) throw error;
 
     // Normalizar productos pertenecientes a esta categoría
-    if (oldNombre && oldNombre !== nombre) {
+    if (prevNombre && prevNombre !== nombre) {
       await supabase
         .from('productos_venta')
         .update({ categoria: nombre, controla_inventario: esInventariable })
-        .ilike('categoria', oldNombre);
+        .ilike('categoria', prevNombre);
     } else {
       await supabase
         .from('productos_venta')

@@ -2,12 +2,15 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Bike,
   Briefcase,
   ClipboardList,
   MessageCircle,
+  Pencil,
   Phone,
   Plus,
   RefreshCw,
+  Search,
   Send,
   ShoppingBag,
   Users,
@@ -46,10 +49,31 @@ interface PedidoB2B {
   };
 }
 
+interface ClienteDomicilio {
+  id: string;
+  nombre: string;
+  telefono: string;
+  direccion?: string | null;
+  barrio?: string | null;
+  notas?: string | null;
+  etiqueta?: string | null;
+  total_pedidos?: number;
+  ultima_compra_at?: string | null;
+}
+
 export default function CrmB2BPage() {
-  const [tab, setTab] = useState<'CLIENTES' | 'PEDIDOS'>('CLIENTES');
+  const [tab, setTab] = useState<'CLIENTES' | 'DOMICILIOS' | 'PEDIDOS'>('CLIENTES');
   const [clientes, setClientes] = useState<ClienteB2B[]>([]);
+  const [clientesDomicilios, setClientesDomicilios] = useState<ClienteDomicilio[]>([]);
   const [pedidos, setPedidos] = useState<PedidoB2B[]>([]);
+  const [domSearch, setDomSearch] = useState('');
+  const [editingDom, setEditingDom] = useState<ClienteDomicilio | null>(null);
+  const [showDomForm, setShowDomForm] = useState(false);
+  const [domFormNombre, setDomFormNombre] = useState('');
+  const [domFormTel, setDomFormTel] = useState('');
+  const [domFormDir, setDomFormDir] = useState('');
+  const [domFormBarrio, setDomFormBarrio] = useState('');
+  const [domFormNotas, setDomFormNotas] = useState('');
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -75,6 +99,7 @@ export default function CrmB2BPage() {
       if (data.success) {
         setClientes(data.clientes || []);
         setPedidos(data.pedidos || []);
+        setClientesDomicilios(data.clientesDomicilios || []);
       }
     } finally {
       setLoading(false);
@@ -324,6 +349,16 @@ export default function CrmB2BPage() {
         </button>
         <button
           type="button"
+          onClick={() => setTab('DOMICILIOS')}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+            tab === 'DOMICILIOS' ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-slate-600 border-slate-200'
+          }`}
+        >
+          <Bike className="w-3.5 h-3.5" />
+          Clientes Domicilios ({clientesDomicilios.length})
+        </button>
+        <button
+          type="button"
           onClick={() => setTab('PEDIDOS')}
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
             tab === 'PEDIDOS' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200'
@@ -335,7 +370,189 @@ export default function CrmB2BPage() {
       </div>
 
       {/* Contenido */}
-      {tab === 'CLIENTES' ? (
+      {tab === 'DOMICILIOS' ? (
+        <div className="bg-white border border-slate-200 rounded-xl shadow-2xs overflow-hidden">
+          <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-50/70">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={domSearch}
+                onChange={(e) => setDomSearch(e.target.value)}
+                placeholder="Buscar cliente por celular, nombre o dirección..."
+                className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-xs bg-white text-slate-900"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingDom(null);
+                setDomFormNombre('');
+                setDomFormTel('');
+                setDomFormDir('');
+                setDomFormBarrio('');
+                setDomFormNotas('');
+                setShowDomForm((v) => !v);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Nuevo Cliente Domicilio
+            </button>
+          </div>
+
+          {showDomForm && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const res = await fetch('/api/crm', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    action: 'GUARDAR_CLIENTE_DOMICILIO',
+                    id: editingDom?.id,
+                    nombre: domFormNombre,
+                    telefono: domFormTel,
+                    direccion: domFormDir,
+                    barrio: domFormBarrio,
+                    notas: domFormNotas,
+                  }),
+                });
+                const d = await res.json();
+                if (d?.success) {
+                  setShowDomForm(false);
+                  setEditingDom(null);
+                  notifyToast('Cliente de domicilio guardado y sincronizado con POS.');
+                  loadCrm();
+                } else {
+                  notifyToast(d?.error || 'Error guardando cliente de domicilio');
+                }
+              }}
+              className="p-4 bg-emerald-50/50 border-b border-emerald-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5"
+            >
+              <input
+                type="text"
+                required
+                placeholder="Celular (ID único) *"
+                value={domFormTel}
+                onChange={(e) => setDomFormTel(e.target.value)}
+                className="border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Nombre completo *"
+                value={domFormNombre}
+                onChange={(e) => setDomFormNombre(e.target.value)}
+                className="border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
+              />
+              <input
+                type="text"
+                placeholder="Dirección de entrega"
+                value={domFormDir}
+                onChange={(e) => setDomFormDir(e.target.value)}
+                className="border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
+              />
+              <input
+                type="text"
+                placeholder="Barrio / Sector"
+                value={domFormBarrio}
+                onChange={(e) => setDomFormBarrio(e.target.value)}
+                className="border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
+              />
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Notas"
+                  value={domFormNotas}
+                  onChange={(e) => setDomFormNotas(e.target.value)}
+                  className="flex-1 border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white min-w-0"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-2 rounded-lg bg-emerald-700 text-white text-xs font-bold cursor-pointer shrink-0"
+                >
+                  Guardar
+                </button>
+              </div>
+            </form>
+          )}
+
+          {(() => {
+            const q = domSearch.trim().toLowerCase();
+            const filtered = !q
+              ? clientesDomicilios
+              : clientesDomicilios.filter(
+                  (c) =>
+                    (c.telefono || '').toLowerCase().includes(q) ||
+                    (c.nombre || '').toLowerCase().includes(q) ||
+                    (c.direccion || '').toLowerCase().includes(q)
+                );
+            if (filtered.length === 0) {
+              return (
+                <div className="p-10 text-center text-xs text-slate-400">
+                  No hay clientes de domicilio registrados que coincidan. Se crean automáticamente al registrar pedidos a domicilio en el POS.
+                </div>
+              );
+            }
+            return (
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-left text-[11px] uppercase text-slate-500">
+                  <tr>
+                    <th className="py-2.5 px-3">Celular (ID)</th>
+                    <th className="py-2.5 px-3">Nombre</th>
+                    <th className="py-2.5 px-3">Dirección de Entrega</th>
+                    <th className="py-2.5 px-3">Etiqueta</th>
+                    <th className="py-2.5 px-3 text-right">Pedidos</th>
+                    <th className="py-2.5 px-3">Último Pedido</th>
+                    <th className="py-2.5 px-3 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filtered.map((c) => (
+                    <tr key={c.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{c.telefono}</td>
+                      <td className="py-2.5 px-3 font-semibold text-slate-900">{c.nombre}</td>
+                      <td className="py-2.5 px-3 text-slate-700">
+                        {c.direccion || <span className="text-slate-400">Sin dirección</span>}
+                        {c.barrio ? <span className="text-slate-400"> · {c.barrio}</span> : null}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                          {c.etiqueta || 'DOMICILIO'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-slate-800">
+                        {c.total_pedidos || 0}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-500 font-mono">
+                        {c.ultima_compra_at ? String(c.ultima_compra_at).slice(0, 10) : '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingDom(c);
+                            setDomFormNombre(c.nombre || '');
+                            setDomFormTel(c.telefono || '');
+                            setDomFormDir(c.direccion || '');
+                            setDomFormBarrio(c.barrio || '');
+                            setDomFormNotas(c.notas || '');
+                            setShowDomForm(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" /> Editar
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            );
+          })()}
+        </div>
+      ) : tab === 'CLIENTES' ? (
         <div className="bg-white border border-slate-200 rounded-xl shadow-2xs divide-y divide-slate-200 overflow-hidden">
           {clientes.length === 0 ? (
             <div className="p-10 text-center text-xs text-slate-400">

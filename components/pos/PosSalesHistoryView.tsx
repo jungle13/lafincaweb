@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import { formatColombiaTime } from '@/lib/dateUtils';
+import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import type { DevolucionDia, PosOrden, PosOrdenItem } from './types';
 
 interface PosSalesHistoryViewProps {
@@ -30,12 +31,14 @@ interface PosSalesHistoryViewProps {
     orden_id: string;
     item_id: string;
     cantidad_devuelta: number;
-    metodo_reembolso: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO';
+    valor_devuelto_manual?: number;
+    metodo_reembolso: 'EFECTIVO';
     motivo: string;
   }) => Promise<void>;
   onDevolverTicketCompleto: (payload: {
     orden_id: string;
-    metodo_reembolso: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO';
+    valor_devuelto_manual?: number;
+    metodo_reembolso: 'EFECTIVO';
     motivo: string;
   }) => Promise<void>;
 }
@@ -99,7 +102,7 @@ export default function PosSalesHistoryView({
   const [devItem, setDevItem] = useState<PosOrdenItem | null>(null);
   const [devFullTicket, setDevFullTicket] = useState(false);
   const [devCantidad, setDevCantidad] = useState(1);
-  const [devMetodo, setDevMetodo] = useState<'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO'>('EFECTIVO');
+  const [devValorManual, setDevValorManual] = useState(0);
   const [devMotivo, setDevMotivo] = useState('Devolución en caja');
 
   const cajasDisponibles = useMemo(() => {
@@ -254,7 +257,8 @@ export default function PosSalesHistoryView({
       if (devFullTicket) {
         await onDevolverTicketCompleto({
           orden_id: ordenActiva.id,
-          metodo_reembolso: devMetodo,
+          valor_devuelto_manual: Math.max(0, Math.round(devValorManual)),
+          metodo_reembolso: 'EFECTIVO',
           motivo: devMotivo,
         });
         setDevFullTicket(false);
@@ -265,7 +269,8 @@ export default function PosSalesHistoryView({
         orden_id: ordenActiva.id,
         item_id: devItem.id,
         cantidad_devuelta: devCantidad,
-        metodo_reembolso: devMetodo,
+        valor_devuelto_manual: Math.max(0, Math.round(devValorManual)),
+        metodo_reembolso: 'EFECTIVO',
         motivo: devMotivo,
       });
       setDevItem(null);
@@ -564,8 +569,14 @@ export default function PosSalesHistoryView({
                         type="button"
                         disabled={busyAction}
                         onClick={() => {
+                          const yaDev = (devolucionesPorOrden.get(ordenActiva.id) || []).reduce(
+                            (acc, d) => acc + Number(d.valor_devuelto || 0),
+                            0
+                          );
+                          const saldoDev = Math.max(0, Math.round(Number(ordenActiva.gran_total || 0) - yaDev));
                           setDevItem(null);
                           setDevFullTicket(true);
+                          setDevValorManual(saldoDev);
                           setDevMotivo('Devolución completa de ticket');
                         }}
                         className="px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-800 flex items-center gap-1.5 cursor-pointer"
@@ -696,6 +707,7 @@ export default function PosSalesHistoryView({
                                       setDevFullTicket(false);
                                       setDevItem(it);
                                       setDevCantidad(restanteDevolucion);
+                                      setDevValorManual(Math.round(restanteDevolucion * Number(it.precio_unitario || 0)));
                                       setDevMotivo('Devolución de producto');
                                     }}
                                     className="px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 flex items-center gap-1.5 cursor-pointer shrink-0"
@@ -914,7 +926,24 @@ export default function PosSalesHistoryView({
               </button>
             </div>
 
-            {!devFullTicket && devItem && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-extrabold text-rose-900">
+                  Valor a Reembolsar en Efectivo ($ COP)
+                </label>
+                <span className="px-2 py-0.5 rounded bg-zinc-900 text-white text-[10px] font-bold">
+                  SOLO EFECTIVO DE CAJA
+                </span>
+              </div>
+              <CurrencyInput
+                value={devValorManual}
+                onValueChange={(num) => setDevValorManual(num)}
+                allowEmpty={false}
+                className="w-full px-3 py-2 border border-rose-300 focus:border-rose-700 rounded-xl text-xl font-black tabular-nums text-rose-950 bg-white outline-none"
+              />
+            </div>
+
+            {!devFullTicket && devItem && Number(devItem.cantidad || 1) > 1 && (
               <div>
                 <label className="block text-xs font-bold text-zinc-700 mb-1">
                   Cantidad a devolver (máx. {devItem.cantidad})
@@ -924,31 +953,15 @@ export default function PosSalesHistoryView({
                   min={1}
                   max={devItem.cantidad}
                   value={devCantidad}
-                  onChange={(e) => setDevCantidad(Number(e.target.value || 1))}
+                  onChange={(e) => {
+                    const nextCant = Math.max(1, Math.min(Number(devItem.cantidad || 1), Number(e.target.value || 1)));
+                    setDevCantidad(nextCant);
+                    setDevValorManual(Math.round(nextCant * Number(devItem.precio_unitario || 0)));
+                  }}
                   className="w-full px-3 py-2 border border-zinc-300 rounded-xl text-sm font-bold"
                 />
               </div>
             )}
-
-            <div>
-              <label className="block text-xs font-bold text-zinc-700 mb-1.5">Método de Reembolso</label>
-              <div className="grid grid-cols-2 gap-2">
-                {(['EFECTIVO', 'DATAFONO', 'TRANSFERENCIA', 'CREDITO'] as const).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setDevMetodo(m)}
-                    className={`py-2.5 rounded-xl border text-xs font-bold cursor-pointer ${
-                      devMetodo === m
-                        ? 'bg-zinc-900 text-white border-zinc-900'
-                        : 'bg-zinc-50 text-zinc-700 border-zinc-300 hover:bg-zinc-100'
-                    }`}
-                  >
-                    {m}
-                  </button>
-                ))}
-              </div>
-            </div>
 
             <div>
               <label className="block text-xs font-bold text-zinc-700 mb-1">Motivo de Devolución</label>
