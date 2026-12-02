@@ -1,10 +1,10 @@
 {
-  "appVersion": "1.4.0",
+  "appVersion": "1.5.0",
   "publishedAt": "2026-12-02",
   "releaseNotes": [
-    "Auto-detección de impresoras térmicas 3nStar RPT006 (Ethernet :9100 y USB Windows) y monederos 3nStar CD350 + desvío de contingencia en 1 clic",
-    "Nueva Pantalla de Cocina Kanban (Nuevo -> Preparando -> Listo) en PC, APK Android y Web (/cocina) + comanda única unificada",
-    "Coherencia 100% con BD (zonas, categorías, domiciliarios y personal reales), Precuenta sin propina (Alt+P) con devueltos en $0 y modal administrativo al anular ítems comandados"
+    "Interfaz despejada: Acciones de Mesa unificadas en dropdown (Alt+A), Shift+Enter para Nuevo Ticket, módulos secundarios en Más y eliminación de F9/F10",
+    "Cobro F12 más ágil (panel izquierdo oculto por defecto, Devuelta protagonista, Spacebar en billetes y envío automático de comanda si hay ítems pendientes)",
+    "Domicilios CRM por celular con autocompletado y dirección obligatoria en tickets, Cajón auditado con PDF único, Menú del Día configurable en BD (Sin Sopa y Porc principio #1) y Devoluciones solo en Efectivo"
   ],
   "modules": {
     "POS": {
