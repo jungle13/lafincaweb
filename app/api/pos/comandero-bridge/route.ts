@@ -274,7 +274,11 @@ export async function POST(req: NextRequest) {
     }
 
     const action = String(body?.action || '').trim();
-    if (action !== 'ENCOLAR_IMPRESION_COMANDA' && !isComanderoActionAllowed(action, true)) {
+    if (
+      action !== 'ENCOLAR_IMPRESION_COMANDA' &&
+      action !== 'AVANZAR_KDS_COCINA' &&
+      !isComanderoActionAllowed(action, true)
+    ) {
       return NextResponse.json(
         {
           success: false,
@@ -357,6 +361,7 @@ export async function POST(req: NextRequest) {
 
     if (action === 'ENVIAR_COMANDA') {
       const { orden_id } = body;
+      const nowIso = new Date().toISOString();
       const { data: pendientes } = await supabase
         .from('pos_orden_items')
         .select('*')
@@ -365,13 +370,44 @@ export async function POST(req: NextRequest) {
       if (pendientes && pendientes.length > 0) {
         await supabase
           .from('pos_orden_items')
-          .update({ estado_comanda: 'COMANDADO', comandado_at: new Date().toISOString() })
+          .update({
+            estado_comanda: 'COMANDADO',
+            estado_kds: 'NUEVO',
+            comandado_at: nowIso,
+          })
           .in(
             'id',
             pendientes.map((p: any) => p.id)
           );
       }
+      await supabase
+        .from('pos_ordenes')
+        .update({
+          estado_cocina: 'NUEVO',
+          cocina_updated_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', orden_id);
       return NextResponse.json({ success: true, comandados: pendientes || [] });
+    }
+
+    if (action === 'AVANZAR_KDS_COCINA') {
+      const { orden_id, estado_cocina } = body;
+      const nextEstado = String(estado_cocina || '').trim().toUpperCase();
+      if (!orden_id || !['NUEVO', 'PREPARANDO', 'LISTO', 'ENTREGADO'].includes(nextEstado)) {
+        return NextResponse.json({ success: false, error: 'Estado Kanban inválido' }, { status: 400 });
+      }
+      const nowIso = new Date().toISOString();
+      await supabase
+        .from('pos_ordenes')
+        .update({ estado_cocina: nextEstado, cocina_updated_at: nowIso, updated_at: nowIso })
+        .eq('id', orden_id);
+      await supabase
+        .from('pos_orden_items')
+        .update({ estado_kds: nextEstado })
+        .eq('orden_id', orden_id)
+        .eq('estado_comanda', 'COMANDADO');
+      return NextResponse.json({ success: true });
     }
 
     if (action === 'ENCOLAR_IMPRESION_COMANDA') {

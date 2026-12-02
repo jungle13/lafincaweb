@@ -1,6 +1,6 @@
 export type GiroNegocio = 'RESTAURANTE' | 'COMERCIO_RETAIL' | 'HIBRIDO';
 export type ModeloBascula = 'TORREY_MFQ' | 'RHINO_BAR' | 'CAS_PDII' | 'KRETZ' | 'GENERICA';
-export type ModeloCajon = 'EPSON_STD' | 'STAR_TSP' | 'CITIZEN' | 'POSLINE';
+export type ModeloCajon = 'EPSON_STD' | 'STAR_TSP' | 'CITIZEN' | 'POSLINE' | '3NSTAR_CD350';
 export type RolTerminal = 'PRINCIPAL' | 'SECUNDARIA' | 'COMANDERO';
 
 export interface ElianaPosConfig {
@@ -64,12 +64,12 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
   habilitaMesas: true,
   habilitaDomicilios: true,
   habilitaComandasCocina: true,
-  habilitaPropinas: true,
-  porcentajePropinaSugerida: 10,
+  habilitaPropinas: false,
+  porcentajePropinaSugerida: 0,
   habilitaPesajeAutomatico: false,
   nombreImpuesto: 'Impoconsumo',
   porcentajeImpuesto: 8,
-  zonasMesas: ['Salón Principal', 'Terraza', 'Kiosco / Parrilla'],
+  zonasMesas: [],
 
   rolTerminal: 'PRINCIPAL',
   nombreCaja: 'Caja 1',

@@ -2203,8 +2203,151 @@ fn save_printable_pdf(
     Ok(full_path.to_string_lossy().to_string())
 }
 
+#[cfg(windows)]
+fn send_raw_bytes_windows_printer(printer_name: &str, bytes: &[u8]) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let tmp_bin = std::env::temp_dir().join(format!("eliana_raw_{}.bin", now_millis()));
+    fs::write(&tmp_bin, bytes).map_err(|e| format!("Error temporal RAW: {}", e))?;
+    let safe_name = printer_name.replace('\'', "''");
+    let safe_path = tmp_bin.to_string_lossy().replace('\'', "''");
+    let ps_script = format!(
+        r#"
+$code = @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+public class RawPrinterHelper {{
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)]
+  public class DOCINFOA {{
+    [MarshalAs(UnmanagedType.LPStr)] public string pDocName;
+    [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile;
+    [MarshalAs(UnmanagedType.LPStr)] public string pDataType;
+  }}
+  [DllImport("winspool.Drv", EntryPoint="OpenPrinterA", SetLastError=true, CharSet=CharSet.Ansi)]
+  public static extern bool OpenPrinter(string szPrinter, out IntPtr hPrinter, IntPtr pd);
+  [DllImport("winspool.Drv", EntryPoint="ClosePrinter", SetLastError=true)]
+  public static extern bool ClosePrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint="StartDocPrinterA", SetLastError=true, CharSet=CharSet.Ansi)]
+  public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In] DOCINFOA di);
+  [DllImport("winspool.Drv", EntryPoint="EndDocPrinter", SetLastError=true)]
+  public static extern bool EndDocPrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint="StartPagePrinter", SetLastError=true)]
+  public static extern bool StartPagePrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint="EndPagePrinter", SetLastError=true)]
+  public static extern bool EndPagePrinter(IntPtr hPrinter);
+  [DllImport("winspool.Drv", EntryPoint="WritePrinter", SetLastError=true)]
+  public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);
+  public static void SendFile(string printerName, string filePath) {{
+    byte[] data = File.ReadAllBytes(filePath);
+    IntPtr hPrinter;
+    if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero)) throw new Exception("No se pudo abrir impresora " + printerName);
+    try {{
+      var di = new DOCINFOA {{ pDocName = "ELIANA POS", pDataType = "RAW" }};
+      if (!StartDocPrinter(hPrinter, 1, di)) throw new Exception("StartDocPrinter failed");
+      if (!StartPagePrinter(hPrinter)) throw new Exception("StartPagePrinter failed");
+      IntPtr unmanaged = Marshal.AllocCoTaskMem(data.Length);
+      Marshal.Copy(data, 0, unmanaged, data.Length);
+      int written;
+      WritePrinter(hPrinter, unmanaged, data.Length, out written);
+      Marshal.FreeCoTaskMem(unmanaged);
+      EndPagePrinter(hPrinter);
+      EndDocPrinter(hPrinter);
+    }} finally {{
+      ClosePrinter(hPrinter);
+    }}
+  }}
+}}
+'@
+Add-Type -TypeDefinition $code -Language CSharp
+[RawPrinterHelper]::SendFile('{safe_name}', '{safe_path}')
+"#
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let _ = fs::remove_file(&tmp_bin);
+    match out {
+        Ok(res) if res.status.success() => Ok(()),
+        Ok(res) => Err(String::from_utf8_lossy(&res.stderr).trim().to_string()),
+        Err(e) => Err(format!("Error ejecutando spooler Windows: {}", e)),
+    }
+}
+
+#[cfg(not(windows))]
+fn send_raw_bytes_windows_printer(_printer_name: &str, _bytes: &[u8]) -> Result<(), String> {
+    Err("Impresión USB directa solo soportada en Windows".into())
+}
+
+#[tauri::command]
+fn scan_lan_printers() -> Vec<String> {
+    let local = get_local_ip();
+    let parts: Vec<&str> = local.split('.').collect();
+    if parts.len() != 4 {
+        return Vec::new();
+    }
+    let prefix = format!("{}.{}.{}", parts[0], parts[1], parts[2]);
+    let found = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut handles = Vec::new();
+
+    for batch_start in (1..=254u16).step_by(32) {
+        let batch_end = (batch_start + 31).min(254);
+        let pfx = prefix.clone();
+        let found_ref = found.clone();
+        handles.push(thread::spawn(move || {
+            for host in batch_start..=batch_end {
+                let addr_str = format!("{}.{}:9100", pfx, host);
+                if let Ok(parsed) = addr_str.parse() {
+                    if TcpStream::connect_timeout(&parsed, Duration::from_millis(240)).is_ok() {
+                        if let Ok(mut list) = found_ref.lock() {
+                            list.push(addr_str);
+                        }
+                    }
+                }
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+    let mut result = found.lock().map(|g| g.clone()).unwrap_or_default();
+    result.sort();
+    result
+}
+
+#[tauri::command]
+fn list_windows_printers() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        if let Ok(out) = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Get-Printer | Select-Object -ExpandProperty Name"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty() && !l.starts_with("Microsoft ") && !l.eq_ignore_ascii_case("OneNote (Desktop)") && !l.eq_ignore_ascii_case("Fax"))
+                    .collect();
+            }
+        }
+    }
+    Vec::new()
+}
+
 #[tauri::command]
 fn test_printer_connection(printer_ip: String) -> Result<String, String> {
+    if let Some(usb_name) = printer_ip.strip_prefix("usb:") {
+        let list = list_windows_printers();
+        if list.iter().any(|p| p.eq_ignore_ascii_case(usb_name.trim())) {
+            return Ok(format!("Impresora USB '{}' lista en Windows", usb_name.trim()));
+        }
+        return Err(format!("No se encontró impresora USB '{}'", usb_name.trim()));
+    }
     let addr = if printer_ip.contains(':') {
         printer_ip
     } else {
@@ -2241,6 +2384,16 @@ fn get_desktop_diagnostics(state: State<'_, LanHealthState>) -> serde_json::Valu
 
 #[tauri::command]
 fn print_escpos_ticket(printer_ip: String, content: String) -> Result<String, String> {
+    // ESC @ (init) + ESC t 2 (PC850 Multilingual) + texto CP850 + GS V B 0 (corte)
+    let mut payload: Vec<u8> = vec![0x1B, 0x40, 0x1B, 0x74, 0x02];
+    payload.extend_from_slice(&encode_cp850(&content));
+    payload.extend_from_slice(&[0x1D, 0x56, 0x42, 0x00]);
+
+    if let Some(usb_name) = printer_ip.strip_prefix("usb:") {
+        send_raw_bytes_windows_printer(usb_name.trim(), &payload)?;
+        return Ok("Impreso correctamente por USB".into());
+    }
+
     let addr = if printer_ip.contains(':') {
         printer_ip
     } else {
@@ -2253,11 +2406,6 @@ fn print_escpos_ticket(printer_ip: String, content: String) -> Result<String, St
     )
     .map_err(|e| format!("No se pudo conectar con impresora {}: {}", addr, e))?;
 
-    // ESC @ (init) + ESC t 2 (PC850 Multilingual) + texto CP850 + GS V B 0 (corte)
-    let mut payload: Vec<u8> = vec![0x1B, 0x40, 0x1B, 0x74, 0x02];
-    payload.extend_from_slice(&encode_cp850(&content));
-    payload.extend_from_slice(&[0x1D, 0x56, 0x42, 0x00]);
-
     stream
         .write_all(&payload)
         .map_err(|e| format!("Error enviando tirilla: {}", e))?;
@@ -2267,6 +2415,20 @@ fn print_escpos_ticket(printer_ip: String, content: String) -> Result<String, St
 
 #[tauri::command]
 fn open_cash_drawer(printer_ip: String, model: Option<String>) -> Result<String, String> {
+    // Perfiles de pulso RJ11 24V (incluye pulso dual 3nStar RPT006 + CD350 Pin 2 y Pin 5)
+    let pulse: Vec<u8> = match model.unwrap_or_else(|| "EPSON_STD".into()).as_str() {
+        "STAR_TSP" => vec![0x07],
+        "POSLINE" => vec![27, 112, 48, 55, 121],
+        "CITIZEN" => vec![27, 112, 0, 50, 250],
+        "3NSTAR_CD350" | "3NSTAR_RPT006" => vec![27, 112, 0, 25, 250, 27, 112, 1, 25, 250],
+        _ => vec![27, 112, 0, 25, 250, 27, 112, 1, 25, 250],
+    };
+
+    if let Some(usb_name) = printer_ip.strip_prefix("usb:") {
+        send_raw_bytes_windows_printer(usb_name.trim(), &pulse)?;
+        return Ok("Cajón abierto por USB".into());
+    }
+
     let addr = if printer_ip.contains(':') {
         printer_ip
     } else {
@@ -2278,14 +2440,6 @@ fn open_cash_drawer(printer_ip: String, model: Option<String>) -> Result<String,
         Duration::from_secs(2),
     )
     .map_err(|e| format!("No se pudo conectar con impresora {}: {}", addr, e))?;
-
-    // Perfiles de pulso RJ11 extraídos para Epson, Star, Citizen y PosLine
-    let pulse: Vec<u8> = match model.unwrap_or_else(|| "EPSON_STD".into()).as_str() {
-        "STAR_TSP" => vec![0x07],
-        "POSLINE" => vec![27, 112, 48, 55, 121],
-        "CITIZEN" => vec![27, 112, 0, 50, 250],
-        _ => vec![27, 112, 0, 25, 250],
-    };
 
     stream
         .write_all(&pulse)
@@ -2451,6 +2605,8 @@ fn main() {
             get_app_version,
             check_app_update,
             install_and_restart_update,
+            scan_lan_printers,
+            list_windows_printers,
             test_printer_connection,
             get_desktop_diagnostics
         ])

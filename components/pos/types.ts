@@ -1,6 +1,25 @@
 import type { CargoPermissions, PosCargoRecord } from '@/lib/rbacPermissions';
 
-export type PosTab = 'VENTAS' | 'MESAS' | 'DOMICILIOS' | 'PRODUCTOS' | 'INVENTARIO' | 'VENTAS_DIA' | 'CORTE';
+export type PosTab = 'VENTAS' | 'MESAS' | 'DOMICILIOS' | 'COCINA' | 'PRODUCTOS' | 'INVENTARIO' | 'VENTAS_DIA' | 'CORTE';
+
+export type EstadoCocinaKds = 'PENDIENTE' | 'NUEVO' | 'PREPARANDO' | 'LISTO' | 'ENTREGADO';
+
+export interface PosDispositivo {
+  id: string;
+  nombre: string;
+  tipo: 'IMPRESORA_TERMICA' | 'CAJON_MONEDERO' | 'PANTALLA_KDS' | 'LECTOR_BARRAS';
+  conexion: 'LAN_9100' | 'USB_WINDOWS' | 'HID_USB' | 'TERMINAL_APP';
+  direccion: string;
+  rol_uso: 'RECIBOS_CAJA' | 'COMANDAS_COCINA' | 'AMBOS' | 'KDS_COCINA' | 'SIN_ASIGNAR';
+  caja_asignada_id?: string | null;
+  tiene_monedero_rj11: boolean;
+  modelo_hardware: string;
+  ancho_papel: number;
+  es_contingencia_cocina: boolean;
+  estado_conexion: string;
+  ultima_deteccion_at?: string | null;
+  activo: boolean;
+}
 
 export type PosCargo = PosCargoRecord;
 
@@ -68,6 +87,11 @@ export interface PosOrdenItem {
   notas_comanda: string | null;
   componentes_compuesto?: ComponenteCompuestoElegido[] | null;
   estado_comanda: 'PENDIENTE' | 'COMANDADO' | 'ENTREGADO' | 'ANULADO';
+  estado_kds?: 'PENDIENTE' | 'NUEVO' | 'PREPARANDO' | 'LISTO' | 'ENTREGADO' | 'CANCELADO';
+  comandado_at?: string | null;
+  anulado_por?: string | null;
+  motivo_anulacion?: string | null;
+  autorizado_anulacion_por?: string | null;
 }
 
 export interface PosOrdenPago {
@@ -132,6 +156,8 @@ export interface PosOrden {
   efectivo_recibido?: number;
   cambio_entregado?: number;
   estado: 'ABIERTA' | 'PRECUENTA' | 'FACTURADA' | 'ANULADA';
+  estado_cocina?: EstadoCocinaKds;
+  cocina_updated_at?: string | null;
   precuenta_impresa_veces: number;
   bloqueada_cobro_por?: string | null;
   bloqueada_cobro_hasta?: string | null;
@@ -182,6 +208,7 @@ export interface PosCategoria {
   nombre: string;
   es_inventariable: boolean;
   orden?: number;
+  activa?: boolean;
 }
 
 export interface PosZona {

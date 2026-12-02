@@ -97,6 +97,8 @@ import PosCashFlowModal from '@/components/pos/PosCashFlowModal';
 import PosInventoryModule from '@/components/pos/PosInventoryModule';
 import PosCheckoutModal from '@/components/pos/PosCheckoutModal';
 import PosSupervisorPinModal from '@/components/pos/PosSupervisorPinModal';
+import PosCancelCommandedItemModal from '@/components/pos/PosCancelCommandedItemModal';
+import KitchenKanbanBoard from '@/components/cocina/KitchenKanbanBoard';
 import PosWaiterPinGate from '@/components/pos/PosWaiterPinGate';
 import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
 import {
@@ -125,6 +127,7 @@ import type {
   OperarioPos,
   PosCaja,
   PosCategoria,
+  PosDispositivo,
   PosMesa,
   PosOrden,
   PosOrdenItem,
@@ -324,7 +327,7 @@ export default function PosAppShell({
   const [domTelefono, setDomTelefono] = useState('');
   const [domDireccion, setDomDireccion] = useState('');
   const [domCostoEnvio, setDomCostoEnvio] = useState(4000);
-  const [domRepartidor, setDomRepartidor] = useState('Domiciliario 1');
+  const [domRepartidor, setDomRepartidor] = useState('');
 
   const [showBuscarModal, setShowBuscarModal] = useState(false);
   const [buscarQuery, setBuscarQuery] = useState('');
@@ -351,6 +354,10 @@ export default function PosAppShell({
   const [showCancelarTicketModal, setShowCancelarTicketModal] = useState(false);
   const [operarios, setOperarios] = useState<OperarioPos[]>([]);
   const [categorias, setCategorias] = useState<PosCategoria[]>([]);
+  const [zonasReales, setZonasReales] = useState<Array<{ id: string; nombre: string }>>([]);
+  const [dispositivos, setDispositivos] = useState<PosDispositivo[]>([]);
+  const [cancelCommandedTarget, setCancelCommandedTarget] = useState<PosOrdenItem | null>(null);
+  const [cancelCommandedError, setCancelCommandedError] = useState<string | null>(null);
   const [showMoreToolsMenu, setShowMoreToolsMenu] = useState(false);
   const [showAsignarMesaModal, setShowAsignarMesaModal] = useState(false);
   const [focusedAsignarMesaIdx, setFocusedAsignarMesaIdx] = useState(0);
@@ -441,20 +448,45 @@ export default function PosAppShell({
     });
   }, []);
 
+  const resolvePrinterTarget = useCallback(
+    (kind: 'CAJA' | 'COCINA') => {
+      const activos = dispositivos.filter((d) => d.tipo === 'IMPRESORA_TERMICA' && d.activo);
+      if (kind === 'COCINA') {
+        const contingencia = activos.find((d) => d.es_contingencia_cocina);
+        if (contingencia?.direccion) return contingencia.direccion;
+        const cocina = activos.find((d) => d.rol_uso === 'COMANDAS_COCINA' || d.rol_uso === 'AMBOS');
+        if (cocina?.direccion) return cocina.direccion;
+        return posConfig.ipImpresora;
+      }
+      if (boundCaja?.id) {
+        const mine = activos.find(
+          (d) =>
+            d.caja_asignada_id === boundCaja.id &&
+            (d.rol_uso === 'RECIBOS_CAJA' || d.rol_uso === 'AMBOS')
+        );
+        if (mine?.direccion) return mine.direccion;
+      }
+      const fallbackCaja = activos.find((d) => d.rol_uso === 'RECIBOS_CAJA' || d.rol_uso === 'AMBOS');
+      return fallbackCaja?.direccion || posConfig.ipImpresora;
+    },
+    [dispositivos, boundCaja?.id, posConfig.ipImpresora]
+  );
+
   const safePrintTicket = useCallback(
-    async (ticket: ThermalTicketData) => {
-      const res = await printThermalTicket(ticket);
+    async (ticket: ThermalTicketData, targetKind: 'CAJA' | 'COCINA' = 'CAJA') => {
+      const targetIp = resolvePrinterTarget(targetKind);
+      const res = await printThermalTicket(ticket, targetIp);
       if (!res.ok) {
         const errMsg = res.error || 'Error de conexión con impresora térmica';
         setFailedPrints((prev) => [
           ...prev,
           { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ticket, error: errMsg },
         ]);
-        notify('err', `Error imprimiendo: ${errMsg}`);
+        notify('err', `Error imprimiendo (${targetKind}): ${errMsg}`);
       }
       return res;
     },
-    [notify]
+    [notify, resolvePrinterTarget]
   );
 
   const focusCapture = useCallback(() => {
@@ -593,6 +625,8 @@ export default function PosAppShell({
     if (Array.isArray(data.movimientosInventario)) setMovimientosInventario(data.movimientosInventario as InventarioMovimiento[]);
     if (Array.isArray(data.operarios)) setOperarios(data.operarios as OperarioPos[]);
     if (Array.isArray(data.categorias)) setCategorias(data.categorias as PosCategoria[]);
+    if (Array.isArray(data.zonas)) setZonasReales(data.zonas as Array<{ id: string; nombre: string }>);
+    if (Array.isArray(data.dispositivos)) setDispositivos(data.dispositivos as PosDispositivo[]);
     if (Array.isArray(data.cajasAbiertasHoy)) setCajasAbiertasHoy(data.cajasAbiertasHoy as string[]);
     setJornadaCerradaTotal(Boolean(data.jornadaCerradaTotal));
   }, []);
@@ -1108,9 +1142,31 @@ export default function PosAppShell({
 
   const categoriasProductos = useMemo(() => {
     const cats = new Set<string>();
-    productos.forEach((p) => cats.add(p.categoria || 'General'));
+    if (categorias.length > 0) {
+      categorias
+        .filter((c) => c.activa !== false && c.nombre && c.nombre.toUpperCase() !== 'MENU DEL DIA' && c.nombre.toUpperCase() !== 'MENÚ DEL DÍA')
+        .forEach((c) => cats.add(c.nombre));
+    } else {
+      productos.forEach((p) => cats.add(p.categoria || 'General'));
+    }
     return ['TODAS', 'MENÚ DEL DÍA', ...Array.from(cats)];
-  }, [productos]);
+  }, [categorias, productos]);
+
+  const domiciliariosReales = useMemo(
+    () =>
+      operarios.filter(
+        (o) => o.es_domiciliario || (o.cargo_area || '').toLowerCase().includes('domicil')
+      ),
+    [operarios]
+  );
+
+  useEffect(() => {
+    if (domiciliariosReales.length === 1 && domRepartidor !== domiciliariosReales[0].nombre_cajero) {
+      setDomRepartidor(domiciliariosReales[0].nombre_cajero);
+    } else if (domiciliariosReales.length > 0 && !domiciliariosReales.some((d) => d.nombre_cajero === domRepartidor)) {
+      setDomRepartidor(domiciliariosReales[0].nombre_cajero);
+    }
+  }, [domiciliariosReales, domRepartidor]);
 
   const productosFiltrados = useMemo(() => {
     const q = captureInput.trim().toLowerCase();
@@ -1144,7 +1200,13 @@ export default function PosAppShell({
       .slice(0, 8);
   }, [productos, verificadorQuery]);
 
-  const zonasDisponibles = useMemo(() => ['Todas', ...(posConfig.zonasMesas || [])], [posConfig.zonasMesas]);
+  const zonasDisponibles = useMemo(() => {
+    if (zonasReales.length > 0) {
+      return ['Todas', ...zonasReales.map((z) => z.nombre)];
+    }
+    const fromMesas = Array.from(new Set(mesas.map((m) => m.zona).filter(Boolean)));
+    return ['Todas', ...fromMesas];
+  }, [zonasReales, mesas]);
 
   const mesasFiltradas = useMemo(() => {
     if (zonaFiltro === 'Todas') return mesas;
@@ -1450,13 +1512,10 @@ export default function PosAppShell({
   const handleAnularItem = useCallback(
     async (item: PosOrdenItem) => {
       if (!ordenActiva) return;
-      let motivo = 'Ajuste en caja';
-      if (item.estado_comanda === 'COMANDADO') {
-        const resp = window.prompt(
-          `El ítem "${item.nombre_producto}" ya fue enviado a preparación. Ingresa el motivo:`
-        );
-        if (!resp || !resp.trim()) return;
-        motivo = resp.trim();
+      if (item.estado_comanda !== 'PENDIENTE' || Boolean(item.comandado_at)) {
+        setCancelCommandedError(null);
+        setCancelCommandedTarget(item);
+        return;
       }
       const currentIdx = itemsActivos.findIndex((i) => i.id === item.id);
       const remaining = itemsActivos.filter((i) => i.id !== item.id);
@@ -1470,7 +1529,7 @@ export default function PosAppShell({
         await executePosAction('ANULAR_ITEM_ORDEN', {
           item_id: item.id,
           orden_id: ordenActiva.id,
-          motivo,
+          motivo: 'Ajuste antes de comandar',
           usuario: cajeroNombre,
         });
         setSelectedItemId(nextSelected);
@@ -1484,6 +1543,69 @@ export default function PosAppShell({
     },
     [ordenActiva, itemsActivos, cajeroNombre, executePosAction, fetchPosState, notify]
   );
+
+  const handleConfirmCancelCommanded = async ({
+    motivo,
+    supervisorPin,
+    reenviarComanda,
+  }: {
+    motivo: string;
+    supervisorPin: string;
+    reenviarComanda: boolean;
+  }) => {
+    if (!ordenActiva || !cancelCommandedTarget) return;
+    const targetItem = cancelCommandedTarget;
+    setCancelCommandedError(null);
+    setBusyAction(true);
+    try {
+      await executePosAction('ANULAR_ITEM_ORDEN', {
+        item_id: targetItem.id,
+        orden_id: ordenActiva.id,
+        motivo,
+        supervisor_pin: supervisorPin,
+        usuario: cajeroNombre,
+      });
+
+      if (reenviarComanda) {
+        await safePrintTicket(
+          {
+            titulo: 'CANCELACION EN COCINA',
+            subtitulo: 'NO PREPARAR / ITEM DEVUELTO',
+            consecutivo: ordenActiva.consecutivo,
+            fecha: new Date().toLocaleString('es-CO'),
+            caja: cajaNombre,
+            cajero: cajeroNombre,
+            canal: ordenActiva.canal_venta,
+            mesaNumero: ordenActiva.mesa_numero,
+            clienteNombre: ordenActiva.cliente_nombre,
+            items: [
+              {
+                nombre: `CANCELADO: ${targetItem.nombre_producto}`,
+                cantidad: targetItem.cantidad,
+                precioUnitario: 0,
+                subtotal: 0,
+                notas: `Motivo: ${motivo}`,
+              },
+            ],
+            subtotal: 0,
+            total: 0,
+          },
+          'COCINA'
+        );
+      }
+
+      setCancelCommandedTarget(null);
+      await fetchPosState();
+      focusCapture();
+      notify('ok', `"${targetItem.nombre_producto}" anulado y actualizado en Cocina.`);
+    } catch (e: unknown) {
+      setCancelCommandedError(
+        e instanceof Error ? e.message : 'Clave administrativa incorrecta o error anulando.'
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
 
   const handleCambiarCantidadItem = useCallback(
     async (item: PosOrdenItem, delta: number) => {
@@ -1611,43 +1733,40 @@ export default function PosAppShell({
               porEstacion[est].push(it);
             }
           }
-          for (const [est, its] of Object.entries(porEstacion)) {
+          for (const [, its] of Object.entries(porEstacion)) {
             if (its.length > 0) {
-              await safePrintTicket({
-                titulo: `COMANDA - ${est}`,
-                consecutivo: ordenActiva.consecutivo,
-                fecha: new Date().toLocaleString('es-CO'),
-                caja: cajaNombre,
-                cajero: cajeroNombre,
-                canal: ordenActiva.canal_venta,
-                mesaNumero: ordenActiva.mesa_numero,
-                clienteNombre: ordenActiva.cliente_nombre,
-                items: its.map((x) => ({
-                  nombre: x.nombre_producto,
-                  cantidad: x.cantidad,
-                  precioUnitario: x.precio_unitario,
-                  subtotal: x.subtotal,
-                  notas: x.notas_comanda,
-                })),
-                subtotal: its.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-                total: its.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-              });
+              await safePrintTicket(
+                {
+                  titulo: 'COMANDA COCINA',
+                  consecutivo: ordenActiva.consecutivo,
+                  fecha: new Date().toLocaleString('es-CO'),
+                  caja: cajaNombre,
+                  cajero: cajeroNombre,
+                  canal: ordenActiva.canal_venta,
+                  mesaNumero: ordenActiva.mesa_numero,
+                  clienteNombre: ordenActiva.cliente_nombre,
+                  items: its.map((x) => ({
+                    nombre: x.nombre_producto,
+                    cantidad: x.cantidad,
+                    precioUnitario: x.precio_unitario,
+                    subtotal: x.subtotal,
+                    notas: x.notas_comanda,
+                  })),
+                  subtotal: its.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+                  total: its.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+                },
+                'COCINA'
+              );
             }
           }
           await fetchPosState();
           focusCapture();
           notify('ok', `Comanda enviada (${pendientes.length} ítems).`);
         } else {
-          // Reenvío completo de comanda ya enviada
-          const porEst: Record<string, PosOrdenItem[]> = {};
-          for (const it of itemsActivos) {
-            const est = it.estacion_comanda || 'COCINA_PARRILLA';
-            if (!porEst[est]) porEst[est] = [];
-            porEst[est].push(it);
-          }
-          for (const [est, its] of Object.entries(porEst)) {
-            await safePrintTicket({
-              titulo: `REENVÍO COMANDA - ${est}`,
+          // Reenvío completo unificado de comanda ya enviada
+          await safePrintTicket(
+            {
+              titulo: 'REENVÍO COMANDA COCINA',
               consecutivo: ordenActiva.consecutivo,
               fecha: new Date().toLocaleString('es-CO'),
               caja: cajaNombre,
@@ -1655,17 +1774,18 @@ export default function PosAppShell({
               canal: ordenActiva.canal_venta,
               mesaNumero: ordenActiva.mesa_numero,
               clienteNombre: ordenActiva.cliente_nombre,
-              items: its.map((x) => ({
+              items: itemsActivos.map((x) => ({
                 nombre: x.nombre_producto,
                 cantidad: x.cantidad,
                 precioUnitario: x.precio_unitario,
                 subtotal: x.subtotal,
                 notas: x.notas_comanda,
               })),
-              subtotal: its.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-              total: its.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-            });
-          }
+              subtotal: itemsActivos.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+              total: itemsActivos.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+            },
+            'COCINA'
+          );
           setShowReenviarComandaModal(false);
           focusCapture();
           notify('ok', `Comanda reenviada a cocina (${itemsActivos.length} ítems).`);
@@ -1676,47 +1796,65 @@ export default function PosAppShell({
         setBusyAction(false);
       }
     },
-    [ordenActiva, itemsActivos, cajaNombre, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify]
+    [ordenActiva, itemsActivos, cajaNombre, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, safePrintTicket]
   );
 
-  const handleImprimirPrecuenta = async () => {
+  const handleImprimirPrecuenta = useCallback(async () => {
     if (!ordenActiva) return;
     setBusyAction(true);
     try {
       await executePosAction('IMPRIMIR_PRECUENTA', { orden_id: ordenActiva.id });
-      const propinaSug = posConfig.habilitaPropinas
-        ? Math.round(ordenActiva.subtotal_bruto * (posConfig.porcentajePropinaSugerida / 100))
-        : 0;
-      await safePrintTicket({
-        titulo: 'PRECUENTA',
-        subtitulo: 'Documento informativo - No es factura',
-        consecutivo: ordenActiva.consecutivo,
-        fecha: new Date().toLocaleString('es-CO'),
-        caja: cajaNombre,
-        cajero: cajeroNombre,
-        canal: ordenActiva.canal_venta,
-        mesaNumero: ordenActiva.mesa_numero,
-        clienteNombre: ordenActiva.cliente_nombre,
-        items: itemsActivos.map((it) => ({
+      // Incluir ítems activos + ítems que alcanzaron a comandarse pero fueron devueltos (en $0)
+      const devueltosComandados = (ordenActiva.items || []).filter(
+        (it) =>
+          it.estado_comanda === 'ANULADO' &&
+          (Boolean(it.comandado_at) || it.estado_kds === 'CANCELADO')
+      );
+      const precuentaItems = [
+        ...itemsActivos.map((it) => ({
           nombre: it.nombre_producto,
           cantidad: it.cantidad,
           precioUnitario: it.precio_unitario,
           subtotal: it.subtotal,
           notas: it.notas_comanda,
+          devuelto: false,
         })),
-        subtotal: ordenActiva.subtotal_bruto,
-        propina: propinaSug,
-        costoDomicilio: ordenActiva.costo_domicilio,
-        total: ordenActiva.subtotal_bruto + propinaSug + Number(ordenActiva.costo_domicilio || 0),
-      });
+        ...devueltosComandados.map((it) => ({
+          nombre: it.nombre_producto,
+          cantidad: it.cantidad,
+          precioUnitario: 0,
+          subtotal: 0,
+          notas: it.motivo_anulacion || undefined,
+          devuelto: true,
+        })),
+      ];
+      await safePrintTicket(
+        {
+          titulo: 'PRECUENTA',
+          subtitulo: 'Documento informativo - No es factura',
+          consecutivo: ordenActiva.consecutivo,
+          fecha: new Date().toLocaleString('es-CO'),
+          caja: cajaNombre,
+          cajero: cajeroNombre,
+          canal: ordenActiva.canal_venta,
+          mesaNumero: ordenActiva.mesa_numero,
+          clienteNombre: ordenActiva.cliente_nombre,
+          items: precuentaItems,
+          subtotal: ordenActiva.subtotal_bruto,
+          propina: 0,
+          costoDomicilio: ordenActiva.costo_domicilio,
+          total: ordenActiva.subtotal_bruto + Number(ordenActiva.costo_domicilio || 0),
+        },
+        'CAJA'
+      );
       await fetchPosState();
-      notify('ok', 'Precuenta impresa.');
+      notify('ok', 'Precuenta impresa (sin propina).');
     } catch (e: unknown) {
       notify('err', e instanceof Error ? e.message : 'Error imprimiendo precuenta');
     } finally {
       setBusyAction(false);
     }
-  };
+  }, [ordenActiva, itemsActivos, cajaNombre, cajeroNombre, executePosAction, fetchPosState, notify, safePrintTicket]);
 
   const abrirModalCobro = useCallback(async () => {
     if (isComanderoMode) {
@@ -2280,6 +2418,7 @@ export default function PosAppShell({
         Boolean(compoundWizardProd) ||
         Boolean(domiciliarioTargetOrden) ||
         Boolean(supervisorPrompt) ||
+        Boolean(cancelCommandedTarget) ||
         showCreditosModal ||
         showSettingsModal ||
         showBuscarModal ||
@@ -2303,6 +2442,11 @@ export default function PosAppShell({
         setActiveTab('MESAS');
         setMesasNavZone('NONE');
         setFocusedMesaIndex(0);
+        return;
+      }
+      if (e.key === 'F3' && e.shiftKey && posConfig.habilitaComandasCocina) {
+        e.preventDefault();
+        setActiveTab('COCINA');
         return;
       }
       if (e.key === 'F3') { e.preventDefault(); if (!isComanderoMode) setActiveTab('PRODUCTOS'); return; }
@@ -2345,6 +2489,18 @@ export default function PosAppShell({
         return;
       }
       if (e.key === 'F12') { e.preventDefault(); if (!isComanderoMode) void abrirModalCobro(); return; }
+
+      // Atajo rápido: Alt+P o Shift+F6 (Imprimir Precuenta)
+      if (
+        !isAnyModalOpen &&
+        ordenActiva &&
+        itemsActivos.length > 0 &&
+        ((e.altKey && e.key.toLowerCase() === 'p') || (e.shiftKey && e.key === 'F6'))
+      ) {
+        e.preventDefault();
+        void handleImprimirPrecuenta();
+        return;
+      }
 
       // Atajo fácil para Asignar Cliente / Personal: Alt+C o Ctrl+B
       if (
@@ -2829,9 +2985,9 @@ export default function PosAppShell({
     showMayoreoModal, showArtComunModal, showDomicilioModal, showVentasDiaModal, showCreditosModal,
     showSettingsModal, showExitModal, showCancelarTicketModal, showAsignarMeseroModal, showAsignarMesaModal, showReenviarComandaModal,
     reenviarComandaFocusBtn, focusedMeseroIdx, focusedAsignarMesaIdx, mesas, operarios,
-    notaItemTarget, cashFlowModal, abrirModalCobro, openAsignarMesaModal, handleAsignarMesaSeleccionada, focusCapture, handleAbrirMayoreo, executePosAction, fetchPosState, notify,
+    notaItemTarget, cashFlowModal, cancelCommandedTarget, abrirModalCobro, openAsignarMesaModal, handleAsignarMesaSeleccionada, focusCapture, handleAbrirMayoreo, executePosAction, fetchPosState, notify,
     handleAbrirMesa, handleAgregarProducto, handleAnularItem, handleCambiarCantidadItem,
-    handleCambiarSiguienteTicket, handleCambiarTicketDireccion, handleDesasignarAMostrador, handleEnviarComanda, handleNuevaVentaMostrador,
+    handleCambiarSiguienteTicket, handleCambiarTicketDireccion, handleDesasignarAMostrador, handleEnviarComanda, handleImprimirPrecuenta, handleNuevaVentaMostrador,
   ]);
 
   const handleCaptureSubmit = (e: React.FormEvent) => {
@@ -2868,6 +3024,14 @@ export default function PosAppShell({
         fKey: 'Shift+F2',
         label: `Domicilios (${ordenesDomicilio.filter((d) => d.estado !== 'FACTURADA').length})`,
         icon: Bike,
+      });
+    }
+    if (posConfig.habilitaComandasCocina) {
+      mods.push({
+        key: 'COCINA',
+        fKey: 'Shift+F3',
+        label: 'Cocina (Kanban)',
+        icon: ChefHat,
       });
     }
     if (!isComanderoMode) {
@@ -3242,7 +3406,7 @@ export default function PosAppShell({
             ) : (
               <button
                 onClick={async () => {
-                  await openCashDrawer();
+                  await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
                   await executePosAction('REGISTRAR_APERTURA_CAJON_SIN_VENTA', {});
                   notify('ok', 'Cajón monedero abierto.');
                 }}
@@ -3353,7 +3517,7 @@ export default function PosAppShell({
           ) : (
             <button
               onClick={async () => {
-                await openCashDrawer();
+                await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
                 await executePosAction('REGISTRAR_APERTURA_CAJON_SIN_VENTA', {});
                 notify('ok', 'Cajón monedero abierto.');
               }}
@@ -4221,9 +4385,16 @@ export default function PosAppShell({
                       <ChefHat className="w-3.5 h-3.5 text-zinc-600" />
                       F6 - Comandar
                     </button>
-                    <button onClick={handleImprimirPrecuenta} disabled={!ordenActiva || itemsActivos.length === 0 || busyAction} className="px-2.5 py-1 rounded-md border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-40 text-xs font-semibold text-zinc-700 flex items-center gap-1 cursor-pointer">
-                      <Printer className="w-3.5 h-3.5 text-zinc-600" />
-                      Precuenta
+                    <button
+                      onClick={() => void handleImprimirPrecuenta()}
+                      disabled={!ordenActiva || itemsActivos.length === 0 || busyAction}
+                      className="px-3 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-40 text-xs font-bold text-indigo-900 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Receipt className="w-3.5 h-3.5 text-indigo-700" />
+                      <span>Precuenta</span>
+                      <span className="eliana-kbd px-1 py-0.5 rounded bg-white border border-indigo-200 text-[10px] font-mono font-bold text-indigo-700">
+                        ALT+P
+                      </span>
                     </button>
                   </>
                 )}
@@ -4378,6 +4549,23 @@ export default function PosAppShell({
                             Caja: {m.caja_ocupante || m.orden_activa.caja_nombre}
                           </span>
                         )}
+                        {m.orden_activa.estado_cocina && m.orden_activa.estado_cocina !== 'PENDIENTE' && m.orden_activa.estado_cocina !== 'ENTREGADO' && (
+                          <span
+                            className={`inline-block px-1.5 py-0.5 border text-[10px] font-bold ${
+                              m.orden_activa.estado_cocina === 'LISTO'
+                                ? 'bg-emerald-600 text-white border-emerald-700'
+                                : m.orden_activa.estado_cocina === 'PREPARANDO'
+                                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                  : 'bg-blue-100 text-blue-900 border-blue-300'
+                            }`}
+                          >
+                            {m.orden_activa.estado_cocina === 'LISTO'
+                              ? 'Cocina: ¡Listo!'
+                              : m.orden_activa.estado_cocina === 'PREPARANDO'
+                                ? 'Cocina: Preparando'
+                                : 'Cocina: Nuevo'}
+                          </span>
+                        )}
                         {(m.orden_activa.pagos_detalle?.length || 0) > 0 && (() => {
                           const abonado = (m.orden_activa.pagos_detalle || []).reduce(
                             (a, p) => a + Number(p.monto_aplicado || 0),
@@ -4403,6 +4591,33 @@ export default function PosAppShell({
       )}
 
       {/* ==================== DOMICILIOS ==================== */}
+      {activeTab === 'COCINA' && posConfig.habilitaComandasCocina && (
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <KitchenKanbanBoard
+            ordenes={ordenes}
+            nowMs={shiftNowMs}
+            themeMode={themeMode}
+            busy={busyAction}
+            onRefresh={() => void fetchPosState('live')}
+            onMoveEstado={async (ordenId, nextEstado) => {
+              setOrdenes((prev) =>
+                prev.map((o) => (o.id === ordenId ? { ...o, estado_cocina: nextEstado } : o))
+              );
+              try {
+                await posFetch('/api/pos/kds', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ orden_id: ordenId, estado_cocina: nextEstado }),
+                });
+                void fetchPosState('live');
+              } catch (err: unknown) {
+                notify('err', err instanceof Error ? err.message : 'Error actualizando cocina');
+              }
+            }}
+          />
+        </div>
+      )}
+
       {activeTab === 'DOMICILIOS' && posConfig.habilitaDomicilios && (
         <div className="flex-1 flex flex-col p-4 overflow-y-auto space-y-4 bg-zinc-100">
           <div className="flex items-center justify-between">
@@ -5263,28 +5478,31 @@ export default function PosAppShell({
 
             <div>
               <label className="block text-xs font-bold text-zinc-700 mb-1.5">Seleccionar Domiciliario:</label>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {(operarios.filter((o) => o.es_domiciliario || o.cargo_area.toLowerCase().includes('domicil')).length > 0
-                  ? operarios.filter((o) => o.es_domiciliario || o.cargo_area.toLowerCase().includes('domicil')).map((o) => o.nombre_cajero)
-                  : ['Domiciliario 1', 'Domiciliario 2', 'Domiciliario 3']
-                ).map((rep) => {
-                  const active = domRepartidor === rep;
-                  return (
-                    <button
-                      key={rep}
-                      type="button"
-                      onClick={() => setDomRepartidor(rep)}
-                      className={`py-3 px-2 rounded-xl border text-xs font-bold text-center cursor-pointer transition ${
-                        active
-                          ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                          : 'bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-blue-50'
-                      }`}
-                    >
-                      {rep}
-                    </button>
-                  );
-                })}
-              </div>
+              {domiciliariosReales.length === 0 ? (
+                <div className="p-2.5 bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
+                  No hay domiciliarios creados en Administración POS → Personal.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {domiciliariosReales.map((d) => d.nombre_cajero).map((rep) => {
+                    const active = domRepartidor === rep;
+                    return (
+                      <button
+                        key={rep}
+                        type="button"
+                        onClick={() => setDomRepartidor(rep)}
+                        className={`py-3 px-2 rounded-xl border text-xs font-bold text-center cursor-pointer transition ${
+                          active
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                            : 'bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-blue-50'
+                        }`}
+                      >
+                        {rep}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <button onClick={handleCrearDomicilio} className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm cursor-pointer">
@@ -5383,23 +5601,26 @@ export default function PosAppShell({
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {(operarios.filter((o) => o.es_domiciliario || o.cargo_area.toLowerCase().includes('domicil')).length > 0
-                ? operarios.filter((o) => o.es_domiciliario || o.cargo_area.toLowerCase().includes('domicil')).map((o) => o.nombre_cajero)
-                : ['Domiciliario 1', 'Domiciliario 2', 'Domiciliario 3']
-              ).map((rep) => (
-                <button
-                  key={rep}
-                  type="button"
-                  onClick={() => setDomiciliarioDraftName(rep)}
-                  className={`py-2.5 px-2 rounded-xl border text-xs font-bold cursor-pointer ${
-                    domiciliarioDraftName === rep
-                      ? 'bg-emerald-600 text-white border-emerald-600'
-                      : 'bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-emerald-50'
-                  }`}
-                >
-                  {rep}
-                </button>
-              ))}
+              {domiciliariosReales.length === 0 ? (
+                <div className="col-span-full p-2.5 bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
+                  No hay domiciliarios creados en Administración POS.
+                </div>
+              ) : (
+                domiciliariosReales.map((o) => o.nombre_cajero).map((rep) => (
+                  <button
+                    key={rep}
+                    type="button"
+                    onClick={() => setDomiciliarioDraftName(rep)}
+                    className={`py-2.5 px-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                      domiciliarioDraftName === rep
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {rep}
+                  </button>
+                ))
+              )}
             </div>
 
             <input
@@ -5444,6 +5665,18 @@ export default function PosAppShell({
             </div>
           </div>
         </div>
+      )}
+      {cancelCommandedTarget && (
+        <PosCancelCommandedItemModal
+          item={cancelCommandedTarget}
+          busyAction={busyAction}
+          errorMsg={cancelCommandedError}
+          onConfirmCancel={handleConfirmCancelCommanded}
+          onClose={() => {
+            setCancelCommandedTarget(null);
+            setCancelCommandedError(null);
+          }}
+        />
       )}
     </div>
   );

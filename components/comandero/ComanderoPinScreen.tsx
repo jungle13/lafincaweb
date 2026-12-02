@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Lock, Moon, RefreshCw, Settings, Sun, UserCheck, X } from 'lucide-react';
+import { ChefHat, Lock, Moon, RefreshCw, Settings, Sun, UserCheck, X } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero/comanderoTheme';
 import { hashWaiterPin } from '@/lib/posMultiTerminal';
@@ -16,6 +16,7 @@ interface ComanderoPinScreenProps {
   themeMode: 'LIGHT' | 'DARK';
   onToggleTheme: () => void;
   onOpenLanSetup: () => void;
+  onOpenKitchenKanban?: () => void;
   onRefreshState: () => void;
   onSelectWaiter: (waiter: OperarioPos) => void;
 }
@@ -28,6 +29,7 @@ export default function ComanderoPinScreen({
   themeMode,
   onToggleTheme,
   onOpenLanSetup,
+  onOpenKitchenKanban,
   onRefreshState,
   onSelectWaiter,
 }: ComanderoPinScreenProps) {
@@ -124,6 +126,17 @@ export default function ComanderoPinScreen({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenKitchenKanban && (
+            <button
+              type="button"
+              onClick={onOpenKitchenKanban}
+              title="Pantalla de Cocina (Kanban)"
+              className={`h-9 px-2.5 border ${t.secondaryBtn} flex items-center justify-center gap-1 font-mono text-[10px] font-bold uppercase cursor-pointer`}
+            >
+              <ChefHat className="w-4 h-4 text-blue-600" />
+              <span>Cocina</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onRefreshState}

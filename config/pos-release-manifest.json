@@ -1,10 +1,10 @@
 {
-  "appVersion": "1.3.0",
+  "appVersion": "1.4.0",
   "publishedAt": "2026-12-02",
   "releaseNotes": [
-    "Nuevo asistente inicial en 3 opciones (Caja Principal / Auxiliar / Comandero) con caché permanente y apertura automática del puerto :4545 en Firewall",
-    "Comanderos PC entran directo al PIN de 4 dígitos de meseros sin pedir usuario ni clave personal, y APK Android opera por Token seguro desde 4G o cualquier Wi-Fi sin IPs",
-    "Simplificación de Ajustes de Terminal (eliminada Llave LAN) y nuevo tema Blanco Puro (#FFFFFF) en Modo Claro"
+    "Auto-detección de impresoras térmicas 3nStar RPT006 (Ethernet :9100 y USB Windows) y monederos 3nStar CD350 + desvío de contingencia en 1 clic",
+    "Nueva Pantalla de Cocina Kanban (Nuevo -> Preparando -> Listo) en PC, APK Android y Web (/cocina) + comanda única unificada",
+    "Coherencia 100% con BD (zonas, categorías, domiciliarios y personal reales), Precuenta sin propina (Alt+P) con devueltos en $0 y modal administrativo al anular ítems comandados"
   ],
   "modules": {
     "POS": {

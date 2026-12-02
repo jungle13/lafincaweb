@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Clock, LogOut, Moon, Plus, RefreshCw, Settings, Sun, Utensils } from 'lucide-react';
+import { ChefHat, Clock, LogOut, Moon, Plus, RefreshCw, Settings, Sun, Utensils } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero/comanderoTheme';
 import { formatMoney } from '@/lib/formatters';
@@ -20,6 +20,7 @@ interface ComanderoTablesScreenProps {
   themeMode: 'LIGHT' | 'DARK';
   onToggleTheme: () => void;
   onOpenLanSetup: () => void;
+  onOpenKitchenKanban?: () => void;
   onRefreshState: () => void;
   onLogoutWaiter: () => void;
   onSelectMesa: (mesa: PosMesa) => void;
@@ -40,6 +41,7 @@ export default function ComanderoTablesScreen({
   themeMode,
   onToggleTheme,
   onOpenLanSetup,
+  onOpenKitchenKanban,
   onRefreshState,
   onLogoutWaiter,
   onSelectMesa,
@@ -115,6 +117,16 @@ export default function ComanderoTablesScreen({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenKitchenKanban && (
+            <button
+              type="button"
+              onClick={onOpenKitchenKanban}
+              title="Ver Pantalla Cocina (Kanban)"
+              className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+            >
+              <ChefHat className="w-4 h-4 text-blue-600" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onRefreshState}
@@ -298,6 +310,25 @@ export default function ComanderoTablesScreen({
                       {precuenta ? 'PRECUENTA' : ocupada ? 'OCUPADA' : 'LIBRE'}
                     </span>
                   </div>
+                  {ocupada && ord?.estado_cocina && ord.estado_cocina !== 'PENDIENTE' && ord.estado_cocina !== 'ENTREGADO' && (
+                    <div className="mt-1">
+                      <span
+                        className={`inline-block font-mono text-[9px] font-bold px-1.5 py-0.5 border ${
+                          ord.estado_cocina === 'LISTO'
+                            ? 'bg-emerald-600 text-white border-emerald-700'
+                            : ord.estado_cocina === 'PREPARANDO'
+                              ? 'bg-amber-100 text-amber-900 border-amber-300'
+                              : 'bg-blue-100 text-blue-900 border-blue-300'
+                        }`}
+                      >
+                        {ord.estado_cocina === 'LISTO'
+                          ? 'COCINA: ¡LISTO!'
+                          : ord.estado_cocina === 'PREPARANDO'
+                            ? 'COCINA: PREPARANDO'
+                            : 'COCINA: NUEVO'}
+                      </span>
+                    </div>
+                  )}
 
                   <div className={`font-mono text-[10px] ${t.micro} mt-0.5 truncate`}>{m.zona}</div>
 

@@ -63,20 +63,6 @@ const CATEGORIAS_GASTO_DEFAULT = [
   'Varios / Otro',
 ];
 
-const CARGOS_SISTEMA_BASE: Array<{ id: string; label: string; match: string[] }> = [
-  { id: 'Personal Cocina', label: 'Personal Cocina', match: ['Personal Cocina'] },
-  {
-    id: 'Personal Servicio',
-    label: 'Personal Servicio',
-    match: ['Personal Servicio', 'Personal Caja / Servicio'],
-  },
-  {
-    id: 'Administrativos',
-    label: 'Administrativos',
-    match: ['Administrativos', 'Dueño / Gerencia'],
-  },
-];
-
 const UNIDADES_INSUMO = ['Kg', 'Und', 'Lt', 'Lb', 'Paq', 'Bulto', 'Gr'];
 const CATEGORIAS_INSUMO_RAPIDO = [
   'INSUMOS VARIOS',
@@ -210,15 +196,13 @@ export default function PosCashFlowModal({
   }, [categoriasExtra]);
 
   const cargosDisponibles = useMemo(() => {
-    const knownMatches = new Set(CARGOS_SISTEMA_BASE.flatMap((c) => c.match));
-    const extras = Array.from(
+    return Array.from(
       new Set(
         empleados
           .map((e) => (e.cargo_area || '').trim())
-          .filter((c) => c && !knownMatches.has(c) && !c.toLowerCase().includes('cortes'))
+          .filter((c) => Boolean(c) && !c.toLowerCase().includes('cortes'))
       )
     ).map((c) => ({ id: c, label: c, match: [c] }));
-    return [...CARGOS_SISTEMA_BASE, ...extras];
   }, [empleados]);
 
   const empleadosPorCargo = useMemo(() => {

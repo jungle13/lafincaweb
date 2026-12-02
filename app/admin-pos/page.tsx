@@ -17,13 +17,15 @@ import {
   Unlink,
   Activity,
   ShieldCheck,
+  Printer,
 } from 'lucide-react';
 import PosMonitoringDashboard from '@/components/pos/PosMonitoringDashboard';
 import AdminCargosAccesosTab from '@/components/admin-pos/AdminCargosAccesosTab';
+import AdminDispositivosCocinaTab from '@/components/admin-pos/AdminDispositivosCocinaTab';
 import type { PosCargoRecord } from '@/lib/rbacPermissions';
 import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 
-type AdminTab = 'MONITOREO' | 'CAJAS' | 'PERSONAL' | 'ACCESOS' | 'MESAS' | 'CLIENTES' | 'CATEGORIAS';
+type AdminTab = 'MONITOREO' | 'CAJAS' | 'DISPOSITIVOS' | 'PERSONAL' | 'ACCESOS' | 'MESAS' | 'CLIENTES' | 'CATEGORIAS';
 
 interface CajaAdmin {
   id: string;
@@ -194,6 +196,7 @@ export default function AdminPosPage() {
             [
               { id: 'MONITOREO', label: 'Torre de Control', icon: Activity },
               { id: 'CAJAS', label: `Cajas (${cajas.length})`, icon: Monitor },
+              { id: 'DISPOSITIVOS', label: 'Dispositivos y Cocina', icon: Printer },
               { id: 'PERSONAL', label: `Personal (${operarios.length})`, icon: Users },
               { id: 'ACCESOS', label: `Cargos y Accesos (${cargos.length})`, icon: ShieldCheck },
               { id: 'MESAS', label: `Zonas (${zonas.length}) y Mesas (${mesas.length})`, icon: MapPin },
@@ -231,6 +234,9 @@ export default function AdminPosPage() {
           <>
             {/* TAB MONITOREO: TORRE DE CONTROL */}
             {tab === 'MONITOREO' && <PosMonitoringDashboard />}
+
+            {/* TAB DISPOSITIVOS Y COCINA (IMPRESORAS 3NSTAR, MONEDERO CD350, KANBAN) */}
+            {tab === 'DISPOSITIVOS' && <AdminDispositivosCocinaTab notify={notify} />}
 
             {/* TAB 0: CAJAS / TERMINALES POS */}
             {tab === 'CAJAS' && (

@@ -9,6 +9,7 @@ import ComanderoLanSetupScreen from '@/components/comandero/ComanderoLanSetupScr
 import ComanderoPinScreen from '@/components/comandero/ComanderoPinScreen';
 import ComanderoTablesScreen from '@/components/comandero/ComanderoTablesScreen';
 import ComanderoOrderScreen from '@/components/comandero/ComanderoOrderScreen';
+import KitchenKanbanBoard from '@/components/cocina/KitchenKanbanBoard';
 import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
 import {
@@ -55,6 +56,7 @@ export default function ComanderoMobileApp() {
   });
   const [activeWaiter, setActiveWaiter] = useState<OperarioPos | null>(null);
   const [activeOrdenId, setActiveOrdenId] = useState<string | null>(null);
+  const [showKitchenKanban, setShowKitchenKanban] = useState(false);
   const [compoundTarget, setCompoundTarget] = useState<ProductoVenta | null>(null);
   const [busy, setBusy] = useState(false);
   const [retryingWifi, setRetryingWifi] = useState(false);
@@ -676,6 +678,31 @@ export default function ComanderoMobileApp() {
             setShowLanSetup(false);
           }}
         />
+      ) : showKitchenKanban ? (
+        <div className="fixed inset-0 w-full h-dvh-safe overflow-hidden">
+          <KitchenKanbanBoard
+            ordenes={state.ordenes}
+            nowMs={nowMs}
+            themeMode={themeMode}
+            busy={busy}
+            onRefresh={() => void syncFromServer()}
+            onBack={() => setShowKitchenKanban(false)}
+            backLabel="Salir de Cocina"
+            onMoveEstado={async (ordenId, nextEstado) => {
+              setState((prev) => ({
+                ...prev,
+                ordenes: prev.ordenes.map((o) =>
+                  o.id === ordenId ? { ...o, estado_cocina: nextEstado } : o
+                ),
+              }));
+              await sendComanderoOpSmart(lanConfig, 'AVANZAR_KDS_COCINA', {
+                orden_id: ordenId,
+                estado_cocina: nextEstado,
+              });
+              void syncFromServer();
+            }}
+          />
+        </div>
       ) : !activeWaiter ? (
         <ComanderoPinScreen
           operarios={state.operarios}
@@ -685,6 +712,7 @@ export default function ComanderoMobileApp() {
           themeMode={themeMode}
           onToggleTheme={handleToggleTheme}
           onOpenLanSetup={() => setShowLanSetup(true)}
+          onOpenKitchenKanban={() => setShowKitchenKanban(true)}
           onRefreshState={() => void syncFromServer()}
           onSelectWaiter={(w) => {
             void triggerHaptic(ImpactStyle.Light);
@@ -721,6 +749,7 @@ export default function ComanderoMobileApp() {
           themeMode={themeMode}
           onToggleTheme={handleToggleTheme}
           onOpenLanSetup={() => setShowLanSetup(true)}
+          onOpenKitchenKanban={() => setShowKitchenKanban(true)}
           onRefreshState={() => void syncFromServer()}
           onLogoutWaiter={() => setActiveWaiter(null)}
           onSelectMesa={(m) => void handleOpenMesa(m)}

@@ -593,13 +593,23 @@ export async function GET(request: Request) {
     }
 
     let cajasCatalogo: Array<Record<string, unknown>> = [];
+    let dispositivos: Array<Record<string, unknown>> = [];
     try {
-      const { data: cajasData } = await supabase
-        .from('pos_cajas')
-        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, ultima_conexion_at')
-        .eq('activa', true)
-        .order('es_principal', { ascending: false })
-        .order('nombre', { ascending: true });
+      const [{ data: cajasData }, { data: dispData }] = await Promise.all([
+        supabase
+          .from('pos_cajas')
+          .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, ultima_conexion_at')
+          .eq('activa', true)
+          .order('es_principal', { ascending: false })
+          .order('nombre', { ascending: true }),
+        supabase
+          .from('pos_dispositivos')
+          .select('*')
+          .eq('activo', true)
+          .order('tipo', { ascending: true })
+          .order('nombre', { ascending: true }),
+      ]);
+      dispositivos = (dispData as Array<Record<string, unknown>>) || [];
       cajasCatalogo = (cajasData || []).map((c: any) => ({
         id: c.id,
         nombre: c.nombre,
@@ -629,6 +639,7 @@ export async function GET(request: Request) {
       ordenes: ordenesEnriquecidas,
       ...(productos !== null ? { productos } : {}),
       cajasCatalogo,
+      dispositivos,
       sesiones: sesiones || [],
       sesionesHoy,
       sesionActiva,
@@ -997,9 +1008,10 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 3. Enviar Comanda a Cocina / Bar (marca ítems PENDIENTE -> COMANDADO)
+    // 3. Enviar Comanda a Cocina (Comanda única unificada + Kanban NUEVO)
     if (action === 'ENVIAR_COMANDA') {
       const { orden_id } = body;
+      const nowIso = new Date().toISOString();
       const { data: pendientes } = await supabase
         .from('pos_orden_items')
         .select('*')
@@ -1010,24 +1022,34 @@ export async function POST(request: NextRequest) {
         const ids = pendientes.map((p: any) => p.id);
         await supabase
           .from('pos_orden_items')
-          .update({ estado_comanda: 'COMANDADO', comandado_at: new Date().toISOString() })
+          .update({
+            estado_comanda: 'COMANDADO',
+            estado_kds: 'NUEVO',
+            comandado_at: nowIso,
+          })
           .in('id', ids);
       }
+
+      await supabase
+        .from('pos_ordenes')
+        .update({
+          estado_cocina: 'NUEVO',
+          cocina_updated_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', orden_id);
 
       // Si es domicilio y estaba RECIBIDO, pasarlo a EN_COCINA
       await supabase
         .from('pos_ordenes')
-        .update({ estado_domicilio: 'EN_COCINA', updated_at: new Date().toISOString() })
+        .update({ estado_domicilio: 'EN_COCINA', updated_at: nowIso })
         .eq('id', orden_id)
         .eq('canal_venta', 'DOMICILIO')
         .eq('estado_domicilio', 'RECIBIDO');
 
-      const porEstacion: Record<string, any[]> = {};
-      for (const item of pendientes || []) {
-        const est = item.estacion_comanda || inferEstacionComanda(item.categoria || '', item.nombre_producto || '');
-        if (!porEstacion[est]) porEstacion[est] = [];
-        porEstacion[est].push(item);
-      }
+      // Comanda única consolidada por defecto (sin dividir bebidas vs platos salvo configuración futura)
+      const porEstacion: Record<string, any[]> =
+        pendientes && pendientes.length > 0 ? { COCINA: pendientes } : {};
 
       const recalc = await recalcularTotalesOrden(orden_id);
       return NextResponse.json({
@@ -1090,9 +1112,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, ...recalc });
     }
 
-    // 5. Anular Ítem (Motor Antifraude automático)
+    // 5. Anular Ítem (Motor Antifraude + Clave Administrativa si ya fue comandado + Reflejo KDS)
     if (action === 'ANULAR_ITEM_ORDEN') {
-      const { item_id, orden_id, motivo = 'Sin motivo especificado' } = body;
+      const { item_id, orden_id, motivo = 'Sin motivo especificado', supervisor_pin } = body;
       const [{ data: item }, { data: ord }] = await Promise.all([
         supabase.from('pos_orden_items').select('*').eq('id', item_id).single(),
         supabase.from('pos_ordenes').select('*').eq('id', orden_id).single(),
@@ -1102,17 +1124,50 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, error: 'Ítem u orden no encontrada' }, { status: 404 });
       }
 
+      const wasCommanded = item.estado_comanda !== 'PENDIENTE' || Boolean(item.comandado_at);
+      let authorizedBy: string | null = null;
+      if (wasCommanded) {
+        if (!supervisor_pin || !String(supervisor_pin).trim()) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'SUPERVISOR_REQUIRED',
+              error: 'Este producto ya fue comandado. Requiere contraseña de un usuario Administrativo.',
+            },
+            { status: 403 }
+          );
+        }
+        const supCheck = await verifySupervisorPin(String(supervisor_pin));
+        if (!supCheck.ok) {
+          return NextResponse.json(
+            { success: false, code: 'SUPERVISOR_REQUIRED', error: 'Clave administrativa incorrecta.' },
+            { status: 403 }
+          );
+        }
+        authorizedBy = supCheck.supervisorName || cajeroNombre;
+      }
+
+      const nowIso = new Date().toISOString();
       await supabase
         .from('pos_orden_items')
         .update({
           estado_comanda: 'ANULADO',
+          estado_kds: wasCommanded ? 'CANCELADO' : 'PENDIENTE',
           anulado_por: cajeroNombre,
           motivo_anulacion: motivo,
+          autorizado_anulacion_por: authorizedBy,
         })
         .eq('id', item_id);
 
+      if (wasCommanded) {
+        await supabase
+          .from('pos_ordenes')
+          .update({ cocina_updated_at: nowIso, updated_at: nowIso })
+          .eq('id', orden_id);
+      }
+
       // Si ya se había comandado o ya se había impreso precuenta -> Alerta Antifraude
-      if (item.estado_comanda !== 'PENDIENTE' || Number(ord.precuenta_impresa_veces || 0) > 0) {
+      if (wasCommanded || Number(ord.precuenta_impresa_veces || 0) > 0) {
         const isPostPrecuenta = Number(ord.precuenta_impresa_veces || 0) > 0;
         await supabase.from('pos_auditoria_eventos').insert({
           fecha: todayStr,
@@ -1123,12 +1178,12 @@ export async function POST(request: NextRequest) {
           orden_consecutivo: ord.consecutivo,
           mesa_numero: ord.mesa_numero,
           valor_afectado: Number(item.subtotal || 0),
-          descripcion: `${cajeroNombre} anuló "${item.nombre_producto}" ($${Number(item.subtotal || 0).toLocaleString('es-CO')}) ${isPostPrecuenta ? 'DESPUÉS de imprimir pre-cuenta' : 'después de comandar a cocina'}. Motivo: ${motivo}`,
+          descripcion: `${cajeroNombre} anuló "${item.nombre_producto}" ($${Number(item.subtotal || 0).toLocaleString('es-CO')}) ${isPostPrecuenta ? 'DESPUÉS de imprimir pre-cuenta' : 'después de comandar a cocina'}. Autorizó: ${authorizedBy || cajeroNombre}. Motivo: ${motivo}`,
         });
       }
 
       const recalc = await recalcularTotalesOrden(orden_id);
-      return NextResponse.json({ success: true, ...recalc });
+      return NextResponse.json({ success: true, wasCommanded, authorizedBy, ...recalc });
     }
 
     // 6. Actualizar estado de domicilio

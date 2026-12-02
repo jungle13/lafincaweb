@@ -27,6 +27,7 @@ export interface ThermalTicketData {
     precioUnitario: number;
     subtotal: number;
     notas?: string | null;
+    devuelto?: boolean;
   }>;
   subtotal: number;
   descuento?: number;
@@ -124,11 +125,15 @@ export function formatThermalTicket(
   for (const it of ticket.items) {
     const qtyStr = String(it.cantidad).padEnd(cols === 32 ? 4 : 5, ' ');
     const nameStr = it.nombre.slice(0, nameWidth).padEnd(nameWidth, ' ');
-    const totStr = `$${Math.round(it.subtotal).toLocaleString('es-CO')}`.padStart(
+    const displaySub = it.devuelto ? 0 : Math.round(it.subtotal);
+    const totStr = `$${displaySub.toLocaleString('es-CO')}`.padStart(
       cols - qtyStr.length - nameStr.length,
       ' '
     );
     lines.push(`${qtyStr}${nameStr}${totStr}`);
+    if (it.devuelto) {
+      lines.push('  * (COMANDADO - DEVUELTO)');
+    }
     if (it.notas) {
       lines.push(`  * ${it.notas}`);
     }
@@ -1036,4 +1041,14 @@ export async function testPrinterConnection(
     return { ok: true, message: res.data };
   }
   return { ok: false, error: res.error };
+}
+
+export async function scanLanPrinters(): Promise<string[]> {
+  const res = await invokeTauri<string[]>('scan_lan_printers');
+  return res.ok && Array.isArray(res.data) ? res.data : [];
+}
+
+export async function listWindowsPrinters(): Promise<string[]> {
+  const res = await invokeTauri<string[]>('list_windows_printers');
+  return res.ok && Array.isArray(res.data) ? res.data : [];
 }
