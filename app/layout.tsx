@@ -35,7 +35,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 5,
   viewportFit: 'cover',
-  themeColor: '#F4F3EF',
+  themeColor: '#FFFFFF',
 };
 
 export default function RootLayout({
@@ -45,7 +45,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="es" className={inter.variable}>
-      <body className="bg-[#F4F3EF] text-[#111111] font-sans antialiased min-h-[100dvh]">
+      <body className="bg-[#FFFFFF] text-[#111111] font-sans antialiased min-h-[100dvh]">
         <Suspense fallback={null}>
           <NavigationProgressBar />
         </Suspense>

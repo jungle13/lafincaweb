@@ -614,9 +614,14 @@ export default function PosAppShell({
 
     const fechaHoy = getColombiaDateStr();
     try {
-      const res = await posFetch(`/api/pos?fecha=${fechaHoy}&caja=${encodeURIComponent(cajaNombre)}&scope=${scope}`, {
-        timeoutMs: 8000,
-      });
+      const res = await posFetch(
+        `/api/pos?fecha=${fechaHoy}&caja=${encodeURIComponent(cajaNombre)}&scope=${scope}${
+          deviceId ? `&device_id=${encodeURIComponent(deviceId)}` : ''
+        }`,
+        {
+          timeoutMs: 8000,
+        }
+      );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.success) {

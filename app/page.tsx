@@ -438,16 +438,16 @@ export default function WelcomePage() {
   ];
 
   return (
-    <div className="min-h-[calc(100dvh-3.5rem)] bg-[#F4F3EF] text-[#111111]">
+    <div className="min-h-[calc(100dvh-3.5rem)] bg-[#FFFFFF] text-[#111111]">
       <div className="max-w-[1440px] mx-auto space-y-4">
         {/* 1. Cabecera Editorial del Hub */}
-        <section className="bg-[#FFFFFF] border border-[#DAD8D0] p-4 sm:p-5">
+        <section className="bg-[#FFFFFF] border border-[#E4E4E7] p-4 sm:p-5">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
             <div className="space-y-1.5 min-w-0">
               <div className="flex items-center gap-2.5 flex-wrap">
                 <ElianaBrandLogo variant={isDesktop ? 'pos' : 'web'} theme="light" size="md" />
                 {showCompanySubtitle && (
-                  <span className="px-2 py-0.5 border border-[#DAD8D0] bg-[#F8F7F3] font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#57554F]">
+                  <span className="px-2 py-0.5 border border-[#E4E4E7] bg-[#FAFAFA] font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#52525B]">
                     {empresa.nombre_comercial}
                   </span>
                 )}
@@ -456,7 +456,7 @@ export default function WelcomePage() {
                 <h1 className="text-lg sm:text-2xl font-bold tracking-tight text-[#111111]">
                   Bienvenido, {user?.name || 'Usuario'}
                 </h1>
-                <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#85827A]">
+                <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-[#71717A]">
                   Terminal: <strong className="text-[#111111]">{terminalCaja}</strong>
                 </span>
               </div>
@@ -470,7 +470,7 @@ export default function WelcomePage() {
                   setEmpresaMsg('');
                   setShowEmpresaModal(true);
                 }}
-                className="self-start md:self-center inline-flex items-center gap-2 px-3.5 h-9 border border-[#DAD8D0] bg-[#F8F7F3] hover:bg-white font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-[#111111] transition-colors cursor-pointer shrink-0"
+                className="self-start md:self-center inline-flex items-center gap-2 px-3.5 h-9 border border-[#E4E4E7] bg-[#FAFAFA] hover:bg-white font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-[#111111] transition-colors cursor-pointer shrink-0"
               >
                 <Settings2 className="w-3.5 h-3.5 text-[#1D4ED8]" />
                 Configurar Empresa
@@ -479,9 +479,9 @@ export default function WelcomePage() {
           </div>
 
           {/* Estado Inmediato de Caja */}
-          <div className="mt-4 pt-4 border-t border-[#DAD8D0]">
+          <div className="mt-4 pt-4 border-t border-[#E4E4E7]">
             {!shiftLoaded ? (
-              <div className="flex items-center gap-2.5 font-mono text-xs text-[#57554F]">
+              <div className="flex items-center gap-2.5 font-mono text-xs text-[#52525B]">
                 <Clock className="w-4 h-4 animate-pulse" />
                 <span>Verificando estado de caja en este equipo...</span>
               </div>
@@ -518,7 +518,7 @@ export default function WelcomePage() {
                 </Link>
               </div>
             ) : (
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-[#F8F7F3] border border-[#DAD8D0] p-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-[#FAFAFA] border border-[#E4E4E7] p-3.5">
                 <div className="flex items-start sm:items-center gap-3 min-w-0">
                   <div className="w-9 h-9 border border-[#E5D2A6] bg-[#FBF4E4] flex items-center justify-center shrink-0">
                     <Lock className="w-4 h-4 text-[#9A6700]" />
@@ -527,7 +527,7 @@ export default function WelcomePage() {
                     <p className="text-xs sm:text-sm font-bold text-[#111111]">
                       No hay Turno de Caja Abierto en este equipo
                     </p>
-                    <p className="text-[11px] sm:text-xs text-[#57554F] mt-0.5">
+                    <p className="text-[11px] sm:text-xs text-[#52525B] mt-0.5">
                       Ingresa a ELIANA POS para abrir turno en <strong className="text-[#111111]">{terminalCaja}</strong>.
                     </p>
                   </div>
@@ -549,7 +549,7 @@ export default function WelcomePage() {
         {/* 2. Barra Técnica de Filtros y Búsqueda */}
         <section className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
           {permittedModules.length > 2 && (
-            <div className="flex items-center overflow-x-auto no-scrollbar border border-[#DAD8D0] bg-[#F8F7F3]">
+            <div className="flex items-center overflow-x-auto no-scrollbar border border-[#E4E4E7] bg-[#FAFAFA]">
               {categoryTabs.map((t, idx) => {
                 const active = categoryFilter === t.id;
                 return (
@@ -558,11 +558,11 @@ export default function WelcomePage() {
                     type="button"
                     onClick={() => setCategoryFilter(t.id)}
                     className={`px-3 h-9 font-mono text-[10px] font-bold uppercase tracking-[0.1em] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      idx > 0 ? 'border-l border-[#DAD8D0]' : ''
+                      idx > 0 ? 'border-l border-[#E4E4E7]' : ''
                     } ${
                       active
                         ? 'bg-[#111111] text-white'
-                        : 'bg-[#F8F7F3] text-[#57554F] hover:bg-white hover:text-[#111111]'
+                        : 'bg-[#FAFAFA] text-[#52525B] hover:bg-white hover:text-[#111111]'
                     }`}
                   >
                     {t.label}
@@ -574,23 +574,23 @@ export default function WelcomePage() {
 
           <div className="flex items-center gap-2 lg:ml-auto">
             <div className="relative flex-1 sm:flex-initial">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#85827A] pointer-events-none" />
+              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#71717A] pointer-events-none" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Buscar módulos..."
-                className="h-9 w-full sm:w-56 pl-8 pr-3 border border-[#DAD8D0] bg-[#FFFFFF] text-xs text-[#111111] placeholder:text-[#85827A] outline-none focus:border-[#111111]"
+                className="h-9 w-full sm:w-56 pl-8 pr-3 border border-[#E4E4E7] bg-[#FFFFFF] text-xs text-[#111111] placeholder:text-[#71717A] outline-none focus:border-[#111111]"
               />
             </div>
 
-            <div className="flex items-center border border-[#DAD8D0] shrink-0">
+            <div className="flex items-center border border-[#E4E4E7] shrink-0">
               <button
                 type="button"
                 onClick={() => setViewLayout('GRID')}
                 title="Vista en cuadrícula"
                 className={`w-9 h-9 flex items-center justify-center cursor-pointer ${
-                  viewLayout === 'GRID' ? 'bg-[#111111] text-white' : 'bg-[#FFFFFF] text-[#57554F]'
+                  viewLayout === 'GRID' ? 'bg-[#111111] text-white' : 'bg-[#FFFFFF] text-[#52525B]'
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
@@ -599,8 +599,8 @@ export default function WelcomePage() {
                 type="button"
                 onClick={() => setViewLayout('LIST')}
                 title="Vista en lista"
-                className={`w-9 h-9 border-l border-[#DAD8D0] flex items-center justify-center cursor-pointer ${
-                  viewLayout === 'LIST' ? 'bg-[#111111] text-white' : 'bg-[#FFFFFF] text-[#57554F]'
+                className={`w-9 h-9 border-l border-[#E4E4E7] flex items-center justify-center cursor-pointer ${
+                  viewLayout === 'LIST' ? 'bg-[#111111] text-white' : 'bg-[#FFFFFF] text-[#52525B]'
                 }`}
               >
                 <List className="w-3.5 h-3.5" />
@@ -611,25 +611,25 @@ export default function WelcomePage() {
 
         {/* 3. Retícula Continua 1px o Lista Editorial */}
         {visibleModules.length === 0 ? (
-          <div className="border border-[#DAD8D0] bg-[#F8F7F3] p-10 text-center font-mono text-xs text-[#57554F]">
+          <div className="border border-[#E4E4E7] bg-[#FAFAFA] p-10 text-center font-mono text-xs text-[#52525B]">
             No hay módulos que coincidan con &ldquo;{search}&rdquo;.
           </div>
         ) : viewLayout === 'GRID' ? (
-          <section className="border-t border-l border-[#DAD8D0] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <section className="border-t border-l border-[#E4E4E7] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {visibleModules.map((mod) => {
               const Icon = mod.icon;
               return (
                 <Link
                   key={mod.href}
                   href={mod.href}
-                  className="group bg-[#F8F7F3] hover:bg-[#FFFFFF] border-r border-b border-[#DAD8D0] p-4 min-h-[188px] flex flex-col justify-between transition-colors"
+                  className="group bg-[#FAFAFA] hover:bg-[#FFFFFF] border-r border-b border-[#E4E4E7] p-4 min-h-[188px] flex flex-col justify-between transition-colors"
                 >
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10px] font-bold tracking-[0.12em] uppercase text-[#85827A]">
+                      <span className="font-mono text-[10px] font-bold tracking-[0.12em] uppercase text-[#71717A]">
                         {mod.code}
                       </span>
-                      <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#57554F]">
+                      <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#52525B]">
                         {mod.categoryLabel}
                       </span>
                     </div>
@@ -642,14 +642,14 @@ export default function WelcomePage() {
                         <h3 className="text-sm font-bold text-[#111111] group-hover:underline">
                           {mod.title}
                         </h3>
-                        <p className="text-xs text-[#57554F] mt-1 leading-relaxed line-clamp-2">
+                        <p className="text-xs text-[#52525B] mt-1 leading-relaxed line-clamp-2">
                           {mod.description}
                         </p>
                       </div>
                     </div>
                   </div>
 
-                  <div className="mt-4 pt-2.5 border-t border-[#DAD8D0] flex items-center justify-between font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[#111111]">
+                  <div className="mt-4 pt-2.5 border-t border-[#E4E4E7] flex items-center justify-between font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[#111111]">
                     <span>Abrir Módulo</span>
                     <ArrowUpRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                   </div>
@@ -658,14 +658,14 @@ export default function WelcomePage() {
             })}
           </section>
         ) : (
-          <section className="border border-[#DAD8D0] bg-[#FFFFFF] divide-y divide-[#DAD8D0]">
+          <section className="border border-[#E4E4E7] bg-[#FFFFFF] divide-y divide-[#E4E4E7]">
             {visibleModules.map((mod) => {
               const Icon = mod.icon;
               return (
                 <Link
                   key={mod.href}
                   href={mod.href}
-                  className="group flex items-center justify-between gap-3 px-4 py-3 hover:bg-[#F8F7F3] transition-colors"
+                  className="group flex items-center justify-between gap-3 px-4 py-3 hover:bg-[#FAFAFA] transition-colors"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className={`w-8 h-8 border flex items-center justify-center shrink-0 ${mod.accentClass}`}>
@@ -673,13 +673,13 @@ export default function WelcomePage() {
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono text-[10px] text-[#85827A]">{mod.code}</span>
+                        <span className="font-mono text-[10px] text-[#71717A]">{mod.code}</span>
                         <h3 className="text-xs sm:text-sm font-bold text-[#111111] truncate">{mod.title}</h3>
                       </div>
-                      <p className="text-[11px] text-[#57554F] truncate">{mod.description}</p>
+                      <p className="text-[11px] text-[#52525B] truncate">{mod.description}</p>
                     </div>
                   </div>
-                  <ArrowUpRight className="w-4 h-4 text-[#57554F] group-hover:text-[#111111] shrink-0" />
+                  <ArrowUpRight className="w-4 h-4 text-[#52525B] group-hover:text-[#111111] shrink-0" />
                 </Link>
               );
             })}
@@ -690,10 +690,10 @@ export default function WelcomePage() {
       {/* Modal de Configuración Multi-Empresa (Solo ADMIN) */}
       {showEmpresaModal && isAdmin && (
         <div className="fixed inset-0 z-50 bg-[#111111]/55 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-[#FFFFFF] border border-[#DAD8D0] w-full max-w-lg max-h-[92dvh] flex flex-col overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#DAD8D0] flex items-center justify-between shrink-0">
+          <div className="bg-[#FFFFFF] border border-[#E4E4E7] w-full max-w-lg max-h-[92dvh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E4E4E7] flex items-center justify-between shrink-0">
               <div>
-                <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#85827A]">
+                <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#71717A]">
                   CONFIGURACIÓN GLOBAL
                 </div>
                 <h3 className="text-sm sm:text-base font-bold text-[#111111]">Datos de Empresa</h3>
@@ -701,7 +701,7 @@ export default function WelcomePage() {
               <button
                 type="button"
                 onClick={() => setShowEmpresaModal(false)}
-                className="w-8 h-8 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center text-[#57554F] hover:text-[#111111] cursor-pointer"
+                className="w-8 h-8 border border-[#E4E4E7] bg-[#FAFAFA] flex items-center justify-center text-[#52525B] hover:text-[#111111] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -710,7 +710,7 @@ export default function WelcomePage() {
             <form onSubmit={handleSaveEmpresa} className="p-5 space-y-4 overflow-y-auto safe-area-pb">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div className="sm:col-span-2">
-                  <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#57554F] mb-1">
+                  <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#52525B] mb-1">
                     Nombre Comercial del Restaurante
                   </label>
                   <input
@@ -718,12 +718,12 @@ export default function WelcomePage() {
                     value={empresaForm.nombre_comercial}
                     onChange={(e) => setEmpresaForm((p) => ({ ...p, nombre_comercial: e.target.value }))}
                     placeholder="Ej: Restaurante El Roble"
-                    className="w-full px-3 py-2 text-sm border border-[#DAD8D0] bg-[#FFFFFF] focus:outline-none focus:border-[#111111]"
+                    className="w-full px-3 py-2 text-sm border border-[#E4E4E7] bg-[#FFFFFF] focus:outline-none focus:border-[#111111]"
                     required
                   />
                 </div>
                 <div>
-                  <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#57554F] mb-1">
+                  <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#52525B] mb-1">
                     Propietario / Razón Social
                   </label>
                   <input
@@ -731,11 +731,11 @@ export default function WelcomePage() {
                     value={empresaForm.propietario}
                     onChange={(e) => setEmpresaForm((p) => ({ ...p, propietario: e.target.value }))}
                     placeholder="Opcional"
-                    className="w-full px-3 py-2 text-sm border border-[#DAD8D0] bg-[#FFFFFF] focus:outline-none focus:border-[#111111]"
+                    className="w-full px-3 py-2 text-sm border border-[#E4E4E7] bg-[#FFFFFF] focus:outline-none focus:border-[#111111]"
                   />
                 </div>
                 <div>
-                  <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#57554F] mb-1">
+                  <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#52525B] mb-1">
                     NIT / Identificación
                   </label>
                   <input
@@ -743,11 +743,11 @@ export default function WelcomePage() {
                     value={empresaForm.nit}
                     onChange={(e) => setEmpresaForm((p) => ({ ...p, nit: e.target.value }))}
                     placeholder="Ej: 900.123.456-7"
-                    className="w-full px-3 py-2 text-sm border border-[#DAD8D0] bg-[#FFFFFF] focus:outline-none focus:border-[#111111]"
+                    className="w-full px-3 py-2 text-sm border border-[#E4E4E7] bg-[#FFFFFF] focus:outline-none focus:border-[#111111]"
                   />
                 </div>
                 <div>
-                  <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#57554F] mb-1">
+                  <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#52525B] mb-1">
                     Dirección
                   </label>
                   <input
@@ -755,11 +755,11 @@ export default function WelcomePage() {
                     value={empresaForm.direccion}
                     onChange={(e) => setEmpresaForm((p) => ({ ...p, direccion: e.target.value }))}
                     placeholder="Dirección del local"
-                    className="w-full px-3 py-2 text-sm border border-[#DAD8D0] bg-[#FFFFFF] focus:outline-none focus:border-[#111111]"
+                    className="w-full px-3 py-2 text-sm border border-[#E4E4E7] bg-[#FFFFFF] focus:outline-none focus:border-[#111111]"
                   />
                 </div>
                 <div>
-                  <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#57554F] mb-1">
+                  <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#52525B] mb-1">
                     Teléfono
                   </label>
                   <input
@@ -767,7 +767,7 @@ export default function WelcomePage() {
                     value={empresaForm.telefono}
                     onChange={(e) => setEmpresaForm((p) => ({ ...p, telefono: e.target.value }))}
                     placeholder="Teléfono de contacto"
-                    className="w-full px-3 py-2 text-sm border border-[#DAD8D0] bg-[#FFFFFF] focus:outline-none focus:border-[#111111]"
+                    className="w-full px-3 py-2 text-sm border border-[#E4E4E7] bg-[#FFFFFF] focus:outline-none focus:border-[#111111]"
                   />
                 </div>
               </div>
@@ -776,11 +776,11 @@ export default function WelcomePage() {
                 <p className="text-xs text-[#BE123C] font-medium">{empresaMsg}</p>
               )}
 
-              <div className="pt-2 border-t border-[#DAD8D0] flex items-center justify-end gap-2">
+              <div className="pt-2 border-t border-[#E4E4E7] flex items-center justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setShowEmpresaModal(false)}
-                  className="px-4 h-9 border border-[#DAD8D0] bg-[#F8F7F3] text-xs font-semibold text-[#57554F] hover:text-[#111111] cursor-pointer"
+                  className="px-4 h-9 border border-[#E4E4E7] bg-[#FAFAFA] text-xs font-semibold text-[#52525B] hover:text-[#111111] cursor-pointer"
                 >
                   Cancelar
                 </button>

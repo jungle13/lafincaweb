@@ -6,6 +6,14 @@ import PosAppShell from '@/components/pos/PosAppShell';
 import ElianaDesktopHub from '@/components/pos/ElianaDesktopHub';
 import ElianaLauncherSettingsModal from '@/components/pos/ElianaLauncherSettingsModal';
 import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
+import PosFirstTimeTerminalWizard from '@/components/pos/PosFirstTimeTerminalWizard';
+import {
+  clearTerminalBinding,
+  getLocalIpAddress,
+  getOrCreateDeviceId,
+  loadTerminalBinding,
+  type TerminalBindingCache,
+} from '@/lib/terminalIdentity';
 import {
   authenticateOffline,
   clearDesktopAuthSession,
@@ -46,6 +54,7 @@ const LOCAL_MANIFEST = localManifestJson as PosReleaseManifest;
 
 function DesktopAuthGate() {
   const [session, setSession] = useState<CachedSessionUser | null>(null);
+  const [terminalBinding, setTerminalBinding] = useState<TerminalBindingCache | null>(null);
   const [posConfig, setPosConfig] = useState<ElianaPosConfig>(DEFAULT_ELIANA_POS_CONFIG);
   const [viewMode, setViewMode] = useState<'HUB' | 'POS'>('HUB');
   const [checking, setChecking] = useState(true);
@@ -70,20 +79,91 @@ function DesktopAuthGate() {
   const [showHardwareSettings, setShowHardwareSettings] = useState(false);
 
   useEffect(() => {
-    const loadedCfg = loadElianaPosConfig();
-    setPosConfig(loadedCfg);
-    void syncLanNodeConfigToRust(loadedCfg);
-    setServerUrl(getApiBaseUrl());
-    const cached = getCachedOfflineSession();
-    const token = getStoredDesktopToken();
-    if (cached && token) {
-      setSession(cached);
-      setViewMode(loadedCfg.startupScreen === 'POS_VENTAS' ? 'POS' : 'HUB');
-    }
-    setChecking(false);
-    void getDesktopAppVersion().then((v) => {
-      if (v) setInstalledVersion(v);
-    });
+    let active = true;
+    const bootstrap = async () => {
+      const loadedCfg = loadElianaPosConfig();
+      let binding = await loadTerminalBinding();
+
+      // Si hay internet, verificar que la terminal no haya sido liberada en Admin POS
+      // y refrescar automáticamente la IP de Caja Principal si somos Auxiliar/Comandero.
+      try {
+        const devId = binding?.deviceId || getOrCreateDeviceId();
+        const ip = await getLocalIpAddress();
+        const res = await posFetch(
+          `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}`,
+          { timeoutMs: 3500 }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.success && data.bound === false && binding) {
+            await clearTerminalBinding();
+            binding = null;
+          } else if (data?.success && data.bound && data.boundCaja) {
+            const b = data.boundCaja;
+            const derivedRole =
+              b.tipo_terminal === 'COMANDERO_SALON'
+                ? 'COMANDERO'
+                : b.es_principal
+                  ? 'PRINCIPAL'
+                  : 'SECUNDARIA';
+            const pIp = data.principalInfo?.ip_local
+              ? String(data.principalInfo.ip_local).includes(':')
+                ? String(data.principalInfo.ip_local)
+                : `${data.principalInfo.ip_local}:4545`
+              : loadedCfg.ipCajaPrincipal;
+            const nextCfg: ElianaPosConfig = {
+              ...loadedCfg,
+              rolTerminal: derivedRole,
+              nombreCaja: b.nombre,
+              ipCajaPrincipal: derivedRole === 'PRINCIPAL' ? '127.0.0.1:4545' : pIp,
+            };
+            saveElianaPosConfig(nextCfg);
+            if (!binding) {
+              binding = {
+                deviceId: devId,
+                cajaId: b.id,
+                cajaNombre: b.nombre,
+                rolTerminal: derivedRole,
+                esPrincipal: Boolean(b.es_principal),
+                ipCajaPrincipal: nextCfg.ipCajaPrincipal,
+                pairedAt: new Date().toISOString(),
+              };
+            } else {
+              binding = {
+                ...binding,
+                cajaNombre: b.nombre,
+                rolTerminal: derivedRole,
+                esPrincipal: Boolean(b.es_principal),
+                ipCajaPrincipal: nextCfg.ipCajaPrincipal,
+              };
+            }
+          }
+        }
+      } catch {
+        // Sin internet: conservar binding en caché para operación offline/LAN
+      }
+
+      if (!active) return;
+      const finalCfg = loadElianaPosConfig();
+      setTerminalBinding(binding);
+      setPosConfig(finalCfg);
+      void syncLanNodeConfigToRust(finalCfg);
+      setServerUrl(getApiBaseUrl());
+      const cached = getCachedOfflineSession();
+      const token = getStoredDesktopToken();
+      if (cached && token) {
+        setSession(cached);
+        setViewMode(finalCfg.startupScreen === 'POS_VENTAS' ? 'POS' : 'HUB');
+      }
+      setChecking(false);
+      void getDesktopAppVersion().then((v) => {
+        if (v) setInstalledVersion(v);
+      });
+    };
+    void bootstrap();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const checkUpdates = useCallback(async () => {
@@ -254,9 +334,37 @@ function DesktopAuthGate() {
 
   if (checking) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F4F3EF] font-mono text-xs text-[#57554F]">
+      <div className="min-h-screen flex items-center justify-center bg-white font-mono text-xs text-zinc-600">
         Iniciando ELIANA Suite...
       </div>
+    );
+  }
+
+  // 1. Primera vez en este PC (o terminal liberada en Admin POS) -> Asistente de 3 opciones
+  if (!terminalBinding) {
+    return (
+      <PosFirstTimeTerminalWizard
+        onCompleted={(binding, nextCfg) => {
+          setTerminalBinding(binding);
+          setPosConfig(nextCfg);
+        }}
+      />
+    );
+  }
+
+  // 2. Si este PC es COMANDERO, entra directo al selector de Mesero + PIN 4 dígitos (cero login personal)
+  if (terminalBinding.rolTerminal === 'COMANDERO') {
+    return (
+      <PosAppShell
+        user={null}
+        initialTab="MESAS"
+        isStandaloneDesktop={true}
+        onDesktopLogout={() => {
+          void clearTerminalBinding().then(() => {
+            setTerminalBinding(null);
+          });
+        }}
+      />
     );
   }
 
@@ -336,12 +444,17 @@ function DesktopAuthGate() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F4F3EF] flex items-center justify-center p-4 relative">
+    <div className="min-h-screen bg-white flex items-center justify-center p-4 relative">
+      <div className="fixed top-3 left-3 flex items-center gap-2">
+        <span className="px-2.5 py-1.5 bg-zinc-50 border border-zinc-200 font-mono text-[10px] font-bold uppercase tracking-wider text-zinc-800">
+          {terminalBinding.cajaNombre} ({terminalBinding.esPrincipal ? 'Principal' : 'Auxiliar'})
+        </span>
+      </div>
       <div className="fixed top-3 right-3 flex items-center gap-1.5">
         <button
           type="button"
           onClick={() => void minimizeDesktopApp()}
-          className="px-2.5 py-1.5 bg-white border border-[#DAD8D0] hover:bg-zinc-100 text-[#111111] font-mono text-[10px] uppercase tracking-wider cursor-pointer"
+          className="px-2.5 py-1.5 bg-white border border-[#E4E4E7] hover:bg-zinc-100 text-[#111111] font-mono text-[10px] uppercase tracking-wider cursor-pointer"
         >
           Minimizar
         </button>
@@ -353,7 +466,7 @@ function DesktopAuthGate() {
           Cerrar App
         </button>
       </div>
-      <div className="bg-white border border-[#DAD8D0] max-w-sm w-full p-6 space-y-4">
+      <div className="bg-white border border-[#E4E4E7] max-w-sm w-full p-6 space-y-4">
         <div className="text-center space-y-1">
           <div className="inline-flex items-center gap-2">
             <span className="text-xl font-black tracking-[0.14em] text-[#111111]">ELIANA</span>
@@ -361,7 +474,7 @@ function DesktopAuthGate() {
               SUITE
             </span>
           </div>
-          <p className="text-xs text-[#57554F]">
+          <p className="text-xs text-[#52525B]">
             Terminal de Escritorio Autónoma (Online &amp; Red Local LAN)
           </p>
         </div>
@@ -374,7 +487,7 @@ function DesktopAuthGate() {
 
         <form onSubmit={handleLogin} className="space-y-3">
           <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider font-bold text-[#57554F] mb-1">
+            <label className="block font-mono text-[10px] uppercase tracking-wider font-bold text-[#52525B] mb-1">
               Usuario
             </label>
             <input
@@ -383,11 +496,11 @@ function DesktopAuthGate() {
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="Ej: admin, eliana, arturo"
-              className="w-full px-3 py-2.5 border border-[#DAD8D0] text-sm outline-none focus:border-[#111111]"
+              className="w-full px-3 py-2.5 border border-[#E4E4E7] text-sm outline-none focus:border-[#111111]"
             />
           </div>
           <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider font-bold text-[#57554F] mb-1">
+            <label className="block font-mono text-[10px] uppercase tracking-wider font-bold text-[#52525B] mb-1">
               Contraseña
             </label>
             <input
@@ -395,7 +508,7 @@ function DesktopAuthGate() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••"
-              className="w-full px-3 py-2.5 border border-[#DAD8D0] text-sm outline-none focus:border-[#111111]"
+              className="w-full px-3 py-2.5 border border-[#E4E4E7] text-sm outline-none focus:border-[#111111]"
             />
           </div>
           <button
@@ -407,11 +520,11 @@ function DesktopAuthGate() {
           </button>
         </form>
 
-        <div className="pt-2 border-t border-[#DAD8D0] text-center">
+        <div className="pt-2 border-t border-[#E4E4E7] text-center">
           <button
             type="button"
             onClick={() => setShowServerCfg((v) => !v)}
-            className="font-mono text-[10px] text-[#57554F] hover:text-[#111111] cursor-pointer"
+            className="font-mono text-[10px] text-[#52525B] hover:text-[#111111] cursor-pointer"
           >
             Servidor nube: {serverUrl}
           </button>
@@ -421,7 +534,7 @@ function DesktopAuthGate() {
                 type="text"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
-                className="flex-1 px-2.5 py-1.5 border border-[#DAD8D0] text-[11px] font-mono"
+                className="flex-1 px-2.5 py-1.5 border border-[#E4E4E7] text-[11px] font-mono"
               />
               <button
                 type="button"
@@ -462,7 +575,7 @@ function WebLanComanderoBootstrap() {
 
   if (!ready) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#F4F3EF] font-mono text-xs text-[#57554F]">
+      <div className="min-h-screen flex items-center justify-center bg-[#FFFFFF] font-mono text-xs text-[#52525B]">
         Conectando Comandero a Caja Principal...
       </div>
     );

@@ -3981,10 +3981,10 @@ Trucha 8`;
               {/* -------------------------------------------------------- */}
               {/* RESUMEN FINANCIERO MÓVIL (Estética Editorial 1px ELIANA) */}
               {/* -------------------------------------------------------- */}
-              <div className="lg:hidden bg-[#FFFFFF] border border-[#DAD8D0] space-y-0">
-                <div className="flex items-center justify-between px-3.5 py-3 border-b border-[#DAD8D0]">
+              <div className="lg:hidden bg-[#FFFFFF] border border-[#E4E4E7] space-y-0">
+                <div className="flex items-center justify-between px-3.5 py-3 border-b border-[#E4E4E7]">
                   <div>
-                    <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#85827A] font-bold block">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#71717A] font-bold block">
                       Consumo Real del Día
                     </span>
                     <span className="text-xl font-black font-mono text-[#111111] tabular-nums">
@@ -3992,7 +3992,7 @@ Trucha 8`;
                     </span>
                   </div>
                   <div className="text-right">
-                    <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#85827A] font-bold block">
+                    <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#71717A] font-bold block">
                       Food Cost
                     </span>
                     <span className={`text-sm font-bold font-mono tabular-nums ${foodCostPct > 35 ? 'text-[#BE123C]' : 'text-[#15803D]'}`}>
@@ -4001,26 +4001,26 @@ Trucha 8`;
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 bg-[#DAD8D0] gap-px">
-                  <div className="bg-[#F8F7F3] px-3 py-2 flex flex-col justify-between">
-                    <span className="font-mono text-[10px] text-[#57554F] uppercase">Apertura</span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 bg-[#E4E4E7] gap-px">
+                  <div className="bg-[#FAFAFA] px-3 py-2 flex flex-col justify-between">
+                    <span className="font-mono text-[10px] text-[#52525B] uppercase">Apertura</span>
                     <span className="text-xs font-bold font-mono text-[#111111] tabular-nums">
                       ${Math.round(costoApertura).toLocaleString('es-CO')}
                     </span>
                   </div>
-                  <div className="bg-[#F8F7F3] px-3 py-2 flex flex-col justify-between">
+                  <div className="bg-[#FAFAFA] px-3 py-2 flex flex-col justify-between">
                     <span className="font-mono text-[10px] text-[#15803D] uppercase">+Traslados</span>
                     <span className="text-xs font-bold font-mono text-[#15803D] tabular-nums">
                       +${Math.round(costoTraslados).toLocaleString('es-CO')}
                     </span>
                   </div>
-                  <div className="bg-[#F8F7F3] px-3 py-2 flex flex-col justify-between">
+                  <div className="bg-[#FAFAFA] px-3 py-2 flex flex-col justify-between">
                     <span className="font-mono text-[10px] text-[#9A6700] uppercase">-Devoluc.</span>
                     <span className="text-xs font-bold font-mono text-[#9A6700] tabular-nums">
                       -${Math.round(totalDevoluciones).toLocaleString('es-CO')}
                     </span>
                   </div>
-                  <div className="bg-[#F8F7F3] px-3 py-2 flex flex-col justify-between">
+                  <div className="bg-[#FAFAFA] px-3 py-2 flex flex-col justify-between">
                     <span className="font-mono text-[10px] text-[#BE123C] uppercase">-Cierre</span>
                     <span className="text-xs font-bold font-mono text-[#BE123C] tabular-nums">
                       -${Math.round(costoCierre).toLocaleString('es-CO')}

@@ -37,14 +37,14 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   if (!canUserAccessPath(user, currentPath)) {
     return (
       <div className="min-h-[70vh] flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white border border-[#DAD8D0] p-6 text-center space-y-3">
+        <div className="max-w-md w-full bg-white border border-[#E4E4E7] p-6 text-center space-y-3">
           <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#BE123C]">
             ACCESO RESTRINGIDO POR CARGO
           </div>
           <h2 className="text-base font-bold text-[#111111]">
             No tienes permisos para acceder a este módulo
           </h2>
-          <p className="text-xs text-[#57554F]">
+          <p className="text-xs text-[#52525B]">
             Tu usuario <span className="font-mono font-bold">@{user?.username}</span> ({user?.cargo || user?.role}) no tiene habilitada la ruta <span className="font-mono">{currentPath}</span>.
           </p>
           <div className="pt-2">

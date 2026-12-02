@@ -227,13 +227,13 @@ export default function ElianaDesktopHub({
     return Math.min(99, Math.round((updateProgress.downloaded / updateProgress.total) * 100));
   }, [updateProgress]);
 
-  const borderCol = isDark ? 'border-[#242429]' : 'border-[#DAD8D0]';
-  const baseBg = isDark ? 'bg-[#0D0D0F] text-[#F4F4F6]' : 'bg-[#F4F3EF] text-[#111111]';
+  const borderCol = isDark ? 'border-[#242429]' : 'border-[#E4E4E7]';
+  const baseBg = isDark ? 'bg-[#0D0D0F] text-[#F4F4F6]' : 'bg-[#FFFFFF] text-[#111111]';
   const cellBg = isDark
     ? 'bg-[#121216] hover:bg-[#17171C]'
-    : 'bg-[#F8F7F3] hover:bg-[#FFFFFF]';
-  const mutedTxt = isDark ? 'text-[#9E9EA8]' : 'text-[#57554F]';
-  const microTxt = isDark ? 'text-[#71717A]' : 'text-[#85827A]';
+    : 'bg-[#FAFAFA] hover:bg-[#FFFFFF]';
+  const mutedTxt = isDark ? 'text-[#9E9EA8]' : 'text-[#52525B]';
+  const microTxt = isDark ? 'text-[#71717A]' : 'text-[#71717A]';
 
   const categoryTabs: Array<{ id: CategoryFilter; label: string }> = [
     { id: 'TODOS', label: 'TODOS' },
@@ -249,7 +249,7 @@ export default function ElianaDesktopHub({
       <header className={`h-11 border-b flex items-center justify-between shrink-0 ${borderCol}`}>
         <div className="flex items-center h-full pl-5 gap-4 min-w-0">
           <span className="text-[15px] font-black tracking-[0.14em] uppercase">ELIANA</span>
-          <span className={`h-4 w-px ${isDark ? 'bg-[#242429]' : 'bg-[#DAD8D0]'}`} />
+          <span className={`h-4 w-px ${isDark ? 'bg-[#242429]' : 'bg-[#E4E4E7]'}`} />
           <span className={`font-mono text-[10px] tracking-[0.2em] uppercase truncate ${microTxt}`}>
             SUITE OPERATIVA Y DE GESTIÓN
           </span>
@@ -344,7 +344,7 @@ export default function ElianaDesktopHub({
                 type="button"
                 onClick={() => setShowChangelogModal(true)}
                 className={`px-2.5 py-1.5 font-mono text-[10px] font-bold tracking-[0.14em] uppercase flex items-center gap-1 cursor-pointer ${
-                  isDark ? 'text-zinc-300 hover:text-white' : 'text-[#57554F] hover:text-[#111111]'
+                  isDark ? 'text-zinc-300 hover:text-white' : 'text-[#52525B] hover:text-[#111111]'
                 }`}
               >
                 NOVEDADES <ArrowUpRight className="w-3 h-3" />
@@ -397,7 +397,7 @@ export default function ElianaDesktopHub({
               onClick={() => void onCheckUpdates()}
               title="Buscar actualizaciones"
               className={`w-8 h-8 border flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50 ${borderCol} ${
-                isDark ? 'bg-[#121216] hover:bg-[#1A1A20]' : 'bg-[#F8F7F3] hover:bg-white'
+                isDark ? 'bg-[#121216] hover:bg-[#1A1A20]' : 'bg-[#FAFAFA] hover:bg-white'
               }`}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdates ? 'animate-spin' : ''}`} />
@@ -421,7 +421,7 @@ export default function ElianaDesktopHub({
                             : 'bg-[#111111] text-white'
                           : isDark
                             ? 'bg-[#121216] text-[#9E9EA8] hover:text-white'
-                            : 'bg-[#F8F7F3] text-[#57554F] hover:bg-white hover:text-[#111111]'
+                            : 'bg-[#FAFAFA] text-[#52525B] hover:bg-white hover:text-[#111111]'
                       }`}
                     >
                       {t.label}
@@ -476,7 +476,7 @@ export default function ElianaDesktopHub({
                 className={`h-8 w-full sm:w-52 pl-8 pr-2.5 border text-xs outline-none ${borderCol} ${
                   isDark
                     ? 'bg-[#121216] text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-500'
-                    : 'bg-white text-[#111111] placeholder:text-[#85827A] focus:border-[#111111]'
+                    : 'bg-white text-[#111111] placeholder:text-[#71717A] focus:border-[#111111]'
                 }`}
               />
             </div>
@@ -494,7 +494,7 @@ export default function ElianaDesktopHub({
                       : 'bg-[#111111] text-white'
                     : isDark
                       ? 'bg-[#121216] text-[#9E9EA8]'
-                      : 'bg-white text-[#57554F]'
+                      : 'bg-white text-[#52525B]'
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
@@ -511,7 +511,7 @@ export default function ElianaDesktopHub({
                       : 'bg-[#111111] text-white'
                     : isDark
                       ? 'bg-[#121216] text-[#9E9EA8]'
-                      : 'bg-white text-[#57554F]'
+                      : 'bg-white text-[#52525B]'
                 }`}
               >
                 <List className="w-3.5 h-3.5" />
@@ -639,7 +639,7 @@ export default function ElianaDesktopHub({
                             className={`flex-1 h-full border font-mono text-[10px] font-bold tracking-[0.12em] uppercase cursor-pointer disabled:opacity-45 transition-colors ${borderCol} ${
                               isDark
                                 ? 'bg-[#18181D] hover:bg-[#222229] text-zinc-200'
-                                : 'bg-white hover:bg-[#EFECE6] text-[#111111]'
+                                : 'bg-white hover:bg-[#F4F4F5] text-[#111111]'
                             }`}
                           >
                             {requiresCloudOffline ? 'OFFLINE' : `ABRIR ${mod.localVersion}`}
@@ -683,7 +683,7 @@ export default function ElianaDesktopHub({
                           className={`w-[34px] h-full border flex items-center justify-center cursor-pointer ${
                             isDark
                               ? 'border-[#2E2E36] bg-[#16161B] hover:bg-[#222229]'
-                              : 'border-[#C8C6BE] bg-white hover:bg-[#EFECE6]'
+                              : 'border-[#C8C6BE] bg-white hover:bg-[#F4F4F5]'
                           }`}
                         >
                           <MoreHorizontal className="w-3.5 h-3.5" />
@@ -706,7 +706,7 @@ export default function ElianaDesktopHub({
                                 onOpenModule(mod, 'WINDOW');
                               }}
                               className={`w-full px-3 py-2 text-left uppercase tracking-wider flex items-center justify-between cursor-pointer disabled:opacity-45 ${
-                                isDark ? 'hover:bg-[#1F1F26]' : 'hover:bg-[#F4F3EF]'
+                                isDark ? 'hover:bg-[#1F1F26]' : 'hover:bg-[#FFFFFF]'
                               }`}
                             >
                               <span>Abrir módulo</span>
@@ -721,7 +721,7 @@ export default function ElianaDesktopHub({
                                   onOpenModule(mod, 'BROWSER');
                                 }}
                                 className={`w-full px-3 py-2 text-left uppercase tracking-wider flex items-center justify-between cursor-pointer disabled:opacity-45 ${
-                                  isDark ? 'hover:bg-[#1F1F26]' : 'hover:bg-[#F4F3EF]'
+                                  isDark ? 'hover:bg-[#1F1F26]' : 'hover:bg-[#FFFFFF]'
                                 }`}
                               >
                                 <span>Navegador externo</span>
@@ -735,7 +735,7 @@ export default function ElianaDesktopHub({
                                 setDetailMod(mod);
                               }}
                               className={`w-full px-3 py-2 text-left uppercase tracking-wider border-t cursor-pointer ${borderCol} ${
-                                isDark ? 'hover:bg-[#1F1F26]' : 'hover:bg-[#F4F3EF]'
+                                isDark ? 'hover:bg-[#1F1F26]' : 'hover:bg-[#FFFFFF]'
                               }`}
                             >
                               Detalle y versión
@@ -827,7 +827,7 @@ export default function ElianaDesktopHub({
         <div className="fixed inset-0 z-[10006] bg-black/50 flex items-center justify-center p-4">
           <div
             className={`border max-w-lg w-full p-5 space-y-4 ${
-              isDark ? 'bg-[#121216] border-[#2E2E36] text-zinc-100' : 'bg-[#F8F7F3] border-[#C8C6BE] text-[#111111]'
+              isDark ? 'bg-[#121216] border-[#2E2E36] text-zinc-100' : 'bg-[#FAFAFA] border-[#C8C6BE] text-[#111111]'
             }`}
           >
             <div className={`flex items-center justify-between border-b pb-3 ${borderCol}`}>
@@ -885,7 +885,7 @@ export default function ElianaDesktopHub({
         <div className="fixed inset-0 z-[10006] bg-black/50 flex items-center justify-center p-4">
           <div
             className={`border max-w-md w-full p-5 space-y-3 ${
-              isDark ? 'bg-[#121216] border-[#2E2E36] text-zinc-100' : 'bg-[#F8F7F3] border-[#C8C6BE] text-[#111111]'
+              isDark ? 'bg-[#121216] border-[#2E2E36] text-zinc-100' : 'bg-[#FAFAFA] border-[#C8C6BE] text-[#111111]'
             }`}
           >
             <div className={`flex items-center justify-between border-b pb-2.5 ${borderCol}`}>

@@ -43,7 +43,7 @@ export default function ComanderoMobileApp() {
   const [lanConfig, setLanConfig] = useState<ComanderoLanConfig>(() => loadComanderoLanConfig());
   const [showLanSetup, setShowLanSetup] = useState(() => {
     const cfg = loadComanderoLanConfig();
-    return !cfg.hostIp || !cfg.boundCajaId;
+    return !cfg.boundCajaId || (!cfg.deviceToken && !cfg.hostIp);
   });
   const [transportMode, setTransportMode] = useState<ConnectionTransportMode>('WAITING_ESTABLISHMENT_WIFI');
   const [consecutiveMisses, setConsecutiveMisses] = useState(0);
@@ -102,29 +102,30 @@ export default function ComanderoMobileApp() {
   );
 
   const syncFromServer = useCallback(async (forceFull = false): Promise<ComanderoLanState | null> => {
-    if (!lanConfig.hostIp || !lanConfig.boundCajaId) return null;
+    if (!lanConfig.boundCajaId || (!lanConfig.deviceToken && !lanConfig.hostIp)) return null;
 
     pollCycleRef.current += 1;
     const useLite = !forceFull && hasCatalogRef.current && pollCycleRef.current % 15 !== 0;
 
     const res = await fetchComanderoStateSmart(lanConfig, handleIpAutoHealed, { lite: useLite });
     setTransportMode(res.transport);
+    if (res.unboundByAdmin) {
+      const cleared: ComanderoLanConfig = {
+        ...lanConfig,
+        deviceToken: '',
+        boundCajaId: '',
+        boundCajaNombre: '',
+      };
+      saveComanderoLanConfig(cleared);
+      setLanConfig(cleared);
+      setActiveOrdenId(null);
+      setActiveWaiter(null);
+      setShowLanSetup(true);
+      notify('err', 'Este dispositivo fue liberado desde Administración POS.');
+      return null;
+    }
     if (res.ok) {
       setConsecutiveMisses(0);
-      if (res.unboundByAdmin) {
-        const cleared: ComanderoLanConfig = {
-          ...lanConfig,
-          boundCajaId: '',
-          boundCajaNombre: '',
-        };
-        saveComanderoLanConfig(cleared);
-        setLanConfig(cleared);
-        setActiveOrdenId(null);
-        setActiveWaiter(null);
-        setShowLanSetup(true);
-        notify('err', 'Este dispositivo fue liberado desde Administración POS.');
-        return null;
-      }
       if (res.state.idMap) {
         idMapRef.current = { ...idMapRef.current, ...res.state.idMap };
       }
@@ -147,13 +148,13 @@ export default function ComanderoMobileApp() {
   }, [lanConfig, handleIpAutoHealed, notify]);
 
   useEffect(() => {
-    if (!lanConfig.hostIp || !lanConfig.boundCajaId) return;
+    if (!lanConfig.boundCajaId || (!lanConfig.deviceToken && !lanConfig.hostIp)) return;
     void syncFromServer(true);
     const poll = setInterval(() => {
       void syncFromServer(false);
     }, 2000);
     return () => clearInterval(poll);
-  }, [lanConfig.hostIp, lanConfig.boundCajaId, syncFromServer]);
+  }, [lanConfig.hostIp, lanConfig.deviceToken, lanConfig.boundCajaId, syncFromServer]);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 5000);
@@ -574,7 +575,7 @@ export default function ComanderoMobileApp() {
           total: pendingItems.reduce((a, b) => a + Number(b.subtotal || 0), 0),
           footer: `Mesero: ${activeWaiter.nombre_cajero}`,
         });
-        await printComandaSmart(lanConfig, ticket);
+        await printComandaSmart(lanConfig, ticket, '', activeOrden.id);
       }
 
       await triggerHaptic(ImpactStyle.Medium);
@@ -640,12 +641,13 @@ export default function ComanderoMobileApp() {
     }
   };
 
-  const hostLabel = lanConfig.hostIp ? `${lanConfig.hostIp}:${lanConfig.port}` : 'Sin IP';
+  const hostLabel = lanConfig.hostIp ? `${lanConfig.hostIp}:${lanConfig.port}` : 'Nube La Finca';
+  const isBound = Boolean(lanConfig.boundCajaId && (lanConfig.deviceToken || lanConfig.hostIp));
   const showWifiLockOverlay =
     !showLanSetup &&
-    Boolean(lanConfig.hostIp && lanConfig.boundCajaId) &&
-    transportMode === 'WAITING_ESTABLISHMENT_WIFI' &&
-    consecutiveMisses >= 2;
+    isBound &&
+    (transportMode === 'RESTAURANT_OFFLINE' ||
+      (transportMode === 'WAITING_ESTABLISHMENT_WIFI' && consecutiveMisses >= 2));
 
   return (
     <>
@@ -665,7 +667,7 @@ export default function ComanderoMobileApp() {
         <ComanderoLanSetupScreen
           initialConfig={lanConfig}
           themeMode={themeMode}
-          canCancel={Boolean(lanConfig.hostIp && lanConfig.boundCajaId)}
+          canCancel={isBound}
           onCancel={() => setShowLanSetup(false)}
           onConnected={(nextCfg) => {
             saveComanderoLanConfig(nextCfg);
@@ -738,16 +740,19 @@ export default function ComanderoMobileApp() {
             </div>
             <div className="space-y-1.5">
               <div className={`font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-rose-500`}>
-                FUERA DE LA RED LOCAL
+                {transportMode === 'RESTAURANT_OFFLINE'
+                  ? 'RESTAURANTE SIN INTERNET'
+                  : 'SIN CONEXIÓN'}
               </div>
               <h2 className="text-base font-bold">
-                Esperando que se restablezca la conexión Wi-Fi del establecimiento
+                {transportMode === 'RESTAURANT_OFFLINE'
+                  ? 'Caja Principal está operando sin internet local'
+                  : 'Esperando conexión para sincronizar comandas'}
               </h2>
               <p className={`text-xs ${t.muted} leading-relaxed`}>
-                La comandera <span className="font-bold">{lanConfig.boundCajaNombre}</span> solo opera dentro del Wi-Fi local del restaurante ({hostLabel}).
-              </p>
-              <p className={`text-[11px] ${t.muted} pt-1`}>
-                Si el internet del local falló, desactiva temporalmente los <strong>Datos Móviles</strong> del celular para que Android mantenga el tráfico en la red Wi-Fi local.
+                {transportMode === 'RESTAURANT_OFFLINE'
+                  ? `Para no perder pedidos en cocina mientras regresa el internet en el local, registra temporalmente los pedidos en los comanderos por cable o en Caja.`
+                  : `La comandera ${lanConfig.boundCajaNombre} perdió conexión tanto con internet como con la red local.`}
               </p>
             </div>
 

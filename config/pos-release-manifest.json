@@ -1,10 +1,10 @@
 {
-  "appVersion": "1.2.1",
-  "publishedAt": "2026-12-01",
+  "appVersion": "1.3.0",
+  "publishedAt": "2026-12-02",
   "releaseNotes": [
-    "Navegación 100% con teclado en MENÚ DEL DÍA (flechas entre Proteína/Principio/Sopa y productos, escritura directa para filtrar sin caja interna y Esc para volver a TODAS)",
-    "Adición de productos 0ms optimista en POS Escritorio y APK Android + corrección de salto a mesas al abrir ticket en APK",
-    "Gestión de Cargos, eliminación de personal, claves unificadas (1234) y Matriz de Accesos RBAC en Administración POS"
+    "Nuevo asistente inicial en 3 opciones (Caja Principal / Auxiliar / Comandero) con caché permanente y apertura automática del puerto :4545 en Firewall",
+    "Comanderos PC entran directo al PIN de 4 dígitos de meseros sin pedir usuario ni clave personal, y APK Android opera por Token seguro desde 4G o cualquier Wi-Fi sin IPs",
+    "Simplificación de Ajustes de Terminal (eliminada Llave LAN) y nuevo tema Blanco Puro (#FFFFFF) en Modo Claro"
   ],
   "modules": {
     "POS": {

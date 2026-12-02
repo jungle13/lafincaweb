@@ -4,16 +4,16 @@
 @tailwind utilities;
 
 :root {
-  --background: #F4F3EF;
+  --background: #FFFFFF;
   --foreground: #111111;
-  --eliana-bg: #F4F3EF;
-  --eliana-cell: #F8F7F3;
+  --eliana-bg: #FFFFFF;
+  --eliana-cell: #FAFAFA;
   --eliana-surface: #FFFFFF;
-  --eliana-border: #DAD8D0;
-  --eliana-border-strong: #C2BFB5;
+  --eliana-border: #E4E4E7;
+  --eliana-border-strong: #D4D4D8;
   --eliana-ink: #111111;
-  --eliana-muted: #57554F;
-  --eliana-micro: #85827A;
+  --eliana-muted: #52525B;
+  --eliana-micro: #71717A;
   --radius: 0px;
 }
 
@@ -133,15 +133,15 @@ body {
 
 .eliana-web-editorial .border-slate-200,
 .eliana-web-editorial .border-slate-300 {
-  border-color: #DAD8D0;
+  border-color: #E4E4E7;
 }
 
 .eliana-web-editorial .bg-slate-50 {
-  background-color: #F8F7F3;
+  background-color: #FAFAFA;
 }
 
 .eliana-web-editorial .bg-slate-100 {
-  background-color: #F4F3EF;
+  background-color: #FFFFFF;
 }
 
 /* Envolver tablas anchas con scroll táctil limpio sin desbordar la página */

@@ -18,13 +18,13 @@ export function EditorialPageHeader({
   backSlot,
 }: EditorialPageHeaderProps) {
   return (
-    <header className="bg-[#FFFFFF] border border-[#DAD8D0] px-3.5 sm:px-5 py-3.5 sm:py-4">
+    <header className="bg-[#FFFFFF] border border-[#E4E4E7] px-3.5 sm:px-5 py-3.5 sm:py-4">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="flex items-start sm:items-center gap-3 min-w-0">
           {backSlot && <div className="shrink-0">{backSlot}</div>}
           <div className="min-w-0">
             {code && (
-              <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#85827A] mb-0.5">
+              <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#71717A] mb-0.5">
                 {code}
               </div>
             )}
@@ -32,7 +32,7 @@ export function EditorialPageHeader({
               {title}
             </h1>
             {subtitle && (
-              <p className="text-[11px] sm:text-xs text-[#57554F] mt-0.5 line-clamp-2">
+              <p className="text-[11px] sm:text-xs text-[#52525B] mt-0.5 line-clamp-2">
                 {subtitle}
               </p>
             )}
@@ -71,17 +71,17 @@ export function EditorialKpiStrip({
   columnsClass?: string;
 }) {
   return (
-    <div className={`grid ${columnsClass} bg-[#DAD8D0] gap-px border border-[#DAD8D0]`}>
+    <div className={`grid ${columnsClass} bg-[#E4E4E7] gap-px border border-[#E4E4E7]`}>
       {items.map((item, idx) => (
-        <div key={idx} className="bg-[#F8F7F3] px-3.5 py-3 flex flex-col justify-between min-w-0">
-          <span className="font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[#85827A] truncate">
+        <div key={idx} className="bg-[#FAFAFA] px-3.5 py-3 flex flex-col justify-between min-w-0">
+          <span className="font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[#71717A] truncate">
             {item.label}
           </span>
           <span className={`text-base sm:text-lg font-bold tabular-nums mt-1 truncate ${TONE_TEXT[item.tone || 'default']}`}>
             {item.value}
           </span>
           {item.hint && (
-            <span className="text-[11px] text-[#57554F] mt-0.5 truncate">
+            <span className="text-[11px] text-[#52525B] mt-0.5 truncate">
               {item.hint}
             </span>
           )}
@@ -108,7 +108,7 @@ export function EditorialTabsBar<T extends string = string>({
   onChange: (id: T) => void;
 }) {
   return (
-    <div className="flex items-center overflow-x-auto no-scrollbar border border-[#DAD8D0] bg-[#F8F7F3]">
+    <div className="flex items-center overflow-x-auto no-scrollbar border border-[#E4E4E7] bg-[#FAFAFA]">
       {tabs.map((tab, idx) => {
         const active = tab.id === activeId;
         return (
@@ -117,11 +117,11 @@ export function EditorialTabsBar<T extends string = string>({
             type="button"
             onClick={() => onChange(tab.id)}
             className={`inline-flex items-center gap-1.5 px-3.5 h-10 font-mono text-[11px] font-bold uppercase tracking-[0.08em] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-              idx > 0 ? 'border-l border-[#DAD8D0]' : ''
+              idx > 0 ? 'border-l border-[#E4E4E7]' : ''
             } ${
               active
                 ? 'bg-[#111111] text-white'
-                : 'bg-[#F8F7F3] text-[#57554F] hover:bg-white hover:text-[#111111]'
+                : 'bg-[#FAFAFA] text-[#52525B] hover:bg-white hover:text-[#111111]'
             }`}
           >
             {tab.icon}
@@ -129,7 +129,7 @@ export function EditorialTabsBar<T extends string = string>({
             {tab.badge !== undefined && (
               <span
                 className={`px-1.5 py-0.5 text-[10px] font-mono tabular-nums ${
-                  active ? 'bg-white/20 text-white' : 'bg-[#EFECE6] text-[#111111]'
+                  active ? 'bg-white/20 text-white' : 'bg-[#F4F4F5] text-[#111111]'
                 }`}
               >
                 {tab.badge}

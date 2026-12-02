@@ -76,6 +76,22 @@ export async function GET(request: Request) {
     const cajaNombre = searchParams.get('caja') || 'Caja 1';
     const rawScope = searchParams.get('scope');
     const scope = rawScope === 'live' ? 'live' : 'full';
+    const pingDeviceId = String(searchParams.get('device_id') || '').trim();
+
+    if (rawScope !== 'salidas_catalog' && (pingDeviceId || cajaNombre)) {
+      const nowIso = new Date().toISOString();
+      if (pingDeviceId) {
+        void supabase
+          .from('pos_cajas')
+          .update({ ultima_conexion_at: nowIso })
+          .eq('device_id', pingDeviceId);
+      } else if (cajaNombre && cajaNombre !== 'Caja 1') {
+        void supabase
+          .from('pos_cajas')
+          .update({ ultima_conexion_at: nowIso })
+          .ilike('nombre', cajaNombre);
+      }
+    }
 
     if (rawScope === 'salidas_catalog') {
       const [insumosRes, empleadosRes, recientesRes] = await Promise.all([

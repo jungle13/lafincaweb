@@ -37,17 +37,17 @@ export function getComanderoTheme(themeMode: 'LIGHT' | 'DARK'): ComanderoThemeTo
 
   return {
     isDark: false,
-    canvas: 'bg-[#F4F3EF] text-[#111111]',
+    canvas: 'bg-[#FFFFFF] text-[#111111]',
     surface: 'bg-[#FFFFFF] text-[#111111]',
-    panel: 'bg-[#F8F7F3] text-[#111111]',
-    elevated: 'bg-[#EFECE6] text-[#111111]',
-    border: 'border-[#DAD8D0]',
+    panel: 'bg-[#FAFAFA] text-[#111111]',
+    elevated: 'bg-[#F4F4F5] text-[#111111]',
+    border: 'border-[#E4E4E7]',
     text: 'text-[#111111]',
-    muted: 'text-[#57554F]',
-    micro: 'text-[#85827A]',
-    input: 'bg-[#FFFFFF] border-[#DAD8D0] text-[#111111] placeholder:text-[#85827A]',
+    muted: 'text-[#52525B]',
+    micro: 'text-[#71717A]',
+    input: 'bg-[#FFFFFF] border-[#D4D4D8] text-[#111111] placeholder:text-[#71717A]',
     primaryBtn: 'bg-[#111111] text-white',
-    secondaryBtn: 'bg-[#F8F7F3] border-[#DAD8D0] text-[#111111]',
+    secondaryBtn: 'bg-[#FAFAFA] border-[#E4E4E7] text-[#111111]',
     accentCardRing: 'shadow-[inset_0_0_0_2px_#1D4ED8]',
   };
 }
@@ -57,7 +57,13 @@ export function getTransportBadgeInfo(
   hostLabel: string
 ): { dotClass: string; label: string } {
   if (transport === 'LAN_CONNECTED') {
-    return { dotClass: 'bg-emerald-500', label: `Wi-Fi Establecimiento · ${hostLabel}` };
+    return { dotClass: 'bg-emerald-500', label: `Wi-Fi Local · ${hostLabel}` };
   }
-  return { dotClass: 'bg-rose-500', label: `Esperando Wi-Fi (${hostLabel})` };
+  if (transport === 'CLOUD_CONNECTED') {
+    return { dotClass: 'bg-emerald-500', label: 'Conectado · Nube La Finca' };
+  }
+  if (transport === 'RESTAURANT_OFFLINE') {
+    return { dotClass: 'bg-amber-500', label: 'Caja Principal sin internet' };
+  }
+  return { dotClass: 'bg-rose-500', label: 'Sin conexión' };
 }

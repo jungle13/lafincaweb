@@ -131,18 +131,18 @@ export default function Sidebar() {
 
       {/* Drawer Editorial ELIANA 1px */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex flex-col bg-[#F8F7F3] text-[#111111] border-r border-[#DAD8D0] transition-transform duration-200 ease-out w-[84vw] max-w-[270px] h-dvh-safe ${
+        className={`fixed inset-y-0 left-0 z-50 flex flex-col bg-[#FAFAFA] text-[#111111] border-r border-[#E4E4E7] transition-transform duration-200 ease-out w-[84vw] max-w-[270px] h-dvh-safe ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
         {/* Header Editorial 1px */}
-        <div className="h-14 px-3.5 flex items-center justify-between border-b border-[#DAD8D0] shrink-0 bg-[#FFFFFF]">
+        <div className="h-14 px-3.5 flex items-center justify-between border-b border-[#E4E4E7] shrink-0 bg-[#FFFFFF]">
           <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={closeSidebar}
               title="Cerrar menú"
-              className="w-8 h-8 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center text-[#111111] hover:bg-white transition-colors cursor-pointer"
+              className="w-8 h-8 border border-[#E4E4E7] bg-[#FAFAFA] flex items-center justify-center text-[#111111] hover:bg-white transition-colors cursor-pointer"
             >
               <Menu className="w-4 h-4" />
             </button>
@@ -161,7 +161,7 @@ export default function Sidebar() {
             type="button"
             onClick={closeSidebar}
             title="Cerrar menú"
-            className="w-8 h-8 border border-[#DAD8D0] bg-[#F8F7F3] flex items-center justify-center text-[#57554F] hover:text-[#111111] hover:bg-white transition-colors cursor-pointer"
+            className="w-8 h-8 border border-[#E4E4E7] bg-[#FAFAFA] flex items-center justify-center text-[#52525B] hover:text-[#111111] hover:bg-white transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -177,10 +177,10 @@ export default function Sidebar() {
             return (
             <div
               key={sIdx}
-              className={sIdx > 0 ? 'border-t border-[#DAD8D0] pt-2.5 mt-2.5 space-y-1' : 'space-y-1'}
+              className={sIdx > 0 ? 'border-t border-[#E4E4E7] pt-2.5 mt-2.5 space-y-1' : 'space-y-1'}
             >
               {section.title !== 'GENERAL' && (
-                <div className="px-2 pt-0.5 pb-1 font-mono text-[10px] font-bold text-[#85827A] uppercase tracking-[0.14em] select-none">
+                <div className="px-2 pt-0.5 pb-1 font-mono text-[10px] font-bold text-[#71717A] uppercase tracking-[0.14em] select-none">
                   {section.title}
                 </div>
               )}
@@ -205,7 +205,7 @@ export default function Sidebar() {
                     className={`group flex items-center justify-between px-3 py-2 text-xs transition-colors select-none border ${
                       isActive
                         ? 'bg-[#111111] text-white border-[#111111] font-semibold'
-                        : 'bg-transparent border-transparent text-[#57554F] hover:bg-[#FFFFFF] hover:border-[#DAD8D0] hover:text-[#111111]'
+                        : 'bg-transparent border-transparent text-[#52525B] hover:bg-[#FFFFFF] hover:border-[#E4E4E7] hover:text-[#111111]'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -213,7 +213,7 @@ export default function Sidebar() {
                         className={`w-4 h-4 shrink-0 transition-colors ${
                           isActive
                             ? 'text-white'
-                            : 'text-[#85827A] group-hover:text-[#111111]'
+                            : 'text-[#71717A] group-hover:text-[#111111]'
                         }`}
                       />
                       <span className="truncate">{item.label}</span>
@@ -231,12 +231,12 @@ export default function Sidebar() {
         </nav>
 
         {/* Footer Editorial ELIANA */}
-        <div className="p-3 px-3.5 border-t border-[#DAD8D0] text-left space-y-1 shrink-0 bg-[#FFFFFF] safe-area-pb">
+        <div className="p-3 px-3.5 border-t border-[#E4E4E7] text-left space-y-1 shrink-0 bg-[#FFFFFF] safe-area-pb">
           <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[#15803D]">
             <span className="w-1.5 h-1.5 rounded-full bg-[#15803D] inline-block animate-pulse"></span>
             <span>Nube Sincronizada</span>
           </div>
-          <p className="font-mono text-[10px] text-[#85827A] leading-tight uppercase tracking-[0.08em]">
+          <p className="font-mono text-[10px] text-[#71717A] leading-tight uppercase tracking-[0.08em]">
             ELIANA SUITE • OPERACIÓN 2026
           </p>
         </div>

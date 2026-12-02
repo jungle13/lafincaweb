@@ -152,7 +152,7 @@ export default function ComanderoTablesScreen({
       </header>
 
       <div className={`${t.surface} border-b ${t.border} px-3 py-2 space-y-2 shrink-0`}>
-        <div className={`flex items-center overflow-x-auto eliana-touch-scroll border ${t.border} divide-x ${t.isDark ? 'divide-[#2E2E38]' : 'divide-[#DAD8D0]'}`}>
+        <div className={`flex items-center overflow-x-auto eliana-touch-scroll border ${t.border} divide-x ${t.isDark ? 'divide-[#2E2E38]' : 'divide-[#E4E4E7]'}`}>
           {zonas.map((z) => {
             const active = zonaFiltro === z;
             return (

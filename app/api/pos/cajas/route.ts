@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { createHash } from 'crypto';
 import { checkRateLimit } from '@/lib/authServer';
+import { generateDeviceToken, hashDeviceToken } from '@/lib/comanderoBridgeSecurity';
 
 function hashCajaPassword(cajaId: string, password: string): string {
   return createHash('sha256').update(`caja:${cajaId}:${password.trim()}`).digest('hex');
@@ -15,6 +16,25 @@ function getSupabase() {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
+async function fetchPrincipalInfo(supabase: ReturnType<typeof getSupabase>) {
+  const { data } = await supabase
+    .from('pos_cajas')
+    .select('id, nombre, ip_local, ultima_conexion_at, device_id')
+    .eq('activa', true)
+    .eq('es_principal', true)
+    .limit(1)
+    .maybeSingle();
+
+  if (!data) return null;
+  return {
+    id: data.id,
+    nombre: data.nombre,
+    ip_local: data.ip_local || '',
+    ultima_conexion_at: data.ultima_conexion_at || null,
+    vinculada: Boolean(data.device_id),
+  };
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
@@ -22,25 +42,28 @@ export async function GET(req: NextRequest) {
     const ipLocal = String(searchParams.get('ip') || '').trim();
     const includeComanderos = searchParams.get('include_comanderos') === '1';
     const supabase = getSupabase();
+    const principalInfo = await fetchPrincipalInfo(supabase);
 
     if (deviceId) {
       const { data: boundCaja } = await supabase
         .from('pos_cajas')
-        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja')
+        .select(
+          'id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, pairing_code, allow_cloud_mobile, ultima_conexion_at'
+        )
         .eq('device_id', deviceId)
         .eq('activa', true)
         .maybeSingle();
 
       if (boundCaja) {
         const updateIp: Record<string, unknown> = { ultima_conexion_at: new Date().toISOString() };
-        if (ipLocal && ipLocal !== boundCaja.ip_local) {
+        if (ipLocal && ipLocal !== 'WEB' && ipLocal !== boundCaja.ip_local) {
           updateIp.ip_local = ipLocal;
         }
         await supabase.from('pos_cajas').update(updateIp).eq('id', boundCaja.id);
         const { password_caja, ...safeBound } = boundCaja as Record<string, unknown>;
         const resolvedCaja = {
           ...safeBound,
-          ip_local: ipLocal || boundCaja.ip_local,
+          ip_local: ipLocal && ipLocal !== 'WEB' ? ipLocal : boundCaja.ip_local,
           password_hash: password_caja
             ? hashCajaPassword(String(boundCaja.id), String(password_caja))
             : undefined,
@@ -50,13 +73,16 @@ export async function GET(req: NextRequest) {
           bound: true,
           caja: resolvedCaja,
           boundCaja: resolvedCaja,
+          principalInfo,
         });
       }
     }
 
     const { data: allCajas, error } = await supabase
       .from('pos_cajas')
-      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja')
+      .select(
+        'id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, pairing_code, allow_cloud_mobile, ultima_conexion_at'
+      )
       .eq('activa', true)
       .order('es_principal', { ascending: false })
       .order('nombre', { ascending: true });
@@ -87,6 +113,7 @@ export async function GET(req: NextRequest) {
       cajasLibres,
       cajasCatalogo: safeCajas,
       existePrincipalVinculada,
+      principalInfo,
     });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -99,7 +126,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const ip = req.headers.get('x-forwarded-for') || 'local';
-    const rl = checkRateLimit(`pos-cajas:${ip}`, 15, 300_000);
+    const rl = checkRateLimit(`pos-cajas:${ip}`, 20, 300_000);
     if (!rl.allowed) {
       return NextResponse.json(
         { success: false, error: `Demasiados intentos. Espera ${rl.retryAfterSec}s.` },
@@ -108,65 +135,97 @@ export async function POST(req: NextRequest) {
     }
     const body = await req.json();
     const action = String(body?.action || 'VINCULAR_Y_VALIDAR_CAJA');
+    const supabase = getSupabase();
+
+    if (action === 'DESVINCULAR_PROPIO_EQUIPO') {
+      const deviceId = String(body?.device_id || '').trim();
+      const cajaId = String(body?.caja_id || '').trim();
+      if (!deviceId || !cajaId) {
+        return NextResponse.json({ success: false, error: 'Faltan datos del dispositivo.' }, { status: 400 });
+      }
+      await supabase
+        .from('pos_cajas')
+        .update({
+          device_id: null,
+          device_token_hash: null,
+          ip_local: '',
+          ultima_conexion_at: null,
+        })
+        .eq('id', cajaId)
+        .eq('device_id', deviceId);
+      return NextResponse.json({ success: true });
+    }
 
     if (action !== 'VINCULAR_Y_VALIDAR_CAJA') {
       return NextResponse.json({ success: false, error: 'Acción no soportada' }, { status: 400 });
     }
 
     const cajaId = String(body?.caja_id || '').trim();
+    const pairingCode = String(body?.pairing_code || '').trim().toUpperCase();
     const passwordCaja = String(body?.password_caja || '').trim();
     const deviceId = String(body?.device_id || '').trim();
     const ipLocal = String(body?.ip_local || '').trim();
 
-    if (!cajaId || !passwordCaja || !deviceId) {
+    if ((!cajaId && !pairingCode) || !passwordCaja || !deviceId) {
       return NextResponse.json(
-        { success: false, error: 'Debes seleccionar una caja e ingresar su contraseña.' },
+        { success: false, error: 'Debes seleccionar una terminal e ingresar su contraseña.' },
         { status: 400 }
       );
     }
 
-    const supabase = getSupabase();
-    const { data: caja, error } = await supabase
-      .from('pos_cajas')
-      .select('*')
-      .eq('id', cajaId)
-      .eq('activa', true)
-      .maybeSingle();
+    let query = supabase.from('pos_cajas').select('*').eq('activa', true);
+    if (cajaId) {
+      query = query.eq('id', cajaId);
+    } else {
+      query = query.eq('pairing_code', pairingCode);
+    }
+    const { data: caja, error } = await query.maybeSingle();
 
     if (error) throw error;
     if (!caja) {
-      return NextResponse.json({ success: false, error: 'La caja seleccionada no existe o está inactiva.' }, { status: 404 });
+      return NextResponse.json({ success: false, error: 'La terminal seleccionada no existe o está inactiva.' }, { status: 404 });
     }
     if (String(caja.password_caja) !== passwordCaja) {
-      return NextResponse.json({ success: false, error: 'Contraseña de caja incorrecta.' }, { status: 401 });
+      return NextResponse.json({ success: false, error: 'Contraseña de terminal incorrecta.' }, { status: 401 });
     }
     if (caja.device_id && caja.device_id !== deviceId) {
       return NextResponse.json(
         {
           success: false,
-          error: `La caja "${caja.nombre}" ya fue tomada por otro equipo (${caja.ip_local || 'LAN'}). Libérala desde el Admin Web si deseas reasignarla.`,
+          error: `La terminal "${caja.nombre}" ya está vinculada a otro equipo (${caja.ip_local || 'activo'}). Libérala desde Administración POS si deseas reasignarla.`,
         },
         { status: 409 }
       );
     }
 
+    const deviceToken = generateDeviceToken();
+    const deviceTokenHash = hashDeviceToken(deviceToken);
+
     const { data: updated, error: errUpd } = await supabase
       .from('pos_cajas')
       .update({
         device_id: deviceId,
-        ip_local: ipLocal || caja.ip_local || '',
+        device_token_hash: deviceTokenHash,
+        ip_local: ipLocal && ipLocal !== 'WEB' ? ipLocal : caja.ip_local || '',
         ultima_conexion_at: new Date().toISOString(),
       })
       .eq('id', caja.id)
-      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local')
+      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, pairing_code, allow_cloud_mobile')
       .single();
 
     if (errUpd) throw errUpd;
 
-    return NextResponse.json({ success: true, caja: updated });
+    const principalInfo = await fetchPrincipalInfo(supabase);
+
+    return NextResponse.json({
+      success: true,
+      caja: updated,
+      device_token: deviceToken,
+      principalInfo,
+    });
   } catch (err: unknown) {
     return NextResponse.json(
-      { success: false, error: err instanceof Error ? err.message : 'Error vinculando caja' },
+      { success: false, error: err instanceof Error ? err.message : 'Error vinculando terminal' },
       { status: 500 }
     );
   }

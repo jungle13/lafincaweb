@@ -49,7 +49,7 @@ export default function MainLayoutWrapper({ children }: { children: React.ReactN
   // 1. Portal Cajero / POS / Comandero hermético (100% fullscreen encajado al marco de pantalla)
   if (isCajeroPortal) {
     return (
-      <main className="fixed inset-0 z-30 w-full h-dvh-safe overflow-hidden bg-[#F4F3EF] p-0 m-0 flex flex-col select-none overscroll-none">
+      <main className="fixed inset-0 z-30 w-full h-dvh-safe overflow-hidden bg-[#FFFFFF] p-0 m-0 flex flex-col select-none overscroll-none">
         {children}
       </main>
     );
@@ -58,7 +58,7 @@ export default function MainLayoutWrapper({ children }: { children: React.ReactN
   // 2. Chat-bot (pantalla completa bajo el TopHeader)
   if (isChatBot) {
     return (
-      <main className="w-full flex-1 h-[calc(100vh-56px)] h-[calc(100dvh-56px)] max-h-[calc(100dvh-56px)] overflow-hidden bg-[#F4F3EF] p-0 m-0 flex flex-col select-none relative overscroll-none">
+      <main className="w-full flex-1 h-[calc(100vh-56px)] h-[calc(100dvh-56px)] max-h-[calc(100dvh-56px)] overflow-hidden bg-[#FFFFFF] p-0 m-0 flex flex-col select-none relative overscroll-none">
         {children}
       </main>
     );
@@ -67,7 +67,7 @@ export default function MainLayoutWrapper({ children }: { children: React.ReactN
   // 3. Libro de Caja Menor (Admin) y Costeo POS: pantalla completa bajo TopHeader sin padding
   if (isLibrosApoyoAdmin || isCosteoPos) {
     return (
-      <main className="eliana-web-editorial w-full flex-1 h-[calc(100vh-56px)] h-[calc(100dvh-56px)] max-h-[calc(100dvh-56px)] overflow-hidden bg-[#F4F3EF] p-0 m-0 flex flex-col min-w-0">
+      <main className="eliana-web-editorial w-full flex-1 h-[calc(100vh-56px)] h-[calc(100dvh-56px)] max-h-[calc(100dvh-56px)] overflow-hidden bg-[#FFFFFF] p-0 m-0 flex flex-col min-w-0">
         {children}
       </main>
     );
@@ -75,7 +75,7 @@ export default function MainLayoutWrapper({ children }: { children: React.ReactN
 
   // 4. Vistas estándar del sistema (estética editorial ELIANA 1px)
   return (
-    <main className="eliana-web-editorial flex-1 p-2.5 sm:p-4 md:p-6 pb-8 w-full max-w-full overflow-x-hidden bg-[#F4F3EF] text-[#111111] min-w-0">
+    <main className="eliana-web-editorial flex-1 p-2.5 sm:p-4 md:p-6 pb-8 w-full max-w-full overflow-x-hidden bg-[#FFFFFF] text-[#111111] min-w-0">
       {children}
     </main>
   );

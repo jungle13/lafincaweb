@@ -85,8 +85,8 @@ export default function MonthSidebar({
   title = 'Meses'
 }: MonthSidebarProps) {
   return (
-    <aside className="w-full md:w-56 p-2.5 md:p-4 border-b md:border-b-0 md:border-r border-[#DAD8D0] bg-[#F8F7F3] shrink-0 md:space-y-1">
-      <p className="hidden md:block font-mono text-[10px] font-bold text-[#85827A] uppercase tracking-[0.14em] mb-2 px-2">
+    <aside className="w-full md:w-56 p-2.5 md:p-4 border-b md:border-b-0 md:border-r border-[#E4E4E7] bg-[#FAFAFA] shrink-0 md:space-y-1">
+      <p className="hidden md:block font-mono text-[10px] font-bold text-[#71717A] uppercase tracking-[0.14em] mb-2 px-2">
         {title}
       </p>
       <div className="flex md:flex-col items-center md:items-stretch gap-1.5 overflow-x-auto no-scrollbar">
@@ -98,17 +98,17 @@ export default function MonthSidebar({
             className={`shrink-0 md:w-full flex items-center justify-between gap-2 px-3 py-1.5 md:py-2 border text-xs font-medium text-left transition-colors cursor-pointer whitespace-nowrap ${
               selectedMonth === m.key
                 ? 'bg-[#111111] text-white border-[#111111] font-semibold'
-                : 'bg-[#FFFFFF] text-[#57554F] border-[#DAD8D0] hover:text-[#111111]'
+                : 'bg-[#FFFFFF] text-[#52525B] border-[#E4E4E7] hover:text-[#111111]'
             }`}
           >
             <div className="flex items-center gap-1.5 md:gap-2">
-              <Calendar className={`w-3.5 h-3.5 md:w-4 md:h-4 ${selectedMonth === m.key ? 'text-white' : 'text-[#85827A]'}`} />
+              <Calendar className={`w-3.5 h-3.5 md:w-4 md:h-4 ${selectedMonth === m.key ? 'text-white' : 'text-[#71717A]'}`} />
               <span>{m.label}</span>
             </div>
             <span className={`font-mono text-[10px] px-1.5 py-0.5 border ${
               selectedMonth === m.key
                 ? 'bg-white/15 text-white border-white/25'
-                : 'text-[#57554F] bg-[#F8F7F3] border-[#DAD8D0]'
+                : 'text-[#52525B] bg-[#FAFAFA] border-[#E4E4E7]'
             }`}>
               {m.count}
             </span>

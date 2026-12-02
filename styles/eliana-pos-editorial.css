@@ -4,15 +4,15 @@
    ============================================================================ */
 
 .eliana-pos-editorial {
-  --pos-bg-canvas: #F4F3EF;
-  --pos-bg-panel: #F8F7F3;
+  --pos-bg-canvas: #FFFFFF;
+  --pos-bg-panel: #FAFAFA;
   --pos-bg-surface: #FFFFFF;
-  --pos-bg-elevated: #EFECE6;
-  --pos-border: #DAD8D0;
-  --pos-border-strong: #C2BFB5;
+  --pos-bg-elevated: #F4F4F5;
+  --pos-border: #E4E4E7;
+  --pos-border-strong: #D4D4D8;
   --pos-text: #111111;
-  --pos-text-muted: #57554F;
-  --pos-text-micro: #85827A;
+  --pos-text-muted: #52525B;
+  --pos-text-micro: #71717A;
   --pos-accent-bg: #111111;
   --pos-accent-fg: #FFFFFF;
 }
@@ -58,7 +58,7 @@
 }
 
 /* ============================================================================
-   MODO CLARO: Superficies cálidas #F4F3EF / #F8F7F3 / #FFFFFF
+   MODO CLARO: Blanco Puro #FFFFFF / paneles neutros #FAFAFA / bordes #E4E4E7
    ============================================================================ */
 .eliana-pos-editorial[data-pos-theme="LIGHT"] {
   background-color: var(--pos-bg-canvas);
@@ -66,16 +66,16 @@
 }
 
 .eliana-pos-editorial[data-pos-theme="LIGHT"] .bg-zinc-100 {
-  background-color: #F4F3EF;
+  background-color: #FFFFFF;
 }
 
 .eliana-pos-editorial[data-pos-theme="LIGHT"] .bg-zinc-50 {
-  background-color: #F8F7F3;
+  background-color: #FAFAFA;
 }
 
 .eliana-pos-editorial[data-pos-theme="LIGHT"] .border-zinc-200,
 .eliana-pos-editorial[data-pos-theme="LIGHT"] .border-zinc-300 {
-  border-color: #DAD8D0;
+  border-color: #E4E4E7;
 }
 
 /* ============================================================================

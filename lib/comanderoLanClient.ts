@@ -1,11 +1,19 @@
 import type { OperarioPos, PosCaja, PosMesa, PosOrden, ProductoVenta } from '@/components/pos/types';
 import { sha256PureHex } from '@/lib/sha256Pure';
 
-export type ConnectionTransportMode = 'LAN_CONNECTED' | 'WAITING_ESTABLISHMENT_WIFI';
+export type ConnectionTransportMode =
+  | 'LAN_CONNECTED'
+  | 'CLOUD_CONNECTED'
+  | 'RESTAURANT_OFFLINE'
+  | 'WAITING_ESTABLISHMENT_WIFI';
+
+export const DEFAULT_CLOUD_URL = 'https://lafincaweb.vercel.app';
 
 export interface ComanderoLanConfig {
   hostIp: string;
   port: number;
+  cloudUrl?: string;
+  deviceToken?: string;
   establishmentNodeId: string;
   deviceId: string;
   boundCajaId: string;
@@ -73,6 +81,8 @@ export function getOrCreateComanderoDeviceId(): string {
 export const DEFAULT_COMANDERO_LAN_CONFIG: ComanderoLanConfig = {
   hostIp: '',
   port: 4545,
+  cloudUrl: DEFAULT_CLOUD_URL,
+  deviceToken: '',
   establishmentNodeId: '',
   deviceId: '',
   boundCajaId: '',
@@ -106,6 +116,8 @@ export function loadComanderoLanConfig(): ComanderoLanConfig {
     return {
       hostIp: normalizeHostIp(parsed.hostIp || ''),
       port: Number(parsed.port) > 0 ? Number(parsed.port) : 4545,
+      cloudUrl: String(parsed.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''),
+      deviceToken: String(parsed.deviceToken || ''),
       establishmentNodeId: String(parsed.establishmentNodeId || ''),
       deviceId: String(parsed.deviceId || devId),
       boundCajaId: String(parsed.boundCajaId || ''),
@@ -339,57 +351,202 @@ export async function triggerLanAutoHeal(
   }
 }
 
+export async function fetchCloudComanderos(
+  cloudUrl = DEFAULT_CLOUD_URL,
+  deviceId = ''
+): Promise<{
+  ok: boolean;
+  terminals: LanTerminalInfo[];
+  principalIpLocal?: string;
+  boundCaja?: LanTerminalInfo | null;
+  error?: string;
+}> {
+  const base = String(cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '');
+  try {
+    const qs = new URLSearchParams({ include_comanderos: '1' });
+    if (deviceId) qs.set('device_id', deviceId);
+    const res = await fetchWithTimeout(
+      `${base}/api/pos/cajas?${qs.toString()}`,
+      { method: 'GET', cache: 'no-store' },
+      5500
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return { ok: false, terminals: [], error: data?.error || `HTTP ${res.status}` };
+    }
+    const rawList = Array.isArray(data.cajasCatalogo) ? (data.cajasCatalogo as LanTerminalInfo[]) : [];
+    const comanderos = rawList.filter((c) => c.tipo_terminal === 'COMANDERO_SALON');
+    const principalIpLocal = data.principalInfo?.ip_local ? normalizeHostIp(String(data.principalInfo.ip_local)) : '';
+    const boundCaja = data.bound && data.boundCaja ? (data.boundCaja as LanTerminalInfo) : null;
+    return { ok: true, terminals: comanderos, principalIpLocal, boundCaja };
+  } catch {
+    return {
+      ok: false,
+      terminals: [],
+      error: 'No se pudo conectar con el servidor de La Finca. Revisa tu conexión a internet.',
+    };
+  }
+}
+
+export async function bindCloudTerminal(
+  cloudUrl: string,
+  params: { cajaId?: string; pairingCode?: string; password: string; deviceId: string }
+): Promise<
+  | { ok: true; terminal: LanTerminalInfo; deviceToken: string; principalIpLocal: string }
+  | { ok: false; error: string }
+> {
+  const base = String(cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '');
+  try {
+    const res = await fetchWithTimeout(
+      `${base}/api/pos/cajas`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'VINCULAR_Y_VALIDAR_CAJA',
+          caja_id: params.cajaId || undefined,
+          pairing_code: params.pairingCode || undefined,
+          password_caja: params.password.trim(),
+          device_id: params.deviceId,
+        }),
+      },
+      6000
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success || !data?.caja || !data?.device_token) {
+      return { ok: false, error: data?.error || `No se pudo vincular (${res.status}).` };
+    }
+    return {
+      ok: true,
+      terminal: data.caja as LanTerminalInfo,
+      deviceToken: String(data.device_token),
+      principalIpLocal: data.principalInfo?.ip_local
+        ? normalizeHostIp(String(data.principalInfo.ip_local))
+        : '',
+    };
+  } catch {
+    return { ok: false, error: 'Sin internet para vincular la comandera con La Finca.' };
+  }
+}
+
+function buildCloudHeaders(cfg: ComanderoLanConfig, includeJson = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (includeJson) headers['Content-Type'] = 'application/json';
+  if (cfg.deviceToken) headers['Authorization'] = `Bearer ${cfg.deviceToken}`;
+  if (cfg.deviceId) headers['X-Eliana-Device-Id'] = cfg.deviceId;
+  return headers;
+}
+
 export async function fetchComanderoStateSmart(
   cfg: ComanderoLanConfig,
   onIpAutoHealed?: (newIp: string) => void,
   options?: { lite?: boolean }
 ): Promise<
-  | { ok: true; transport: 'LAN_CONNECTED'; state: ComanderoLanState; unboundByAdmin?: boolean; isLite?: boolean }
-  | { ok: false; transport: 'WAITING_ESTABLISHMENT_WIFI'; error: string }
+  | {
+      ok: true;
+      transport: 'LAN_CONNECTED' | 'CLOUD_CONNECTED' | 'RESTAURANT_OFFLINE';
+      state: ComanderoLanState;
+      unboundByAdmin?: boolean;
+      isLite?: boolean;
+      turnoCajaAbierto?: boolean;
+      cajaPrincipalOnline?: boolean;
+    }
+  | { ok: false; transport: 'WAITING_ESTABLISHMENT_WIFI'; error: string; unboundByAdmin?: boolean }
 > {
-  if (!cfg.hostIp) {
+  const hasLanHost = Boolean(cfg.hostIp);
+  const hasCloudToken = Boolean(cfg.deviceToken);
+
+  if (!hasLanHost && !hasCloudToken) {
     return {
       ok: false,
       transport: 'WAITING_ESTABLISHMENT_WIFI',
-      error: 'Configura la conexión Wi-Fi con Caja Principal.',
+      error: 'Vincula esta comandera primero.',
     };
   }
 
-  const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
-  const queryParts: string[] = [];
-  if (cfg.boundCajaNombre) queryParts.push(`caja=${encodeURIComponent(cfg.boundCajaNombre)}`);
-  if (options?.lite) queryParts.push('lite=1');
-  const qs = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
-  try {
-    const res = await fetchWithTimeout(
-      `${baseUrl}/lan/state${qs}`,
-      { method: 'GET', headers: buildLanHeaders(cfg.lanKey), cache: 'no-store' },
-      1600
-    );
-    if (res.ok) {
-      const data = await res.json();
-      const normalized = normalizeStatePayload(data);
-      consecutiveLanFailures = 0;
+  // 1. Intentar LAN directa si tenemos IP (respuesta <15ms y funciona sin internet)
+  if (hasLanHost) {
+    const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
+    const queryParts: string[] = [];
+    if (cfg.boundCajaNombre) queryParts.push(`caja=${encodeURIComponent(cfg.boundCajaNombre)}`);
+    if (options?.lite) queryParts.push('lite=1');
+    const qs = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
+    try {
+      const res = await fetchWithTimeout(
+        `${baseUrl}/lan/state${qs}`,
+        { method: 'GET', headers: buildLanHeaders(cfg.lanKey), cache: 'no-store' },
+        hasCloudToken ? 900 : 1600
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const normalized = normalizeStatePayload(data);
+        consecutiveLanFailures = 0;
 
-      let unboundByAdmin = false;
-      if (cfg.boundCajaId && Array.isArray(normalized.cajasCatalogo) && normalized.cajasCatalogo.length > 0) {
-        const myRow = normalized.cajasCatalogo.find((c) => c.id === cfg.boundCajaId);
-        if (!myRow || (myRow.device_id !== cfg.deviceId && myRow.device_id !== null)) {
-          unboundByAdmin = Boolean(myRow && myRow.device_id !== cfg.deviceId);
-        } else if (myRow && !myRow.device_id) {
-          // Liberada explícitamente en Administración POS
-          unboundByAdmin = true;
+        let unboundByAdmin = false;
+        if (cfg.boundCajaId && Array.isArray(normalized.cajasCatalogo) && normalized.cajasCatalogo.length > 0) {
+          const myRow = normalized.cajasCatalogo.find((c) => c.id === cfg.boundCajaId);
+          if (!myRow || (myRow.device_id !== cfg.deviceId && myRow.device_id !== null)) {
+            unboundByAdmin = Boolean(myRow && myRow.device_id !== cfg.deviceId);
+          } else if (myRow && !myRow.device_id) {
+            unboundByAdmin = true;
+          }
         }
-      }
 
-      return { ok: true, transport: 'LAN_CONNECTED', state: normalized, unboundByAdmin, isLite: Boolean(options?.lite) };
+        return {
+          ok: true,
+          transport: 'LAN_CONNECTED',
+          state: normalized,
+          unboundByAdmin,
+          isLite: Boolean(options?.lite),
+        };
+      }
+    } catch {
+      consecutiveLanFailures += 1;
     }
-  } catch {
-    consecutiveLanFailures += 1;
+  }
+
+  // 2. Vía Universal Multi-Red (Datos Móviles 4G / otro Wi-Fi / Router con aislamiento) vía Puente Seguro Token
+  if (hasCloudToken) {
+    const cloudBase = String(cfg.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '');
+    const qs = options?.lite ? '?lite=1' : '';
+    try {
+      const res = await fetchWithTimeout(
+        `${cloudBase}/api/pos/comandero-bridge${qs}`,
+        { method: 'GET', headers: buildCloudHeaders(cfg), cache: 'no-store' },
+        5000
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 || data?.unbound || data?.code === 'UNBOUND_TERMINAL') {
+        return {
+          ok: false,
+          transport: 'WAITING_ESTABLISHMENT_WIFI',
+          unboundByAdmin: true,
+          error: data?.error || 'Esta comandera fue liberada desde Administración POS.',
+        };
+      }
+      if (res.ok && data?.success) {
+        const normalized = normalizeStatePayload(data);
+        const principalIp = data?.principalIpLocal ? normalizeHostIp(String(data.principalIpLocal)) : '';
+        if (principalIp && principalIp !== cfg.hostIp) {
+          onIpAutoHealed?.(principalIp);
+        }
+        const principalOnline = data?.cajaPrincipalOnline !== false;
+        return {
+          ok: true,
+          transport: principalOnline ? 'CLOUD_CONNECTED' : 'RESTAURANT_OFFLINE',
+          state: normalized,
+          isLite: Boolean(options?.lite),
+          turnoCajaAbierto: data?.turnoCajaAbierto !== false,
+          cajaPrincipalOnline: principalOnline,
+        };
+      }
+    } catch {
+      // Sin internet ni LAN
+    }
   }
 
   const now = Date.now();
-  if (consecutiveLanFailures >= 2 && now - lastAutoHealTs > 15000) {
+  if (hasLanHost && !hasCloudToken && consecutiveLanFailures >= 2 && now - lastAutoHealTs > 15000) {
     lastAutoHealTs = now;
     void triggerLanAutoHeal(cfg, onIpAutoHealed);
   }
@@ -397,7 +554,9 @@ export async function fetchComanderoStateSmart(
   return {
     ok: false,
     transport: 'WAITING_ESTABLISHMENT_WIFI',
-    error: 'Esperando conexión a la red Wi-Fi del establecimiento.',
+    error: hasCloudToken
+      ? 'Sin conexión a internet ni a Caja Principal.'
+      : 'Esperando conexión a la red Wi-Fi del establecimiento.',
   };
 }
 
@@ -412,11 +571,13 @@ export async function sendComanderoOpSmart(
   orden?: PosOrden;
   [k: string]: unknown;
 }> {
-  if (!cfg.hostIp) {
+  const hasLanHost = Boolean(cfg.hostIp);
+  const hasCloudToken = Boolean(cfg.deviceToken);
+  if (!hasLanHost && !hasCloudToken) {
     return {
       success: false,
       code: 'WAITING_ESTABLISHMENT_WIFI',
-      error: 'Sin conexión a la red Wi-Fi del establecimiento.',
+      error: 'Vincula esta comandera primero.',
     };
   }
 
@@ -433,59 +594,126 @@ export async function sendComanderoOpSmart(
     ...payload,
   };
 
-  const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
-  try {
-    const res = await fetchWithTimeout(
-      `${baseUrl}/lan/action`,
-      {
-        method: 'POST',
-        headers: buildLanHeaders(cfg.lanKey, true),
-        body: JSON.stringify(bodyObj),
-      },
-      2500
-    );
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data?.success !== false) {
-      consecutiveLanFailures = 0;
-      return { success: true, ...data };
+  if (hasLanHost) {
+    const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
+    try {
+      const res = await fetchWithTimeout(
+        `${baseUrl}/lan/action`,
+        {
+          method: 'POST',
+          headers: buildLanHeaders(cfg.lanKey, true),
+          body: JSON.stringify(bodyObj),
+        },
+        hasCloudToken ? 1100 : 2500
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success !== false) {
+        consecutiveLanFailures = 0;
+        return { success: true, ...data };
+      }
+      if (!hasCloudToken) {
+        return {
+          success: false,
+          code: data?.code,
+          error: data?.error || `Error HTTP ${res.status}`,
+        };
+      }
+    } catch {
+      consecutiveLanFailures += 1;
     }
-    return {
-      success: false,
-      code: data?.code,
-      error: data?.error || `Error HTTP ${res.status}`,
-    };
-  } catch {
-    consecutiveLanFailures += 1;
-    return {
-      success: false,
-      code: 'WAITING_ESTABLISHMENT_WIFI',
-      error: 'Sin conexión con Caja Principal en la red Wi-Fi del establecimiento.',
-    };
   }
+
+  if (hasCloudToken) {
+    const cloudBase = String(cfg.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '');
+    try {
+      const res = await fetchWithTimeout(
+        `${cloudBase}/api/pos/comandero-bridge`,
+        {
+          method: 'POST',
+          headers: buildCloudHeaders(cfg, true),
+          body: JSON.stringify(bodyObj),
+        },
+        6000
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success !== false) {
+        return { success: true, ...data };
+      }
+      return {
+        success: false,
+        code: data?.code,
+        error: data?.error || `Error HTTP ${res.status}`,
+      };
+    } catch {
+      return {
+        success: false,
+        code: 'WAITING_ESTABLISHMENT_WIFI',
+        error: 'Sin conexión a internet ni a Caja Principal.',
+      };
+    }
+  }
+
+  return {
+    success: false,
+    code: 'WAITING_ESTABLISHMENT_WIFI',
+    error: 'Sin conexión con Caja Principal en la red Wi-Fi del establecimiento.',
+  };
 }
 
 export async function printComandaSmart(
   cfg: ComanderoLanConfig,
   content: string,
-  printerIp = ''
+  printerIp = '',
+  ordenId?: string
 ): Promise<{ success: boolean; error?: string }> {
-  if (!content.trim() || !cfg.hostIp) return { success: true };
+  if (!content.trim()) return { success: true };
 
-  const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
-  try {
-    const res = await fetchWithTimeout(
-      `${baseUrl}/lan/print`,
-      {
-        method: 'POST',
-        headers: buildLanHeaders(cfg.lanKey, true),
-        body: JSON.stringify({ printerIp, content }),
-      },
-      2500
-    );
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data?.success) return { success: true };
-    return { success: false, error: data?.error || 'Error imprimiendo en cocina.' };
-  } catch {
-    return { success: false, error: 'Sin conexión Wi-Fi con Caja Principal para imprimir.' };
+  if (cfg.hostIp) {
+    const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
+    try {
+      const res = await fetchWithTimeout(
+        `${baseUrl}/lan/print`,
+        {
+          method: 'POST',
+          headers: buildLanHeaders(cfg.lanKey, true),
+          body: JSON.stringify({ printerIp, content }),
+        },
+        cfg.deviceToken ? 1100 : 2500
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) return { success: true };
+    } catch {
+      // Fallback a cola remota en la nube
+    }
   }
+
+  if (cfg.deviceToken) {
+    const cloudBase = String(cfg.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '');
+    try {
+      const res = await fetchWithTimeout(
+        `${cloudBase}/api/pos/comandero-bridge`,
+        {
+          method: 'POST',
+          headers: buildCloudHeaders(cfg, true),
+          body: JSON.stringify({
+            action: 'ENCOLAR_IMPRESION_COMANDA',
+            orden_id: ordenId || null,
+            estacion: 'COCINA',
+            printer_ip: printerIp || null,
+            contenido_escpos: content,
+            device_id: cfg.deviceId,
+            cajero_nombre: cfg.boundCajaNombre || 'Comandero',
+          }),
+        },
+        4500
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) return { success: true };
+      return { success: false, error: data?.error || 'Error enviando comanda a impresora.' };
+    } catch {
+      return { success: false, error: 'Sin conexión para imprimir comanda.' };
+    }
+  }
+
+  return { success: false, error: 'Sin conexión Wi-Fi con Caja Principal para imprimir.' };
 }

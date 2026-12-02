@@ -228,7 +228,7 @@ export default function ComanderoOrderScreen({
           )}
         </div>
 
-        <div className={`flex items-center overflow-x-auto eliana-touch-scroll border ${t.border} divide-x ${t.isDark ? 'divide-[#2E2E38]' : 'divide-[#DAD8D0]'}`}>
+        <div className={`flex items-center overflow-x-auto eliana-touch-scroll border ${t.border} divide-x ${t.isDark ? 'divide-[#2E2E38]' : 'divide-[#E4E4E7]'}`}>
           {categorias.map((c) => {
             const active = catFilter === c;
             return (
@@ -377,7 +377,7 @@ export default function ComanderoOrderScreen({
               </button>
             </div>
 
-            <div className={`flex-1 overflow-y-auto divide-y ${t.isDark ? 'divide-[#2E2E38]' : 'divide-[#DAD8D0]'}`}>
+            <div className={`flex-1 overflow-y-auto divide-y ${t.isDark ? 'divide-[#2E2E38]' : 'divide-[#E4E4E7]'}`}>
               {itemsActivos.length === 0 ? (
                 <div className={`p-8 text-center text-xs ${t.muted}`}>
                   Aún no hay productos agregados a esta cuenta.

@@ -92,6 +92,37 @@ fn allow_close_app(window: tauri::Window, state: State<'_, OpenShiftState>) {
     let _ = window.close();
 }
 
+#[tauri::command]
+fn save_terminal_binding_disk(app: tauri::AppHandle, binding_json: String) -> Result<(), String> {
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+    let target = data_dir.join("terminal_binding.json");
+    let tmp = data_dir.join("terminal_binding.json.tmp");
+    fs::write(&tmp, binding_json.as_bytes()).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn load_terminal_binding_disk(app: tauri::AppHandle) -> Result<String, String> {
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let target = data_dir.join("terminal_binding.json");
+    match fs::read_to_string(&target) {
+        Ok(content) => Ok(content),
+        Err(_) => Ok(String::new()),
+    }
+}
+
+#[tauri::command]
+fn clear_terminal_binding_disk(app: tauri::AppHandle) -> Result<(), String> {
+    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let target = data_dir.join("terminal_binding.json");
+    if target.exists() {
+        let _ = fs::remove_file(&target);
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 struct LanStore {
     file_path: PathBuf,
@@ -2408,6 +2439,9 @@ fn main() {
             read_scale_weight,
             set_open_shift_state,
             allow_close_app,
+            save_terminal_binding_disk,
+            load_terminal_binding_disk,
+            clear_terminal_binding_disk,
             minimize_app,
             save_printable_pdf,
             get_default_printables_dir,

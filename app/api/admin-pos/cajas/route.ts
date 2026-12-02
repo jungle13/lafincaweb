@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
 import { getColombiaDateStr } from '@/lib/dateUtils';
+import { generatePairingCode } from '@/lib/comanderoBridgeSecurity';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,7 +26,7 @@ export async function GET() {
     const [{ data: cajas, error }, { data: sesionesHoy }] = await Promise.all([
       supabase
         .from('pos_cajas')
-        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, created_at')
+        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile, created_at')
         .order('es_principal', { ascending: false })
         .order('nombre', { ascending: true }),
       supabase
@@ -79,10 +80,11 @@ export async function POST(req: NextRequest) {
       await supabase.from('pos_cajas').update({ es_principal: false }).neq('nombre', nombre);
     }
 
+    const pairing_code = String(body?.pairing_code || generatePairingCode(nombre)).trim().toUpperCase();
     const { data, error } = await supabase
       .from('pos_cajas')
-      .insert({ nombre, password_caja, es_principal, tipo_terminal, activa: true })
-      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa')
+      .insert({ nombre, password_caja, es_principal, tipo_terminal, activa: true, pairing_code, allow_cloud_mobile: true })
+      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile')
       .single();
     if (error) throw error;
 
@@ -109,9 +111,9 @@ export async function PUT(req: NextRequest) {
     if (body?.action === 'LIBERAR_PC') {
       const { data, error } = await supabase
         .from('pos_cajas')
-        .update({ device_id: null, ip_local: '', ultima_conexion_at: null })
+        .update({ device_id: null, device_token_hash: null, ip_local: '', ultima_conexion_at: null })
         .eq('id', id)
-        .select('id, nombre, es_principal, device_id, ip_local, ultima_conexion_at, activa')
+        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile')
         .single();
       if (error) throw error;
       return NextResponse.json({ success: true, caja: data });

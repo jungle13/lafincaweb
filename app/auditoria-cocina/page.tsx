@@ -807,7 +807,7 @@ export default function AuditoriaCocinaPage() {
           <div className="flex-1 flex flex-col lg:flex-row items-stretch h-full min-h-0 overflow-hidden">
             {/* Panel Lateral Izquierdo: Listado de Ventas del Día (Ocultable / Apilable en móvil) */}
             {showVentasSidebar && (
-              <div className="max-h-[42dvh] lg:max-h-none overflow-y-auto lg:overflow-visible shrink-0 border-b lg:border-b-0 border-[#DAD8D0]">
+              <div className="max-h-[42dvh] lg:max-h-none overflow-y-auto lg:overflow-visible shrink-0 border-b lg:border-b-0 border-[#E4E4E7]">
                 <VentasDiaSidebar
                   ventas={activeSheetVentas}
                   dateStr={activeSheet.dateStr}

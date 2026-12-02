@@ -161,16 +161,16 @@ export default function AdminPosPage() {
   }
 
   return (
-    <div className="min-h-[calc(100dvh-3.5rem)] bg-[#F4F3EF] px-2.5 sm:px-6 lg:px-8 py-4 sm:py-6">
+    <div className="min-h-[calc(100dvh-3.5rem)] bg-[#FFFFFF] px-2.5 sm:px-6 lg:px-8 py-4 sm:py-6">
       <div className="max-w-6xl mx-auto space-y-4">
         {/* Header Editorial 1px */}
-        <div className="bg-[#FFFFFF] border border-[#DAD8D0] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="bg-[#FFFFFF] border border-[#E4E4E7] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#85827A] mb-0.5">
+            <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#71717A] mb-0.5">
               CONFIGURACIÓN TERMINAL
             </div>
             <h1 className="text-base sm:text-lg font-bold text-[#111111]">Administración del Punto POS</h1>
-            <p className="text-xs text-[#57554F] mt-0.5">
+            <p className="text-xs text-[#52525B] mt-0.5">
               Gestión centralizada de personal operativo, zonas y mesas, clientes y categorías de alimentos.
             </p>
           </div>
@@ -189,7 +189,7 @@ export default function AdminPosPage() {
         </div>
 
         {/* Pestañas Editoriales 1px con scroll horizontal táctil */}
-        <div className="flex items-center overflow-x-auto no-scrollbar border border-[#DAD8D0] bg-[#F8F7F3]">
+        <div className="flex items-center overflow-x-auto no-scrollbar border border-[#E4E4E7] bg-[#FAFAFA]">
           {(
             [
               { id: 'MONITOREO', label: 'Torre de Control', icon: Activity },
@@ -209,11 +209,11 @@ export default function AdminPosPage() {
                 type="button"
                 onClick={() => setTab(t.id)}
                 className={`inline-flex items-center gap-2 px-3.5 h-10 font-mono text-[11px] font-bold uppercase tracking-[0.06em] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                  idx > 0 ? 'border-l border-[#DAD8D0]' : ''
+                  idx > 0 ? 'border-l border-[#E4E4E7]' : ''
                 } ${
                   active
                     ? 'bg-[#111111] text-white'
-                    : 'bg-[#F8F7F3] text-[#57554F] hover:bg-white hover:text-[#111111]'
+                    : 'bg-[#FAFAFA] text-[#52525B] hover:bg-white hover:text-[#111111]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -224,7 +224,7 @@ export default function AdminPosPage() {
         </div>
 
         {loading ? (
-          <div className="bg-[#FFFFFF] border border-[#DAD8D0] p-10 text-center font-mono text-xs text-[#57554F]">
+          <div className="bg-[#FFFFFF] border border-[#E4E4E7] p-10 text-center font-mono text-xs text-[#52525B]">
             Cargando configuración POS...
           </div>
         ) : (
@@ -359,16 +359,16 @@ export default function AdminPosPage() {
                 </div>
 
                 {/* Tarjeta App Móvil Android ELIANA Comandero (.apk) */}
-                <div className="p-4 sm:p-5 border-t border-[#DAD8D0] bg-[#F8F7F3] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="p-4 sm:p-5 border-t border-[#E4E4E7] bg-[#FAFAFA] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                   <div>
                     <div className="font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[#15803D]">
                       APP MÓVIL ANDROID INSTALABLE
                     </div>
                     <h3 className="text-sm font-bold text-[#111111]">
-                      ELIANA Comandero (.apk) — Meseros en Red Local Wi-Fi
+                      ELIANA Comandero (.apk) — Meseros en Datos Móviles (4G/5G) o Wi-Fi
                     </h3>
-                    <p className="text-xs text-[#57554F] mt-0.5">
-                      Instala el APK directamente en los teléfonos Android y conéctalos a la IP de tu Caja Principal (puerto <span className="font-mono font-bold">4545</span>).
+                    <p className="text-xs text-[#52525B] mt-0.5">
+                      Instala el APK en los teléfonos de los meseros: solo escogen su comandera e ingresan la contraseña de terminal (sin configurar IPs ni depender de la misma red).
                     </p>
                   </div>
                   <a

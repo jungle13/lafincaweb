@@ -1197,12 +1197,12 @@ export default function CosteoDiarioPosPage() {
   ]);
 
   const isDark = themeMode === 'DARK';
-  const baseBg = isDark ? 'bg-[#0D0D0F] text-[#F4F4F6]' : 'bg-[#F4F3EF] text-[#111111]';
-  const borderCol = isDark ? 'border-[#242429]' : 'border-[#DAD8D0]';
-  const panelBg = isDark ? 'bg-[#121216]' : 'bg-[#F8F7F3]';
-  const cardBg = isDark ? 'bg-[#121216] hover:bg-[#17171C]' : 'bg-[#F8F7F3] hover:bg-[#FFFFFF]';
-  const mutedTxt = isDark ? 'text-[#9E9EA8]' : 'text-[#57554F]';
-  const microTxt = isDark ? 'text-[#71717A]' : 'text-[#85827A]';
+  const baseBg = isDark ? 'bg-[#0D0D0F] text-[#F4F4F6]' : 'bg-[#FFFFFF] text-[#111111]';
+  const borderCol = isDark ? 'border-[#242429]' : 'border-[#E4E4E7]';
+  const panelBg = isDark ? 'bg-[#121216]' : 'bg-[#FAFAFA]';
+  const cardBg = isDark ? 'bg-[#121216] hover:bg-[#17171C]' : 'bg-[#FAFAFA] hover:bg-[#FFFFFF]';
+  const mutedTxt = isDark ? 'text-[#9E9EA8]' : 'text-[#52525B]';
+  const microTxt = isDark ? 'text-[#71717A]' : 'text-[#71717A]';
   const keyFocusRing = 'shadow-[inset_0_0_0_2px_#2563EB]';
 
   const selectedVisual = selectedItem ? getInsumoVisualMeta(selectedItem) : null;
@@ -1215,7 +1215,7 @@ export default function CosteoDiarioPosPage() {
   return (
     <div className={`flex flex-col h-full w-full overflow-hidden select-none transition-colors ${baseBg}`}>
       {/* Barra Superior Editorial (2 niveles en móvil/tablet, 1 fila en lg+) */}
-      <header className={`border-b px-2.5 lg:px-3 py-1.5 lg:py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-2 shrink-0 ${borderCol} ${isDark ? 'bg-[#0D0D0F]' : 'bg-[#F4F3EF]'}`}>
+      <header className={`border-b px-2.5 lg:px-3 py-1.5 lg:py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 lg:gap-2 shrink-0 ${borderCol} ${isDark ? 'bg-[#0D0D0F]' : 'bg-[#FFFFFF]'}`}>
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 shrink-0">
             <Link
@@ -1223,7 +1223,7 @@ export default function CosteoDiarioPosPage() {
               href="/costeo-diario"
               className={`h-8 px-2.5 lg:px-3 border font-mono text-[10px] font-bold tracking-[0.12em] uppercase inline-flex items-center gap-1.5 transition-colors ${borderCol} ${
                 focusZone === 'TOP_BAR' && topBarIdx === 0 ? keyFocusRing : ''
-              } ${isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#EFECE6] text-[#111111]'}`}
+              } ${isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#F4F4F5] text-[#111111]'}`}
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Hoja Normal</span>
@@ -1236,7 +1236,7 @@ export default function CosteoDiarioPosPage() {
               <span
                 data-testid="costeo-pos-weekday"
                 className={`px-2 h-full flex items-center border-r font-mono text-[10px] font-bold tracking-[0.1em] uppercase ${borderCol} ${
-                  isDark ? 'bg-[#18181D] text-zinc-200' : 'bg-[#EFECE6] text-[#111111]'
+                  isDark ? 'bg-[#18181D] text-zinc-200' : 'bg-[#F4F4F5] text-[#111111]'
                 }`}
               >
                 {formatSpanishWeekday(selectedDate, 'short')}
@@ -1258,7 +1258,7 @@ export default function CosteoDiarioPosPage() {
             onClick={toggleTheme}
             title={isDark ? 'Modo Claro' : 'Modo Oscuro'}
             className={`lg:hidden w-8 h-8 border flex items-center justify-center shrink-0 cursor-pointer ${borderCol} ${
-              isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#EFECE6] text-[#111111]'
+              isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#F4F4F5] text-[#111111]'
             }`}
           >
             {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
@@ -1290,7 +1290,7 @@ export default function CosteoDiarioPosPage() {
                         : 'bg-[#111111] text-white'
                       : isDark
                         ? 'bg-[#121216] text-[#9E9EA8] hover:text-white'
-                        : 'bg-[#F8F7F3] text-[#57554F] hover:bg-white hover:text-[#111111]'
+                        : 'bg-[#FAFAFA] text-[#52525B] hover:bg-white hover:text-[#111111]'
                   }`}
                 >
                   {v.shortLabel}
@@ -1305,7 +1305,7 @@ export default function CosteoDiarioPosPage() {
             onClick={toggleTheme}
             title={isDark ? 'Modo Claro' : 'Modo Oscuro'}
             className={`hidden lg:flex w-8 h-8 border items-center justify-center shrink-0 cursor-pointer ${borderCol} ${
-              isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#EFECE6] text-[#111111]'
+              isDark ? 'bg-[#121216] hover:bg-[#1C1C22] text-zinc-200' : 'bg-white hover:bg-[#F4F4F5] text-[#111111]'
             }`}
           >
             {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
@@ -1349,7 +1349,7 @@ export default function CosteoDiarioPosPage() {
             </div>
             {/* Bloque 1: Lote Multi-Medida en Curso */}
             <div className={`border-b flex flex-col max-h-[45%] ${borderCol}`}>
-              <div className={`px-3 py-2 border-b flex items-center justify-between ${borderCol} ${isDark ? 'bg-[#16161B]' : 'bg-[#EFECE6]'}`}>
+              <div className={`px-3 py-2 border-b flex items-center justify-between ${borderCol} ${isDark ? 'bg-[#16161B]' : 'bg-[#F4F4F5]'}`}>
                 <span className="font-mono text-[10px] font-bold tracking-[0.12em] uppercase truncate">
                   {selectedItem ? `LOTE: ${selectedItem.nombre}` : 'LOTE EN CURSO'}
                 </span>
@@ -1421,7 +1421,7 @@ export default function CosteoDiarioPosPage() {
 
             {/* Bloque 2: Contados Hoy en la Sección Activa */}
             <div className="flex-1 flex flex-col min-h-0">
-              <div className={`px-3 py-2 border-b flex items-center justify-between shrink-0 ${borderCol} ${isDark ? 'bg-[#16161B]' : 'bg-[#EFECE6]'}`}>
+              <div className={`px-3 py-2 border-b flex items-center justify-between shrink-0 ${borderCol} ${isDark ? 'bg-[#16161B]' : 'bg-[#F4F4F5]'}`}>
                 <span className="font-mono text-[10px] font-bold tracking-[0.12em] uppercase truncate">
                   CONTADOS: {activeVistaMeta.shortLabel} ({savedRegistrosActiveView.length})
                 </span>
@@ -1546,7 +1546,7 @@ export default function CosteoDiarioPosPage() {
                 className={`w-full h-9 border pl-9 pr-8 text-xs font-medium outline-none ${borderCol} ${
                   isDark
                     ? 'bg-[#121216] text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-400'
-                    : 'bg-white text-[#111111] placeholder:text-[#85827A] focus:border-[#111111]'
+                    : 'bg-white text-[#111111] placeholder:text-[#71717A] focus:border-[#111111]'
                 }`}
               />
               {searchText && (
@@ -1571,7 +1571,7 @@ export default function CosteoDiarioPosPage() {
                     : 'bg-[#111111] text-white'
                   : isDark
                     ? 'bg-[#121216] text-zinc-200 hover:bg-[#1C1C22]'
-                    : 'bg-white text-[#111111] hover:bg-[#EFECE6]'
+                    : 'bg-white text-[#111111] hover:bg-[#F4F4F5]'
               }`}
             >
               <Columns2 className="w-3.5 h-3.5" />
@@ -1591,7 +1591,7 @@ export default function CosteoDiarioPosPage() {
                   ? 'bg-emerald-600 text-white border-emerald-600'
                   : isDark
                     ? 'bg-[#121216] text-zinc-200 hover:bg-[#1C1C22]'
-                    : 'bg-white text-[#111111] hover:bg-[#EFECE6]'
+                    : 'bg-white text-[#111111] hover:bg-[#F4F4F5]'
               }`}
             >
               <span>✓ Contados hoy</span>
@@ -1668,7 +1668,7 @@ export default function CosteoDiarioPosPage() {
                           }`}
                         >
                           {/* Cabecera de Columna */}
-                          <div className={`p-2.5 border-b sticky top-0 z-10 ${borderCol} ${isDark ? 'bg-[#18181D]' : 'bg-[#F8F7F3]'}`}>
+                          <div className={`p-2.5 border-b sticky top-0 z-10 ${borderCol} ${isDark ? 'bg-[#18181D]' : 'bg-[#FAFAFA]'}`}>
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-mono text-[10px] font-black tracking-[0.1em] uppercase truncate">
                                 {col.title}
@@ -1759,7 +1759,7 @@ export default function CosteoDiarioPosPage() {
                           : 'bg-[#111111] text-white'
                         : isDark
                           ? 'bg-[#121216] text-[#9E9EA8] hover:text-white'
-                          : 'bg-[#F8F7F3] text-[#57554F] hover:bg-white hover:text-[#111111]'
+                          : 'bg-[#FAFAFA] text-[#52525B] hover:bg-white hover:text-[#111111]'
                     }`}
                   >
                     <span>{cat.emoji}</span>
@@ -1995,7 +1995,7 @@ export default function CosteoDiarioPosPage() {
                               : 'bg-[#111111] text-white'
                             : isDark
                               ? 'bg-[#121216] text-[#9E9EA8] hover:text-white'
-                              : 'bg-white text-[#57554F] hover:bg-[#EFECE6]'
+                              : 'bg-white text-[#52525B] hover:bg-[#F4F4F5]'
                         }`}
                       >
                         {opt.shortLabel}
@@ -2037,7 +2037,7 @@ export default function CosteoDiarioPosPage() {
                               ? 'bg-rose-700 text-white'
                               : isDark
                                 ? 'bg-[#121216] text-zinc-300 hover:bg-[#1C1C22]'
-                                : 'bg-white text-[#57554F] hover:bg-[#EFECE6]'
+                                : 'bg-white text-[#52525B] hover:bg-[#F4F4F5]'
                           }`}
                         >
                           {mot}
@@ -2106,7 +2106,7 @@ export default function CosteoDiarioPosPage() {
                               : 'bg-[#EBF1FA] text-[#1D4ED8] hover:bg-[#DCE7F7]'
                             : isDark
                               ? 'bg-[#121216] text-zinc-100 hover:bg-[#1E1E24]'
-                              : 'bg-white text-[#111111] hover:bg-[#EFECE6]'
+                              : 'bg-white text-[#111111] hover:bg-[#F4F4F5]'
                     }`}
                   >
                     {btn.val === 'BACK' ? <Delete className="w-4 h-4" /> : btn.label}
@@ -2126,7 +2126,7 @@ export default function CosteoDiarioPosPage() {
                 } ${
                   isDark
                     ? 'bg-[#18181D] hover:bg-[#23232A] text-zinc-100'
-                    : 'bg-white hover:bg-[#EFECE6] text-[#111111]'
+                    : 'bg-white hover:bg-[#F4F4F5] text-[#111111]'
                 }`}
               >
                 <Plus className="w-3.5 h-3.5" />
