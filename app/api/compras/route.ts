@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { fetchComprasData, fetchMesesComprasResumen } from '@/services/comprasService';
 import { crearNotificacionFacturaCompra } from '@/services/notificacionesService';
+import { assertPeriodOpen, resolvePeriodoIdFromFecha } from '@/lib/accountingPeriodGuard';
+import { inferPucFromCategory } from '@/lib/colombianTaxEngine';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -123,15 +125,22 @@ export async function POST(request: Request) {
       .select('id, nombre, unidad_medida, costo_unitario_kg');
     const catalogRows = catalogData || [];
 
-    let valor_total = 0;
+    let subtotal_items = 0;
     const compraId = crypto.randomUUID();
-    const targetPeriodo = periodo_id || 'per-2026-10';
+    const targetPeriodo = periodo_id || resolvePeriodoIdFromFecha(fecha);
+
+    const periodCheck = await assertPeriodOpen(supabase, targetPeriodo);
+    if (!periodCheck.ok) {
+      return NextResponse.json({ success: false, error: periodCheck.error }, { status: 409 });
+    }
 
     const lineasToInsert = items.map((it: any) => {
       const cant = Number(it.cantidad || 0);
       const costo = Number(it.costo_unitario || 0);
       const subtotal = Number(it.valor_compra || (cant * costo));
-      valor_total += subtotal;
+      subtotal_items += subtotal;
+      const itemCat = it.categoria || categoria || 'Otros Insumos y Servicios';
+      const itemPuc = inferPucFromCategory(itemCat).pucCausacion;
 
       const catMatch = resolveCatalogMatch(it.nombre_insumo || it.detalle || '', catalogRows, it.insumo_id);
       const normalizedCostKg = normalizePackagingCost(
@@ -149,7 +158,8 @@ export async function POST(request: Request) {
         fecha,
         numero_factura,
         proveedor,
-        categoria: it.categoria || categoria || 'Otros Insumos y Servicios',
+        categoria: itemCat,
+        puc_costo_gasto: String(it.puc_costo_gasto || itemPuc),
         nombre_insumo: it.nombre_insumo || 'Insumo',
         detalle: it.detalle || it.nombre_insumo || '',
         cantidad: cant,
@@ -165,6 +175,20 @@ export async function POST(request: Request) {
       };
     });
 
+    const valor_iva = Number(body?.valor_iva || 0);
+    const valor_inc = Number(body?.valor_inc || 0);
+    const descuento_nc = Number(body?.descuento_nc || 0);
+    const retefuente_pct = Number(body?.retefuente_pct || 0);
+    const valor_retefuente = Number(body?.valor_retefuente || 0);
+    const reteica_pct = Number(body?.reteica_pct || 0);
+    const valor_reteica = Number(body?.valor_reteica || 0);
+    const valor_total = Math.max(
+      0,
+      Number((subtotal_items + valor_iva + valor_inc - descuento_nc - valor_retefuente - valor_reteica).toFixed(2))
+    );
+    const catHeader = categoria || lineasToInsert[0]?.categoria || 'Otros Insumos y Servicios';
+    const { pucCausacion, pucPasivo } = inferPucFromCategory(catHeader);
+
     // 1. Insertar en compras
     const { data: compraCreated, error: errCompra } = await supabase
       .from('compras')
@@ -173,12 +197,23 @@ export async function POST(request: Request) {
         fecha,
         numero_factura,
         proveedor,
+        tipo_documento: String(body?.tipo_documento || 'FACTURA_ELECTRONICA'),
+        subtotal_base: Number(subtotal_items.toFixed(2)),
+        valor_iva,
+        valor_inc,
+        descuento_nc,
+        retefuente_pct,
+        valor_retefuente,
+        reteica_pct,
+        valor_reteica,
         valor_total,
+        puc_causacion: String(body?.puc_causacion || pucCausacion),
+        puc_pasivo: String(body?.puc_pasivo || pucPasivo),
         observaciones: observaciones || null,
         usuario: 'Administración / Facturación',
         periodo_id: targetPeriodo,
         origen: origen || 'Registro manual',
-        categoria: categoria || lineasToInsert[0]?.categoria || 'Otros Insumos y Servicios',
+        categoria: catHeader,
         total_items: lineasToInsert.length
       })
       .select('*')

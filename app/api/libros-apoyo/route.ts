@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
+import { assertPeriodOpen } from '@/lib/accountingPeriodGuard';
+import { CAJA_MENOR_TIPOS_CONTABLES } from '@/lib/colombianTaxEngine';
 import {
   obtenerDatosLibroCaja,
   recalcularHojaDiaria,
@@ -757,6 +759,16 @@ export async function POST(req: NextRequest) {
       const finalConcepto = es_ajuste
         ? (concepto.toUpperCase().startsWith('[AJUSTE') ? concepto.trim() : ('[AJUSTE ' + tipoAjuste + '] ' + concepto.trim()))
         : concepto.trim();
+      const periodCheck = await assertPeriodOpen(supabase, fecha);
+      if (!periodCheck.ok) {
+        return NextResponse.json({ success: false, error: periodCheck.error }, { status: 409 });
+      }
+
+      const tipoContableMeta =
+        CAJA_MENOR_TIPOS_CONTABLES.find((t) => t.id === body?.tipo_movimiento_contable) ||
+        CAJA_MENOR_TIPOS_CONTABLES.find((t) => t.clasificacionDb === finalClasificacion) ||
+        CAJA_MENOR_TIPOS_CONTABLES[0];
+
       const diaMes = Number(fecha.split('-')[2] || 1);
       const prefijoAjuste = es_ajuste ? 'AJUSTE CAJA / ' : 'CUADERNO CAJA / ';
       const soporteFinal = soporte_factura || `${prefijoAjuste}${responsable_caja.toUpperCase()}`;
@@ -781,6 +793,11 @@ export async function POST(req: NextRequest) {
           caja_nombre: caja_nombre || 'CAJA PRINCIPAL',
           es_ajuste: Boolean(es_ajuste),
           sesion_id: sesionIdAsignada || null,
+          tipo_movimiento_contable: tipoContableMeta.id,
+          puc_debito: String(body?.puc_debito || tipoContableMeta.pucDebito),
+          puc_credito: '1105',
+          tercero_nombre: String(body?.tercero_nombre || proveedor_fuente || descripcion_beneficiario || 'Varios').trim(),
+          tercero_tipo: tipoContableMeta.terceroTipo,
         })
         .select('*')
         .single();

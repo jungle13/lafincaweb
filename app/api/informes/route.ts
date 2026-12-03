@@ -65,6 +65,12 @@ export async function GET(req: NextRequest) {
       { data: usuariosRaw },
       { data: cajasRaw },
       { data: plantillasRaw },
+      { data: comprasPeriodoRaw },
+      { data: egresosPeriodoRaw },
+      { data: pucCuentasRaw },
+      { data: asientosRaw },
+      { data: empresaCfgRaw },
+      { data: periodosRaw },
     ] = await Promise.all([
       supabase
         .from('pos_ordenes')
@@ -141,6 +147,29 @@ export async function GET(req: NextRequest) {
         .select('*')
         .order('es_favorita', { ascending: false })
         .order('created_at', { ascending: false }),
+      supabase
+        .from('compras')
+        .select('*')
+        .gte('fecha', desde)
+        .lte('fecha', hasta)
+        .order('fecha', { ascending: false }),
+      supabase
+        .from('comprobantes_egreso')
+        .select('*')
+        .gte('fecha_pago', desde)
+        .lte('fecha_pago', hasta)
+        .eq('estado', 'ACTIVO')
+        .order('fecha_pago', { ascending: false }),
+      supabase.from('puc_cuentas_4d').select('*').order('codigo', { ascending: true }),
+      supabase
+        .from('vw_asientos_contables_puc4d')
+        .select('*')
+        .gte('fecha', desde)
+        .lte('fecha', hasta)
+        .order('fecha', { ascending: true })
+        .limit(1500),
+      supabase.from('empresa_config').select('*').eq('id', 1).maybeSingle(),
+      supabase.from('periodos').select('id, codigo, nombre, fecha_inicio, fecha_fin, estado').order('fecha_inicio', { ascending: false }),
     ]);
 
     if (errOrd) throw errOrd;
@@ -262,6 +291,132 @@ export async function GET(req: NextRequest) {
     const mermasCocina = (costeoCocinaRaw || []).filter((c: any) => String(c.tipo || '').toUpperCase() === 'MERMA');
     const totalMermasValor = mermasCocina.reduce((acc: number, m: any) => acc + Number(m.valor_total || 0), 0);
 
+    // ===== MOTOR CONTABLE PUC 4 DÍGITOS & TRIBUTARIO COLOMBIANO =====
+    const pucCatalog = new Map<string, any>();
+    for (const pc of pucCuentasRaw || []) pucCatalog.set(pc.codigo, pc);
+
+    const balancePruebaMap = new Map<string, { codigo: string; nombre: string; clase: string; naturaleza: string; debito: number; credito: number; saldo: number }>();
+    const ensurePucRow = (code: string) => {
+      if (!balancePruebaMap.has(code)) {
+        const meta = pucCatalog.get(code) || { nombre: `Cuenta ${code}`, clase: 'OTRO', naturaleza: 'DEBITO' };
+        balancePruebaMap.set(code, {
+          codigo: code,
+          nombre: meta.nombre,
+          clase: meta.clase,
+          naturaleza: meta.naturaleza,
+          debito: 0,
+          credito: 0,
+          saldo: 0,
+        });
+      }
+      return balancePruebaMap.get(code)!;
+    };
+
+    for (const a of asientosRaw || []) {
+      const row = ensurePucRow(String(a.cuenta_puc || '5195'));
+      row.debito += Number(a.debito || 0);
+      row.credito += Number(a.credito || 0);
+    }
+
+    const balancePrueba = Array.from(balancePruebaMap.values())
+      .map((r) => ({
+        ...r,
+        saldo: r.naturaleza === 'CREDITO' ? r.credito - r.debito : r.debito - r.credito,
+      }))
+      .sort((a, b) => a.codigo.localeCompare(b.codigo));
+
+    const getSaldo = (code: string) => balancePrueba.find((b) => b.codigo === code)?.saldo || 0;
+    const getDeb = (code: string) => balancePrueba.find((b) => b.codigo === code)?.debito || 0;
+    const getCred = (code: string) => balancePrueba.find((b) => b.codigo === code)?.credito || 0;
+
+    // 1. Estado de Resultados (PyG)
+    const ingresosBrutos = getCred('4140');
+    const devolucionesVentas = totalDevoluciones;
+    const ingresosNetos = Math.max(0, ingresosBrutos - devolucionesVentas);
+    const costoInsumos = getDeb('6140');
+    const costoTurnosCocina = getDeb('7205');
+    const totalCostos = costoInsumos + costoTurnosCocina;
+    const utilidadBruta = ingresosNetos - totalCostos;
+    const margenBrutoPct = ingresosNetos > 0 ? Number(((utilidadBruta / ingresosNetos) * 100).toFixed(1)) : 0;
+
+    const gastoPersonalAdmin = getDeb('5105');
+    const gastoPersonalVentas = getDeb('5205');
+    const gastoArrendamientos = getDeb('5120');
+    const gastoServiciosTemporales = getDeb('5135');
+    const gastoMantenimiento = getDeb('5145');
+    const gastoDiversosMateriales = getDeb('5195');
+    const gastoFinanciero = getDeb('5305');
+    const totalGastosOperacionales =
+      gastoPersonalAdmin +
+      gastoPersonalVentas +
+      gastoArrendamientos +
+      gastoServiciosTemporales +
+      gastoMantenimiento +
+      gastoDiversosMateriales +
+      gastoFinanciero;
+    const utilidadNeta = utilidadBruta - totalGastosOperacionales;
+    const margenNetoPct = ingresosNetos > 0 ? Number(((utilidadNeta / ingresosNetos) * 100).toFixed(1)) : 0;
+
+    // 2. Flujo de Caja (1105 + 1110)
+    const entradasEfectivo = getDeb('1105');
+    const entradasBancos = getDeb('1110');
+    const salidasEgresosCE = (egresosPeriodoRaw || []).reduce((a: number, e: any) => a + Number(e.valor_total || 0), 0);
+    const salidasPrestamos = (salidasRaw || [])
+      .filter((r: any) => ['PRESTAMO_EMPLEADO', 'PRESTAMO_ADMIN_SOCIO'].includes(String(r.tipo_movimiento_contable || '')))
+      .reduce((a: number, r: any) => a + Number(r.valor_pagado || 0), 0);
+    const salidasCajaMenorOperativa = Math.max(0, totalSalidasCaja - salidasPrestamos);
+    const flujoNetoPeriodo = entradasEfectivo + entradasBancos - salidasEgresosCE - salidasCajaMenorOperativa - salidasPrestamos - totalDevoluciones;
+
+    // 3. Balance General (Ecuación Patrimonial)
+    const activos = [
+      { codigo: '1105', nombre: 'Caja (General y Menor)', valor: getSaldo('1105') },
+      { codigo: '1110', nombre: 'Bancos y Cuentas Digitales', valor: getSaldo('1110') },
+      { codigo: '1305', nombre: 'Clientes (Cartera CxC)', valor: getSaldo('1305') },
+      { codigo: '1325', nombre: 'CxC Socios y Administradores', valor: getSaldo('1325') },
+      { codigo: '1365', nombre: 'CxC Trabajadores (Préstamos/Vales)', valor: getSaldo('1365') },
+      { codigo: '1405', nombre: 'Inventario Materias Primas e Insumos', valor: getSaldo('1405') },
+      { codigo: '1520', nombre: 'Maquinaria y Equipo', valor: getSaldo('1520') },
+    ].filter((x) => Math.abs(x.valor) > 0);
+    const pasivos = [
+      { codigo: '2205', nombre: 'Proveedores Nacionales (CxP)', valor: getSaldo('2205') },
+      { codigo: '2335', nombre: 'Costos y Gastos por Pagar', valor: getSaldo('2335') },
+      { codigo: '2365', nombre: 'Retención en la Fuente por Pagar', valor: getSaldo('2365') },
+      { codigo: '2368', nombre: 'ReteICA por Pagar', valor: getSaldo('2368') },
+      { codigo: '2408', nombre: 'IVA por Pagar', valor: getSaldo('2408') },
+      { codigo: '2495', nombre: 'Impoconsumo por Pagar (8%)', valor: getSaldo('2495') },
+      { codigo: '2805', nombre: 'Propinas para Terceros', valor: getSaldo('2805') },
+    ].filter((x) => Math.abs(x.valor) > 0);
+    const capitalPatrimonio = Number(empresaCfgRaw?.capital_inicial_patrimonio || 0);
+    const patrimonio = [
+      { codigo: '3105', nombre: 'Capital / Aportes Sociales', valor: capitalPatrimonio },
+      { codigo: '3605', nombre: 'Resultado del Ejercicio (PyG)', valor: utilidadNeta },
+    ];
+    const totalActivos = activos.reduce((a, x) => a + x.valor, 0);
+    const totalPasivos = pasivos.reduce((a, x) => a + x.valor, 0);
+    const totalPatrimonio = patrimonio.reduce((a, x) => a + x.valor, 0);
+
+    // 4. Anexo Tributario DIAN
+    const comprasArr = comprasPeriodoRaw || [];
+    const ivaEnCompras = comprasArr.reduce((a: number, c: any) => a + Number(c.valor_iva || 0), 0);
+    const retefuenteCompras = comprasArr.reduce((a: number, c: any) => a + Number(c.valor_retefuente || 0), 0);
+    const reteicaCompras = comprasArr.reduce((a: number, c: any) => a + Number(c.valor_reteica || 0), 0);
+    const documentosSoporte = comprasArr.filter((c: any) => c.tipo_documento === 'DOCUMENTO_SOPORTE');
+    const carteraCxP = comprasArr
+      .filter((c: any) => String(c.estado_pago || 'PENDIENTE') !== 'PAGADO')
+      .map((c: any) => ({
+        id: c.id,
+        fecha: c.fecha,
+        numero_factura: c.numero_factura,
+        proveedor: c.proveedor,
+        estado_pago: c.estado_pago,
+        valor_total: Number(c.valor_total || 0),
+        valor_pagado: Number(c.valor_pagado || 0),
+        saldo_pendiente: Math.max(0, Number(c.valor_total || 0) - Number(c.valor_pagado || 0)),
+      }));
+    const prestamosCxC = (salidasRaw || []).filter((r: any) =>
+      ['PRESTAMO_EMPLEADO', 'PRESTAMO_ADMIN_SOCIO'].includes(String(r.tipo_movimiento_contable || ''))
+    );
+
     return NextResponse.json({
       filtros: { desde, hasta, caja: cajaFilter, usuario: usuarioFilter, turno: turnoFilter, metodo: metodoFilter, canal: canalFilter, tipo, nivel },
       kpis: {
@@ -280,6 +435,63 @@ export async function GET(req: NextRequest) {
         diferenciaCuadreAcumulada,
         totalMermasValor,
         alertasCriticas: auditoria.filter((a: any) => a.nivel_riesgo === 'CRITICO' || a.nivel_riesgo === 'ALTO').length,
+      },
+      contabilidad: {
+        empresa: empresaCfgRaw || null,
+        periodos: periodosRaw || [],
+        balancePrueba,
+        asientos: asientosRaw || [],
+        estadoResultados: {
+          ingresosBrutos,
+          devolucionesVentas,
+          ingresosNetos,
+          costoInsumos,
+          costoTurnosCocina,
+          totalCostos,
+          utilidadBruta,
+          margenBrutoPct,
+          gastoPersonalAdmin,
+          gastoPersonalVentas,
+          gastoArrendamientos,
+          gastoServiciosTemporales,
+          gastoMantenimiento,
+          gastoDiversosMateriales,
+          gastoFinanciero,
+          totalGastosOperacionales,
+          utilidadNeta,
+          margenNetoPct,
+        },
+        flujoCaja: {
+          entradasEfectivo,
+          entradasBancos,
+          salidasEgresosCE,
+          salidasCajaMenorOperativa,
+          salidasPrestamos,
+          devolucionesEfectivo: totalDevoluciones,
+          flujoNetoPeriodo,
+          egresosDetalle: egresosPeriodoRaw || [],
+        },
+        balanceGeneral: {
+          activos,
+          pasivos,
+          patrimonio,
+          totalActivos,
+          totalPasivos,
+          totalPatrimonio,
+        },
+        anexoTributario: {
+          impoconsumoGenerado: getCred('2495'),
+          ivaGenerado: getCred('2408'),
+          ivaEnCompras,
+          retefuentePorPagar: retefuenteCompras,
+          reteicaPorPagar: reteicaCompras,
+          documentosSoporte,
+          comprasConRetencion: comprasArr.filter(
+            (c: any) => Number(c.valor_retefuente || 0) > 0 || Number(c.valor_reteica || 0) > 0
+          ),
+        },
+        carteraCxP,
+        prestamosCxC,
       },
       ordenes,
       sesiones,

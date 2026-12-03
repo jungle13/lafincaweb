@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { AUTH_COOKIE_NAME, verifyAuthToken } from '@/lib/authServer';
+import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
 import { DEFAULT_EMPRESA_CONFIG } from '@/lib/empresaConfig';
+import { computeNitCheckDigit } from '@/lib/colombianTaxEngine';
 
 export const dynamic = 'force-dynamic';
 
@@ -39,9 +40,12 @@ export async function GET() {
 
 export async function PUT(req: NextRequest) {
   try {
-    const token = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-    const session = await verifyAuthToken(token);
-    if (!session || session.role !== 'ADMIN') {
+    const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
+    const authHeader = req.headers.get('authorization');
+    const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
+    const session = await verifyAuthToken(cookieToken || bearer || elianaHeader);
+    if (!session || normalizeSystemRole(session.role, session.username) !== 'ADMIN') {
       return NextResponse.json(
         { success: false, error: 'Solo el administrador puede modificar la configuración de empresa.' },
         { status: 403 }
@@ -49,13 +53,24 @@ export async function PUT(req: NextRequest) {
     }
 
     const body = await req.json();
+    const cleanNit = String(body?.nit || '').trim();
+    const dv = String(body?.digito_verificacion || '').trim() || computeNitCheckDigit(cleanNit);
     const payload = {
       id: 1,
       nombre_comercial: String(body?.nombre_comercial || DEFAULT_EMPRESA_CONFIG.nombre_comercial).trim(),
+      razon_social: String(body?.razon_social || body?.nombre_comercial || DEFAULT_EMPRESA_CONFIG.nombre_comercial).trim(),
       pos_nombre: String(body?.pos_nombre || DEFAULT_EMPRESA_CONFIG.pos_nombre).trim(),
       subtitulo: String(body?.subtitulo || DEFAULT_EMPRESA_CONFIG.subtitulo).trim(),
       propietario: String(body?.propietario || '').trim(),
-      nit: String(body?.nit || '').trim(),
+      nit: cleanNit,
+      digito_verificacion: dv,
+      tipo_persona: String(body?.tipo_persona || 'JURIDICA').trim(),
+      regimen_tributario: String(body?.regimen_tributario || 'RESPONSABLE_INC').trim(),
+      es_agente_retenedor: body?.es_agente_retenedor !== false,
+      iva_compras_mayor_valor_costo: body?.iva_compras_mayor_valor_costo !== false,
+      uvt_vigente: Number(body?.uvt_vigente ?? 49799),
+      tarifa_reteica_por_mil: Number(body?.tarifa_reteica_por_mil ?? 6.9),
+      capital_inicial_patrimonio: Number(body?.capital_inicial_patrimonio ?? 0),
       direccion: String(body?.direccion || '').trim(),
       telefono: String(body?.telefono || '').trim(),
       logo_url: String(body?.logo_url || '').trim(),

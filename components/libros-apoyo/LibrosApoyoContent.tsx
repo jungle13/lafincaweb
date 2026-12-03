@@ -60,6 +60,7 @@ import {
   LibroCajaUsuario,
 } from '@/services/libroCajaService';
 import { getCachedData, setCachedData, invalidateCache } from '@/lib/dataCache';
+import { CAJA_MENOR_TIPOS_CONTABLES } from '@/lib/colombianTaxEngine';
 import { usePersistedState } from '@/lib/usePersistedState';
 
 const CACHE_KEY = 'libro_caja_menor_oct_2026';
@@ -388,6 +389,7 @@ export default function LibrosApoyoContent({
   const [cajaActiva, setCajaActiva] = useState('Caja 1');
 
   // Formulario de Ingreso Rápido (Quick-Add) con formateador de miles
+  const [quickTipoContable, setQuickTipoContable] = useState<string>('INSUMO_COCINA');
   const [quickClasificacion, setQuickClasificacion] = useState('Costo / Insumo');
   const [quickCategoria, setQuickCategoria] = useState('Verduras');
   const [quickConcepto, setQuickConcepto] = useState('');
@@ -789,6 +791,7 @@ export default function LibrosApoyoContent({
         body: JSON.stringify({
           action: 'CREATE_ITEM',
           fecha: targetFecha,
+          tipo_movimiento_contable: quickTipoContable,
           clasificacion: quickClasificacion,
           categoria: quickCategoria,
           concepto: quickConcepto.trim(),
@@ -1978,12 +1981,20 @@ export default function LibrosApoyoContent({
 
                   <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
                     <select
-                      value={quickClasificacion}
-                      onChange={(e) => setQuickClasificacion(e.target.value)}
-                      className="min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-slate-50 text-slate-800"
+                      value={quickTipoContable}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setQuickTipoContable(nextId);
+                        const meta = CAJA_MENOR_TIPOS_CONTABLES.find((t) => t.id === nextId);
+                        if (meta) setQuickClasificacion(meta.clasificacionDb);
+                      }}
+                      title="Tipo Contable (PUC 4 Dígitos)"
+                      className="min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-slate-50 text-slate-800 font-semibold"
                     >
-                      {CLASIFICACIONES.map((c) => (
-                        <option key={c} value={c}>{c}</option>
+                      {CAJA_MENOR_TIPOS_CONTABLES.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label} (PUC {t.pucDebito})
+                        </option>
                       ))}
                     </select>
 

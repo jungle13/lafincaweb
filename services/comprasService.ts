@@ -33,6 +33,15 @@ export interface CompraFacturaGroup {
   saldo_pendiente: number;
   fecha_pago: string | null;
   comprobante_egreso: string | null;
+  tipo_documento?: string;
+  subtotal_base?: number;
+  valor_iva?: number;
+  valor_inc?: number;
+  descuento_nc?: number;
+  valor_retefuente?: number;
+  valor_reteica?: number;
+  puc_causacion?: string;
+  puc_pasivo?: string;
   items: CompraDetalleItem[];
 }
 
@@ -91,21 +100,16 @@ export interface ComprasResponse {
 export async function fetchComprasData(periodoId: string = 'per-2026-10'): Promise<ComprasResponse> {
   try {
     // 1 & 2. Obtener compras y detalles en paralelo para acelerar respuesta
+    let qFacturas = supabase.from('compras').select('*').order('fecha', { ascending: false });
+    let qDetalles = supabase.from('compras_detalle').select('*').order('fecha', { ascending: false });
+    if (periodoId && periodoId !== 'TODOS') {
+      qFacturas = qFacturas.eq('periodo_id', periodoId);
+      qDetalles = qDetalles.eq('periodo_id', periodoId);
+    }
     const [
       { data: facturasData, error: errF },
       { data: detallesData, error: errD }
-    ] = await Promise.all([
-      supabase
-        .from('compras')
-        .select('*')
-        .eq('periodo_id', periodoId)
-        .order('fecha', { ascending: false }),
-      supabase
-        .from('compras_detalle')
-        .select('*')
-        .eq('periodo_id', periodoId)
-        .order('fecha', { ascending: false })
-    ]);
+    ] = await Promise.all([qFacturas, qDetalles]);
 
     if (errF) throw errF;
     if (errD) throw errD;
@@ -164,6 +168,15 @@ export async function fetchComprasData(periodoId: string = 'per-2026-10'): Promi
         saldo_pendiente: Math.max(0, valorTotal - valorPagado),
         fecha_pago: f.fecha_pago || null,
         comprobante_egreso: f.comprobante_egreso || null,
+        tipo_documento: f.tipo_documento || 'FACTURA_ELECTRONICA',
+        subtotal_base: Number(f.subtotal_base ?? valorTotal),
+        valor_iva: Number(f.valor_iva || 0),
+        valor_inc: Number(f.valor_inc || 0),
+        descuento_nc: Number(f.descuento_nc || 0),
+        valor_retefuente: Number(f.valor_retefuente || 0),
+        valor_reteica: Number(f.valor_reteica || 0),
+        puc_causacion: f.puc_causacion || '6140',
+        puc_pasivo: f.puc_pasivo || '2205',
         items,
       };
     });

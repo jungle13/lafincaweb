@@ -45,55 +45,55 @@ const NAV_SECTIONS: NavSection[] = [
   {
     title: 'GENERAL',
     items: [
-      { label: 'Principal', href: '/', icon: Home },
+      { label: 'Panel Principal', href: '/', icon: Home },
     ],
   },
   {
-    title: 'GESTIÓN DE PERÍODOS',
+    title: 'FACTURACIÓN POS & TESORERÍA',
+    items: [
+      { label: 'Facturación POS', href: '/pos', icon: Store },
+      { label: 'Libro de Caja', href: '/libros-apoyo', icon: Wallet },
+      { label: 'Ingresos por Ventas', href: '/ventas', icon: TrendingUp },
+      { label: 'Clientes y Cartera (CxC)', href: '/crm', icon: Briefcase },
+    ],
+  },
+  {
+    title: 'PROVEEDORES & COMPRAS',
+    items: [
+      { label: 'Proveedores', href: '/proveedores', icon: Building2 },
+      { label: 'Facturas Proveedores', href: '/compras', icon: ShoppingCart },
+    ],
+  },
+  {
+    title: 'COSTOS E INVENTARIOS',
+    items: [
+      { label: 'Costeo Diario de Cocina', href: '/costeo-diario', icon: FileSpreadsheet },
+      { label: 'Movimientos Bodega-Cocina', href: '/costeo-diario/pos', icon: Calculator },
+      { label: 'Kardex e Inventario Valorizado', href: '/inventario-consolidado', icon: Layers },
+    ],
+  },
+  {
+    title: 'CONTABILIDAD & INFORMES',
     items: [
       { label: 'Períodos Contables', href: '/periodos', icon: CalendarRange },
-    ],
-  },
-  {
-    title: 'INVENTARIO & BODEGA',
-    items: [
-      { label: 'Eliana POS (Caja)', href: '/pos', icon: Store },
-      { label: 'Administración POS', href: '/admin-pos', icon: Building2, adminOnly: true },
       { label: 'Centro de Informes', href: '/informes', icon: FileSpreadsheet, adminOnly: true },
-      { label: 'Entradas por Compra', href: '/compras', icon: ShoppingCart },
-      { label: 'Proveedores y Pagos', href: '/proveedores', icon: Building2 },
-      { label: 'Salidas por Venta', href: '/ventas', icon: TrendingUp },
-      { label: 'CRM Clientes B2B', href: '/crm', icon: Briefcase },
     ],
   },
   {
-    title: 'COSTEO DIARIO E INVENTARIO',
+    title: 'AUDITORÍA & CONTROL',
     items: [
-      { label: 'Hoja de Costeo Diario', href: '/costeo-diario', icon: FileSpreadsheet },
-      { label: 'Ingreso Rápido', href: '/costeo-diario/pos', icon: Calculator },
-      { label: 'Inventario Consolidado Diario', href: '/inventario-consolidado', icon: Layers },
+      { label: 'Auditoría de Costos y Mermas', href: '/auditoria-cocina', icon: ClipboardCheck },
+      { label: 'Asistente IA (Telegram)', href: '/chat-bot', icon: Bot },
+      { label: 'Bitácora y Alertas', href: '/notificaciones', icon: Bell, adminOnly: true },
     ],
   },
   {
-    title: 'LIBROS DE APOYO',
+    title: 'CONFIGURACIÓN',
     items: [
-      { label: 'Libro de Caja', href: '/libros-apoyo', icon: Wallet },
-    ],
-  },
-  {
-    title: 'AUDITORÍA & ASISTENTE IA',
-    items: [
-      { label: 'Auditoría Cocina', href: '/auditoria-cocina', icon: ClipboardCheck },
-      { label: 'Historial Telegram Bot', href: '/chat-bot', icon: Bot },
-      { label: 'Notificaciones', href: '/notificaciones', icon: Bell, adminOnly: true },
-    ],
-  },
-  {
-    title: 'CONFIGURACIÓN CATÁLOGO',
-    items: [
-      { label: 'Productos de Venta', href: '/productos-venta', icon: UtensilsCrossed },
-      { label: 'Fichas y Recetas', href: '/recetas', icon: BookOpen },
-      { label: 'Catálogo de Insumos', href: '/catalogo', icon: Beef },
+      { label: 'Administración POS y Tributaria', href: '/admin-pos', icon: Building2, adminOnly: true },
+      { label: 'Catálogo Productos POS', href: '/productos-venta', icon: UtensilsCrossed },
+      { label: 'Fichas Técnicas y Recetas', href: '/recetas', icon: BookOpen },
+      { label: 'Maestro de Insumos', href: '/catalogo', icon: Beef },
     ],
   },
 ];

@@ -110,8 +110,8 @@ const ALL_MODULES: QuickModule[] = [
   },
   {
     code: 'MOD-05',
-    title: 'Entradas por Compra',
-    description: 'Consolidación de compras de insumos, facturas y registro de entradas.',
+    title: 'Facturas Proveedores',
+    description: 'Causación de facturas, documentos soporte, cuentas por pagar (CxP) y egresos.',
     href: '/compras',
     category: 'FINANZAS',
     categoryLabel: 'Finanzas',
@@ -121,8 +121,8 @@ const ALL_MODULES: QuickModule[] = [
   },
   {
     code: 'MOD-06',
-    title: 'Salidas por Venta',
-    description: 'Control de ventas POS, desglose de platos y seguimiento comercial.',
+    title: 'Ingresos por Ventas',
+    description: 'Control contable de ventas POS, impuestos generados y desglose por plato.',
     href: '/ventas',
     category: 'FINANZAS',
     categoryLabel: 'Finanzas',
@@ -132,8 +132,8 @@ const ALL_MODULES: QuickModule[] = [
   },
   {
     code: 'MOD-07',
-    title: 'Proveedores y Pagos',
-    description: 'Directorio de proveedores, cuentas por pagar y trazabilidad de abonos.',
+    title: 'Proveedores',
+    description: 'Directorio maestro de terceros proveedores, perfil tributario, contacto y cartera.',
     href: '/proveedores',
     category: 'FINANZAS',
     categoryLabel: 'Finanzas',

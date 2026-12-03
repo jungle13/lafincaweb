@@ -1,690 +1,460 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
-import { 
-  ShoppingCart, 
-  Receipt, 
-  Package, 
-  ListFilter, 
-  Search, 
-  X, 
-  Calendar, 
-  Loader2,
-  AlertCircle,
-  FileSpreadsheet,
-  ArrowLeft
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import {
+  ChevronRight,
+  CreditCard,
+  FileText,
+  Plus,
+  RefreshCw,
+  Search,
+  ShoppingCart,
+  X,
 } from 'lucide-react';
+import { formatMoney } from '@/lib/formatters';
 import { usePeriodo } from '@/context/PeriodoContext';
-import ComprasKPIHeader from '@/components/compras/ComprasKPIHeader';
-import ComprasFacturasView from '@/components/compras/ComprasFacturasView';
-import ComprasInsumosView from '@/components/compras/ComprasInsumosView';
-import ComprasLineasView from '@/components/compras/ComprasLineasView';
-import ComprasPagosView from '@/components/compras/ComprasPagosView';
-import ComprasExportButtons from '@/components/compras/ComprasExportButtons';
-import NuevaCompraView from '@/components/compras/NuevaCompraView';
-import { 
-  ComprasKPIs, 
-  CompraFacturaGroup, 
-  CompraInsumoGroup, 
-  CompraDetalleItem,
-  MesComprasResumen
-} from '@/services/comprasService';
-import { getCachedData, setCachedData } from '@/lib/dataCache';
-import { usePersistedState } from '@/lib/usePersistedState';
+import type { CompraFacturaGroup, CompraInsumoGroup, MesComprasResumen } from '@/services/comprasService';
 
-type TabView = 'FACTURAS' | 'INSUMOS' | 'LINEAS' | 'PAGOS';
+type MainTab = 'TODAS' | 'PENDIENTES' | 'PARCIALES' | 'PAGADAS' | 'EGRESOS' | 'INSUMOS';
 
-export default function ComprasPage() {
-  const { currentPeriodo, selectedPeriodoId, setSelectedPeriodoId, periodos, isPeriodoCerrado } = usePeriodo();
+function FacturasProveedoresContent() {
+  const searchParams = useSearchParams();
+  const { currentPeriodo } = usePeriodo();
 
-  // Estado para la vista de selección de mes a pantalla completa (persistido en sesión)
-  const [selectedMonthId, setSelectedMonthId] = usePersistedState<string | null>('compras_selected_month_id', null);
-  const [mesesList, setMesesList] = useState<MesComprasResumen[]>([]);
-  const [loadingMeses, setLoadingMeses] = useState(true);
-  const [searchMonthQuery, setSearchMonthQuery] = usePersistedState<string>('compras_search_month', '');
-  const [isAddingCompra, setIsAddingCompra] = useState(false);
+  const initialProv = searchParams.get('proveedor') || '';
+  const initialPer = searchParams.get('periodo') || '';
 
-  // Período activo cuando se entra al detalle
-  const activePeriodoId = selectedMonthId || selectedPeriodoId || currentPeriodo?.id || 'per-2026-10';
-  const isCerrado = isPeriodoCerrado(activePeriodoId);
+  const [periodoId, setPeriodoId] = useState<string>(initialPer || currentPeriodo?.id || 'per-2026-11');
+  const [proveedorChip, setProveedorChip] = useState<string>(initialProv);
+  const [meses, setMeses] = useState<MesComprasResumen[]>([]);
+  const [facturas, setFacturas] = useState<CompraFacturaGroup[]>([]);
+  const [insumos, setInsumos] = useState<CompraInsumoGroup[]>([]);
+  const [egresos, setEgresos] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState<MainTab>('TODAS');
+  const [search, setSearch] = useState('');
 
-  const periodoNombre = useMemo(() => {
-    if (!activePeriodoId) return 'Octubre 2026';
-    const foundMes = mesesList.find((m) => m.periodo_id === activePeriodoId);
-    if (foundMes) return foundMes.nombre;
-    const foundPeriodo = periodos?.find((p) => p.id === activePeriodoId);
-    return foundPeriodo?.nombre || 'Octubre 2026';
-  }, [activePeriodoId, mesesList, periodos]);
+  useEffect(() => {
+    if (initialProv) setProveedorChip(initialProv);
+    if (initialPer) setPeriodoId(initialPer);
+  }, [initialProv, initialPer]);
 
-  // Cargar el listado de meses con compras registradas
   const loadMeses = useCallback(async () => {
-    setLoadingMeses(true);
     try {
       const res = await fetch(`/api/compras?view=MESES&t=${Date.now()}`, { cache: 'no-store' });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && Array.isArray(json.meses)) {
-          setMesesList(json.meses);
-        }
-      }
-    } catch (err) {
-      console.error('Error cargando meses de compras:', err);
-    } finally {
-      setLoadingMeses(false);
+      const data = await res.json();
+      if (data.success && Array.isArray(data.meses)) setMeses(data.meses);
+    } catch {
+      // ignore
     }
   }, []);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [resC, resE] = await Promise.all([
+        fetch(`/api/compras?periodo_id=${encodeURIComponent(periodoId)}&t=${Date.now()}`, { cache: 'no-store' }),
+        fetch(`/api/egresos?periodo_id=${encodeURIComponent(periodoId)}`, { cache: 'no-store' }),
+      ]);
+      const jsonC = await resC.json();
+      const jsonE = await resE.json();
+      if (jsonC.success) {
+        setFacturas(jsonC.facturas || []);
+        setInsumos(jsonC.insumos || []);
+      }
+      if (jsonE.success) {
+        setEgresos(jsonE.egresos || []);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [periodoId]);
 
   useEffect(() => {
     loadMeses();
   }, [loadMeses]);
 
-  const cacheKey = `compras_data_${activePeriodoId}`;
-  const cached = getCachedData<{
-    kpis: ComprasKPIs;
-    facturas: CompraFacturaGroup[];
-    insumos: CompraInsumoGroup[];
-    lineas: CompraDetalleItem[];
-    proveedores: string[];
-    categorias: string[];
-    fechas: string[];
-  }>(cacheKey);
-
-  const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = usePersistedState<TabView>('compras_active_tab', 'FACTURAS');
-
-  // Datos del backend para el mes seleccionado
-  const [kpis, setKpis] = useState<ComprasKPIs>(() => cached?.kpis || {
-    totalFacturas: 0,
-    totalDinero: 0,
-    totalItems: 0,
-    categorias: [],
-  });
-  const [facturas, setFacturas] = useState<CompraFacturaGroup[]>(() => cached?.facturas || []);
-  const [insumos, setInsumos] = useState<CompraInsumoGroup[]>(() => cached?.insumos || []);
-  const [lineas, setLineas] = useState<CompraDetalleItem[]>(() => cached?.lineas || []);
-  const [proveedores, setProveedores] = useState<string[]>(() => cached?.proveedores || []);
-  const [categorias, setCategorias] = useState<string[]>(() => cached?.categorias || []);
-  const [fechas, setFechas] = useState<string[]>(() => cached?.fechas || []);
-  const [error, setError] = useState<string | null>(null);
-
-  // Filtros activos en vista detalle
-  const [searchQuery, setSearchQuery] = usePersistedState<string>('compras_search_query', '');
-  const [selectedCategoria, setSelectedCategoria] = usePersistedState<string>('compras_selected_cat', '');
-  const [selectedProveedor, setSelectedProveedor] = usePersistedState<string>('compras_selected_prov', '');
-  const [selectedFecha, setSelectedFecha] = usePersistedState<string>('compras_selected_fecha', '');
-
-  // Leer query params (?factura=...&fecha=...&periodo=...) una sola vez al montar y limpiar la URL
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const facturaParam = params.get('factura');
-    const fechaParam = params.get('fecha');
-    const periodoParam = params.get('periodo') || (fechaParam ? `per-${fechaParam.slice(0, 7)}` : null);
-    const tabParam = params.get('tab')?.toUpperCase() as TabView | null;
+    loadData();
+  }, [loadData]);
 
-    if (periodoParam) {
-      setSelectedMonthId(periodoParam);
-      setSelectedPeriodoId(periodoParam);
-    }
-    if (tabParam && ['FACTURAS', 'INSUMOS', 'LINEAS', 'PAGOS'].includes(tabParam)) {
-      setActiveTab(tabParam);
-    }
-    if (facturaParam) {
-      setActiveTab('FACTURAS');
-      setSearchQuery(facturaParam);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Mantener la URL del navegador sincronizada con el período, pestaña y filtro actuales
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (!selectedMonthId) {
-      if (window.location.search) {
-        window.history.replaceState({}, '', '/compras');
-      }
-      return;
-    }
-    const nextParams = new URLSearchParams();
-    nextParams.set('periodo', selectedMonthId);
-    if (activeTab && activeTab !== 'FACTURAS') {
-      nextParams.set('tab', activeTab);
-    }
-    if (searchQuery.trim()) {
-      nextParams.set('factura', searchQuery.trim());
-    }
-    const nextUrl = `/compras?${nextParams.toString()}`;
-    if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
-      window.history.replaceState({}, '', nextUrl);
-    }
-  }, [selectedMonthId, activeTab, searchQuery]);
-
-  const loadData = useCallback(async (silent = false) => {
-    if (!selectedMonthId) return;
-    if (!silent) setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/compras?periodo_id=${activePeriodoId}&t=${Date.now()}`, {
-        cache: 'no-store',
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}: No se pudo obtener la información de compras`);
-      }
-      const json = await res.json();
-      if (json.success) {
-        if (json.kpis) setKpis(json.kpis);
-        if (json.facturas) setFacturas(json.facturas);
-        if (json.insumos) setInsumos(json.insumos);
-        if (json.lineas) setLineas(json.lineas);
-        if (json.proveedores) setProveedores(json.proveedores);
-        if (json.categorias) setCategorias(json.categorias);
-        if (json.fechas) setFechas(json.fechas);
-
-        setCachedData(cacheKey, {
-          kpis: json.kpis,
-          facturas: json.facturas,
-          insumos: json.insumos,
-          lineas: json.lineas,
-          proveedores: json.proveedores,
-          categorias: json.categorias,
-          fechas: json.fechas,
-        });
-      } else {
-        throw new Error(json.error || 'Respuesta no exitosa');
-      }
-    } catch (err: any) {
-      console.error('Error cargando compras:', err);
-      setError(err?.message || 'Error de conexión');
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedMonthId, activePeriodoId, cacheKey]);
-
-  useEffect(() => {
-    if (selectedMonthId) {
-      loadData(Boolean(cached));
-    }
-  }, [selectedMonthId, loadData]);
-
-  // Limpiar todos los filtros
-  const clearFilters = () => {
-    setSearchQuery('');
-    setSelectedCategoria('');
-    setSelectedProveedor('');
-    setSelectedFecha('');
-  };
-
-  const hasActiveFilters = Boolean(
-    searchQuery || selectedCategoria || selectedProveedor || selectedFecha
-  );
-
-  // Normalizador para búsqueda inteligente
-  const normalize = (text: string) =>
-    (text || '')
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
-
-  // 1. Filtrado de Facturas
-  const filteredFacturas = useMemo(() => {
-    const q = normalize(searchQuery);
-    return facturas.filter((fac) => {
-      if (selectedCategoria && fac.categoria !== selectedCategoria && !fac.items.some((it) => it.categoria === selectedCategoria)) {
-        return false;
-      }
-      if (selectedProveedor && fac.proveedor !== selectedProveedor) {
-        return false;
-      }
-      if (selectedFecha && fac.fecha !== selectedFecha) {
-        return false;
-      }
-      if (q) {
-        const matchHeader =
-          normalize(fac.numero_factura).includes(q) ||
-          normalize(fac.proveedor).includes(q) ||
-          normalize(fac.origen).includes(q) ||
-          normalize(fac.observaciones).includes(q);
-        const matchItems = fac.items.some(
-          (it) =>
-            normalize(it.nombre_insumo).includes(q) ||
-            normalize(it.detalle).includes(q)
-        );
-        return matchHeader || matchItems;
-      }
-      return true;
+  const facturasBase = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const provNorm = proveedorChip.trim().toLowerCase();
+    return facturas.filter((f) => {
+      if (provNorm && f.proveedor.toLowerCase() !== provNorm) return false;
+      if (!q) return true;
+      return (
+        f.numero_factura.toLowerCase().includes(q) ||
+        f.proveedor.toLowerCase().includes(q) ||
+        String(f.comprobante_egreso || '').toLowerCase().includes(q) ||
+        f.categoria.toLowerCase().includes(q) ||
+        f.items.some((it) => it.nombre_insumo.toLowerCase().includes(q))
+      );
     });
-  }, [facturas, searchQuery, selectedCategoria, selectedProveedor, selectedFecha]);
+  }, [facturas, search, proveedorChip]);
 
-  // 2. Filtrado de Insumos
-  const filteredInsumos = useMemo(() => {
-    const q = normalize(searchQuery);
-    return insumos.filter((ins) => {
-      if (selectedCategoria && ins.categoria !== selectedCategoria) return false;
-      if (selectedProveedor && !ins.proveedores.includes(selectedProveedor)) return false;
-      if (q) {
-        return (
-          normalize(ins.nombre_insumo).includes(q) ||
-          ins.proveedores.some((p) => normalize(p).includes(q))
-        );
-      }
-      return true;
+  const facturasTab = useMemo(() => {
+    if (activeTab === 'PENDIENTES') return facturasBase.filter((f) => f.estado_pago === 'PENDIENTE');
+    if (activeTab === 'PARCIALES') return facturasBase.filter((f) => f.estado_pago === 'PARCIAL');
+    if (activeTab === 'PAGADAS') return facturasBase.filter((f) => f.estado_pago === 'PAGADO');
+    return facturasBase;
+  }, [facturasBase, activeTab]);
+
+  const kpis = useMemo(() => {
+    const totalCausado = facturasBase.reduce((a, f) => a + f.valor_total, 0);
+    const totalPagado = facturasBase.reduce((a, f) => a + f.valor_pagado, 0);
+    const saldoPendiente = facturasBase.reduce((a, f) => a + f.saldo_pendiente, 0);
+    const pctPagado = totalCausado > 0 ? Math.round((totalPagado / totalCausado) * 100) : 0;
+    const egresosActivos = egresos.filter((e) => e.estado === 'ACTIVO');
+    return {
+      count: facturasBase.length,
+      totalCausado,
+      totalPagado,
+      saldoPendiente,
+      pctPagado,
+      egresosCount: egresosActivos.length,
+      egresosTotal: egresosActivos.reduce((a, e) => a + Number(e.valor_total || 0), 0),
+    };
+  }, [facturasBase, egresos]);
+
+  const egresosFiltrados = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const provNorm = proveedorChip.trim().toLowerCase();
+    return egresos.filter((e) => {
+      if (provNorm && String(e.proveedor_nombre || '').toLowerCase() !== provNorm) return false;
+      if (!q) return true;
+      return (
+        String(e.consecutivo || '').toLowerCase().includes(q) ||
+        String(e.proveedor_nombre || '').toLowerCase().includes(q) ||
+        String(e.referencia_pago || '').toLowerCase().includes(q)
+      );
     });
-  }, [insumos, searchQuery, selectedCategoria, selectedProveedor]);
+  }, [egresos, search, proveedorChip]);
 
-  // 3. Filtrado de Líneas
-  const filteredLineas = useMemo(() => {
-    const q = normalize(searchQuery);
-    return lineas.filter((lin) => {
-      if (selectedCategoria && lin.categoria !== selectedCategoria) return false;
-      if (selectedProveedor && lin.proveedor !== selectedProveedor) return false;
-      if (selectedFecha && lin.fecha !== selectedFecha) return false;
-      if (q) {
-        return (
-          normalize(lin.numero_factura).includes(q) ||
-          normalize(lin.proveedor).includes(q) ||
-          normalize(lin.nombre_insumo).includes(q) ||
-          normalize(lin.detalle).includes(q) ||
-          normalize(lin.origen).includes(q)
-        );
-      }
-      return true;
-    });
-  }, [lineas, searchQuery, selectedCategoria, selectedProveedor, selectedFecha]);
-
-  // Meses filtrados por el buscador en la vista previa
-  const filteredMeses = useMemo(() => {
-    const q = normalize(searchMonthQuery);
-    if (!q) return mesesList;
-    return mesesList.filter((m) =>
-      normalize(m.nombre).includes(q) ||
-      normalize(m.periodo_id).includes(q)
-    );
-  }, [mesesList, searchMonthQuery]);
-
-  const handleOpenMonth = (pId: string) => {
-    if (selectedMonthId !== pId) {
-      setSearchQuery('');
-      setSelectedCategoria('');
-      setSelectedProveedor('');
-      setSelectedFecha('');
-    }
-    setSelectedMonthId(pId);
-    setSelectedPeriodoId(pId);
-  };
-
-  // =========================================================================
-  // VISTA 1: LISTADO DE MESES QUE TIENEN INFORMACIÓN (A PANTALLA COMPLETA)
-  // =========================================================================
-  if (selectedMonthId === null) {
-    return (
-      <div className="w-full max-w-5xl mx-auto p-4 md:p-8 animate-fade-in font-normal">
-        {/* Encabezado Principal */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
-          <div>
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">Hojas de Entradas por Compra</h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Listado de meses con compras registradas ordenadas desde la más reciente.
-            </p>
-          </div>
+  return (
+    <main className="p-4 sm:p-6 max-w-[1440px] mx-auto space-y-4">
+      {/* Header limpio */}
+      <div className="bg-white border border-zinc-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-extrabold text-zinc-950 tracking-tight flex items-center gap-2">
+            <ShoppingCart className="w-5 h-5 text-sky-700" />
+            Facturas Proveedores y Cuentas por Pagar (CxP)
+          </h1>
+          <p className="text-xs text-zinc-500">
+            Causación de facturas, documentos soporte (DS), retenciones DIAN y Comprobantes de Egreso (CE).
+          </p>
         </div>
 
-        {/* Buscador de Meses */}
-        <div className="relative mb-3">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-          <input
-            type="text"
-            value={searchMonthQuery}
-            onChange={(e) => setSearchMonthQuery(e.target.value)}
-            placeholder="Buscar por mes o año..."
-            className="w-full pl-9 pr-4 py-2 bg-white border border-slate-300 rounded-md text-xs text-slate-800 focus:outline-hidden focus:border-slate-500 transition-all placeholder:text-slate-400"
-          />
-        </div>
-
-        {/* Contador de Meses Registrados */}
-        <p className="text-[11px] text-slate-400 mb-3 font-medium">
-          {filteredMeses.length} {filteredMeses.length === 1 ? 'mes registrado' : 'meses registrados'}
-        </p>
-
-        {/* Listado de Tarjetas de Meses */}
-        {loadingMeses ? (
-          <div className="bg-white rounded-lg p-12 border border-slate-200 text-center text-slate-500 space-y-2">
-            <Loader2 className="w-6 h-6 animate-spin mx-auto text-slate-400" />
-            <p className="text-xs font-medium">Cargando períodos de compras...</p>
-          </div>
-        ) : filteredMeses.length === 0 ? (
-          <div className="bg-white rounded-lg p-10 border border-slate-200 text-center text-slate-500">
-            <FileSpreadsheet className="w-8 h-8 mx-auto text-slate-300 mb-2" />
-            <p className="text-xs font-medium text-slate-600">No se encontraron meses con compras registradas.</p>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {filteredMeses.map((m) => (
-              <div
-                key={m.periodo_id}
-                onClick={() => handleOpenMonth(m.periodo_id)}
-                className="group flex flex-col sm:flex-row sm:items-center justify-between p-3.5 px-4 bg-white border border-slate-200 hover:border-slate-300 hover:bg-slate-50/70 rounded-lg cursor-pointer transition-all gap-2"
-              >
-                <div className="flex items-start gap-3">
-                  <div className="p-2 rounded-md bg-slate-100 text-slate-600 group-hover:text-slate-900 transition-colors mt-0.5 sm:mt-0">
-                    <FileSpreadsheet className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-sm font-semibold text-slate-900 group-hover:text-orange-600 transition-colors">
-                        {m.nombre} - Facturas de Compra
-                      </h3>
-                    </div>
-                    <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-2 flex-wrap">
-                      <span>{m.total_facturas} {m.total_facturas === 1 ? 'factura registrada' : 'facturas registradas'}</span>
-                      <span>•</span>
-                      <span className="font-medium text-slate-700">
-                        Inversión total: ${m.total_dinero.toLocaleString('es-CO')} COP
-                      </span>
-                      {m.total_items > 0 && (
-                        <>
-                          <span>•</span>
-                          <span>{m.total_items.toLocaleString('es-CO')} ítems comprados</span>
-                        </>
-                      )}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 self-end sm:self-center">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleOpenMonth(m.periodo_id);
-                    }}
-                    className="text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-md transition-colors cursor-pointer"
-                  >
-                    Abrir
-                  </button>
-                </div>
-              </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={periodoId}
+            onChange={(e) => setPeriodoId(e.target.value)}
+            className="px-3 py-2 rounded-lg border border-zinc-300 bg-white text-xs font-bold text-zinc-800"
+          >
+            <option value="TODOS">Todos los períodos</option>
+            {meses.map((m) => (
+              <option key={m.periodo_id} value={m.periodo_id}>
+                {m.nombre} ({m.total_facturas} fac.)
+              </option>
             ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={loadData}
+            disabled={loading}
+            className="px-3 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-bold text-zinc-700 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+
+          <Link
+            href="/compras/egresos/nuevo"
+            className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+          >
+            <CreditCard className="w-4 h-4" />
+            Emitir Egreso (CE)
+          </Link>
+
+          <Link
+            href="/compras/nueva"
+            className="px-3.5 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold inline-flex items-center gap-1.5"
+          >
+            <Plus className="w-4 h-4" />
+            Causar Factura
+          </Link>
+        </div>
+      </div>
+
+      {/* 4 KPIs Protagonistas CxP */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white border border-zinc-200 rounded-xl p-3.5">
+          <div className="text-[11px] font-bold text-zinc-500 uppercase">Total Causado</div>
+          <div className="text-xl font-extrabold text-zinc-950 mt-0.5">${formatMoney(kpis.totalCausado)}</div>
+          <div className="text-[11px] text-zinc-500">{kpis.count} facturas</div>
+        </div>
+        <div className="bg-white border border-zinc-200 rounded-xl p-3.5">
+          <div className="text-[11px] font-bold text-zinc-500 uppercase">Total Pagado</div>
+          <div className="text-xl font-extrabold text-emerald-700 mt-0.5">${formatMoney(kpis.totalPagado)}</div>
+          <div className="w-full bg-zinc-100 h-1.5 rounded-full mt-1.5 overflow-hidden">
+            <div className="bg-emerald-600 h-full" style={{ width: `${Math.min(100, kpis.pctPagado)}%` }} />
+          </div>
+        </div>
+        <div className="bg-white border border-zinc-200 rounded-xl p-3.5">
+          <div className="text-[11px] font-bold text-zinc-500 uppercase">Saldo Por Pagar (CxP)</div>
+          <div className={`text-xl font-extrabold mt-0.5 ${kpis.saldoPendiente > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+            ${formatMoney(kpis.saldoPendiente)}
+          </div>
+          <div className="text-[11px] text-zinc-500">{100 - kpis.pctPagado}% pendiente</div>
+        </div>
+        <div className="bg-white border border-zinc-200 rounded-xl p-3.5">
+          <div className="text-[11px] font-bold text-zinc-500 uppercase">Comprobantes Egreso (CE)</div>
+          <div className="text-xl font-extrabold text-zinc-950 mt-0.5">{kpis.egresosCount}</div>
+          <div className="text-[11px] text-zinc-500">Total egresado: ${formatMoney(kpis.egresosTotal)}</div>
+        </div>
+      </div>
+
+      {/* Tabs simples + Buscador único */}
+      <div className="bg-white border border-zinc-200 rounded-xl p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'TODAS', label: `Todas (${facturasBase.length})` },
+                { id: 'PENDIENTES', label: `Pendientes (${facturasBase.filter((f) => f.estado_pago === 'PENDIENTE').length})` },
+                { id: 'PARCIALES', label: `Parciales (${facturasBase.filter((f) => f.estado_pago === 'PARCIAL').length})` },
+                { id: 'PAGADAS', label: `Pagadas (${facturasBase.filter((f) => f.estado_pago === 'PAGADO').length})` },
+                { id: 'EGRESOS', label: `Comprobantes Egreso (${egresosFiltrados.length})` },
+                { id: 'INSUMOS', label: `Insumos (${insumos.length})` },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer border ${
+                  activeTab === t.id
+                    ? 'bg-zinc-950 text-white border-zinc-950'
+                    : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-zinc-100'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full sm:w-80">
+            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar factura, proveedor, CE o insumo..."
+              className="w-full pl-9 pr-3 py-2 border border-zinc-300 rounded-lg text-xs font-medium outline-none focus:border-zinc-900"
+            />
+          </div>
+        </div>
+
+        {proveedorChip && (
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-zinc-500 font-semibold">Filtrado por proveedor:</span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-900 font-bold">
+              {proveedorChip}
+              <button type="button" onClick={() => setProveedorChip('')} className="cursor-pointer hover:text-rose-600">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </span>
           </div>
         )}
       </div>
-    );
-  }
 
-  // =========================================================================
-  // VISTA 2: FORMULARIO DE AÑADIR NUEVA FACTURA DE COMPRA
-  // =========================================================================
-  if (isAddingCompra) {
-    return (
-      <NuevaCompraView
-        periodoId={activePeriodoId}
-        periodoNombre={periodoNombre}
-        proveedoresExistentes={proveedores}
-        categoriasExistentes={categorias}
-        onCancel={() => setIsAddingCompra(false)}
-        onSuccess={() => {
-          setIsAddingCompra(false);
-          loadData();
-          loadMeses();
-        }}
-      />
-    );
-  }
-
-  // =========================================================================
-  // VISTA 3: DETALLE DEL MES SELECCIONADO
-  // =========================================================================
-  return (
-    <div className="space-y-4 w-full font-normal animate-fade-in">
-      {/* 🏷️ Encabezado Principal */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white p-3.5 rounded-lg border border-slate-200 shadow-2xs">
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              clearFilters();
-              setSelectedMonthId(null);
-            }}
-            className="p-2 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 rounded-md border border-slate-200 transition-colors cursor-pointer"
-            title="Volver a la lista de meses"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-          <div className="p-2 bg-slate-900 text-white rounded-md">
-            <ShoppingCart className="w-4 h-4" />
-          </div>
-          <div>
-            <h1 className="text-base font-bold text-slate-900 tracking-tight">
-              Entradas por Compra
-            </h1>
-            <p className="text-xs text-slate-500">
-              Control de facturas de costo directo y materia prima • {periodoNombre}
-            </p>
-          </div>
-        </div>
-
-        {/* Acciones del Encabezado: Utilidades y Añadir Compra */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <ComprasExportButtons
-            facturas={filteredFacturas}
-            insumos={filteredInsumos}
-            lineas={filteredLineas}
-            periodoNombre={periodoNombre}
-            onAddCompra={isCerrado ? undefined : () => setIsAddingCompra(true)}
-          />
-        </div>
-      </div>
-
-      {/* 📊 Tarjetas de KPIs y Categorías */}
-      <ComprasKPIHeader
-        kpis={kpis}
-        selectedCategory={selectedCategoria}
-        onSelectCategory={setSelectedCategoria}
-        periodoNombre={periodoNombre}
-      />
-
-      {/* 🔍 Barra de Búsqueda Inteligente y Filtros */}
-      <div className="bg-white rounded-lg p-3 border border-slate-200 space-y-2.5 shadow-2xs">
-        <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2">
-          {/* Buscador de texto */}
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Buscar por factura, proveedor, insumo o detalle original del PDF..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-8 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 text-sm sm:text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-hidden focus:ring-1 focus:ring-slate-900 focus:bg-white text-slate-800"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer p-1"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Grid de Filtros Select */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-wrap items-center">
-            {/* Filtro Proveedor */}
-            <div className="w-full sm:min-w-[170px]">
-              <select
-                value={selectedProveedor}
-                onChange={(e) => setSelectedProveedor(e.target.value)}
-                className="w-full py-2 sm:py-1.5 px-2.5 min-h-[40px] sm:min-h-0 text-sm sm:text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-hidden focus:ring-1 focus:ring-slate-900 text-slate-800 cursor-pointer"
-              >
-                <option value="">Todos los Proveedores</option>
-                {proveedores.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
+      {/* Contenido según Tab */}
+      {activeTab === 'EGRESOS' ? (
+        <div className="bg-white border border-zinc-200 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-600 font-bold uppercase text-[10.5px]">
+                <tr>
+                  <th className="px-4 py-3">Consecutivo</th>
+                  <th className="px-3 py-3">Fecha Pago</th>
+                  <th className="px-3 py-3">Proveedor / Beneficiario</th>
+                  <th className="px-3 py-3">Medio / PUC</th>
+                  <th className="px-3 py-3">Facturas Cubiertas</th>
+                  <th className="px-3 py-3 text-center">Estado</th>
+                  <th className="px-3 py-3 text-right">Valor Total</th>
+                  <th className="px-4 py-3 text-right">Detalle</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {egresosFiltrados.map((ce) => (
+                  <tr key={ce.id} className="hover:bg-zinc-50">
+                    <td className="px-4 py-3 font-extrabold text-zinc-950">{ce.consecutivo}</td>
+                    <td className="px-3 py-3 text-zinc-600">{ce.fecha_pago}</td>
+                    <td className="px-3 py-3 font-semibold text-zinc-800">{ce.proveedor_nombre}</td>
+                    <td className="px-3 py-3 text-zinc-600">
+                      {ce.medio_pago} · PUC {ce.puc_origen_fondos || '1110'}
+                    </td>
+                    <td className="px-3 py-3 text-zinc-600">
+                      {(ce.facturas || []).map((f: any) => f.compra?.numero_factura).filter(Boolean).join(', ') || '—'}
+                    </td>
+                    <td className="px-3 py-3 text-center">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          ce.estado === 'ANULADO' ? 'bg-rose-100 text-rose-800' : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {ce.estado}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3 text-right font-extrabold text-zinc-950">${formatMoney(ce.valor_total)}</td>
+                    <td className="px-4 py-3 text-right">
+                      <Link
+                        href={`/compras/egresos/${ce.id}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-300 text-[11px] font-bold text-zinc-800 hover:bg-zinc-900 hover:text-white"
+                      >
+                        Ver CE <ChevronRight className="w-3.5 h-3.5" />
+                      </Link>
+                    </td>
+                  </tr>
                 ))}
-              </select>
-            </div>
-
-            {/* Filtro Categoría */}
-            <div className="w-full sm:min-w-[160px]">
-              <select
-                value={selectedCategoria}
-                onChange={(e) => setSelectedCategoria(e.target.value)}
-                className="w-full py-2 sm:py-1.5 px-2.5 min-h-[40px] sm:min-h-0 text-sm sm:text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-hidden focus:ring-1 focus:ring-slate-900 text-slate-800 cursor-pointer"
-              >
-                <option value="">Todas las Categorías</option>
-                {categorias.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Filtro Fecha */}
-            <div className="w-full sm:min-w-[130px]">
-              <select
-                value={selectedFecha}
-                onChange={(e) => setSelectedFecha(e.target.value)}
-                className="w-full py-2 sm:py-1.5 px-2.5 min-h-[40px] sm:min-h-0 text-sm sm:text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-hidden focus:ring-1 focus:ring-slate-900 text-slate-800 cursor-pointer font-mono"
-              >
-                <option value="">Todas las Fechas</option>
-                {fechas.map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Limpiar Filtros */}
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={clearFilters}
-              className="flex items-center justify-center gap-1 px-3 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 text-xs text-rose-600 hover:bg-rose-50 border border-rose-200 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>Limpiar</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* 🗂️ Pestañas del Módulo */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 select-none">
-        <button
-          type="button"
-          onClick={() => setActiveTab('FACTURAS')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-all whitespace-nowrap cursor-pointer ${
-            activeTab === 'FACTURAS'
-              ? 'bg-slate-900 border-slate-900 text-white shadow-2xs font-semibold'
-              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-          }`}
-        >
-          <Receipt className="w-3.5 h-3.5" />
-          <span>Por Factura</span>
-          <span
-            className={`text-[10px] px-1.5 py-0.2 rounded font-semibold ${
-              activeTab === 'FACTURAS'
-                ? 'bg-white/20 text-white'
-                : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            {filteredFacturas.length}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('INSUMOS')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-all whitespace-nowrap cursor-pointer ${
-            activeTab === 'INSUMOS'
-              ? 'bg-slate-900 border-slate-900 text-white shadow-2xs font-semibold'
-              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-          }`}
-        >
-          <Package className="w-3.5 h-3.5" />
-          <span>Por Insumo (Totales)</span>
-          <span
-            className={`text-[10px] px-1.5 py-0.2 rounded font-semibold ${
-              activeTab === 'INSUMOS'
-                ? 'bg-white/20 text-white'
-                : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            {filteredInsumos.length}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('LINEAS')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-all whitespace-nowrap cursor-pointer ${
-            activeTab === 'LINEAS'
-              ? 'bg-slate-900 border-slate-900 text-white shadow-2xs font-semibold'
-              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-          }`}
-        >
-          <ListFilter className="w-3.5 h-3.5" />
-          <span>Todas las Entradas (Líneas)</span>
-          <span
-            className={`text-[10px] px-1.5 py-0.2 rounded font-semibold ${
-              activeTab === 'LINEAS'
-                ? 'bg-white/20 text-white'
-                : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            {filteredLineas.length}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('PAGOS')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-all whitespace-nowrap cursor-pointer ${
-            activeTab === 'PAGOS'
-              ? 'bg-slate-900 border-slate-900 text-white shadow-2xs font-semibold'
-              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-          }`}
-        >
-          <FileSpreadsheet className="w-3.5 h-3.5" />
-          <span>Pagos y Comprobantes</span>
-          <span
-            className={`text-[10px] px-1.5 py-0.2 rounded font-semibold ${
-              activeTab === 'PAGOS'
-                ? 'bg-white/20 text-white'
-                : 'bg-emerald-100 text-emerald-700'
-            }`}
-          >
-            {filteredFacturas.filter((f) => f.estado_pago === 'PAGADO' || f.estado_pago === 'PARCIAL').length}
-          </span>
-        </button>
-      </div>
-
-      {/* 📄 Vistas según Pestaña Activa */}
-      {loading ? (
-        <div className="bg-white rounded-lg p-12 border border-slate-200 text-center text-slate-500">
-          <Loader2 className="w-6 h-6 animate-spin mx-auto text-slate-400 mb-2" />
-          <p className="text-xs font-medium">Cargando facturas y compras de materia prima...</p>
-        </div>
-      ) : error ? (
-        <div className="bg-rose-50 border border-rose-200 rounded-lg p-4 text-rose-700 flex items-center gap-3">
-          <AlertCircle className="w-5 h-5 shrink-0" />
-          <div className="text-xs">
-            <div className="font-semibold">Error al cargar datos</div>
-            <div>{error}</div>
+              </tbody>
+            </table>
           </div>
         </div>
-      ) : activeTab === 'FACTURAS' ? (
-        <ComprasFacturasView facturas={filteredFacturas} onPagoUpdated={loadData} />
       ) : activeTab === 'INSUMOS' ? (
-        <ComprasInsumosView insumos={filteredInsumos} />
-      ) : activeTab === 'PAGOS' ? (
-        <ComprasPagosView facturas={filteredFacturas} onPagoUpdated={loadData} />
+        <div className="bg-white border border-zinc-200 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-600 font-bold uppercase text-[10.5px]">
+                <tr>
+                  <th className="px-4 py-3">Insumo</th>
+                  <th className="px-3 py-3">Categoría</th>
+                  <th className="px-3 py-3 text-right">Cantidad</th>
+                  <th className="px-3 py-3 text-right">Costo Promedio</th>
+                  <th className="px-3 py-3 text-right">Compras</th>
+                  <th className="px-4 py-3 text-right">Total Causado</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {insumos
+                  .filter((i) => !search.trim() || i.nombre_insumo.toLowerCase().includes(search.toLowerCase()))
+                  .map((ins) => (
+                    <tr key={`${ins.nombre_insumo}-${ins.categoria}`} className="hover:bg-zinc-50">
+                      <td className="px-4 py-2.5 font-bold text-zinc-900">{ins.nombre_insumo}</td>
+                      <td className="px-3 py-2.5 text-zinc-600">{ins.categoria}</td>
+                      <td className="px-3 py-2.5 text-right">
+                        {ins.cantidad_total.toLocaleString('es-CO')} {ins.unidad}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">${formatMoney(ins.costo_promedio)}</td>
+                      <td className="px-3 py-2.5 text-right">{ins.num_compras}</td>
+                      <td className="px-4 py-2.5 text-right font-extrabold">${formatMoney(ins.total_dinero)}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       ) : (
-        <ComprasLineasView lineas={filteredLineas} />
+        <div className="bg-white border border-zinc-200 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-600 font-bold uppercase text-[10.5px]">
+                <tr>
+                  <th className="px-4 py-3">Fecha</th>
+                  <th className="px-3 py-3">N° Factura / Doc.</th>
+                  <th className="px-3 py-3">Proveedor</th>
+                  <th className="px-3 py-3">Categoría / PUC</th>
+                  <th className="px-3 py-3 text-right">Total</th>
+                  <th className="px-3 py-3 text-right">Pagado</th>
+                  <th className="px-3 py-3 text-right">Saldo CxP</th>
+                  <th className="px-3 py-3 text-center">Estado / Comprobante</th>
+                  <th className="px-4 py-3 text-right">Detalle</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {loading ? (
+                  <tr>
+                    <td colSpan={9} className="px-4 py-10 text-center text-zinc-400">
+                      Cargando facturas de proveedores...
+                    </td>
+                  </tr>
+                ) : facturasTab.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="px-4 py-10 text-center text-zinc-400">
+                      No hay facturas en esta vista.
+                    </td>
+                  </tr>
+                ) : (
+                  facturasTab.map((f) => (
+                    <tr key={f.id} className="hover:bg-zinc-50/90 transition">
+                      <td className="px-4 py-3 text-zinc-600 whitespace-nowrap">{f.fecha}</td>
+                      <td className="px-3 py-3">
+                        <Link href={`/compras/${f.id}`} className="font-extrabold text-zinc-950 hover:text-sky-700 inline-flex items-center gap-1">
+                          <FileText className="w-3.5 h-3.5 text-zinc-400" />
+                          {f.numero_factura}
+                        </Link>
+                        {f.tipo_documento === 'DOCUMENTO_SOPORTE' && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9.5px] font-bold">
+                            DS
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 font-semibold text-zinc-800">{f.proveedor}</td>
+                      <td className="px-3 py-3 text-zinc-600">
+                        <div>{f.categoria}</div>
+                        <div className="text-[10px] text-zinc-400">
+                          PUC {f.puc_causacion || '6140'} / {f.puc_pasivo || '2205'} · {f.total_items} ítems
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-right font-bold text-zinc-900">${formatMoney(f.valor_total)}</td>
+                      <td className="px-3 py-3 text-right font-semibold text-emerald-700">${formatMoney(f.valor_pagado)}</td>
+                      <td className="px-3 py-3 text-right font-extrabold">
+                        <span className={f.saldo_pendiente > 0 ? 'text-rose-700' : 'text-emerald-700'}>
+                          ${formatMoney(f.saldo_pendiente)}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-center">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold ${
+                            f.estado_pago === 'PAGADO'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : f.estado_pago === 'PARCIAL'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-rose-100 text-rose-800'
+                          }`}
+                        >
+                          {f.estado_pago}
+                          {f.comprobante_egreso ? ` · ${f.comprobante_egreso}` : ''}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <Link
+                          href={`/compras/${f.id}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-950 hover:text-white text-[11px] font-bold text-zinc-800 transition"
+                        >
+                          Ver Detalle
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </Link>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
-    </div>
+    </main>
+  );
+}
+
+export default function ComprasPage() {
+  return (
+    <Suspense fallback={<main className="p-6 text-sm text-zinc-500">Cargando Facturas Proveedores...</main>}>
+      <FacturasProveedoresContent />
+    </Suspense>
   );
 }
