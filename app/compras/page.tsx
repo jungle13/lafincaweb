@@ -25,21 +25,32 @@ function FacturasProveedoresContent() {
 
   const initialProv = searchParams.get('proveedor') || '';
   const initialPer = searchParams.get('periodo') || '';
+  const initialCat = searchParams.get('categoria') || '';
+  const initialTab = (searchParams.get('tab') || '').toUpperCase() as MainTab | '';
 
   const [periodoId, setPeriodoId] = useState<string>(initialPer || currentPeriodo?.id || 'per-2026-11');
   const [proveedorChip, setProveedorChip] = useState<string>(initialProv);
+  const [categoriaChip, setCategoriaChip] = useState<string>(initialCat);
   const [meses, setMeses] = useState<MesComprasResumen[]>([]);
   const [facturas, setFacturas] = useState<CompraFacturaGroup[]>([]);
   const [insumos, setInsumos] = useState<CompraInsumoGroup[]>([]);
   const [egresos, setEgresos] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<MainTab>('TODAS');
+  const [activeTab, setActiveTab] = useState<MainTab>(
+    initialTab && ['TODAS', 'PENDIENTES', 'PARCIALES', 'PAGADAS', 'EGRESOS', 'INSUMOS'].includes(initialTab)
+      ? initialTab
+      : 'TODAS'
+  );
   const [search, setSearch] = useState('');
 
   useEffect(() => {
     if (initialProv) setProveedorChip(initialProv);
     if (initialPer) setPeriodoId(initialPer);
-  }, [initialProv, initialPer]);
+    if (initialCat) setCategoriaChip(initialCat);
+    if (initialTab && ['TODAS', 'PENDIENTES', 'PARCIALES', 'PAGADAS', 'EGRESOS', 'INSUMOS'].includes(initialTab)) {
+      setActiveTab(initialTab);
+    }
+  }, [initialProv, initialPer, initialCat, initialTab]);
 
   const loadMeses = useCallback(async () => {
     try {
@@ -83,18 +94,38 @@ function FacturasProveedoresContent() {
   const facturasBase = useMemo(() => {
     const q = search.trim().toLowerCase();
     const provNorm = proveedorChip.trim().toLowerCase();
+    const catNorm = categoriaChip.trim().toLowerCase();
     return facturas.filter((f) => {
       if (provNorm && f.proveedor.toLowerCase() !== provNorm) return false;
+      if (catNorm) {
+        const matchHead = f.categoria.toLowerCase() === catNorm;
+        const matchItem = f.items.some((it) => it.categoria.toLowerCase() === catNorm);
+        if (!matchHead && !matchItem) return false;
+      }
       if (!q) return true;
       return (
         f.numero_factura.toLowerCase().includes(q) ||
+        String(f.consecutivo_causacion || '').toLowerCase().includes(q) ||
         f.proveedor.toLowerCase().includes(q) ||
         String(f.comprobante_egreso || '').toLowerCase().includes(q) ||
         f.categoria.toLowerCase().includes(q) ||
         f.items.some((it) => it.nombre_insumo.toLowerCase().includes(q))
       );
     });
-  }, [facturas, search, proveedorChip]);
+  }, [facturas, search, proveedorChip, categoriaChip]);
+
+  const insumosFiltrados = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const catNorm = categoriaChip.trim().toLowerCase();
+    return insumos.filter((i) => {
+      if (catNorm && i.categoria.toLowerCase() !== catNorm) return false;
+      if (!q) return true;
+      return (
+        i.nombre_insumo.toLowerCase().includes(q) ||
+        i.categoria.toLowerCase().includes(q)
+      );
+    });
+  }, [insumos, search, categoriaChip]);
 
   const facturasTab = useMemo(() => {
     if (activeTab === 'PENDIENTES') return facturasBase.filter((f) => f.estado_pago === 'PENDIENTE');
@@ -172,8 +203,15 @@ function FacturasProveedoresContent() {
           </button>
 
           <Link
+            href="/compras/categorias"
+            className="px-3.5 py-2 border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-800 text-xs font-medium inline-flex items-center gap-1.5"
+          >
+            Categorías
+          </Link>
+
+          <Link
             href="/compras/egresos/nuevo"
-            className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
           >
             <CreditCard className="w-4 h-4" />
             Emitir Egreso (CE)
@@ -228,7 +266,7 @@ function FacturasProveedoresContent() {
                 { id: 'PARCIALES', label: `Parciales (${facturasBase.filter((f) => f.estado_pago === 'PARCIAL').length})` },
                 { id: 'PAGADAS', label: `Pagadas (${facturasBase.filter((f) => f.estado_pago === 'PAGADO').length})` },
                 { id: 'EGRESOS', label: `Comprobantes Egreso (${egresosFiltrados.length})` },
-                { id: 'INSUMOS', label: `Insumos (${insumos.length})` },
+                { id: 'INSUMOS', label: `Insumos (${insumosFiltrados.length})` },
               ] as const
             ).map((t) => (
               <button
@@ -258,15 +296,24 @@ function FacturasProveedoresContent() {
           </div>
         </div>
 
-        {proveedorChip && (
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-zinc-500 font-semibold">Filtrado por proveedor:</span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-900 font-bold">
-              {proveedorChip}
-              <button type="button" onClick={() => setProveedorChip('')} className="cursor-pointer hover:text-rose-600">
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </span>
+        {(proveedorChip || categoriaChip) && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {proveedorChip && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-indigo-50 border border-indigo-200 text-indigo-900 font-medium">
+                Proveedor: {proveedorChip}
+                <button type="button" onClick={() => setProveedorChip('')} className="cursor-pointer hover:text-rose-600">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </span>
+            )}
+            {categoriaChip && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-sky-50 border border-sky-200 text-sky-900 font-medium">
+                Categoría: {categoriaChip}
+                <button type="button" onClick={() => setCategoriaChip('')} className="cursor-pointer hover:text-rose-600">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -339,9 +386,7 @@ function FacturasProveedoresContent() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100">
-                {insumos
-                  .filter((i) => !search.trim() || i.nombre_insumo.toLowerCase().includes(search.toLowerCase()))
-                  .map((ins) => (
+                {insumosFiltrados.map((ins) => (
                     <tr key={`${ins.nombre_insumo}-${ins.categoria}`} className="hover:bg-zinc-50">
                       <td className="px-4 py-2.5 font-bold text-zinc-900">{ins.nombre_insumo}</td>
                       <td className="px-3 py-2.5 text-zinc-600">{ins.categoria}</td>
@@ -392,14 +437,14 @@ function FacturasProveedoresContent() {
                     <tr key={f.id} className="hover:bg-zinc-50/90 transition">
                       <td className="px-4 py-3 text-zinc-600 whitespace-nowrap">{f.fecha}</td>
                       <td className="px-3 py-3">
-                        <Link href={`/compras/${f.id}`} className="font-extrabold text-zinc-950 hover:text-sky-700 inline-flex items-center gap-1">
+                        <Link href={`/compras/${f.id}`} className="font-semibold text-zinc-900 hover:text-sky-700 inline-flex items-center gap-1.5">
                           <FileText className="w-3.5 h-3.5 text-zinc-400" />
                           {f.numero_factura}
                         </Link>
-                        {f.tipo_documento === 'DOCUMENTO_SOPORTE' && (
-                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9.5px] font-bold">
-                            DS
-                          </span>
+                        {f.consecutivo_causacion && (
+                          <div className="font-mono text-[11px] text-sky-700 mt-0.5">
+                            {f.consecutivo_causacion}
+                          </div>
                         )}
                       </td>
                       <td className="px-3 py-3 font-semibold text-zinc-800">{f.proveedor}</td>

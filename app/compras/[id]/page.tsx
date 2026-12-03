@@ -181,9 +181,14 @@ export default function FacturaDetallePage() {
       <div className="bg-white border border-zinc-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-200 pb-4">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <FileText className="w-5 h-5 text-sky-700" />
-              <h1 className="text-xl font-extrabold text-zinc-950">Factura {f.numero_factura}</h1>
+              <h1 className="text-xl font-semibold text-zinc-900">Factura {f.numero_factura}</h1>
+              {f.consecutivo_causacion && (
+                <span className="px-2.5 py-0.5 border border-sky-200 bg-sky-50 text-sky-800 font-mono text-xs font-medium">
+                  {f.consecutivo_causacion}
+                </span>
+              )}
               <span
                 className={`px-2.5 py-0.5 rounded text-xs font-bold ${
                   f.estado_pago === 'PAGADO'

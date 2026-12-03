@@ -94,10 +94,10 @@ export async function GET(request: Request) {
     }
 
     if (rawScope === 'salidas_catalog') {
-      const [insumosRes, empleadosRes, recientesRes] = await Promise.all([
+      const [insumosRes, empleadosRes, recientesRes, catContabRes] = await Promise.all([
         supabase
           .from('catalogo_insumos')
-          .select('id, codigo, nombre, categoria, unidad_medida, costo_unitario_kg')
+          .select('id, codigo, nombre, categoria, categoria_contable_id, unidad_medida, costo_unitario_kg')
           .eq('activo', true)
           .order('nombre', { ascending: true }),
         supabase
@@ -111,6 +111,11 @@ export async function GET(request: Request) {
           .eq('tipo_libro', 'CAJA_MENOR')
           .order('created_at', { ascending: false })
           .limit(60),
+        supabase
+          .from('contabilidad_categorias')
+          .select('id, codigo_slug, nombre, grupo_contable, cuenta_puc_codigo, es_gasto_fijo, aplica_pos_caja_menor')
+          .eq('activa', true)
+          .order('orden_visual', { ascending: true }),
       ]);
 
       const conceptosSet = new Set<string>();
@@ -133,6 +138,7 @@ export async function GET(request: Request) {
         empleados: empleadosRes.data || [],
         conceptosGastoRecientes: Array.from(conceptosSet).slice(0, 30),
         categoriasGastoRecientes: Array.from(categoriasExtraSet).slice(0, 15),
+        categoriasContables: catContabRes.data || [],
       });
     }
 
@@ -1502,13 +1508,13 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, error: 'El nombre del insumo es obligatorio.' }, { status: 400 });
       }
       const unidadMedida = String(body.unidad_medida || 'Und').trim() || 'Und';
-      const categoria = String(body.categoria || 'INSUMOS VARIOS').trim() || 'INSUMOS VARIOS';
+      const categoria = String(body.categoria || 'Otros Insumos').trim() || 'Otros Insumos';
       const costoUnitario = Math.max(0, Math.round(Number(body.costo_unitario_kg || 0)));
 
       // Anti-duplicados (case-insensitive)
       const { data: existingList } = await supabase
         .from('catalogo_insumos')
-        .select('id, codigo, nombre, categoria, unidad_medida, costo_unitario_kg')
+        .select('id, codigo, nombre, categoria, categoria_contable_id, unidad_medida, costo_unitario_kg')
         .eq('activo', true)
         .ilike('nombre', nombre)
         .limit(1);
@@ -1517,13 +1523,20 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: true, insumo: existingList[0], deduplicated: true });
       }
 
+      const { data: catContab } = await supabase
+        .from('contabilidad_categorias')
+        .select('id, nombre')
+        .ilike('nombre', categoria)
+        .maybeSingle();
+
       const esPeso = ['kg', 'lb', 'gr', 'g', 'kilo', 'libra'].includes(unidadMedida.toLowerCase());
       const { data: createdInsumo, error: errIns } = await supabase
         .from('catalogo_insumos')
         .insert({
           codigo: `INS-${Date.now().toString().slice(-6)}`,
           nombre,
-          categoria,
+          categoria: catContab?.nombre || categoria,
+          categoria_contable_id: body.categoria_contable_id || catContab?.id || null,
           unidad_medida: unidadMedida,
           tipo_medida: esPeso ? 'KGS_Y_UNIDADES' : 'UNIDADES',
           es_carne: categoria.toUpperCase().includes('CARNE'),
@@ -1532,7 +1545,7 @@ export async function POST(request: NextRequest) {
           stock_minimo_kg: 1,
           activo: true,
         })
-        .select('id, codigo, nombre, categoria, unidad_medida, costo_unitario_kg')
+        .select('id, codigo, nombre, categoria, categoria_contable_id, unidad_medida, costo_unitario_kg')
         .single();
 
       if (errIns) throw errIns;
@@ -1590,9 +1603,10 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: true, tipo, monto: valor });
       }
 
-      const clasificacion = String(body.clasificacion || 'Gasto Operativo').trim();
+      const clasificacionRaw = String(body.clasificacion || 'Gasto Operativo').trim();
+      let clasificacion = clasificacionRaw;
       const beneficiario = String(body.descripcion_beneficiario || body.beneficiario || '').trim();
-      let categoria = String(body.categoria || 'Gastos Generales').trim();
+      let categoria = String(body.categoria || 'Gastos Generales y Papelería').trim();
       const insumoId = body.insumo_id ? String(body.insumo_id).trim() : itemsDetalle[0]?.insumo_id || null;
       const cantidad =
         itemsDetalle.length > 1
@@ -1606,20 +1620,49 @@ export async function POST(request: NextRequest) {
           : body.unidad_medida
             ? String(body.unidad_medida).trim()
             : itemsDetalle[0]?.unidad_medida ?? null;
+      let pucDebito = '5195';
+      let tipoMovContable = 'GASTO_OPERATIVO_CAJA';
 
-      if (clasificacion === 'Turno / Nómina' || clasificacion === 'Préstamo / Anticipo') {
+      if (clasificacionRaw === 'Turno / Nómina' || clasificacionRaw === 'Préstamo / Anticipo' || clasificacionRaw === 'Préstamo / Cuenta por Cobrar') {
         if (!beneficiario) {
           return NextResponse.json(
-            { success: false, error: `El nombre del empleado es obligatorio para ${clasificacion}.` },
+            { success: false, error: `El nombre del beneficiario es obligatorio para ${clasificacionRaw}.` },
             { status: 400 }
           );
         }
-        if (clasificacion === 'Préstamo / Anticipo') {
-          categoria = 'Anticipo / Préstamo Empleado';
-        } else if (!body.categoria) {
-          categoria = 'Pago de Turno';
+        if (clasificacionRaw === 'Préstamo / Anticipo' || clasificacionRaw === 'Préstamo / Cuenta por Cobrar') {
+          clasificacion = 'Préstamo / Cuenta por Cobrar';
+          if (!body.categoria) {
+            categoria = 'CxC Empleados (Créditos y Préstamos)';
+          }
+          if (/socio|admin/i.test(categoria)) {
+            pucDebito = '1325';
+            tipoMovContable = 'PRESTAMO_ADMIN_SOCIO';
+          } else if (/cliente/i.test(categoria)) {
+            pucDebito = '1305';
+            tipoMovContable = 'CREDITO_CLIENTE';
+          } else {
+            pucDebito = '1365';
+            tipoMovContable = 'PRESTAMO_EMPLEADO';
+          }
+        } else {
+          const isModCocina = /cocin|parrill|bodeg|mano de obra directa/i.test(`${categoria} ${beneficiario}`);
+          const isAdmin = /admin/i.test(categoria);
+          if (isModCocina) {
+            categoria = 'Mano de Obra Directa (Cocineras y Bodeguero)';
+            pucDebito = '7205';
+            tipoMovContable = 'TURNO_COCINA_MOD';
+          } else if (isAdmin) {
+            categoria = 'Nómina Administrativa';
+            pucDebito = '5105';
+            tipoMovContable = 'NOMINA_ADMIN';
+          } else {
+            categoria = body.categoria ? String(body.categoria).trim() : 'Nómina Operativa Restaurante';
+            pucDebito = '5205';
+            tipoMovContable = 'TURNO_SALON_OPERATIVO';
+          }
         }
-      } else if (clasificacion === 'Costo / Insumo') {
+      } else if (clasificacionRaw === 'Costo / Insumo') {
         if (itemsDetalle.length === 0 && (!unidadMedida || !cantidad || cantidad <= 0)) {
           return NextResponse.json(
             { success: false, error: 'Para compra de insumos debes ingresar unidad de medida y cantidad mayor a 0.' },
@@ -1627,7 +1670,26 @@ export async function POST(request: NextRequest) {
           );
         }
         if (!body.categoria) {
-          categoria = 'Compra Insumo POS';
+          categoria = 'Otros Insumos';
+        }
+        pucDebito = '6140';
+        tipoMovContable = 'COMPRA_INSUMO_CONTADO';
+      }
+
+      const { data: catContabRow } = await supabase
+        .from('contabilidad_categorias')
+        .select('id, nombre, grupo_contable, cuenta_puc_codigo')
+        .ilike('nombre', categoria)
+        .maybeSingle();
+
+      if (catContabRow) {
+        categoria = catContabRow.nombre;
+        pucDebito = catContabRow.cuenta_puc_codigo || pucDebito;
+        if (catContabRow.grupo_contable === 'GASTO_ADMINISTRATIVO' && clasificacionRaw === 'Gasto Operativo') {
+          clasificacion = 'Gasto Administrativo';
+          tipoMovContable = 'GASTO_ADMIN_CAJA';
+        } else if (catContabRow.grupo_contable === 'GASTO_OPERATIVO') {
+          tipoMovContable = 'GASTO_OPERATIVO_CAJA';
         }
       }
 
@@ -1721,6 +1783,11 @@ export async function POST(request: NextRequest) {
           clasificacion,
           concepto: conceptoTexto,
           categoria,
+          categoria_contable_id: catContabRow?.id || null,
+          puc_debito: pucDebito,
+          puc_credito: '1105',
+          tipo_movimiento_contable: tipoMovContable,
+          tipo_documento_soporte: 'RECIBO_CAJA_POS',
           descripcion_beneficiario: beneficiario,
           valor_pagado: valor,
           soporte_factura: reciboConsecutivo,

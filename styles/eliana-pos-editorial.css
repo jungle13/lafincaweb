@@ -10,25 +10,39 @@
   --pos-bg-elevated: #F4F4F5;
   --pos-border: #E4E4E7;
   --pos-border-strong: #D4D4D8;
-  --pos-text: #111111;
+  --pos-text: #18181B;
   --pos-text-muted: #52525B;
   --pos-text-micro: #71717A;
-  --pos-accent-bg: #111111;
+  --pos-accent-bg: #18181B;
   --pos-accent-fg: #FFFFFF;
+  font-family: var(--font-inter), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.eliana-pos-editorial .font-black,
+.eliana-pos-editorial .font-extrabold {
+  font-weight: 600 !important;
+  letter-spacing: -0.012em;
+}
+
+.eliana-pos-editorial .font-bold {
+  font-weight: 600 !important;
 }
 
 .eliana-pos-editorial[data-pos-theme="DARK"] {
-  --pos-bg-canvas: #0D0D0F;
-  --pos-bg-panel: #121216;
-  --pos-bg-surface: #121216;
-  --pos-bg-elevated: #18181E;
-  --pos-border: #242429;
-  --pos-border-strong: #32323A;
-  --pos-text: #F4F4F6;
-  --pos-text-muted: #9E9EA8;
+  --pos-bg-canvas: #0F1014;
+  --pos-bg-panel: #15161C;
+  --pos-bg-surface: #15161C;
+  --pos-bg-elevated: #1B1D24;
+  --pos-border: #262830;
+  --pos-border-strong: #343742;
+  --pos-text: #E4E4E7;
+  --pos-text-muted: #A1A1AA;
   --pos-text-micro: #71717A;
-  --pos-accent-bg: #F4F4F6;
-  --pos-accent-fg: #0D0D0F;
+  --pos-accent-bg: #E4E4E7;
+  --pos-accent-fg: #0F1014;
   color-scheme: dark;
 }
 

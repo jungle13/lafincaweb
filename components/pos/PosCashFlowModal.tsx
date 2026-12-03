@@ -52,25 +52,38 @@ const CLASIFICACIONES: Array<{ id: SalidaClasificacion; label: string; sub: stri
 ];
 
 const CATEGORIAS_GASTO_DEFAULT = [
-  'Gastos Generales',
-  'Servicios Públicos',
-  'Arrendamiento',
-  'Adecuaciones y Mantenimiento',
-  'Transportes y Domicilios',
-  'Hielo y Gas',
-  'Aseo y Cafetería',
-  'Papelería y Empaques',
-  'Varios / Otro',
+  'Gastos Generales y Papelería',
+  'Gastos Servicios Públicos',
+  'Gas Operativo',
+  'Gastos de Arrendamiento',
+  'Gastos de Mantenimiento y Adecuaciones',
+  'Gastos de Transporte y Diligencias',
+  'Gastos de Limpieza y Aseo',
+  'Teléfono Fijo',
+  'Internet',
+  'Facturación Electrónica Dataico',
 ];
 
 const UNIDADES_INSUMO = ['Kg', 'Und', 'Lt', 'Lb', 'Paq', 'Bulto', 'Gr'];
 const CATEGORIAS_INSUMO_RAPIDO = [
-  'INSUMOS VARIOS',
-  'CARNE DE RES',
-  'VERDURAS Y FRUTAS',
-  'ABARROTES',
-  'BEBIDAS',
+  'Carnes y Proteínas',
+  'Frutas y Verduras',
+  'Granos y Harinas',
+  'Bebidas y Licores',
+  'Hielos',
+  'Desechables y Empaques',
+  'Otros Insumos',
 ];
+
+interface CategoriaContablePos {
+  id: string;
+  codigo_slug: string;
+  nombre: string;
+  grupo_contable: 'COSTO_DIRECTO' | 'GASTO_OPERATIVO' | 'GASTO_ADMINISTRATIVO' | 'CUENTA_POR_COBRAR';
+  cuenta_puc_codigo: string;
+  es_gasto_fijo: boolean;
+  aplica_pos_caja_menor: boolean;
+}
 
 const cop = (n: number) => `$${Math.round(n || 0).toLocaleString('es-CO')}`;
 
@@ -104,9 +117,10 @@ export default function PosCashFlowModal({
   const [empleados, setEmpleados] = useState<EmpleadoPosItem[]>([]);
   const [conceptosRecientes, setConceptosRecientes] = useState<string[]>([]);
   const [categoriasExtra, setCategoriasExtra] = useState<string[]>([]);
+  const [categoriasContables, setCategoriasContables] = useState<CategoriaContablePos[]>([]);
 
-  // Gasto Operativo (por defecto Gastos Generales)
-  const [categoriaGasto, setCategoriaGasto] = useState('Gastos Generales');
+  // Gasto Operativo / Administrativo
+  const [categoriaGasto, setCategoriaGasto] = useState('Gastos Generales y Papelería');
   const [nuevaCatGasto, setNuevaCatGasto] = useState('');
   const [showNuevaCatGasto, setShowNuevaCatGasto] = useState(false);
 
@@ -119,8 +133,9 @@ export default function PosCashFlowModal({
   const [cantidadInsumo, setCantidadInsumo] = useState('1');
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [quickUnidad, setQuickUnidad] = useState('Und');
-  const [quickCategoria, setQuickCategoria] = useState('INSUMOS VARIOS');
+  const [quickCategoria, setQuickCategoria] = useState('Otros Insumos');
   const [creatingInsumo, setCreatingInsumo] = useState(false);
+  const [categoriaCxC, setCategoriaCxC] = useState('CxC Empleados (Créditos y Préstamos)');
 
   // Turno / Préstamo: Cargos y Usuarios del sistema
   const [cargoSeleccionado, setCargoSeleccionado] = useState<string>('Personal Cocina');
@@ -183,6 +198,7 @@ export default function PosCashFlowModal({
         setEmpleados(d.empleados || []);
         setConceptosRecientes(d.conceptosGastoRecientes || []);
         setCategoriasExtra(d.categoriasGastoRecientes || []);
+        setCategoriasContables(d.categoriasContables || []);
       })
       .catch(() => {});
     return () => {
@@ -191,9 +207,21 @@ export default function PosCashFlowModal({
   }, [mode]);
 
   const categoriasGasto = useMemo(() => {
-    const set = new Set<string>([...CATEGORIAS_GASTO_DEFAULT, ...categoriasExtra]);
+    const fromDb = categoriasContables
+      .filter((c) => c.grupo_contable === 'GASTO_OPERATIVO' || c.grupo_contable === 'GASTO_ADMINISTRATIVO')
+      .map((c) => c.nombre);
+    const set = new Set<string>(
+      fromDb.length > 0 ? [...fromDb, ...categoriasExtra] : [...CATEGORIAS_GASTO_DEFAULT, ...categoriasExtra]
+    );
     return Array.from(set);
-  }, [categoriasExtra]);
+  }, [categoriasContables, categoriasExtra]);
+
+  const categoriasCostoDirecto = useMemo(() => {
+    const fromDb = categoriasContables
+      .filter((c) => c.grupo_contable === 'COSTO_DIRECTO' && !c.codigo_slug.includes('MOD'))
+      .map((c) => c.nombre);
+    return fromDb.length > 0 ? fromDb : CATEGORIAS_INSUMO_RAPIDO;
+  }, [categoriasContables]);
 
   const cargosDisponibles = useMemo(() => {
     return Array.from(
@@ -407,8 +435,17 @@ export default function PosCashFlowModal({
         montoRef.current?.focus();
         return notify('err', 'Ingresa un monto válido mayor a 0.');
       }
-      categoriaFinal =
-        clasif === 'Préstamo / Anticipo' ? 'Anticipo / Préstamo Empleado' : 'Pago de Turno';
+      if (clasif === 'Préstamo / Anticipo') {
+        categoriaFinal = categoriaCxC;
+      } else {
+        const isCocina = /cocin|parrill|bodeg|asador/i.test(`${cargoSeleccionado} ${beneficiarioFinal} ${conceptoFinal}`);
+        const isAdmin = /admin/i.test(`${cargoSeleccionado}`);
+        categoriaFinal = isCocina
+          ? 'Mano de Obra Directa (Cocineras y Bodeguero)'
+          : isAdmin
+            ? 'Nómina Administrativa'
+            : 'Nómina Operativa Restaurante';
+      }
     } else if (clasif === 'Costo / Insumo') {
       const insNombre = (selectedInsumo?.nombre || insumoQuery).trim();
       if (insNombre && montoNum > 0) {
@@ -436,7 +473,12 @@ export default function PosCashFlowModal({
           : itemsParaEnviar
               .map((it) => `${it.cantidad} ${it.unidad_medida} ${it.concepto} (${cop(it.subtotal)})`)
               .join(' · ');
-      categoriaFinal = selectedInsumo?.categoria || 'Compra Insumo POS';
+      const catInsumoMatched = categoriasContables.find(
+        (c) =>
+          c.id === (selectedInsumo as any)?.categoria_contable_id ||
+          c.nombre.toLowerCase() === String(selectedInsumo?.categoria || '').toLowerCase()
+      );
+      categoriaFinal = catInsumoMatched?.nombre || selectedInsumo?.categoria || quickCategoria || 'Otros Insumos';
     } else {
       // Gasto Operativo
       if (conceptoFinal && montoNum > 0) {
@@ -1088,9 +1130,9 @@ export default function PosCashFlowModal({
                       <select
                         value={quickCategoria}
                         onChange={(e) => setQuickCategoria(e.target.value)}
-                        className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-semibold"
+                        className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-medium"
                       >
-                        {CATEGORIAS_INSUMO_RAPIDO.map((c) => (
+                        {categoriasCostoDirecto.map((c) => (
                           <option key={c} value={c}>
                             {c}
                           </option>
@@ -1311,8 +1353,30 @@ export default function PosCashFlowModal({
               (clasif === 'Turno / Nómina' || clasif === 'Préstamo / Anticipo') && (
                 <div className="space-y-3">
                   {clasif === 'Préstamo / Anticipo' && (
-                    <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-medium">
-                      Genera Recibo de Caja soporte (RC) sin contaminar gastos ni el P&G del restaurante.
+                    <div className="space-y-2">
+                      <div className="px-3 py-2 border border-amber-200 bg-amber-50 text-xs text-amber-900">
+                        Se clasifica en Cuentas por Cobrar (PUC 13xx) con Recibo de Caja soporte (RC), sin afectar gastos ni utilidad.
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          'CxC Empleados (Créditos y Préstamos)',
+                          'CxC Socios y Administradores',
+                          'CxC Clientes',
+                        ].map((subCxc) => (
+                          <button
+                            key={subCxc}
+                            type="button"
+                            onClick={() => setCategoriaCxC(subCxc)}
+                            className={`px-2.5 py-1.5 border text-xs font-medium cursor-pointer ${
+                              categoriaCxC === subCxc
+                                ? 'bg-zinc-900 text-white border-zinc-900'
+                                : 'bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-50'
+                            }`}
+                          >
+                            {subCxc}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   )}
 

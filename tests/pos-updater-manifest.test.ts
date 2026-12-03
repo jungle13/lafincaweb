@@ -44,7 +44,7 @@ describe('ELIANA Suite Hub & Auto-Updater Manifest', () => {
     expect(state.hasAppUpdate).toBe(true);
     expect(state.targetVersion).toBe('1.1.0');
     expect(state.updatedModulesCount).toBe(2);
-    expect(state.modules.length).toBe(16);
+    expect(state.modules.length).toBe(17);
 
     const costeo = state.modules.find((m) => m.key === 'COSTEO_DIARIO');
     const libro = state.modules.find((m) => m.key === 'LIBRO_CAJA');
@@ -57,12 +57,12 @@ describe('ELIANA Suite Hub & Auto-Updater Manifest', () => {
     expect(compras?.remoteVersion).toBe(compras?.localVersion);
   });
 
-  it('otorga los 16 módulos a admin, eliana y arturo, y solo POS + Libro de Caja a cajeros', () => {
+  it('otorga los 17 módulos a admin, eliana y arturo, y solo POS + Libro de Caja a cajeros', () => {
     const state = computeHubUpdateState(BASE, null, null, '1.0.0');
 
-    expect(filterSuiteModulesForUser(state.modules, { username: 'admin', role: 'ADMIN' })).toHaveLength(16);
-    expect(filterSuiteModulesForUser(state.modules, { username: 'eliana', role: 'GESTOR' })).toHaveLength(16);
-    expect(filterSuiteModulesForUser(state.modules, { username: 'arturo', role: 'GESTOR' })).toHaveLength(16);
+    expect(filterSuiteModulesForUser(state.modules, { username: 'admin', role: 'ADMIN' })).toHaveLength(17);
+    expect(filterSuiteModulesForUser(state.modules, { username: 'eliana', role: 'GESTOR' })).toHaveLength(17);
+    expect(filterSuiteModulesForUser(state.modules, { username: 'arturo', role: 'GESTOR' })).toHaveLength(17);
 
     const cajeroMods = filterSuiteModulesForUser(state.modules, {
       username: 'maria',

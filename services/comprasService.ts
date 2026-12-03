@@ -22,6 +22,7 @@ export interface CompraFacturaGroup {
   id: string;
   fecha: string;
   numero_factura: string;
+  consecutivo_causacion?: string | null;
   proveedor: string;
   categoria: string;
   valor_total: number;
@@ -157,6 +158,7 @@ export async function fetchComprasData(periodoId: string = 'per-2026-10'): Promi
         id: f.id,
         fecha: f.fecha,
         numero_factura: f.numero_factura || 'S/N',
+        consecutivo_causacion: f.consecutivo_causacion || null,
         proveedor: f.proveedor || 'Proveedor General',
         categoria: f.categoria || (items[0]?.categoria ?? 'Varios'),
         valor_total: valorTotal,

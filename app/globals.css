@@ -5,13 +5,13 @@
 
 :root {
   --background: #FFFFFF;
-  --foreground: #111111;
+  --foreground: #18181B;
   --eliana-bg: #FFFFFF;
   --eliana-cell: #FAFAFA;
   --eliana-surface: #FFFFFF;
   --eliana-border: #E4E4E7;
   --eliana-border-strong: #D4D4D8;
-  --eliana-ink: #111111;
+  --eliana-ink: #18181B;
   --eliana-muted: #52525B;
   --eliana-micro: #71717A;
   --radius: 0px;
@@ -20,8 +20,24 @@
 body {
   color: var(--foreground);
   background: var(--background);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-family: var(--font-inter), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Normalización tipográfica ergonómica: elimina negrillas pesadas (800/900) que causan fatiga visual */
+.font-black,
+.font-extrabold {
+  font-weight: 600 !important;
+  letter-spacing: -0.015em;
+}
+
+.font-bold {
+  font-weight: 600 !important;
 }
 
 /* Altura dinámica segura para navegadores móviles con barra superior/inferior */

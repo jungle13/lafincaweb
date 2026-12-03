@@ -7,6 +7,7 @@ export type PosModuleKey =
   | 'COMPRAS'
   | 'VENTAS'
   | 'PROVEEDORES'
+  | 'INFORMES'
   | 'CATALOGO'
   | 'PRODUCTOS_VENTA'
   | 'RECETAS'
@@ -85,6 +86,7 @@ export const SUITE_MODULE_ORDER: PosModuleKey[] = [
   'COMPRAS',
   'VENTAS',
   'PROVEEDORES',
+  'INFORMES',
   'CATALOGO',
   'PRODUCTOS_VENTA',
   'RECETAS',
@@ -97,6 +99,42 @@ export const SUITE_MODULE_ORDER: PosModuleKey[] = [
   'CRM',
   'NOTIFICACIONES',
 ];
+
+const SYNCED_WEB_MODULES_KEY = 'eliana_synced_web_modules_v1';
+
+export function getSyncedWebModuleVersions(): Partial<Record<PosModuleKey, string>> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(SYNCED_WEB_MODULES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function acknowledgeWebSuiteModulesUpdate(
+  modules: Array<{ key: PosModuleKey; remoteVersion: string; executionMode: SuiteExecutionMode }>
+): Partial<Record<PosModuleKey, string>> {
+  const current = getSyncedWebModuleVersions();
+  for (const mod of modules) {
+    if (mod.executionMode === 'WEB_SUITE' && mod.remoteVersion) {
+      const prev = current[mod.key];
+      if (!prev || isRemoteNewer(prev, mod.remoteVersion)) {
+        current[mod.key] = mod.remoteVersion;
+      }
+    }
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(SYNCED_WEB_MODULES_KEY, JSON.stringify(current));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return current;
+}
 
 function parseSemverParts(raw: string): [number, number, number] {
   const cleaned = String(raw || '0.0.0').trim().replace(/^v/i, '').split('-')[0];
@@ -125,7 +163,8 @@ export function computeHubUpdateState(
   localManifest: PosReleaseManifest,
   remoteManifest: PosReleaseManifest | null,
   nativeUpdateVersion?: string | null,
-  installedAppVersionOverride?: string | null
+  installedAppVersionOverride?: string | null,
+  syncedWebModulesOverride?: Partial<Record<PosModuleKey, string>> | null
 ): HubUpdateState {
   const localAppVersion = installedAppVersionOverride?.trim() || localManifest.appVersion;
   const remoteAppVersion = remoteManifest?.appVersion || localAppVersion;
@@ -138,10 +177,15 @@ export function computeHubUpdateState(
     Boolean(nativeUpdateVersion && isRemoteNewer(localAppVersion, nativeUpdateVersion)) ||
     isRemoteNewer(localAppVersion, effectiveRemoteApp);
 
+  const syncedMap = syncedWebModulesOverride ?? getSyncedWebModuleVersions();
+
   const modules: ComputedModuleCardState[] = SUITE_MODULE_ORDER.map((key) => {
     const localMod = localManifest.modules[key];
     const remoteMod = remoteManifest?.modules?.[key];
-    const localVer = localMod.version;
+    const baseLocalVer = localMod.version;
+    const syncedVer = localMod.executionMode === 'WEB_SUITE' ? syncedMap[key] : undefined;
+    const localVer =
+      syncedVer && isRemoteNewer(baseLocalVer, syncedVer) ? syncedVer : baseLocalVer;
     const remoteVer = remoteMod?.version || localVer;
     const hasModuleUpdate = isRemoteNewer(localVer, remoteVer);
 

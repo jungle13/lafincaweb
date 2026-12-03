@@ -56,6 +56,7 @@ interface ElianaDesktopHubProps {
   isOnline: boolean;
   onCheckUpdates: () => Promise<void>;
   onInstallAndRestart: () => Promise<void>;
+  onSyncWebModules?: (mods: ComputedModuleCardState[]) => void;
   onOpenModule: (mod: ComputedModuleCardState, mode?: 'WINDOW' | 'BROWSER') => void;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
@@ -70,6 +71,7 @@ const MODULE_ICONS: Record<PosModuleKey, React.ComponentType<{ className?: strin
   COMPRAS: ShoppingCart,
   VENTAS: TrendingUp,
   PROVEEDORES: Building2,
+  INFORMES: TrendingUp,
   CATALOGO: Beef,
   PRODUCTOS_VENTA: UtensilsCrossed,
   RECETAS: BookOpen,
@@ -89,6 +91,7 @@ const MODULE_ACCENTS: Record<PosModuleKey, { light: string; dark: string }> = {
   COMPRAS: { light: 'bg-[#EAF3FA] border-[#BED5E8] text-[#0369A1]', dark: 'bg-sky-950/50 border-sky-800/60 text-sky-400' },
   VENTAS: { light: 'bg-[#EAF6EF] border-[#B9DEC8] text-[#15803D]', dark: 'bg-emerald-950/50 border-emerald-800/60 text-emerald-400' },
   PROVEEDORES: { light: 'bg-[#EEF0FB] border-[#C5CBEB] text-[#4338CA]', dark: 'bg-indigo-950/50 border-indigo-800/60 text-indigo-400' },
+  INFORMES: { light: 'bg-[#E9F6EF] border-[#B9DEC8] text-[#15803D]', dark: 'bg-emerald-950/50 border-emerald-800/60 text-emerald-400' },
   CATALOGO: { light: 'bg-[#FCF0E7] border-[#E9CBB3] text-[#C2410C]', dark: 'bg-orange-950/50 border-orange-800/60 text-orange-400' },
   PRODUCTOS_VENTA: { light: 'bg-[#F2EEFB] border-[#CFC3EA] text-[#6D28D9]', dark: 'bg-violet-950/50 border-violet-800/60 text-violet-400' },
   RECETAS: { light: 'bg-[#E9F6F4] border-[#B7DDD7] text-[#0F766E]', dark: 'bg-teal-950/50 border-teal-800/60 text-teal-400' },
@@ -137,6 +140,7 @@ export default function ElianaDesktopHub({
   isOnline,
   onCheckUpdates,
   onInstallAndRestart,
+  onSyncWebModules,
   onOpenModule,
   onToggleTheme,
   onOpenSettings,
@@ -247,11 +251,11 @@ export default function ElianaDesktopHub({
     <div className={`min-h-screen flex flex-col select-none transition-colors ${baseBg}`}>
       {/* 1. Barra Superior de Ventana (44px editorial) */}
       <header className={`h-11 border-b flex items-center justify-between shrink-0 ${borderCol}`}>
-        <div className="flex items-center h-full pl-5 gap-4 min-w-0">
-          <span className="text-[15px] font-black tracking-[0.14em] uppercase">ELIANA</span>
+        <div className="flex items-center h-full pl-5 gap-3 min-w-0">
+          <span className="text-[15px] font-semibold tracking-tight">ELIANA</span>
           <span className={`h-4 w-px ${isDark ? 'bg-[#242429]' : 'bg-[#E4E4E7]'}`} />
-          <span className={`font-mono text-[10px] tracking-[0.2em] uppercase truncate ${microTxt}`}>
-            SUITE OPERATIVA Y DE GESTIÓN
+          <span className={`text-[12.5px] font-medium truncate ${mutedTxt}`}>
+            Suite Operativa y de Gestión
           </span>
         </div>
 
@@ -437,7 +441,18 @@ export default function ElianaDesktopHub({
               <button
                 type="button"
                 disabled={installingUpdate}
-                onClick={() => void onInstallAndRestart()}
+                onClick={() => {
+                  const updatables = permittedModules.filter((m) => m.hasModuleUpdate);
+                  const onlyWeb =
+                    !binaryUpdateAvailable &&
+                    !hubState.hasAppUpdate &&
+                    updatables.every((m) => m.executionMode === 'WEB_SUITE');
+                  if (onlyWeb && onSyncWebModules) {
+                    onSyncWebModules(updatables);
+                    return;
+                  }
+                  void onInstallAndRestart();
+                }}
                 className={`h-8 px-3.5 font-mono text-[10px] font-bold tracking-[0.14em] uppercase cursor-pointer disabled:opacity-60 ${
                   isDark
                     ? 'bg-[#F4F4F6] text-[#0D0D0F] hover:bg-white'
@@ -580,19 +595,19 @@ export default function ElianaDesktopHub({
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <h4 className="text-[14px] leading-tight tracking-tight truncate">
-                            <span className="font-extrabold">{mod.brandPrefix}</span>{' '}
-                            <span className={isDark ? 'font-semibold text-blue-400' : 'font-semibold text-[#1D4ED8]'}>
+                          <h4 className="text-[14.5px] leading-snug tracking-tight truncate">
+                            <span className="font-semibold">{mod.brandPrefix}</span>{' '}
+                            <span className={isDark ? 'font-medium text-blue-400' : 'font-medium text-[#1D4ED8]'}>
                               {mod.brandAccent}
                             </span>
                           </h4>
                           <span
-                            className={`border px-1.5 py-[1px] font-mono text-[8.5px] font-bold tracking-[0.1em] uppercase ${borderCol} ${microTxt}`}
+                            className={`border px-1.5 py-[1px] text-[10.5px] font-medium ${borderCol} ${microTxt}`}
                           >
                             {mod.areaBadge}
                           </span>
                         </div>
-                        <p className={`text-[11px] leading-snug mt-0.5 line-clamp-1 ${mutedTxt}`}>
+                        <p className={`text-[12.5px] leading-snug mt-0.5 line-clamp-1 ${mutedTxt}`}>
                           {mod.subtitle}
                         </p>
                       </div>
@@ -647,7 +662,18 @@ export default function ElianaDesktopHub({
                           <button
                             type="button"
                             disabled={installingUpdate}
-                            onClick={() => void onInstallAndRestart()}
+                            onClick={() => {
+                              if (
+                                mod.executionMode === 'WEB_SUITE' &&
+                                !binaryUpdateAvailable &&
+                                !hubState.hasAppUpdate &&
+                                onSyncWebModules
+                              ) {
+                                onSyncWebModules([mod]);
+                                return;
+                              }
+                              void onInstallAndRestart();
+                            }}
                             className={`flex-1 h-full font-mono text-[10px] font-bold tracking-[0.12em] uppercase cursor-pointer disabled:opacity-60 transition-colors ${
                               isDark
                                 ? 'bg-[#F4F4F6] text-[#0D0D0F] hover:bg-white'

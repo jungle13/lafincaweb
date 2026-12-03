@@ -1,13 +1,16 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
   Activity,
   ArrowLeft,
   BookmarkPlus,
   Calculator,
+  ChevronDown,
   ChevronRight,
   CreditCard,
+  ExternalLink,
   FileSpreadsheet,
   FileText,
   Flame,
@@ -18,11 +21,13 @@ import {
   Receipt,
   RefreshCw,
   Scale,
+  Settings2,
   ShieldAlert,
   SlidersHorizontal,
   Trash2,
   TrendingUp,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { formatMoney } from '@/lib/formatters';
@@ -49,10 +54,18 @@ const HUB_CARDS: HubCard[] = [
   {
     id: 'ESTADO_RESULTADOS',
     label: 'Estado de Resultados (P&G)',
-    desc: 'Ingresos 4140, costos 6140/7205, gastos 5xxx y utilidad neta.',
+    desc: 'Ingresos 4140, costos 6140/7205, gastos 51xx/52xx desglosados y links directos.',
     badge: 'PUC 4-5-6-7',
     group: 'CONTABLE',
     icon: TrendingUp,
+  },
+  {
+    id: 'INFORME_GASTOS',
+    label: 'Informe de Gastos (Operativos y Admin)',
+    desc: 'Gastos Operativos (52xx), Administrativos y Fijos (51xx) con soporte DS / RC.',
+    badge: 'PUC 51 / 52',
+    group: 'CONTABLE',
+    icon: Wallet,
   },
   {
     id: 'FLUJO_CAJA',
@@ -133,6 +146,14 @@ const HUB_CARDS: HubCard[] = [
     badge: 'COCINA',
     group: 'OPERATIVO',
     icon: Flame,
+  },
+  {
+    id: 'INFORME_COSTOS',
+    label: 'Costos Directos e Insumos',
+    desc: 'Desglose por categoría (Carnes, Verduras, Hielos, MOD) y soportes DS / RC.',
+    badge: 'COSTEO',
+    group: 'OPERATIVO',
+    icon: Package,
   },
   {
     id: 'PERSONAL_PROPINAS',
@@ -277,10 +298,22 @@ export default function ReportsStudioView() {
   const periodos = reportData?.contabilidad?.periodos || [];
   const activeCard = HUB_CARDS.find((c) => c.id === selectedReport) || null;
   const isPosReport = activeCard?.group === 'OPERATIVO';
-  const er = reportData?.contabilidad?.estadoResultados;
+  const er = reportData?.contabilidad?.estadoResultados as any;
   const fc = reportData?.contabilidad?.flujoCaja;
   const bg = reportData?.contabilidad?.balanceGeneral;
   const at = reportData?.contabilidad?.anexoTributario;
+  const [expandedCatKey, setExpandedCatKey] = useState<string | null>(null);
+  const activePeriodoId = useMemo(() => {
+    const found = periodos.find((p: any) => p.fecha_inicio === desde && p.fecha_fin === hasta);
+    return found?.id || `per-${desde.slice(0, 7)}`;
+  }, [periodos, desde, hasta]);
+
+  const buildCategoriaHref = (cat: any) => {
+    if (cat.grupoContable === 'CUENTA_POR_COBRAR' || (cat.totalFacturas === 0 && cat.totalCajaPos > 0)) {
+      return '/libros-apoyo';
+    }
+    return `/compras?categoria=${encodeURIComponent(cat.nombre)}&periodo=${encodeURIComponent(activePeriodoId)}&tab=INSUMOS`;
+  };
 
   // ==================== NIVEL 1: MINI HUB MINIMALISTA ====================
   if (!selectedReport) {
@@ -296,6 +329,13 @@ export default function ReportsStudioView() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <Link
+              href="/compras/categorias"
+              className="px-3 py-2 border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-800 inline-flex items-center gap-1.5"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              Categorías
+            </Link>
             <select
               value={`${desde}|${hasta}`}
               onChange={(e) => {
@@ -567,8 +607,8 @@ export default function ReportsStudioView() {
       {/* Hoja de Informe Limpia */}
       <div className="bg-white border border-zinc-300 rounded-xl overflow-hidden">
         {selectedReport === 'ESTADO_RESULTADOS' && er && (
-          <table className="w-full text-xs text-left">
-            <thead className="bg-zinc-900 text-white font-bold">
+          <table className="w-full text-[13px] text-left">
+            <thead className="bg-zinc-900 text-white font-medium">
               <tr>
                 <th className="px-4 py-2.5">PUC</th>
                 <th className="px-4 py-2.5">Concepto (Estado de Resultados)</th>
@@ -577,26 +617,290 @@ export default function ReportsStudioView() {
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100">
-              <tr><td className="px-4 py-2 font-mono">4140</td><td className="px-4 py-2">Ingresos Operacionales Brutos (Restaurante)</td><td className="px-4 py-2 text-right font-semibold">${formatMoney(er.ingresosBrutos)}</td><td className="px-4 py-2 text-right">—</td></tr>
-              <tr><td className="px-4 py-2 font-mono">4175</td><td className="px-4 py-2 text-rose-700">(-) Devoluciones en Ventas</td><td className="px-4 py-2 text-right text-rose-700">-${formatMoney(er.devolucionesVentas)}</td><td className="px-4 py-2 text-right">—</td></tr>
-              <tr className="bg-zinc-50 font-extrabold"><td className="px-4 py-2.5"></td><td className="px-4 py-2.5">INGRESOS OPERACIONALES NETOS</td><td className="px-4 py-2.5 text-right">${formatMoney(er.ingresosNetos)}</td><td className="px-4 py-2.5 text-right">100.0%</td></tr>
-              <tr><td className="px-4 py-2 font-mono">6140</td><td className="px-4 py-2">(-) Costo de Ventas Insumos y Bebidas</td><td className="px-4 py-2 text-right text-rose-700">-${formatMoney(er.costoInsumos)}</td><td className="px-4 py-2 text-right">—</td></tr>
-              <tr><td className="px-4 py-2 font-mono">7205</td><td className="px-4 py-2">(-) Mano de Obra Directa (Turnos Cocina)</td><td className="px-4 py-2 text-right text-rose-700">-${formatMoney(er.costoTurnosCocina)}</td><td className="px-4 py-2 text-right">—</td></tr>
-              <tr className="bg-blue-50 font-extrabold"><td className="px-4 py-2.5"></td><td className="px-4 py-2.5">UTILIDAD BRUTA</td><td className="px-4 py-2.5 text-right">${formatMoney(er.utilidadBruta)}</td><td className="px-4 py-2.5 text-right">{er.margenBrutoPct}%</td></tr>
-              <tr><td className="px-4 py-2 font-mono">5105</td><td className="px-4 py-2">(-) Gastos Personal Admin / Caja / Vigilancia</td><td className="px-4 py-2 text-right">-${formatMoney(er.gastoPersonalAdmin)}</td><td className="px-4 py-2 text-right">—</td></tr>
-              <tr><td className="px-4 py-2 font-mono">5205</td><td className="px-4 py-2">(-) Gastos Personal Salón / Domicilios</td><td className="px-4 py-2 text-right">-${formatMoney(er.gastoPersonalVentas)}</td><td className="px-4 py-2 text-right">—</td></tr>
-              <tr><td className="px-4 py-2 font-mono">5120</td><td className="px-4 py-2">(-) Arrendamientos</td><td className="px-4 py-2 text-right">-${formatMoney(er.gastoArrendamientos)}</td><td className="px-4 py-2 text-right">—</td></tr>
-              <tr><td className="px-4 py-2 font-mono">5135</td><td className="px-4 py-2">(-) Servicios Públicos y Temporales (GIT)</td><td className="px-4 py-2 text-right">-${formatMoney(er.gastoServiciosTemporales)}</td><td className="px-4 py-2 text-right">—</td></tr>
-              <tr><td className="px-4 py-2 font-mono">5145</td><td className="px-4 py-2">(-) Mantenimiento y Reparaciones</td><td className="px-4 py-2 text-right">-${formatMoney(er.gastoMantenimiento)}</td><td className="px-4 py-2 text-right">—</td></tr>
-              <tr><td className="px-4 py-2 font-mono">5195</td><td className="px-4 py-2">(-) Diversos (Aseo, Papelería, Materiales No-Cocina)</td><td className="px-4 py-2 text-right">-${formatMoney(er.gastoDiversosMateriales)}</td><td className="px-4 py-2 text-right">—</td></tr>
-              <tr className={`font-extrabold text-sm ${er.utilidadNeta >= 0 ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-50 text-rose-900'}`}>
-                <td className="px-4 py-3 font-mono">3605</td>
-                <td className="px-4 py-3">RESULTADO NETO DEL EJERCICIO</td>
-                <td className="px-4 py-3 text-right">${formatMoney(er.utilidadNeta)}</td>
-                <td className="px-4 py-3 text-right">{er.margenNetoPct}%</td>
+              <tr>
+                <td className="px-4 py-2 font-mono text-xs">4140</td>
+                <td className="px-4 py-2">
+                  <Link href="/ventas" target="_blank" className="hover:underline inline-flex items-center gap-1 text-zinc-900">
+                    Ingresos Operacionales Brutos (Restaurante)
+                    <ExternalLink className="w-3 h-3 text-zinc-400" />
+                  </Link>
+                </td>
+                <td className="px-4 py-2 text-right font-medium tabular-nums">${formatMoney(er.ingresosBrutos)}</td>
+                <td className="px-4 py-2 text-right">—</td>
               </tr>
+              <tr>
+                <td className="px-4 py-2 font-mono text-xs">4175</td>
+                <td className="px-4 py-2 text-rose-700">(-) Devoluciones en Ventas</td>
+                <td className="px-4 py-2 text-right text-rose-700 tabular-nums">-${formatMoney(er.devolucionesVentas)}</td>
+                <td className="px-4 py-2 text-right">—</td>
+              </tr>
+              <tr className="bg-zinc-50 font-semibold">
+                <td className="px-4 py-2.5"></td>
+                <td className="px-4 py-2.5">Ingresos Operacionales Netos</td>
+                <td className="px-4 py-2.5 text-right tabular-nums">${formatMoney(er.ingresosNetos)}</td>
+                <td className="px-4 py-2.5 text-right tabular-nums">100.0%</td>
+              </tr>
+
+              {/* Bloque Costos de Venta */}
+              <tr className="bg-emerald-50/60">
+                <td className="px-4 py-2 font-mono text-xs text-emerald-800">6 / 7</td>
+                <td className="px-4 py-2 font-semibold text-emerald-900">Costos Directos de Venta y Producción</td>
+                <td className="px-4 py-2 text-right font-semibold text-rose-700 tabular-nums">-${formatMoney(er.totalCostos)}</td>
+                <td className="px-4 py-2 text-right tabular-nums">
+                  {er.ingresosNetos > 0 ? ((er.totalCostos / er.ingresosNetos) * 100).toFixed(1) : '0.0'}%
+                </td>
+              </tr>
+              {(er.costosDirectosDetalle || []).map((cat: any) => (
+                <tr key={cat.id} className="hover:bg-zinc-50">
+                  <td className="px-4 py-2 font-mono text-xs text-zinc-500">{cat.cuentaPuc}</td>
+                  <td className="px-4 py-2 pl-7">
+                    <Link
+                      href={buildCategoriaHref(cat)}
+                      target="_blank"
+                      className="text-sky-700 hover:underline inline-flex items-center gap-1.5"
+                    >
+                      <span>{cat.nombre}</span>
+                      <ExternalLink className="w-3 h-3 opacity-60" />
+                    </Link>
+                    <span className="ml-2 text-[11px] text-zinc-400">({cat.cantidadSoportes} doc.)</span>
+                  </td>
+                  <td className="px-4 py-2 text-right text-rose-700 tabular-nums">-${formatMoney(cat.total)}</td>
+                  <td className="px-4 py-2 text-right text-zinc-500 tabular-nums">
+                    {er.ingresosNetos > 0 ? ((cat.total / er.ingresosNetos) * 100).toFixed(1) : '0.0'}%
+                  </td>
+                </tr>
+              ))}
+
+              <tr className="bg-blue-50/70 font-semibold">
+                <td className="px-4 py-2.5"></td>
+                <td className="px-4 py-2.5">Utilidad Bruta</td>
+                <td className="px-4 py-2.5 text-right tabular-nums">${formatMoney(er.utilidadBruta)}</td>
+                <td className="px-4 py-2.5 text-right tabular-nums">{er.margenBrutoPct}%</td>
+              </tr>
+
+              {/* Bloque Gastos Operativos */}
+              <tr className="bg-sky-50/60">
+                <td className="px-4 py-2 font-mono text-xs text-sky-800">52xx</td>
+                <td className="px-4 py-2 font-semibold text-sky-900">Gastos Operativos (Ventas y Restaurante)</td>
+                <td className="px-4 py-2 text-right font-semibold text-rose-700 tabular-nums">-${formatMoney(er.totalGastosOperativos || 0)}</td>
+                <td className="px-4 py-2 text-right tabular-nums">
+                  {er.ingresosNetos > 0 ? (((er.totalGastosOperativos || 0) / er.ingresosNetos) * 100).toFixed(1) : '0.0'}%
+                </td>
+              </tr>
+              {(er.gastosOperativosDetalle || []).map((cat: any) => (
+                <tr key={cat.id} className="hover:bg-zinc-50">
+                  <td className="px-4 py-2 font-mono text-xs text-zinc-500">{cat.cuentaPuc}</td>
+                  <td className="px-4 py-2 pl-7">
+                    <Link
+                      href={buildCategoriaHref(cat)}
+                      target="_blank"
+                      className="text-sky-700 hover:underline inline-flex items-center gap-1.5"
+                    >
+                      <span>{cat.nombre}</span>
+                      <ExternalLink className="w-3 h-3 opacity-60" />
+                    </Link>
+                    {cat.esGastoFijo && (
+                      <span className="ml-2 px-1.5 py-0.5 border border-amber-200 bg-amber-50 text-amber-800 text-[10.5px]">Fijo</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2 text-right text-rose-700 tabular-nums">-${formatMoney(cat.total)}</td>
+                  <td className="px-4 py-2 text-right text-zinc-500 tabular-nums">
+                    {er.ingresosNetos > 0 ? ((cat.total / er.ingresosNetos) * 100).toFixed(1) : '0.0'}%
+                  </td>
+                </tr>
+              ))}
+
+              {/* Bloque Gastos Administrativos */}
+              <tr className="bg-amber-50/60">
+                <td className="px-4 py-2 font-mono text-xs text-amber-800">51xx</td>
+                <td className="px-4 py-2 font-semibold text-amber-900">Gastos Administrativos y Fijos</td>
+                <td className="px-4 py-2 text-right font-semibold text-rose-700 tabular-nums">-${formatMoney(er.totalGastosAdministrativos || 0)}</td>
+                <td className="px-4 py-2 text-right tabular-nums">
+                  {er.ingresosNetos > 0 ? (((er.totalGastosAdministrativos || 0) / er.ingresosNetos) * 100).toFixed(1) : '0.0'}%
+                </td>
+              </tr>
+              {(er.gastosAdministrativosDetalle || []).map((cat: any) => (
+                <tr key={cat.id} className="hover:bg-zinc-50">
+                  <td className="px-4 py-2 font-mono text-xs text-zinc-500">{cat.cuentaPuc}</td>
+                  <td className="px-4 py-2 pl-7">
+                    <Link
+                      href={buildCategoriaHref(cat)}
+                      target="_blank"
+                      className="text-sky-700 hover:underline inline-flex items-center gap-1.5"
+                    >
+                      <span>{cat.nombre}</span>
+                      <ExternalLink className="w-3 h-3 opacity-60" />
+                    </Link>
+                    {cat.esGastoFijo && (
+                      <span className="ml-2 px-1.5 py-0.5 border border-amber-200 bg-amber-50 text-amber-800 text-[10.5px]">Fijo</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2 text-right text-rose-700 tabular-nums">-${formatMoney(cat.total)}</td>
+                  <td className="px-4 py-2 text-right text-zinc-500 tabular-nums">
+                    {er.ingresosNetos > 0 ? ((cat.total / er.ingresosNetos) * 100).toFixed(1) : '0.0'}%
+                  </td>
+                </tr>
+              ))}
+
+              <tr className={`font-semibold text-[14px] ${er.utilidadNeta >= 0 ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-50 text-rose-900'}`}>
+                <td className="px-4 py-3 font-mono text-xs">3605</td>
+                <td className="px-4 py-3">Resultado Neto del Ejercicio</td>
+                <td className="px-4 py-3 text-right tabular-nums">${formatMoney(er.utilidadNeta)}</td>
+                <td className="px-4 py-3 text-right tabular-nums">{er.margenNetoPct}%</td>
+              </tr>
+
+              {/* Bloque Conciliatorio Cuentas por Cobrar (Créditos y Préstamos) */}
+              {(er.cuentasPorCobrarDetalle || []).length > 0 && (
+                <>
+                  <tr className="bg-violet-50/70">
+                    <td className="px-4 py-2 font-mono text-xs text-violet-800">13xx</td>
+                    <td className="px-4 py-2 font-medium text-violet-900">
+                      Informativo: Cuentas por Cobrar / Créditos Otorgados (No afectan utilidad)
+                    </td>
+                    <td className="px-4 py-2 text-right font-medium text-violet-800 tabular-nums">
+                      ${formatMoney(er.totalCuentasPorCobrarPeriodo || 0)}
+                    </td>
+                    <td className="px-4 py-2 text-right text-violet-700">Activo</td>
+                  </tr>
+                  {(er.cuentasPorCobrarDetalle || []).map((cat: any) => (
+                    <tr key={cat.id} className="hover:bg-zinc-50">
+                      <td className="px-4 py-2 font-mono text-xs text-zinc-500">{cat.cuentaPuc}</td>
+                      <td className="px-4 py-2 pl-7">
+                        <Link
+                          href={buildCategoriaHref(cat)}
+                          target="_blank"
+                          className="text-violet-700 hover:underline inline-flex items-center gap-1.5"
+                        >
+                          <span>{cat.nombre}</span>
+                          <ExternalLink className="w-3 h-3 opacity-60" />
+                        </Link>
+                        <span className="ml-2 text-[11px] text-zinc-400">({cat.cantidadSoportes} mov.)</span>
+                      </td>
+                      <td className="px-4 py-2 text-right text-violet-800 tabular-nums">${formatMoney(cat.total)}</td>
+                      <td className="px-4 py-2 text-right text-zinc-400">—</td>
+                    </tr>
+                  ))}
+                </>
+              )}
             </tbody>
           </table>
+        )}
+
+        {(selectedReport === 'INFORME_COSTOS' || selectedReport === 'INFORME_GASTOS') && er && (
+          <div className="divide-y divide-zinc-200">
+            {(selectedReport === 'INFORME_COSTOS'
+              ? [{ titulo: 'Costos Directos de Venta y Producción (PUC 6140 / 7205)', items: er.costosDirectosDetalle || [] }]
+              : [
+                  { titulo: 'Gastos Operativos de Ventas y Restaurante (PUC 52xx)', items: er.gastosOperativosDetalle || [] },
+                  { titulo: 'Gastos Administrativos y Fijos (PUC 51xx)', items: er.gastosAdministrativosDetalle || [] },
+                ]
+            ).map((grupo) => {
+              const subtotalGrupo = grupo.items.reduce((a: number, c: any) => a + Number(c.total || 0), 0);
+              return (
+                <div key={grupo.titulo}>
+                  <div className="px-4 py-3 bg-[#FAFAFA] border-b border-zinc-200 flex items-center justify-between">
+                    <h3 className="text-[14px] font-semibold text-zinc-900">{grupo.titulo}</h3>
+                    <span className="text-[14px] font-semibold text-zinc-900 tabular-nums">
+                      Total: ${formatMoney(subtotalGrupo)}
+                    </span>
+                  </div>
+                  <table className="w-full text-[13px] text-left">
+                    <thead className="bg-white border-b border-zinc-200 text-zinc-500 text-[12px] font-medium">
+                      <tr>
+                        <th className="px-4 py-2.5">Categoría (clic para ver soportes)</th>
+                        <th className="px-3 py-2.5">PUC</th>
+                        <th className="px-3 py-2.5 text-right">Facturas (DS)</th>
+                        <th className="px-3 py-2.5 text-right">Caja POS (RC)</th>
+                        <th className="px-3 py-2.5 text-right">Total</th>
+                        <th className="px-4 py-2.5 text-right">Insumos / Facturas</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-100">
+                      {grupo.items.map((cat: any) => {
+                        const isExpanded = expandedCatKey === cat.id;
+                        return (
+                          <React.Fragment key={cat.id}>
+                            <tr
+                              onClick={() => setExpandedCatKey(isExpanded ? null : cat.id)}
+                              className="hover:bg-zinc-50 cursor-pointer"
+                            >
+                              <td className="px-4 py-2.5 font-medium text-zinc-900 flex items-center gap-2">
+                                {isExpanded ? <ChevronDown className="w-4 h-4 text-zinc-500" /> : <ChevronRight className="w-4 h-4 text-zinc-400" />}
+                                <span>{cat.nombre}</span>
+                                {cat.esGastoFijo && (
+                                  <span className="px-1.5 py-0.5 border border-amber-200 bg-amber-50 text-amber-800 text-[11px]">Fijo</span>
+                                )}
+                                <span className="text-xs text-zinc-400">({cat.cantidadSoportes})</span>
+                              </td>
+                              <td className="px-3 py-2.5 font-mono text-xs text-zinc-600">{cat.cuentaPuc}</td>
+                              <td className="px-3 py-2.5 text-right tabular-nums text-zinc-700">${formatMoney(cat.totalFacturas)}</td>
+                              <td className="px-3 py-2.5 text-right tabular-nums text-zinc-700">${formatMoney(cat.totalCajaPos)}</td>
+                              <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-zinc-900">${formatMoney(cat.total)}</td>
+                              <td className="px-4 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
+                                <Link
+                                  href={buildCategoriaHref(cat)}
+                                  target="_blank"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 border border-zinc-300 text-xs text-sky-700 hover:bg-sky-50"
+                                >
+                                  Abrir módulo <ExternalLink className="w-3 h-3" />
+                                </Link>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr>
+                                <td colSpan={6} className="bg-[#FAFAFA] px-6 py-3 border-b border-zinc-200">
+                                  {(cat.soportes || []).length === 0 ? (
+                                    <div className="text-xs text-zinc-500 py-2">Sin documentos registrados en este período.</div>
+                                  ) : (
+                                    <table className="w-full text-xs bg-white border border-zinc-200">
+                                      <thead className="bg-zinc-100 text-zinc-600 font-medium">
+                                        <tr>
+                                          <th className="px-3 py-2">Consecutivo</th>
+                                          <th className="px-3 py-2">Tipo Soporte</th>
+                                          <th className="px-3 py-2">Fecha</th>
+                                          <th className="px-3 py-2">Proveedor / Beneficiario</th>
+                                          <th className="px-3 py-2">N° Factura Prov.</th>
+                                          <th className="px-3 py-2">Descripción</th>
+                                          <th className="px-3 py-2">Egreso / CE</th>
+                                          <th className="px-3 py-2 text-right">Valor Total</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-zinc-100">
+                                        {cat.soportes.map((s: any) => (
+                                          <tr key={`${s.origen}-${s.id}`} className="hover:bg-zinc-50">
+                                            <td className="px-3 py-2 font-mono font-medium text-sky-700">
+                                              {s.compraId ? (
+                                                <Link href={`/compras/${s.compraId}`} target="_blank" className="hover:underline">
+                                                  {s.consecutivoSistema}
+                                                </Link>
+                                              ) : (
+                                                s.consecutivoSistema
+                                              )}
+                                            </td>
+                                            <td className="px-3 py-2 text-zinc-600">{s.tipoSoporte}</td>
+                                            <td className="px-3 py-2 whitespace-nowrap">{s.fecha}</td>
+                                            <td className="px-3 py-2 font-medium text-zinc-800">{s.proveedor}</td>
+                                            <td className="px-3 py-2">{s.numeroFactura}</td>
+                                            <td className="px-3 py-2 text-zinc-600 max-w-xs truncate">{s.descripcion}</td>
+                                            <td className="px-3 py-2 font-mono text-zinc-600">{s.comprobanteEgreso || 'Pendiente'}</td>
+                                            <td className="px-3 py-2 text-right font-medium tabular-nums">${formatMoney(s.valorTotal)}</td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  )}
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })}
+          </div>
         )}
 
         {selectedReport === 'FLUJO_CAJA' && fc && (

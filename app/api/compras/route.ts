@@ -186,8 +186,22 @@ export async function POST(request: Request) {
       0,
       Number((subtotal_items + valor_iva + valor_inc - descuento_nc - valor_retefuente - valor_reteica).toFixed(2))
     );
-    const catHeader = categoria || lineasToInsert[0]?.categoria || 'Otros Insumos y Servicios';
+    const catHeader = categoria || lineasToInsert[0]?.categoria || 'Otros Insumos';
     const { pucCausacion, pucPasivo } = inferPucFromCategory(catHeader);
+
+    // Resolver categoría maestra y consecutivo único DS-AAAA-XXXX
+    const [{ data: catMatch }, { data: dsCode }] = await Promise.all([
+      supabase
+        .from('contabilidad_categorias')
+        .select('id, nombre, cuenta_puc_codigo')
+        .ilike('nombre', catHeader)
+        .maybeSingle(),
+      supabase.rpc('rpc_siguiente_consecutivo_causacion', {
+        p_anio: Number(String(fecha).slice(0, 4)) || new Date().getFullYear(),
+      }),
+    ]);
+
+    const consecutivoCausacion = dsCode ? String(dsCode) : `DS-${String(fecha).slice(0, 4)}-${Date.now().toString().slice(-4)}`;
 
     // 1. Insertar en compras
     const { data: compraCreated, error: errCompra } = await supabase
@@ -196,6 +210,7 @@ export async function POST(request: Request) {
         id: compraId,
         fecha,
         numero_factura,
+        consecutivo_causacion: consecutivoCausacion,
         proveedor,
         tipo_documento: String(body?.tipo_documento || 'FACTURA_ELECTRONICA'),
         subtotal_base: Number(subtotal_items.toFixed(2)),
@@ -207,13 +222,14 @@ export async function POST(request: Request) {
         reteica_pct,
         valor_reteica,
         valor_total,
-        puc_causacion: String(body?.puc_causacion || pucCausacion),
+        puc_causacion: String(body?.puc_causacion || catMatch?.cuenta_puc_codigo || pucCausacion),
         puc_pasivo: String(body?.puc_pasivo || pucPasivo),
+        categoria_contable_id: catMatch?.id || null,
         observaciones: observaciones || null,
         usuario: 'Administración / Facturación',
         periodo_id: targetPeriodo,
         origen: origen || 'Registro manual',
-        categoria: catHeader,
+        categoria: catMatch?.nombre || catHeader,
         total_items: lineasToInsert.length
       })
       .select('*')

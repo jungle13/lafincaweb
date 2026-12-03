@@ -45,7 +45,9 @@ import {
 } from '@/lib/posHardwareBridge';
 import { isTauriDesktop } from '@/lib/empresaConfig';
 import {
+  acknowledgeWebSuiteModulesUpdate,
   computeHubUpdateState,
+  getSyncedWebModuleVersions,
   type ComputedModuleCardState,
   type PosReleaseManifest,
 } from '@/lib/posUpdater';
@@ -77,6 +79,7 @@ function DesktopAuthGate() {
   const [isOnline, setIsOnline] = useState(true);
   const [showLauncherSettings, setShowLauncherSettings] = useState(false);
   const [showHardwareSettings, setShowHardwareSettings] = useState(false);
+  const [syncedWebMap, setSyncedWebMap] = useState(() => getSyncedWebModuleVersions());
 
   useEffect(() => {
     let active = true;
@@ -211,10 +214,17 @@ function DesktopAuthGate() {
         LOCAL_MANIFEST,
         remoteManifest,
         binaryUpdateVersion,
-        installedVersion
+        installedVersion,
+        syncedWebMap
       ),
-    [binaryUpdateVersion, installedVersion, remoteManifest]
+    [binaryUpdateVersion, installedVersion, remoteManifest, syncedWebMap]
   );
+
+  const handleSyncWebModules = useCallback((mods: ComputedModuleCardState[]) => {
+    const next = acknowledgeWebSuiteModulesUpdate(mods);
+    setSyncedWebMap({ ...next });
+    setUpdateError(null);
+  }, []);
 
   const handleInstallAndRestart = useCallback(async () => {
     setInstallingUpdate(true);
@@ -385,6 +395,7 @@ function DesktopAuthGate() {
             isOnline={isOnline}
             onCheckUpdates={checkUpdates}
             onInstallAndRestart={handleInstallAndRestart}
+            onSyncWebModules={handleSyncWebModules}
             onOpenModule={(mod, mode) => void handleOpenModule(mod, mode)}
             onToggleTheme={handleToggleTheme}
             onOpenSettings={() => setShowLauncherSettings(true)}

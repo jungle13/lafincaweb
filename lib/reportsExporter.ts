@@ -6,6 +6,8 @@ import { formatDetailedSalesStripTicket, sendRawTicketOutput } from '@/lib/posHa
 
 export type ReportPresetType =
   | 'ESTADO_RESULTADOS'
+  | 'INFORME_COSTOS'
+  | 'INFORME_GASTOS'
   | 'FLUJO_CAJA'
   | 'BALANCE_GENERAL'
   | 'AUXILIAR_PUC'
@@ -128,6 +130,8 @@ export interface ReportPayload {
 
 const REPORT_TITLES: Record<ReportPresetType, string> = {
   ESTADO_RESULTADOS: 'Estado de Resultados Integral (P&G — PUC 4D)',
+  INFORME_COSTOS: 'Informe de Costos Directos e Insumos (PUC 6140 / 7205)',
+  INFORME_GASTOS: 'Informe Detallado de Gastos Operativos (52xx) y Administrativos (51xx)',
   FLUJO_CAJA: 'Estado de Flujo de Caja (Efectivo y Bancos 1105/1110)',
   BALANCE_GENERAL: 'Balance General (Situación Financiera)',
   AUXILIAR_PUC: 'Balance de Prueba y Libro Auxiliar PUC (4 Dígitos)',
@@ -178,26 +182,43 @@ export function exportReportToPdf(data: ReportPayload): void {
   let nextY = 32;
 
   if (filtros.tipo === 'ESTADO_RESULTADOS' && contabilidad?.estadoResultados) {
-    const er = contabilidad.estadoResultados;
+    const er = contabilidad.estadoResultados as any;
+    const bodyRows: any[] = [
+      ['4140', 'Ingresos Operacionales Brutos (Restaurante)', fmtCop(er.ingresosBrutos), '100.0%'],
+      ['4175', '(-) Devoluciones en Ventas', `-${fmtCop(er.devolucionesVentas)}`, ''],
+      ['', 'INGRESOS OPERACIONALES NETOS', fmtCop(er.ingresosNetos), '100.0%'],
+      ['6 / 7', '(-) COSTOS DIRECTOS DE VENTA Y PRODUCCIÓN', `-${fmtCop(er.totalCostos)}`, ''],
+      ...(er.costosDirectosDetalle || []).map((c: any) => [c.cuentaPuc, `   • ${c.nombre}`, `-${fmtCop(c.total)}`, '']),
+      ['', 'UTILIDAD BRUTA', fmtCop(er.utilidadBruta), `${er.margenBrutoPct}%`],
+      ['52xx', '(-) GASTOS OPERATIVOS (VENTAS Y RESTAURANTE)', `-${fmtCop(er.totalGastosOperativos || 0)}`, ''],
+      ...(er.gastosOperativosDetalle || []).map((c: any) => [c.cuentaPuc, `   • ${c.nombre}`, `-${fmtCop(c.total)}`, '']),
+      ['51xx', '(-) GASTOS ADMINISTRATIVOS Y FIJOS', `-${fmtCop(er.totalGastosAdministrativos || 0)}`, ''],
+      ...(er.gastosAdministrativosDetalle || []).map((c: any) => [c.cuentaPuc, `   • ${c.nombre}`, `-${fmtCop(c.total)}`, '']),
+      ['', 'RESULTADO NETO DEL EJERCICIO (3605)', fmtCop(er.utilidadNeta), `${er.margenNetoPct}%`],
+    ];
     autoTable(doc, {
       startY: nextY,
       head: [['Cuenta PUC', 'Concepto Estado de Resultados', 'Valor ($ COP)', '%']],
-      body: [
-        ['4140', 'Ingresos Operacionales Brutos (Restaurante)', fmtCop(er.ingresosBrutos), '100.0%'],
-        ['4175', '(-) Devoluciones en Ventas', `-${fmtCop(er.devolucionesVentas)}`, ''],
-        ['', 'INGRESOS OPERACIONALES NETOS', fmtCop(er.ingresosNetos), '100.0%'],
-        ['6140', '(-) Costo de Ventas Insumos y Bebidas', `-${fmtCop(er.costoInsumos)}`, ''],
-        ['7205', '(-) Mano de Obra Directa (Turnos Cocina)', `-${fmtCop(er.costoTurnosCocina)}`, ''],
-        ['', 'UTILIDAD BRUTA', fmtCop(er.utilidadBruta), `${er.margenBrutoPct}%`],
-        ['5105', '(-) Gastos Personal Admin / Caja / Vigilancia', `-${fmtCop(er.gastoPersonalAdmin)}`, ''],
-        ['5205', '(-) Gastos Personal Salón / Domicilios', `-${fmtCop(er.gastoPersonalVentas)}`, ''],
-        ['5120', '(-) Arrendamientos', `-${fmtCop(er.gastoArrendamientos)}`, ''],
-        ['5135', '(-) Servicios Públicos y Temporales (GIT)', `-${fmtCop(er.gastoServiciosTemporales)}`, ''],
-        ['5145', '(-) Mantenimiento y Reparaciones', `-${fmtCop(er.gastoMantenimiento)}`, ''],
-        ['5195', '(-) Diversos (Aseo, Papelería, Materiales)', `-${fmtCop(er.gastoDiversosMateriales)}`, ''],
-        ['5305', '(-) Gastos Financieros / Comisiones', `-${fmtCop(er.gastoFinanciero)}`, ''],
-        ['', 'RESULTADO NETO DEL EJERCICIO (3605)', fmtCop(er.utilidadNeta), `${er.margenNetoPct}%`],
-      ],
+      body: bodyRows,
+      styles: { fontSize: 8.5, cellPadding: 2.2 },
+      headStyles: { fillColor: [15, 23, 42] },
+    });
+  } else if ((filtros.tipo === 'INFORME_COSTOS' || filtros.tipo === 'INFORME_GASTOS') && contabilidad?.estadoResultados) {
+    const er = contabilidad.estadoResultados as any;
+    const rowsList =
+      filtros.tipo === 'INFORME_COSTOS'
+        ? er.costosDirectosDetalle || []
+        : [...(er.gastosOperativosDetalle || []), ...(er.gastosAdministrativosDetalle || [])];
+    autoTable(doc, {
+      startY: nextY,
+      head: [['Grupo / PUC', 'Categoría', 'Facturas (DS)', 'Caja POS (RC)', 'Total ($ COP)']],
+      body: rowsList.map((c: any) => [
+        `${c.grupoContable} (${c.cuentaPuc})`,
+        c.nombre,
+        fmtCop(c.totalFacturas),
+        fmtCop(c.totalCajaPos),
+        fmtCop(c.total),
+      ]),
       styles: { fontSize: 8.5, cellPadding: 2.2 },
       headStyles: { fillColor: [15, 23, 42] },
     });
@@ -397,26 +418,57 @@ export function exportReportToExcel(data: ReportPayload): void {
   const { filtros, contabilidad } = data;
 
   if (contabilidad?.estadoResultados) {
-    const er = contabilidad.estadoResultados;
-    XLSX.utils.book_append_sheet(
-      wb,
-      XLSX.utils.json_to_sheet([
-        { PUC: '4140', Concepto: 'Ingresos Operacionales Brutos', Valor: er.ingresosBrutos },
-        { PUC: '4175', Concepto: '(-) Devoluciones en Ventas', Valor: -er.devolucionesVentas },
-        { PUC: '', Concepto: 'INGRESOS NETOS', Valor: er.ingresosNetos },
-        { PUC: '6140', Concepto: '(-) Costo Insumos Cocina', Valor: -er.costoInsumos },
-        { PUC: '7205', Concepto: '(-) Turnos Cocina (MOD)', Valor: -er.costoTurnosCocina },
-        { PUC: '', Concepto: 'UTILIDAD BRUTA', Valor: er.utilidadBruta },
-        { PUC: '5105/5205', Concepto: '(-) Gastos Personal Operativo', Valor: -(er.gastoPersonalAdmin + er.gastoPersonalVentas) },
-        { PUC: '5120', Concepto: '(-) Arrendamientos', Valor: -er.gastoArrendamientos },
-        { PUC: '5135', Concepto: '(-) Servicios y Temporales (GIT)', Valor: -er.gastoServiciosTemporales },
-        { PUC: '5145', Concepto: '(-) Mantenimiento', Valor: -er.gastoMantenimiento },
-        { PUC: '5195', Concepto: '(-) Diversos / Materiales', Valor: -er.gastoDiversosMateriales },
-        { PUC: '5305', Concepto: '(-) Gastos Financieros', Valor: -er.gastoFinanciero },
-        { PUC: '3605', Concepto: 'UTILIDAD NETA DEL EJERCICIO', Valor: er.utilidadNeta },
-      ]),
-      'Estado_Resultados'
-    );
+    const er = contabilidad.estadoResultados as any;
+    const erRows: any[] = [
+      { PUC: '4140', Concepto: 'Ingresos Operacionales Brutos', Valor: er.ingresosBrutos },
+      { PUC: '4175', Concepto: '(-) Devoluciones en Ventas', Valor: -er.devolucionesVentas },
+      { PUC: '', Concepto: 'INGRESOS NETOS', Valor: er.ingresosNetos },
+      ...(er.costosDirectosDetalle || []).map((c: any) => ({
+        PUC: c.cuentaPuc,
+        Concepto: `Costo: ${c.nombre}`,
+        Valor: -c.total,
+      })),
+      { PUC: '', Concepto: 'UTILIDAD BRUTA', Valor: er.utilidadBruta },
+      ...(er.gastosOperativosDetalle || []).map((c: any) => ({
+        PUC: c.cuentaPuc,
+        Concepto: `Gasto Operativo: ${c.nombre}`,
+        Valor: -c.total,
+      })),
+      ...(er.gastosAdministrativosDetalle || []).map((c: any) => ({
+        PUC: c.cuentaPuc,
+        Concepto: `Gasto Admin: ${c.nombre}`,
+        Valor: -c.total,
+      })),
+      { PUC: '3605', Concepto: 'UTILIDAD NETA DEL EJERCICIO', Valor: er.utilidadNeta },
+    ];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(erRows), 'Estado_Resultados');
+
+    const soportesSheet: any[] = [];
+    for (const c of [
+      ...(er.costosDirectosDetalle || []),
+      ...(er.gastosOperativosDetalle || []),
+      ...(er.gastosAdministrativosDetalle || []),
+      ...(er.cuentasPorCobrarDetalle || []),
+    ]) {
+      for (const s of c.soportes || []) {
+        soportesSheet.push({
+          Grupo: c.grupoContable,
+          Categoria: c.nombre,
+          PUC: c.cuentaPuc,
+          Consecutivo_Sistema: s.consecutivoSistema,
+          Tipo_Soporte: s.tipoSoporte,
+          Fecha: s.fecha,
+          Proveedor_Beneficiario: s.proveedor,
+          Factura_Proveedor: s.numeroFactura,
+          Descripcion: s.descripcion,
+          Comprobante_Egreso: s.comprobanteEgreso || '',
+          Valor: s.valorTotal,
+        });
+      }
+    }
+    if (soportesSheet.length > 0) {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(soportesSheet), 'Soportes_Costos_Gastos');
+    }
   }
 
   if (contabilidad?.balancePrueba?.length) {

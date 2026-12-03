@@ -1,6 +1,6 @@
 import { Suspense } from 'react';
 import type { Metadata, Viewport } from 'next';
-import { Inter } from 'next/font/google';
+import { Inter, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 import Sidebar from '@/components/layout/Sidebar';
 import TopHeader from '@/components/layout/TopHeader';
@@ -16,7 +16,15 @@ import DesktopCloseGuard from '@/components/desktop/DesktopCloseGuard';
 
 const inter = Inter({
   subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
   variable: '--font-inter',
+  display: 'swap',
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ['latin'],
+  weight: ['400', '500'],
+  variable: '--font-jetbrains-mono',
   display: 'swap',
 });
 
@@ -44,8 +52,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="es" className={inter.variable}>
-      <body className="bg-[#FFFFFF] text-[#111111] font-sans antialiased min-h-[100dvh]">
+    <html lang="es" className={`${inter.variable} ${jetbrainsMono.variable}`}>
+      <body className="bg-[#FFFFFF] text-[#18181B] font-sans antialiased min-h-[100dvh]">
         <Suspense fallback={null}>
           <NavigationProgressBar />
         </Suspense>

@@ -11,6 +11,7 @@ import {
   suggestPurchaseTaxesAndWithholdings,
   type ConceptoRetencionCompra,
 } from '@/lib/colombianTaxEngine';
+import CategoriaContableSelector from '@/components/contabilidad/CategoriaContableSelector';
 
 interface LineDraft {
   insumo_id: string | null;
@@ -257,12 +258,12 @@ export default function FacturaFormView({ mode, compraId }: FacturaFormViewProps
             </datalist>
           </div>
           <div>
-            <label className="block text-xs font-bold text-zinc-700 mb-1">Categoría Contable</label>
-            <select value={categoria} onChange={(e) => setCategoria(e.target.value)} className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm bg-white">
-              {CATEGORIAS_OFICIALES.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
+            <label className="block text-xs font-medium text-zinc-700 mb-1">Categoría Contable</label>
+            <CategoriaContableSelector
+              value={categoria}
+              filterContext="FACTURAS"
+              onChange={(nombre) => setCategoria(nombre)}
+            />
           </div>
           <div>
             <label className="block text-xs font-bold text-zinc-700 mb-1">Tipo Documento</label>
