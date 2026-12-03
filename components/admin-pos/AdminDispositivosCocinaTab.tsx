@@ -16,16 +16,20 @@ import {
   Wifi,
 } from 'lucide-react';
 import {
+  formatPeripheralTestSlip,
   isTauriDesktop,
   listWindowsPrinters,
   openCashDrawer,
-  printThermalTicket,
   scanLanPrinters,
+  sendRawTicketOutput,
 } from '@/lib/posHardwareBridge';
+import { loadElianaPosConfig } from '@/lib/posConfig';
 import type { PosCaja, PosDispositivo } from '@/components/pos/types';
 
 interface AdminDispositivosCocinaTabProps {
   notify: (type: 'ok' | 'err', text: string) => void;
+  rolTerminal?: 'PRINCIPAL' | 'SECUNDARIA' | 'COMANDERO';
+  currentCajaId?: string | null;
 }
 
 const ROL_USO_LABELS: Record<PosDispositivo['rol_uso'], string> = {
@@ -36,7 +40,11 @@ const ROL_USO_LABELS: Record<PosDispositivo['rol_uso'], string> = {
   SIN_ASIGNAR: 'Sin asignar',
 };
 
-export default function AdminDispositivosCocinaTab({ notify }: AdminDispositivosCocinaTabProps) {
+export default function AdminDispositivosCocinaTab({
+  notify,
+  rolTerminal = 'PRINCIPAL',
+  currentCajaId = null,
+}: AdminDispositivosCocinaTabProps) {
   const [dispositivos, setDispositivos] = useState<PosDispositivo[]>([]);
   const [cajas, setCajas] = useState<PosCaja[]>([]);
   const [loading, setLoading] = useState(true);
@@ -169,32 +177,71 @@ export default function AdminDispositivosCocinaTab({ notify }: AdminDispositivos
     }
   };
 
+  const handleAssignTerminalPeripherals = async (
+    caja: PosCaja,
+    patch: {
+      impresora_recibos_id?: string | null;
+      impresora_comandas_id?: string | null;
+      monedero_dispositivo_id?: string | null;
+    }
+  ) => {
+    setSavingId(`caja-${caja.id}`);
+    try {
+      const res = await fetch('/api/admin-pos/cajas', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'ASSIGN_PERIPHERALS',
+          id: caja.id,
+          impresora_recibos_id:
+            patch.impresora_recibos_id !== undefined ? patch.impresora_recibos_id : caja.impresora_recibos_id ?? null,
+          impresora_comandas_id:
+            patch.impresora_comandas_id !== undefined ? patch.impresora_comandas_id : caja.impresora_comandas_id ?? null,
+          monedero_dispositivo_id:
+            patch.monedero_dispositivo_id !== undefined ? patch.monedero_dispositivo_id : caja.monedero_dispositivo_id ?? null,
+        }),
+      });
+      const data = await res.json();
+      if (data?.success) {
+        notify('ok', `Periféricos de ${caja.nombre} actualizados.`);
+        await loadDispositivos();
+      } else {
+        notify('err', data?.error || 'Error asignando periféricos');
+      }
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const monederosDisponibles = useMemo(
+    () => dispositivos.filter((d) => d.activo && d.tiene_monedero_rj11),
+    [dispositivos]
+  );
+
+  const cajasVisibles = useMemo(() => {
+    if (rolTerminal === 'SECUNDARIA' && currentCajaId) {
+      return cajas.filter((c) => c.id === currentCajaId);
+    }
+    return cajas;
+  }, [cajas, rolTerminal, currentCajaId]);
+
   const handleTestPrint = async (d: PosDispositivo) => {
-    const res = await printThermalTicket(
-      {
-        titulo: 'PRUEBA DE IDENTIFICACION',
-        subtitulo: d.nombre,
-        consecutivo: 'TEST-001',
-        fecha: new Date().toLocaleString('es-CO'),
-        caja: d.nombre,
-        cajero: 'ADMINISTRACION',
-        canal: 'MOSTRADOR_LLEVAR',
-        items: [
-          {
-            nombre: `Modelo: ${d.modelo_hardware}`,
-            cantidad: 1,
-            precioUnitario: 0,
-            subtotal: 0,
-            notas: `Rol: ${ROL_USO_LABELS[d.rol_uso]}`,
-          },
-        ],
-        subtotal: 0,
-        total: 0,
-        footer: `Direccion: ${d.direccion}`,
-      },
-      d.direccion
+    const cfg = loadElianaPosConfig();
+    const rawText = formatPeripheralTestSlip({
+      nombre: d.nombre,
+      conexion: d.conexion === 'USB_WINDOWS' ? 'USB Local' : 'Red Ethernet',
+      direccion: d.direccion,
+      anchoMm: d.ancho_papel === 80 ? 80 : 58,
+    });
+    const res = await sendRawTicketOutput(
+      `Prueba ${d.nombre}`,
+      rawText,
+      { ...cfg, anchoTicketMm: d.ancho_papel === 80 ? 80 : 58 },
+      d.direccion,
+      undefined,
+      { allowDuplicate: true }
     );
-    if (res.ok) notify('ok', `Tirilla de prueba enviada a ${d.nombre}.`);
+    if (res.ok) notify('ok', `Tirilla de prueba 58mm enviada a ${d.nombre}.`);
     else notify('err', res.error || 'No se pudo imprimir en este equipo.');
   };
 
@@ -451,6 +498,114 @@ export default function AdminDispositivosCocinaTab({ notify }: AdminDispositivos
             ))}
           </div>
         )}
+      </div>
+
+      {/* Matriz de Asignación de Periféricos por Terminal (Cambio en Caliente) */}
+      <div className="bg-white border border-zinc-200 overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-zinc-200 bg-[#FAFAFA]">
+          <h3 className="text-sm font-semibold text-zinc-900">
+            Asignación de Impresoras y Cajones Monederos por Terminal
+          </h3>
+          <p className="text-xs text-zinc-500 mt-0.5">
+            Asigna en vivo qué impresora y monedero usa cada Caja. Las Comanderas solo envían comandas (no tienen caja ni monedero).
+          </p>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-white border-b border-zinc-200 text-zinc-600 font-medium">
+              <tr>
+                <th className="px-4 py-2.5">Terminal</th>
+                <th className="px-3 py-2.5">Impresora Recibos / Facturas</th>
+                <th className="px-3 py-2.5">Impresora Comandas Cocina</th>
+                <th className="px-4 py-2.5">Cajón Monedero (3nStar CD350)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-100">
+              {cajasVisibles.map((c) => {
+                const isComandero = c.tipo_terminal === 'COMANDERO_SALON';
+                const rowDisabled = savingId === `caja-${c.id}` || rolTerminal === 'SECUNDARIA';
+                return (
+                  <tr key={c.id} className="hover:bg-zinc-50/70">
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-zinc-900">{c.nombre}</div>
+                      <div className="text-[11px] text-zinc-500">
+                        {isComandero ? 'Comandero Salón' : c.es_principal ? 'Caja Principal' : 'Caja Auxiliar'}
+                      </div>
+                    </td>
+                    <td className="px-3 py-3">
+                      {isComandero ? (
+                        <span className="text-[11px] text-zinc-400">No aplica en Comandera</span>
+                      ) : (
+                        <select
+                          disabled={rowDisabled}
+                          value={c.impresora_recibos_id || ''}
+                          onChange={(e) =>
+                            void handleAssignTerminalPeripherals(c, {
+                              impresora_recibos_id: e.target.value || null,
+                            })
+                          }
+                          className="w-full min-w-[180px] px-2.5 py-1.5 border border-zinc-300 bg-white text-xs"
+                        >
+                          <option value="">Por defecto / Local</option>
+                          {impresoras.map((imp) => (
+                            <option key={imp.id} value={imp.id}>
+                              {imp.nombre} ({imp.ancho_papel || 58}mm)
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </td>
+                    <td className="px-3 py-3">
+                      <select
+                        disabled={rowDisabled}
+                        value={c.impresora_comandas_id || ''}
+                        onChange={(e) =>
+                          void handleAssignTerminalPeripherals(c, {
+                            impresora_comandas_id: e.target.value || null,
+                          })
+                        }
+                        className="w-full min-w-[180px] px-2.5 py-1.5 border border-zinc-300 bg-white text-xs"
+                      >
+                        <option value="">Según ruta general de Cocina</option>
+                        {impresoras.map((imp) => (
+                          <option key={imp.id} value={imp.id}>
+                            {imp.nombre} ({imp.ancho_papel || 58}mm)
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-4 py-3">
+                      {isComandero ? (
+                        <span className="px-2 py-0.5 bg-zinc-100 border border-zinc-200 text-zinc-500 text-[11px]">
+                          Bloqueado (Comandera)
+                        </span>
+                      ) : (
+                        <select
+                          disabled={rowDisabled}
+                          value={c.monedero_dispositivo_id || ''}
+                          onChange={(e) =>
+                            void handleAssignTerminalPeripherals(c, {
+                              monedero_dispositivo_id: e.target.value || null,
+                            })
+                          }
+                          className="w-full min-w-[180px] px-2.5 py-1.5 border border-zinc-300 bg-white text-xs"
+                        >
+                          <option value="">Sin monedero asignado</option>
+                          {monederosDisponibles.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.nombre_monedero || `Monedero en ${m.nombre}`}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {showAddModal && (

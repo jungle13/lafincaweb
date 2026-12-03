@@ -11,7 +11,11 @@ function getSupabase() {
 }
 
 async function isAdminReq(req: NextRequest): Promise<boolean> {
-  const token = req.cookies.get(AUTH_COOKIE_NAME)?.value;
+  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
+  const authHeader = req.headers.get('authorization');
+  const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
+  const token = cookieToken || bearer || elianaHeader;
   const session = await verifyAuthToken(token);
   if (!session) return false;
   return normalizeSystemRole(session.role, session.username) === 'ADMIN';
@@ -28,7 +32,7 @@ export async function GET() {
         .order('nombre', { ascending: true }),
       supabase
         .from('pos_cajas')
-        .select('id, nombre, es_principal, tipo_terminal, ip_local, activa')
+        .select('id, nombre, es_principal, tipo_terminal, ip_local, activa, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
         .eq('activa', true)
         .order('es_principal', { ascending: false })
         .order('nombre', { ascending: true }),
@@ -78,6 +82,8 @@ export async function POST(req: NextRequest) {
             .from('pos_dispositivos')
             .update({
               estado_conexion: 'ONLINE',
+              caja_host_usb_id: item?.caja_host_usb_id || existing.caja_host_usb_id || null,
+              host_ip_lan: item?.host_ip_lan || existing.host_ip_lan || null,
               ultima_deteccion_at: new Date().toISOString(),
               updated_at: new Date().toISOString(),
             })
@@ -94,9 +100,12 @@ export async function POST(req: NextRequest) {
               conexion,
               direccion,
               rol_uso: 'SIN_ASIGNAR',
+              caja_host_usb_id: item?.caja_host_usb_id || null,
+              host_ip_lan: item?.host_ip_lan || null,
               tiene_monedero_rj11: false,
-              modelo_hardware: '3NSTAR_RPT006',
-              ancho_papel: 80,
+              modelo_hardware: String(item?.modelo_hardware || '3NSTAR_RPT006'),
+              modelo_monedero: String(item?.modelo_monedero || '3NSTAR_CD350'),
+              ancho_papel: Number(item?.ancho_papel || 58),
               estado_conexion: 'ONLINE',
               ultima_deteccion_at: new Date().toISOString(),
               activo: true,
@@ -104,6 +113,24 @@ export async function POST(req: NextRequest) {
             .select('*')
             .single();
           if (ins) registered.push(ins);
+        }
+      }
+
+      // Auto-asignación transparente si la Caja que reportó aún no tiene impresora de recibos vinculada
+      if (body?.caja_id && registered.length > 0) {
+        const firstPrinter = registered[0] as { id?: string } | undefined;
+        if (firstPrinter?.id) {
+          const { data: cajaRow } = await supabase
+            .from('pos_cajas')
+            .select('id, tipo_terminal, impresora_recibos_id')
+            .eq('id', body.caja_id)
+            .maybeSingle();
+          if (cajaRow && cajaRow.tipo_terminal === 'CAJA_COBRO' && !cajaRow.impresora_recibos_id) {
+            await supabase
+              .from('pos_cajas')
+              .update({ impresora_recibos_id: firstPrinter.id })
+              .eq('id', cajaRow.id);
+          }
         }
       }
       return NextResponse.json({ success: true, dispositivos: registered });
@@ -132,8 +159,10 @@ export async function POST(req: NextRequest) {
         rol_uso,
         caja_asignada_id: body?.caja_asignada_id || null,
         tiene_monedero_rj11: Boolean(body?.tiene_monedero_rj11),
+        nombre_monedero: body?.nombre_monedero ? String(body.nombre_monedero).trim() : null,
+        modelo_monedero: String(body?.modelo_monedero || '3NSTAR_CD350'),
         modelo_hardware: String(body?.modelo_hardware || '3NSTAR_RPT006'),
-        ancho_papel: Number(body?.ancho_papel || 80),
+        ancho_papel: Number(body?.ancho_papel || 58),
         es_contingencia_cocina: Boolean(body?.es_contingencia_cocina),
         estado_conexion: 'ONLINE',
         activo: true,
@@ -194,8 +223,10 @@ export async function PUT(req: NextRequest) {
         rol_uso: String(body?.rol_uso || 'SIN_ASIGNAR'),
         caja_asignada_id: body?.caja_asignada_id || null,
         tiene_monedero_rj11: Boolean(body?.tiene_monedero_rj11),
+        nombre_monedero: body?.nombre_monedero ? String(body.nombre_monedero).trim() : null,
+        modelo_monedero: String(body?.modelo_monedero || '3NSTAR_CD350'),
         modelo_hardware: String(body?.modelo_hardware || '3NSTAR_RPT006'),
-        ancho_papel: Number(body?.ancho_papel || 80),
+        ancho_papel: Number(body?.ancho_papel || 58),
         es_contingencia_cocina: Boolean(body?.es_contingencia_cocina),
         activo: body?.activo !== false,
         updated_at: new Date().toISOString(),

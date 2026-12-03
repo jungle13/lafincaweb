@@ -83,9 +83,9 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
 
   modeloBascula: 'TORREY_MFQ',
   puertoBascula: 'COM3',
-  modeloCajon: 'EPSON_STD',
+  modeloCajon: '3NSTAR_CD350',
   ipImpresora: '127.0.0.1:9100',
-  anchoTicketMm: 80,
+  anchoTicketMm: 58,
 
   autoCheckUpdates: true,
   notifyOnUpdate: true,
@@ -140,9 +140,19 @@ export function loadElianaPosConfig(): ElianaPosConfig {
     const raw = localStorage.getItem(POS_CONFIG_STORAGE_KEY);
     if (!raw) return DEFAULT_ELIANA_POS_CONFIG;
     const parsed = JSON.parse(raw) as Partial<ElianaPosConfig>;
+    let anchoTicketMm: 80 | 58 = parsed.anchoTicketMm === 80 ? 80 : 58;
+    if (!localStorage.getItem('eliana_migrated_58mm_v1')) {
+      anchoTicketMm = 58;
+      localStorage.setItem('eliana_migrated_58mm_v1', '1');
+      localStorage.setItem(
+        POS_CONFIG_STORAGE_KEY,
+        JSON.stringify({ ...DEFAULT_ELIANA_POS_CONFIG, ...parsed, anchoTicketMm: 58, modeloCajon: '3NSTAR_CD350' })
+      );
+    }
     return {
       ...DEFAULT_ELIANA_POS_CONFIG,
       ...parsed,
+      anchoTicketMm,
       zonasMesas:
         Array.isArray(parsed.zonasMesas) && parsed.zonasMesas.length > 0
           ? parsed.zonasMesas

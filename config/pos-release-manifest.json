@@ -1,10 +1,10 @@
 {
-  "appVersion": "1.7.0",
+  "appVersion": "1.8.0",
   "publishedAt": "2026-12-03",
   "releaseNotes": [
-    "Categorías contables maestras 100% editables, consecutivo único DS-AAAA-XXXX en Facturas Proveedores y autocategorización en Salidas POS (F8)",
-    "Nuevos Informes de Costos Directos (con Hielos y MOD Cocina/Bodega), Informe de Gastos (Operativos y Administrativos) y Estado de Resultados con hipervínculos directos",
-    "Renovación tipográfica ergonómica (Inter + JetBrains Mono) y sincronización limpia de módulos Suite Web en el Hub"
+    "Creación instantánea de ticket (<1ms) sin duplicados al pulsar rápido productos en Menú del Día y auto-scroll en barra de tickets",
+    "Cancelación libre de tickets no comandados en Comandero Móvil y Escritorio, KDS Kanban táctil sin rebote y estándar térmico 58mm (32 col)",
+    "Arquitectura Plug & Play de periféricos (3nStar RPT006 + CD350) con auto-detección, pruebas 1-clic y asignación por terminal"
   ],
   "modules": {
     "POS": {
@@ -17,7 +17,7 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "1.0.9",
+      "version": "1.8.0",
       "updatedAt": "2026-12-01",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
       "changelog": "Soporte nativo LAN (:4545) para el aplicativo Android instalable ELIANA Comandero (.apk) y diseño Responsive Editorial 1px."

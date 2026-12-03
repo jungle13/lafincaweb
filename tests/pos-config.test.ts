@@ -5,7 +5,7 @@ describe('posConfig presets', () => {
   it('mantiene configuración restaurante por defecto', () => {
     expect(DEFAULT_ELIANA_POS_CONFIG.giro).toBe('RESTAURANTE');
     expect(DEFAULT_ELIANA_POS_CONFIG.habilitaMesas).toBe(true);
-    expect(DEFAULT_ELIANA_POS_CONFIG.anchoTicketMm).toBe(80);
+    expect(DEFAULT_ELIANA_POS_CONFIG.anchoTicketMm).toBe(58);
   });
 
   it('aplica preset COMERCIO_RETAIL desactivando mesas y comandas', () => {

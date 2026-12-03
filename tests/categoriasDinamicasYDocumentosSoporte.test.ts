@@ -25,11 +25,11 @@ describe('Hub POS: actualización WEB_SUITE sin falso aviso binario + módulo IN
       },
     };
 
-    const sinSync = computeHubUpdateState(localManifest as PosReleaseManifest, remote, null, '1.7.0', {});
+    const sinSync = computeHubUpdateState(localManifest as PosReleaseManifest, remote, null, '1.8.0', {});
     const comprasSinSync = sinSync.modules.find((m) => m.key === 'COMPRAS');
     expect(comprasSinSync?.hasModuleUpdate).toBe(true);
 
-    const conSync = computeHubUpdateState(localManifest as PosReleaseManifest, remote, null, '1.7.0', {
+    const conSync = computeHubUpdateState(localManifest as PosReleaseManifest, remote, null, '1.8.0', {
       COMPRAS: '1.7.0',
     });
     const comprasConSync = conSync.modules.find((m) => m.key === 'COMPRAS');

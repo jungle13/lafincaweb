@@ -76,6 +76,12 @@ import {
   type ThermalTicketData,
   useBarcodeScanner,
 } from '@/lib/posHardwareBridge';
+import {
+  autoDiscoverAndRegisterPeripherals,
+  executeOpenTargetDrawer,
+  getAccessibleDrawersForTerminal,
+  resolvePrinterForAction,
+} from '@/lib/posPeripheralManager';
 import PosBusyIndicator from '@/components/ui/PosBusyIndicator';
 import PosTableTransferModal from '@/components/pos/PosTableTransferModal';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
@@ -215,6 +221,11 @@ export default function PosAppShell({
   const orderMutationChainRef = useRef<Promise<void>>(Promise.resolve());
   const inFlightPosMutationsRef = useRef(0);
   const debouncedPosSyncRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeOrdenIdSyncRef = useRef<string | null>(null);
+  const optimisticOrderIdMapRef = useRef<Record<string, string>>({});
+  const creatingTicketLockRef = useRef(false);
+  const ticketStripRef = useRef<HTMLDivElement | null>(null);
+  const ticketTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [activeTab, setActiveTab] = useState<PosTab>(initialTab);
 
   useEffect(() => {
@@ -460,26 +471,16 @@ export default function PosAppShell({
 
   const resolvePrinterTarget = useCallback(
     (kind: 'CAJA' | 'COCINA') => {
-      const activos = dispositivos.filter((d) => d.tipo === 'IMPRESORA_TERMICA' && d.activo);
-      if (kind === 'COCINA') {
-        const contingencia = activos.find((d) => d.es_contingencia_cocina);
-        if (contingencia?.direccion) return contingencia.direccion;
-        const cocina = activos.find((d) => d.rol_uso === 'COMANDAS_COCINA' || d.rol_uso === 'AMBOS');
-        if (cocina?.direccion) return cocina.direccion;
-        return posConfig.ipImpresora;
-      }
-      if (boundCaja?.id) {
-        const mine = activos.find(
-          (d) =>
-            d.caja_asignada_id === boundCaja.id &&
-            (d.rol_uso === 'RECIBOS_CAJA' || d.rol_uso === 'AMBOS')
-        );
-        if (mine?.direccion) return mine.direccion;
-      }
-      const fallbackCaja = activos.find((d) => d.rol_uso === 'RECIBOS_CAJA' || d.rol_uso === 'AMBOS');
-      return fallbackCaja?.direccion || posConfig.ipImpresora;
+      const route = resolvePrinterForAction({
+        purpose: kind === 'COCINA' ? 'COMANDA' : 'RECIBO',
+        currentCaja: boundCaja,
+        cajasCatalogo,
+        dispositivos,
+        fallbackConfig: posConfig,
+      });
+      return route.direccion;
     },
-    [dispositivos, boundCaja?.id, posConfig.ipImpresora]
+    [dispositivos, boundCaja, cajasCatalogo, posConfig]
   );
 
   const safePrintTicket = useCallback(
@@ -488,8 +489,14 @@ export default function PosAppShell({
       targetKind: 'CAJA' | 'COCINA' = 'CAJA',
       options?: { allowDuplicate?: boolean }
     ) => {
-      const targetIp = resolvePrinterTarget(targetKind);
-      const res = await printThermalTicket(ticket, targetIp, options);
+      const route = resolvePrinterForAction({
+        purpose: targetKind === 'COCINA' ? 'COMANDA' : 'RECIBO',
+        currentCaja: boundCaja,
+        cajasCatalogo,
+        dispositivos,
+        fallbackConfig: posConfig,
+      });
+      const res = await printThermalTicket(ticket, route.direccion, options);
       if (!res.ok) {
         const errMsg = res.error || 'Error de conexión con impresora térmica';
         setFailedPrints((prev) => [
@@ -500,8 +507,23 @@ export default function PosAppShell({
       }
       return res;
     },
-    [notify, resolvePrinterTarget]
+    [notify, boundCaja, cajasCatalogo, dispositivos, posConfig]
   );
+
+  const peripheralAutoScanDoneRef = useRef(false);
+  useEffect(() => {
+    if (peripheralAutoScanDoneRef.current) return;
+    if (!boundCaja?.id || posConfig.rolTerminal === 'COMANDERO') return;
+    peripheralAutoScanDoneRef.current = true;
+    void autoDiscoverAndRegisterPeripherals({
+      cajaId: boundCaja.id,
+      rolTerminal: posConfig.rolTerminal,
+    }).then((found) => {
+      if (found.length > 0) {
+        void fetchPosState('live');
+      }
+    });
+  }, [boundCaja?.id, posConfig.rolTerminal]);
 
   const focusCapture = useCallback(() => {
     setTimeout(() => captureInputRef.current?.focus(), 40);
@@ -1193,11 +1215,23 @@ export default function PosAppShell({
     [ordenesAbiertas, ordenActivaId]
   );
 
+  activeOrdenIdSyncRef.current = ordenActiva?.id || ordenActivaId || null;
+
   useEffect(() => {
     if (!ordenActivaId && ordenesAbiertas.length > 0) {
+      activeOrdenIdSyncRef.current = ordenesAbiertas[0].id;
       setOrdenActivaId(ordenesAbiertas[0].id);
     }
   }, [ordenActivaId, ordenesAbiertas]);
+
+  useEffect(() => {
+    if (activeTab !== 'VENTAS' || !ordenActiva?.id) return;
+    const raf = requestAnimationFrame(() => {
+      const btn = ticketTabRefs.current[ordenActiva.id];
+      btn?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [ordenActiva?.id, activeTab, ordenesAbiertas.length]);
 
   const itemsActivos = useMemo(
     () => (ordenActiva?.items || []).filter((i) => i.estado_comanda !== 'ANULADO'),
@@ -1348,6 +1382,8 @@ export default function PosAppShell({
   };
 
   const handleNuevaVentaMostrador = useCallback(async () => {
+    if (creatingTicketLockRef.current) return;
+    creatingTicketLockRef.current = true;
     setActiveTab('VENTAS');
     setBusyAction(true);
     try {
@@ -1358,6 +1394,7 @@ export default function PosAppShell({
       if (res.orden?.id) {
         const nuevaOrd = { ...(res.orden as PosOrden), items: (res.items as PosOrdenItem[]) || [] };
         setOrdenes((prev) => [nuevaOrd, ...prev.filter((o) => o.id !== nuevaOrd.id)]);
+        activeOrdenIdSyncRef.current = nuevaOrd.id;
         setOrdenActivaId(nuevaOrd.id);
       } else {
         void fetchPosState('live');
@@ -1367,6 +1404,7 @@ export default function PosAppShell({
     } catch (e: unknown) {
       notify('err', e instanceof Error ? e.message : 'Error creando ticket');
     } finally {
+      creatingTicketLockRef.current = false;
       setBusyAction(false);
     }
   }, [executePosAction, fetchPosState, focusCapture, notify]);
@@ -1388,7 +1426,7 @@ export default function PosAppShell({
       }
 
       const unitPrice = Number(prod.precio_total || 0);
-      const targetOrdenId = ordenActiva?.id || null;
+      let targetOrdenId = activeOrdenIdSyncRef.current || ordenActiva?.id || null;
       const targetCanal = ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR';
       const targetMesaNum = ordenActiva?.mesa_numero || null;
       const tempItemId = `opt-pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -1396,29 +1434,64 @@ export default function PosAppShell({
       setCaptureInput('');
       focusCapture();
 
-      // 1. Actualización optimista inmediata en <1ms cuando ya hay cuenta activa
-      if (targetOrdenId) {
+      const optimisticItem: PosOrdenItem = {
+        id: tempItemId,
+        orden_id: targetOrdenId || '',
+        producto_id: prod.id,
+        codigo_producto: prod.codigo,
+        nombre_producto: prod.nombre,
+        categoria: prod.categoria,
+        estacion_comanda: 'COCINA_PARRILLA',
+        cantidad,
+        unidad: 'Und',
+        precio_unitario: unitPrice,
+        subtotal: Math.round(cantidad * unitPrice),
+        notas_comanda: null,
+        estado_comanda: 'PENDIENTE',
+      };
+
+      // 1. Si no hay ticket abierto, crear ticket optimista SÍNCRONO (<1ms) para absorber ráfagas de clics sin duplicar
+      if (!targetOrdenId) {
+        const tempOrdId = `opt-ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        targetOrdenId = tempOrdId;
+        optimisticItem.orden_id = tempOrdId;
+        activeOrdenIdSyncRef.current = tempOrdId;
+        setOrdenActivaId(tempOrdId);
+        const nowIso = new Date().toISOString();
+        const optimisticOrder: PosOrden = {
+          id: tempOrdId,
+          consecutivo: 'Abriendo...',
+          fecha: nowIso.slice(0, 10),
+          caja_nombre: cajaNombre,
+          cajero_nombre: cajeroNombre,
+          mesero_nombre: null,
+          canal_venta: targetCanal,
+          mesa_numero: targetMesaNum,
+          cliente_nombre: null,
+          cliente_telefono: null,
+          cliente_direccion: null,
+          domiciliario_nombre: null,
+          costo_domicilio: 0,
+          estado_domicilio: null,
+          subtotal_bruto: optimisticItem.subtotal,
+          descuento: 0,
+          propina: 0,
+          gran_total: optimisticItem.subtotal,
+          metodo_pago: 'EFECTIVO',
+          pago_efectivo: 0,
+          pago_datafono: 0,
+          pago_transferencia: 0,
+          estado: 'ABIERTA',
+          precuenta_impresa_veces: 0,
+          created_at: nowIso,
+          items: [optimisticItem],
+        };
+        setOrdenes((prev) => [optimisticOrder, ...prev]);
+      } else {
         setOrdenes((prev) =>
           prev.map((ord) => {
             if (ord.id !== targetOrdenId) return ord;
-            const nextItems: PosOrdenItem[] = [
-              ...(ord.items || []),
-              {
-                id: tempItemId,
-                orden_id: ord.id,
-                producto_id: prod.id,
-                codigo_producto: prod.codigo,
-                nombre_producto: prod.nombre,
-                categoria: prod.categoria,
-                estacion_comanda: 'COCINA_PARRILLA',
-                cantidad,
-                unidad: 'Und',
-                precio_unitario: unitPrice,
-                subtotal: Math.round(cantidad * unitPrice),
-                notas_comanda: null,
-                estado_comanda: 'PENDIENTE',
-              },
-            ];
+            const nextItems: PosOrdenItem[] = [...(ord.items || []), optimisticItem];
             const nextSub = nextItems
               .filter((i) => i.estado_comanda !== 'ANULADO')
               .reduce((a, b) => a + Number(b.subtotal || 0), 0);
@@ -1435,12 +1508,17 @@ export default function PosAppShell({
         );
       }
 
-      // 2. Cola secuencial sin bloquear UI
+      // 2. Cola secuencial atómica resolviendo UUID real si el ticket nació optimista
+      const capturedOrdKey = targetOrdenId;
       inFlightPosMutationsRef.current += 1;
       orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
         try {
+          const resolvedOrdenId =
+            optimisticOrderIdMapRef.current[capturedOrdKey] ||
+            (capturedOrdKey.startsWith('opt-ord-') ? undefined : capturedOrdKey);
+
           const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-            orden_id: targetOrdenId || undefined,
+            orden_id: resolvedOrdenId,
             canal_venta: targetCanal,
             mesa_numero: targetMesaNum,
             items: [
@@ -1455,11 +1533,31 @@ export default function PosAppShell({
               },
             ],
           });
-          if (res.orden?.id) {
-            setOrdenActivaId(res.orden.id);
-          }
-          if (!targetOrdenId) {
-            await fetchPosState('live');
+
+          const realOrd = res.orden as PosOrden | undefined;
+          if (realOrd?.id) {
+            if (capturedOrdKey.startsWith('opt-ord-') && !optimisticOrderIdMapRef.current[capturedOrdKey]) {
+              optimisticOrderIdMapRef.current[capturedOrdKey] = realOrd.id;
+              if (activeOrdenIdSyncRef.current === capturedOrdKey) {
+                activeOrdenIdSyncRef.current = realOrd.id;
+                setOrdenActivaId(realOrd.id);
+              }
+              setOrdenes((prev) =>
+                prev.map((ord) =>
+                  ord.id === capturedOrdKey
+                    ? {
+                        ...ord,
+                        id: realOrd.id,
+                        consecutivo: realOrd.consecutivo || ord.consecutivo,
+                        items: (ord.items || []).map((it) => ({ ...it, orden_id: realOrd.id })),
+                      }
+                    : ord
+                )
+              );
+            } else if (!resolvedOrdenId) {
+              activeOrdenIdSyncRef.current = realOrd.id;
+              setOrdenActivaId(realOrd.id);
+            }
           }
         } catch (e: unknown) {
           notify('err', e instanceof Error ? e.message : 'Error agregando producto');
@@ -1470,7 +1568,7 @@ export default function PosAppShell({
         }
       });
     },
-    [ordenActiva, executePosAction, fetchPosState, scheduleDebouncedLiveSync, focusCapture, notify]
+    [ordenActiva, cajaNombre, cajeroNombre, executePosAction, fetchPosState, scheduleDebouncedLiveSync, focusCapture, notify]
   );
 
   const handleConfirmCompoundProduct = useCallback(
@@ -1483,8 +1581,13 @@ export default function PosAppShell({
     }) => {
       setBusyAction(true);
       try {
+        await orderMutationChainRef.current;
+        const currentOrdId = activeOrdenIdSyncRef.current || ordenActiva?.id || undefined;
+        const resolvedOrdId = currentOrdId
+          ? optimisticOrderIdMapRef.current[currentOrdId] || (currentOrdId.startsWith('opt-ord-') ? undefined : currentOrdId)
+          : undefined;
         const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-          orden_id: ordenActiva?.id,
+          orden_id: resolvedOrdId,
           canal_venta: ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR',
           mesa_numero: ordenActiva?.mesa_numero || null,
           items: [
@@ -1521,8 +1624,13 @@ export default function PosAppShell({
     }
     setBusyAction(true);
     try {
+      await orderMutationChainRef.current;
+      const currentOrdId = activeOrdenIdSyncRef.current || ordenActiva?.id || undefined;
+      const resolvedOrdId = currentOrdId
+        ? optimisticOrderIdMapRef.current[currentOrdId] || (currentOrdId.startsWith('opt-ord-') ? undefined : currentOrdId)
+        : undefined;
       const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-        orden_id: ordenActiva?.id,
+        orden_id: resolvedOrdId,
         canal_venta: ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR',
         mesa_numero: ordenActiva?.mesa_numero || null,
         items: [
@@ -1755,11 +1863,14 @@ export default function PosAppShell({
     if (!ordenActiva) return;
     setBusyAction(true);
     try {
+      await orderMutationChainRef.current;
+      const targetId = optimisticOrderIdMapRef.current[ordenActiva.id] || ordenActiva.id;
       await executePosAction('ANULAR_ORDEN_COMPLETA', {
-        orden_id: ordenActiva.id,
+        orden_id: targetId,
         motivo: 'Ticket cancelado en caja',
       });
       setShowCancelarTicketModal(false);
+      activeOrdenIdSyncRef.current = null;
       setOrdenActivaId(null);
       setSelectedItemId(null);
       setNavZone('SEARCH');
@@ -3928,7 +4039,7 @@ export default function PosAppShell({
             </div>
           </div>
 
-          <div className="bg-zinc-200/80 border-b border-zinc-300 px-3 pt-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0">
+          <div ref={ticketStripRef} className="bg-zinc-200/80 border-b border-zinc-300 px-3 pt-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0">
             {ordenesAbiertas.map((ord) => {
               const isSelected = ordenActiva?.id === ord.id;
               const canalTabColor =
@@ -3951,7 +4062,10 @@ export default function PosAppShell({
               return (
                 <button
                   key={ord.id}
-                  onClick={() => { setOrdenActivaId(ord.id); focusCapture(); }}
+                  ref={(el) => {
+                    ticketTabRefs.current[ord.id] = el;
+                  }}
+                  onClick={() => { activeOrdenIdSyncRef.current = ord.id; setOrdenActivaId(ord.id); focusCapture(); }}
                   className={`px-3.5 py-2 rounded-t-lg text-xs font-bold border border-b-0 flex items-center gap-2 whitespace-nowrap cursor-pointer transition ${canalTabColor}`}
                 >
                   <span>{getOrdenTabLabel(ord)}</span>
@@ -5146,13 +5260,27 @@ export default function PosAppShell({
         busy={busyAction}
         cajaNombre={cajaNombre}
         cajeroNombre={cajeroNombre}
+        drawers={getAccessibleDrawersForTerminal(boundCaja, dispositivos)}
         onClose={() => setShowManualDrawerModal(false)}
-        onConfirm={async (motivo) => {
+        onConfirm={async (motivo, targetDispositivoId) => {
           setBusyAction(true);
           try {
-            const res = await executePosAction('REGISTRAR_APERTURA_CAJON_SIN_VENTA', { motivo });
+            const targetDisp = targetDispositivoId
+              ? dispositivos.find((d) => d.id === targetDispositivoId) || null
+              : getAccessibleDrawersForTerminal(boundCaja, dispositivos)[0] || null;
+            const res = await executePosAction('REGISTRAR_APERTURA_CAJON_SIN_VENTA', {
+              motivo: targetDisp ? `${motivo} [Monedero: ${targetDisp.nombre_monedero || targetDisp.nombre}]` : motivo,
+            });
             const consecutivo = String(res?.consecutivo || `AC-${Date.now().toString().slice(-6)}`);
-            await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
+            if (targetDisp) {
+              await executeOpenTargetDrawer({
+                targetDispositivo: targetDisp,
+                actorCaja: boundCaja,
+                cajasCatalogo,
+              });
+            } else {
+              await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
+            }
             await safePrintTicket(
               {
                 titulo: 'APERTURA MANUAL DE CAJÓN',

@@ -129,6 +129,7 @@ describe('ELIANA POS v1.6.0 — Moneda COP, Personal Real, PrintGuard y Tira F5'
     expect(strip).toContain('Churrasco');
     expect(strip).toContain('EF:$30.000 | TRF:$25.000');
     expect(strip).toContain('DEVOLUCIONES (1)');
-    expect(strip).toContain('TOTAL NETO (-DEV):   $50.000');
+    expect(strip).toContain('TOTAL NETO:');
+    expect(strip).toContain('$50.000');
   });
 });

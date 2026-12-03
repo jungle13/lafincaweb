@@ -37,6 +37,7 @@ interface ComanderoOrderScreenProps {
   onPrintPrecuenta: () => void;
   onTransferMesa: (targetMesaNumero: number) => void;
   onUnirMesa: (targetMesaNumero: number) => void;
+  onCancelUncommandedOrder?: () => void;
 }
 
 const QUICK_NOTE_CHIPS = [
@@ -65,6 +66,7 @@ export default function ComanderoOrderScreen({
   onPrintPrecuenta,
   onTransferMesa,
   onUnirMesa,
+  onCancelUncommandedOrder,
 }: ComanderoOrderScreenProps) {
   const t = getComanderoTheme(themeMode);
 
@@ -72,6 +74,7 @@ export default function ComanderoOrderScreen({
   const [catFilter, setCatFilter] = useState('TODAS');
   const [showOrderSheet, setShowOrderSheet] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [confirmCancelOrder, setConfirmCancelOrder] = useState(false);
   const [tableActionMode, setTableActionMode] = useState<'MOVER' | 'UNIR' | null>(null);
   const [noteTarget, setNoteTarget] = useState<PosOrdenItem | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
@@ -204,6 +207,48 @@ export default function ComanderoOrderScreen({
             <Printer className="w-3.5 h-3.5" />
             <span>Imprimir Precuenta</span>
           </button>
+          {itemsComandados.length === 0 && onCancelUncommandedOrder && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setShowMoreMenu(false);
+                setConfirmCancelOrder(true);
+              }}
+              className="h-9 px-3 border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Cancelar Ticket</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {confirmCancelOrder && itemsComandados.length === 0 && onCancelUncommandedOrder && (
+        <div className="px-3 py-2.5 bg-rose-50 border-b border-rose-200 flex items-center justify-between gap-2 shrink-0">
+          <span className="text-xs font-medium text-rose-900">
+            ¿Cancelar este ticket sin comandar y liberar la mesa?
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmCancelOrder(false)}
+              className="h-8 px-2.5 border border-zinc-300 bg-white text-xs text-zinc-700 cursor-pointer"
+            >
+              No
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setConfirmCancelOrder(false);
+                onCancelUncommandedOrder();
+              }}
+              className="h-8 px-3 bg-rose-600 text-white text-xs font-medium cursor-pointer"
+            >
+              Sí, cancelar
+            </button>
+          </div>
         </div>
       )}
 

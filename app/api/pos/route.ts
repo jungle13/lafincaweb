@@ -619,7 +619,7 @@ export async function GET(request: Request) {
       const [{ data: cajasData }, { data: dispData }] = await Promise.all([
         supabase
           .from('pos_cajas')
-          .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, ultima_conexion_at')
+          .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, ultima_conexion_at, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
           .eq('activa', true)
           .order('es_principal', { ascending: false })
           .order('nombre', { ascending: true }),
@@ -640,6 +640,9 @@ export async function GET(request: Request) {
         ip_local: c.ip_local || null,
         vinculada: Boolean(c.device_id),
         ultima_conexion_at: c.ultima_conexion_at || null,
+        impresora_recibos_id: c.impresora_recibos_id || null,
+        impresora_comandas_id: c.impresora_comandas_id || null,
+        monedero_dispositivo_id: c.monedero_dispositivo_id || null,
         ...(c.password_caja
           ? {
               password_hash: createHash('sha256')
@@ -1848,9 +1851,8 @@ export async function POST(request: NextRequest) {
     }
 
     // 11. Anular / Eliminar ticket completo abierto (y liberar mesa si aplica)
+    // Si no tiene ítems comandados, cualquier terminal (incluyendo Comandero) puede cancelar sin PIN.
     if (action === 'ANULAR_ORDEN_COMPLETA') {
-      const auth = await requireSupervisor();
-      if (!auth.ok) return auth.response;
       const { orden_id, motivo } = body;
       if (!orden_id) {
         return NextResponse.json({ success: false, error: 'orden_id requerido' }, { status: 400 });
@@ -1858,6 +1860,21 @@ export async function POST(request: NextRequest) {
       const { data: orden } = await supabase.from('pos_ordenes').select('*').eq('id', orden_id).single();
       if (!orden) {
         return NextResponse.json({ success: false, error: 'Orden no encontrada' }, { status: 404 });
+      }
+
+      const { data: itemsOrden } = await supabase
+        .from('pos_orden_items')
+        .select('id, estado_comanda, comandado_at')
+        .eq('orden_id', orden_id);
+      const tieneComandados = (itemsOrden || []).some(
+        (it) => it.estado_comanda === 'COMANDADO' || Boolean(it.comandado_at)
+      );
+
+      let autorizadoPor = cajeroNombre || 'OPERADOR';
+      if (tieneComandados) {
+        const auth = await requireSupervisor();
+        if (!auth.ok) return auth.response;
+        autorizadoPor = auth.autorizadoPor;
       }
 
       await supabase
@@ -1888,9 +1905,9 @@ export async function POST(request: NextRequest) {
         caja_id: body.caja_id || null,
         sesion_caja_id: body.sesion_caja_id || body.sesion_id || null,
         usuario_cajero: cajeroNombre,
-        autorizado_por: auth.autorizadoPor,
+        autorizado_por: autorizadoPor,
         tipo_alerta: 'ANULACION_ORDEN_COMPLETA',
-        nivel_riesgo: Number(orden.gran_total || 0) > 0 ? 'MEDIO' : 'BAJO',
+        nivel_riesgo: tieneComandados && Number(orden.gran_total || 0) > 0 ? 'MEDIO' : 'BAJO',
         orden_consecutivo: orden.consecutivo,
         mesa_numero: orden.mesa_numero,
         valor_afectado: Number(orden.gran_total || 0),

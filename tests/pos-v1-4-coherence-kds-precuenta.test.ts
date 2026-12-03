@@ -47,6 +47,7 @@ describe('ELIANA POS v1.4.0 — Precuenta, Coherencia Replicable y Hardware', ()
     expect(ticket).not.toContain('PROPINA:');
     expect(ticket).toContain('(COMANDADO - DEVUELTO)');
     expect(ticket).toContain('$0');
-    expect(ticket).toContain('TOTAL:         $106.000');
+    expect(ticket).toContain('TOTAL:');
+    expect(ticket).toContain('$106.000');
   });
 });

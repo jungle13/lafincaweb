@@ -1928,6 +1928,47 @@ fn handle_lan_connection(
         } else {
             ("400 Bad Request", r#"{"success":false,"error":"JSON invalido"}"#.to_string())
         }
+    } else if method == "POST" && path == "/lan/open-drawer" {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+            let raw_printer = val
+                .get("printerIp")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let printer_ip = if raw_printer.is_empty() || raw_printer == "127.0.0.1:9100" {
+                if !cfg.default_printer_ip.trim().is_empty() {
+                    cfg.default_printer_ip.clone()
+                } else {
+                    "127.0.0.1:9100".to_string()
+                }
+            } else {
+                raw_printer
+            };
+            let model = val
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            if !is_private_lan_printer(&printer_ip) {
+                (
+                    "403 Forbidden",
+                    serde_json::json!({ "success": false, "error": "IP de impresora fuera de red local privada." }).to_string(),
+                )
+            } else {
+                match open_cash_drawer(printer_ip, model) {
+                    Ok(msg) => (
+                        "200 OK",
+                        serde_json::json!({ "success": true, "message": msg }).to_string(),
+                    ),
+                    Err(err) => (
+                        "200 OK",
+                        serde_json::json!({ "success": false, "error": err }).to_string(),
+                    ),
+                }
+            }
+        } else {
+            ("400 Bad Request", r#"{"success":false,"error":"JSON invalido"}"#.to_string())
+        }
     } else {
         ("404 Not Found", r#"{"error":"Not found"}"#.to_string())
     };

@@ -13,7 +13,11 @@ function getSupabase() {
 }
 
 async function isAdminReq(req: NextRequest): Promise<boolean> {
-  const token = req.cookies.get(AUTH_COOKIE_NAME)?.value;
+  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
+  const authHeader = req.headers.get('authorization');
+  const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
+  const token = cookieToken || bearer || elianaHeader;
   const session = await verifyAuthToken(token);
   if (!session) return false;
   return normalizeSystemRole(session.role, session.username) === 'ADMIN';
@@ -26,7 +30,7 @@ export async function GET() {
     const [{ data: cajas, error }, { data: sesionesHoy }] = await Promise.all([
       supabase
         .from('pos_cajas')
-        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile, created_at')
+        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id, created_at')
         .order('es_principal', { ascending: false })
         .order('nombre', { ascending: true }),
       supabase
@@ -113,7 +117,38 @@ export async function PUT(req: NextRequest) {
         .from('pos_cajas')
         .update({ device_id: null, device_token_hash: null, ip_local: '', ultima_conexion_at: null })
         .eq('id', id)
-        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile')
+        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
+        .single();
+      if (error) throw error;
+      return NextResponse.json({ success: true, caja: data });
+    }
+
+    if (body?.action === 'ASSIGN_PERIPHERALS') {
+      const { data: currentRow, error: errCur } = await supabase
+        .from('pos_cajas')
+        .select('id, tipo_terminal')
+        .eq('id', id)
+        .single();
+      if (errCur || !currentRow) {
+        return NextResponse.json({ success: false, error: 'Terminal no encontrada.' }, { status: 404 });
+      }
+      const isComandero = currentRow.tipo_terminal === 'COMANDERO_SALON';
+      if (isComandero && (body?.monedero_dispositivo_id || body?.impresora_recibos_id)) {
+        return NextResponse.json(
+          { success: false, error: 'Los Comanderos de Salón no pueden tener caja ni monedero asignado.' },
+          { status: 400 }
+        );
+      }
+
+      const { data, error } = await supabase
+        .from('pos_cajas')
+        .update({
+          impresora_recibos_id: isComandero ? null : body?.impresora_recibos_id || null,
+          impresora_comandas_id: body?.impresora_comandas_id || null,
+          monedero_dispositivo_id: isComandero ? null : body?.monedero_dispositivo_id || null,
+        })
+        .eq('id', id)
+        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
         .single();
       if (error) throw error;
       return NextResponse.json({ success: true, caja: data });

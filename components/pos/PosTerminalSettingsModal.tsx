@@ -12,6 +12,7 @@ import {
 import { checkLanHealth, getLocalLanIp, syncLanNodeConfigToRust } from '@/lib/posHardwareBridge';
 import { posFetch } from '@/lib/posApiClient';
 import { clearTerminalBinding, getOrCreateDeviceId, loadTerminalBindingSync } from '@/lib/terminalIdentity';
+import AdminDispositivosCocinaTab from '@/components/admin-pos/AdminDispositivosCocinaTab';
 
 interface PosTerminalSettingsModalProps {
   config: ElianaPosConfig;
@@ -30,6 +31,9 @@ export default function PosTerminalSettingsModal({
   const [lanTestStatus, setLanTestStatus] = useState<string>('');
   const [copiedIp, setCopiedIp] = useState(false);
   const [unbinding, setUnbinding] = useState(false);
+  const [hwStatusMsg, setHwStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [showAdvancedHw, setShowAdvancedHw] = useState(false);
+  const currentBinding = loadTerminalBindingSync();
 
   useEffect(() => {
     getLocalLanIp().then((ip) => setLocalIpDetected(ip));
@@ -378,64 +382,98 @@ export default function PosTerminalSettingsModal({
           )}
 
           {tab === 'HARDWARE' && (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="font-semibold text-zinc-700 block mb-1">Modelo de Gramera / Báscula</label>
-                <select
-                  value={draft.modeloBascula}
-                  onChange={(e) => setDraft({ ...draft, modeloBascula: e.target.value as ModeloBascula })}
-                  className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md font-semibold"
+            <div className="space-y-4">
+              {hwStatusMsg && (
+                <div
+                  className={`px-3 py-2 border text-xs font-medium ${
+                    hwStatusMsg.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
                 >
-                  <option value="TORREY_MFQ">Torrey MFQ / L-EQ</option>
-                  <option value="RHINO_BAR">Rhino (BAR / BACO / BAPO)</option>
-                  <option value="CAS_PDII">CAS (PD-I / PD-II / ERPLUS)</option>
-                  <option value="KRETZ">Kretz Single</option>
-                  <option value="GENERICA">Genérica Serial</option>
-                </select>
-              </div>
-              <div>
-                <label className="font-semibold text-zinc-700 block mb-1">Puerto Serial Báscula</label>
-                <input
-                  type="text"
-                  value={draft.puertoBascula}
-                  onChange={(e) => setDraft({ ...draft, puertoBascula: e.target.value })}
-                  placeholder="COM3"
-                  className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md font-mono"
-                />
-              </div>
-              <div>
-                <label className="font-semibold text-zinc-700 block mb-1">Perfil de Cajón Monedero</label>
-                <select
-                  value={draft.modeloCajon}
-                  onChange={(e) => setDraft({ ...draft, modeloCajon: e.target.value as ModeloCajon })}
-                  className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md font-semibold"
+                  {hwStatusMsg.text}
+                </div>
+              )}
+
+              <AdminDispositivosCocinaTab
+                rolTerminal={draft.rolTerminal}
+                currentCajaId={currentBinding?.cajaId || null}
+                notify={(type, text) => setHwStatusMsg({ type, text })}
+              />
+
+              <div className="border border-zinc-200 bg-zinc-50">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedHw((v) => !v)}
+                  className="w-full px-4 py-2.5 text-left text-xs font-medium text-zinc-700 flex items-center justify-between cursor-pointer"
                 >
-                  <option value="EPSON_STD">Epson (TM-T88 / TM-T20 / Estándar)</option>
-                  <option value="STAR_TSP">Star Micronics (TSP600 / SP500)</option>
-                  <option value="CITIZEN">Citizen</option>
-                  <option value="POSLINE">PosLine</option>
-                </select>
-              </div>
-              <div>
-                <label className="font-semibold text-zinc-700 block mb-1">IP / Puerto Impresora Térmica</label>
-                <input
-                  type="text"
-                  value={draft.ipImpresora}
-                  onChange={(e) => setDraft({ ...draft, ipImpresora: e.target.value })}
-                  placeholder="127.0.0.1:9100"
-                  className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md font-mono"
-                />
-              </div>
-              <div>
-                <label className="font-semibold text-zinc-700 block mb-1">Ancho de Papel</label>
-                <select
-                  value={draft.anchoTicketMm}
-                  onChange={(e) => setDraft({ ...draft, anchoTicketMm: Number(e.target.value) as 80 | 58 })}
-                  className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md font-semibold"
-                >
-                  <option value={80}>80 mm (42 columnas)</option>
-                  <option value={58}>58 mm (32 columnas)</option>
-                </select>
+                  <span>Ajustes técnicos avanzados (Gramera serial / IP manual de respaldo)</span>
+                  <span>{showAdvancedHw ? 'Ocultar' : 'Mostrar'}</span>
+                </button>
+
+                {showAdvancedHw && (
+                  <div className="p-4 border-t border-zinc-200 bg-white grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="font-semibold text-zinc-700 block mb-1">Modelo de Gramera / Báscula</label>
+                      <select
+                        value={draft.modeloBascula}
+                        onChange={(e) => setDraft({ ...draft, modeloBascula: e.target.value as ModeloBascula })}
+                        className="w-full px-2.5 py-1.5 border border-zinc-300 font-semibold"
+                      >
+                        <option value="TORREY_MFQ">Torrey MFQ / L-EQ</option>
+                        <option value="RHINO_BAR">Rhino (BAR / BACO / BAPO)</option>
+                        <option value="CAS_PDII">CAS (PD-I / PD-II / ERPLUS)</option>
+                        <option value="KRETZ">Kretz Single</option>
+                        <option value="GENERICA">Genérica Serial</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-semibold text-zinc-700 block mb-1">Puerto Serial Báscula</label>
+                      <input
+                        type="text"
+                        value={draft.puertoBascula}
+                        onChange={(e) => setDraft({ ...draft, puertoBascula: e.target.value })}
+                        placeholder="COM3"
+                        className="w-full px-2.5 py-1.5 border border-zinc-300 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-zinc-700 block mb-1">Perfil de Cajón Monedero</label>
+                      <select
+                        value={draft.modeloCajon}
+                        onChange={(e) => setDraft({ ...draft, modeloCajon: e.target.value as ModeloCajon })}
+                        className="w-full px-2.5 py-1.5 border border-zinc-300 font-semibold"
+                      >
+                        <option value="3NSTAR_CD350">3nStar CD350 (RJ11 24V)</option>
+                        <option value="EPSON_STD">Epson (TM-T88 / TM-T20 / Estándar)</option>
+                        <option value="STAR_TSP">Star Micronics (TSP600 / SP500)</option>
+                        <option value="CITIZEN">Citizen</option>
+                        <option value="POSLINE">PosLine</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-semibold text-zinc-700 block mb-1">IP / Puerto Respaldo</label>
+                      <input
+                        type="text"
+                        value={draft.ipImpresora}
+                        onChange={(e) => setDraft({ ...draft, ipImpresora: e.target.value })}
+                        placeholder="127.0.0.1:9100"
+                        className="w-full px-2.5 py-1.5 border border-zinc-300 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-zinc-700 block mb-1">Ancho de Papel</label>
+                      <select
+                        value={draft.anchoTicketMm}
+                        onChange={(e) => setDraft({ ...draft, anchoTicketMm: Number(e.target.value) as 80 | 58 })}
+                        className="w-full px-2.5 py-1.5 border border-zinc-300 font-semibold"
+                      >
+                        <option value={58}>58 mm (32 columnas — Rollo pequeño)</option>
+                        <option value={80}>80 mm (42 columnas)</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}

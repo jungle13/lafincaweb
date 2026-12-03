@@ -2,14 +2,16 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Unlock, X } from 'lucide-react';
+import type { PosDispositivo } from './types';
 
 interface PosManualDrawerModalProps {
   isOpen: boolean;
   busy?: boolean;
   cajaNombre: string;
   cajeroNombre: string;
+  drawers?: PosDispositivo[];
   onClose: () => void;
-  onConfirm: (motivo: string) => Promise<void> | void;
+  onConfirm: (motivo: string, targetDispositivoId?: string) => Promise<void> | void;
 }
 
 const MOTIVOS_RAPIDOS = [
@@ -24,22 +26,25 @@ export default function PosManualDrawerModal({
   busy = false,
   cajaNombre,
   cajeroNombre,
+  drawers = [],
   onClose,
   onConfirm,
 }: PosManualDrawerModalProps) {
   const [motivo, setMotivo] = useState('');
   const [error, setError] = useState('');
+  const [selectedDrawerId, setSelectedDrawerId] = useState<string>('');
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setMotivo('');
     setError('');
+    setSelectedDrawerId(drawers[0]?.id || '');
     const t = setTimeout(() => {
       inputRef.current?.focus();
     }, 50);
     return () => clearTimeout(t);
-  }, [isOpen]);
+  }, [isOpen, drawers]);
 
   if (!isOpen) return null;
 
@@ -52,7 +57,7 @@ export default function PosManualDrawerModal({
       return;
     }
     setError('');
-    await onConfirm(clean);
+    await onConfirm(clean, selectedDrawerId || undefined);
   };
 
   return (
@@ -94,6 +99,25 @@ export default function PosManualDrawerModal({
         <p className="text-xs text-zinc-600 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
           Se imprimirá una tirilla de auditoría con consecutivo único y se guardará el respaldo en PDF.
         </p>
+
+        {drawers.length > 1 && (
+          <div>
+            <label className="text-xs font-medium text-zinc-800 block mb-1">
+              Cajón Monedero a abrir
+            </label>
+            <select
+              value={selectedDrawerId}
+              onChange={(e) => setSelectedDrawerId(e.target.value)}
+              className="w-full px-3 py-2 border border-zinc-300 bg-white text-xs font-medium text-zinc-900 outline-none"
+            >
+              {drawers.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.nombre_monedero || `Monedero en ${d.nombre}`} ({d.conexion === 'USB_WINDOWS' ? 'USB' : d.direccion})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div>
           <label className="text-xs font-bold text-zinc-800 block mb-1">

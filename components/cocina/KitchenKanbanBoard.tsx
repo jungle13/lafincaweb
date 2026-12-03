@@ -1,9 +1,34 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, ChefHat, Clock, Flame, RefreshCw, Utensils } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, CheckCircle2, ChefHat, Clock, Flame, GripVertical, RefreshCw, Utensils } from 'lucide-react';
 import { formatDurationHMS } from '@/lib/empresaConfig';
 import type { EstadoCocinaKds, PosOrden } from '@/components/pos/types';
+
+export interface PendingKdsMove {
+  estado: EstadoCocinaKds;
+  expiresAt: number;
+}
+
+/**
+ * Fusiona la lista de órdenes recibida del servidor respetando movimientos KDS
+ * recién ejecutados por el usuario para eliminar el rebote visual durante el polling.
+ */
+export function mergeKdsOrdenesWithPendingLocks(
+  incoming: PosOrden[],
+  pendingMap: Record<string, PendingKdsMove>,
+  nowMs = Date.now()
+): PosOrden[] {
+  return incoming.map((o) => {
+    const lock = pendingMap[o.id];
+    if (!lock) return o;
+    if (o.estado_cocina === lock.estado || nowMs > lock.expiresAt) {
+      delete pendingMap[o.id];
+      return o;
+    }
+    return { ...o, estado_cocina: lock.estado };
+  });
+}
 
 interface KitchenKanbanBoardProps {
   ordenes: PosOrden[];
@@ -72,6 +97,21 @@ export default function KitchenKanbanBoard({
   backLabel = 'Volver',
 }: KitchenKanbanBoardProps) {
   const [movingId, setMovingId] = useState<string | null>(null);
+  const [draggedOrderId, setDraggedOrderId] = useState<string | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<EstadoCocinaKds | null>(null);
+  const [touchDrag, setTouchDrag] = useState<{
+    orden: PosOrden;
+    x: number;
+    y: number;
+    overCol: EstadoCocinaKds | null;
+  } | null>(null);
+  const touchStartRef = useRef<{
+    orden: PosOrden;
+    sourceCol: 'NUEVO' | 'PREPARANDO' | 'LISTO';
+    x: number;
+    y: number;
+    active: boolean;
+  } | null>(null);
   const isDark = themeMode === 'DARK';
 
   const kdsTicketsByCol = useMemo(() => {
@@ -104,6 +144,17 @@ export default function KitchenKanbanBoard({
     } finally {
       setMovingId(null);
     }
+  };
+
+  const detectColAtPoint = (x: number, y: number): EstadoCocinaKds | null => {
+    if (typeof document === 'undefined') return null;
+    const el = document.elementFromPoint(x, y) as HTMLElement | null;
+    const colEl = el?.closest('[data-kds-col]') as HTMLElement | null;
+    const val = colEl?.getAttribute('data-kds-col');
+    if (val === 'NUEVO' || val === 'PREPARANDO' || val === 'LISTO' || val === 'ENTREGADO') {
+      return val;
+    }
+    return null;
   };
 
   return (
@@ -171,13 +222,33 @@ export default function KitchenKanbanBoard({
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className="flex-1 min-h-0 overflow-y-auto p-3 grid grid-cols-1 md:grid-cols-3 gap-3 relative">
         {COLUMNS.map((col) => {
           const cards = kdsTicketsByCol[col.id];
+          const isDropTarget = dragOverCol === col.id || touchDrag?.overCol === col.id;
           return (
             <div
               key={col.id}
-              className={`border flex flex-col min-h-[260px] overflow-hidden ${col.accent} ${
+              data-kds-col={col.id}
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (dragOverCol !== col.id) setDragOverCol(col.id);
+              }}
+              onDragLeave={() => {
+                if (dragOverCol === col.id) setDragOverCol(null);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const droppedId = draggedOrderId || e.dataTransfer.getData('text/plain');
+                setDragOverCol(null);
+                setDraggedOrderId(null);
+                if (droppedId) {
+                  void handleAdvance(droppedId, col.id);
+                }
+              }}
+              className={`border flex flex-col min-h-[260px] overflow-hidden transition-all ${col.accent} ${
+                isDropTarget ? 'ring-2 ring-blue-500 border-blue-500' : ''
+              } ${
                 isDark ? 'bg-[#121216] border-[#242429]' : 'bg-[#FAFAFA] border-zinc-200'
               }`}
             >
@@ -208,13 +279,69 @@ export default function KitchenKanbanBoard({
                     return (
                       <div
                         key={o.id}
-                        className={`border p-3 space-y-2.5 ${
+                        draggable={!isMoving}
+                        onDragStart={(e) => {
+                          setDraggedOrderId(o.id);
+                          e.dataTransfer.setData('text/plain', o.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                        }}
+                        onDragEnd={() => {
+                          setDraggedOrderId(null);
+                          setDragOverCol(null);
+                        }}
+                        onTouchStart={(e) => {
+                          if (isMoving || e.touches.length !== 1) return;
+                          const touch = e.touches[0];
+                          touchStartRef.current = {
+                            orden: o,
+                            sourceCol: col.id,
+                            x: touch.clientX,
+                            y: touch.clientY,
+                            active: false,
+                          };
+                        }}
+                        onTouchMove={(e) => {
+                          const st = touchStartRef.current;
+                          if (!st || st.orden.id !== o.id || e.touches.length !== 1) return;
+                          const touch = e.touches[0];
+                          const dx = touch.clientX - st.x;
+                          const dy = touch.clientY - st.y;
+                          if (!st.active && Math.hypot(dx, dy) > 10) {
+                            st.active = true;
+                          }
+                          if (st.active) {
+                            e.preventDefault();
+                            const over = detectColAtPoint(touch.clientX, touch.clientY);
+                            setTouchDrag({
+                              orden: o,
+                              x: touch.clientX,
+                              y: touch.clientY,
+                              overCol: over,
+                            });
+                          }
+                        }}
+                        onTouchEnd={() => {
+                          const st = touchStartRef.current;
+                          touchStartRef.current = null;
+                          if (st?.active && touchDrag?.overCol && touchDrag.overCol !== col.id) {
+                            void handleAdvance(o.id, touchDrag.overCol);
+                          }
+                          setTouchDrag(null);
+                        }}
+                        onTouchCancel={() => {
+                          touchStartRef.current = null;
+                          setTouchDrag(null);
+                        }}
+                        className={`border p-3 space-y-2.5 cursor-grab active:cursor-grabbing ${
+                          draggedOrderId === o.id || touchDrag?.orden.id === o.id ? 'opacity-45' : ''
+                        } ${
                           isDark ? 'bg-[#18181E] border-[#2E2E38]' : 'bg-white border-zinc-300'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2 border-b border-zinc-200 pb-2">
                           <div>
-                            <div className="font-black text-sm flex items-center gap-1.5">
+                            <div className="font-semibold text-sm flex items-center gap-1.5">
+                              <GripVertical className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                               <Utensils className="w-3.5 h-3.5 text-zinc-500" />
                               <span>{getOrdenLocationLabel(o)}</span>
                             </div>
@@ -306,6 +433,54 @@ export default function KitchenKanbanBoard({
           );
         })}
       </div>
+
+      {/* Zona rápida de soltado "Entregado" al arrastrar con mouse o dedo */}
+      {(draggedOrderId || touchDrag) && (
+        <div
+          data-kds-col="ENTREGADO"
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (dragOverCol !== 'ENTREGADO') setDragOverCol('ENTREGADO');
+          }}
+          onDragLeave={() => {
+            if (dragOverCol === 'ENTREGADO') setDragOverCol(null);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            const droppedId = draggedOrderId || e.dataTransfer.getData('text/plain');
+            setDragOverCol(null);
+            setDraggedOrderId(null);
+            if (droppedId) void handleAdvance(droppedId, 'ENTREGADO');
+          }}
+          className={`mx-3 mb-3 py-3 border-2 border-dashed text-center text-xs font-semibold transition-colors ${
+            dragOverCol === 'ENTREGADO' || touchDrag?.overCol === 'ENTREGADO'
+              ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
+              : 'border-zinc-300 bg-zinc-50 text-zinc-600'
+          }`}
+        >
+          Soltar aquí para marcar como ENTREGADO (Ocultar del tablero)
+        </div>
+      )}
+
+      {/* Tarjeta flotante siguiendo el dedo en móvil/tablet */}
+      {touchDrag && (
+        <div
+          style={{
+            position: 'fixed',
+            left: Math.max(12, touchDrag.x - 110),
+            top: Math.max(12, touchDrag.y - 36),
+            width: 220,
+            pointerEvents: 'none',
+            zIndex: 9999,
+          }}
+          className="border-2 border-blue-600 bg-white text-zinc-900 p-2.5 shadow-lg"
+        >
+          <div className="text-xs font-semibold truncate">{getOrdenLocationLabel(touchDrag.orden)}</div>
+          <div className="text-[11px] text-zinc-500">
+            {touchDrag.orden.items.length} ítem(s) · {touchDrag.overCol ? `Soltar en ${touchDrag.overCol}` : 'Arrastra a una columna'}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

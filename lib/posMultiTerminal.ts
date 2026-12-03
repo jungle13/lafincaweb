@@ -34,7 +34,8 @@ export function isComanderoActionAllowed(
     };
   }
   if (action === 'ANULAR_ORDEN_COMPLETA') {
-    return { allowed: true, requiresSupervisor: true };
+    const hasCommanded = Boolean(itemEstadoComanda && itemEstadoComanda !== 'PENDIENTE');
+    return { allowed: true, requiresSupervisor: hasCommanded };
   }
   if (action === 'ANULAR_ITEM_ORDEN' && itemEstadoComanda && itemEstadoComanda !== 'PENDIENTE') {
     return { allowed: true, requiresSupervisor: true };

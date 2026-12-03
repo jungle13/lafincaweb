@@ -8,6 +8,15 @@ import {
   type ModeloBascula,
   type ModeloCajon,
 } from '@/lib/posConfig';
+import {
+  centerWrapped,
+  enforceCols,
+  getPaperCols,
+  itemRow58,
+  kvRow,
+  sepLine,
+  wrapWords,
+} from '@/lib/thermal58Layout';
 
 export interface ThermalTicketData {
   titulo: string;
@@ -87,99 +96,123 @@ export function formatThermalTicket(
   configOverride?: ElianaPosConfig
 ): string {
   const cfg = configOverride || loadElianaPosConfig();
-  const cols = cfg.anchoTicketMm === 58 ? 32 : 42;
-  const line = '-'.repeat(cols);
-  const center = (txt: string) => {
-    const clean = txt.slice(0, cols);
-    const pad = Math.max(0, Math.floor((cols - clean.length) / 2));
-    return ' '.repeat(pad) + clean;
-  };
+  const cols = getPaperCols(cfg.anchoTicketMm ?? 58);
+  const line = sepLine(cols, '-');
+  const upTitle = (ticket.titulo || '').toUpperCase();
+  const isComanda =
+    upTitle.includes('COMANDA') ||
+    upTitle.includes('CANCELACION') ||
+    upTitle.includes('COCINA') ||
+    upTitle.includes('BAR') ||
+    upTitle.includes('PARRILLA');
 
   const lines: string[] = [
-    center(cfg.nombreComercial || 'Eliana POS'),
-    cfg.subtituloComercial ? center(cfg.subtituloComercial) : '',
-    cfg.nit ? center(`NIT: ${cfg.nit}`) : '',
-    cfg.direccion ? center(cfg.direccion) : '',
-    cfg.telefono ? center(`Tel: ${cfg.telefono}`) : '',
+    ...centerWrapped(cfg.nombreComercial || 'Eliana POS', cols),
+    ...(cfg.subtituloComercial ? centerWrapped(cfg.subtituloComercial, cols) : []),
+    ...(cfg.nit ? centerWrapped(`NIT: ${cfg.nit}`, cols) : []),
+    ...(cfg.direccion ? centerWrapped(cfg.direccion, cols) : []),
+    ...(cfg.telefono ? centerWrapped(`Tel: ${cfg.telefono}`, cols) : []),
     line,
-    ticket.titulo.toUpperCase(),
-    ticket.subtitulo || '',
-    `Doc: ${ticket.consecutivo}`,
-    `Fecha: ${ticket.fecha}`,
-    `Caja: ${ticket.caja} | Cajero: ${ticket.cajero}`,
-    ticket.canal === 'SALON_MESA'
-      ? `Canal: MESA ${ticket.mesaNumero || ''}`
-      : ticket.canal === 'DOMICILIO'
-        ? 'Canal: DOMICILIO'
-        : 'Canal: MOSTRADOR',
-  ].filter(Boolean);
+    ...centerWrapped(upTitle, cols),
+    ...(ticket.subtitulo ? centerWrapped(ticket.subtitulo, cols) : []),
+    ...wrapWords(`Doc: ${ticket.consecutivo}`, cols),
+    ...wrapWords(`Fecha: ${ticket.fecha}`, cols),
+    ...wrapWords(`Caja: ${ticket.caja}`, cols),
+    ...wrapWords(`Cajero: ${ticket.cajero}`, cols),
+    ...wrapWords(
+      ticket.canal === 'SALON_MESA'
+        ? `Canal: MESA ${ticket.mesaNumero || ''}`
+        : ticket.canal === 'DOMICILIO'
+          ? 'Canal: DOMICILIO'
+          : 'Canal: MOSTRADOR',
+      cols
+    ),
+  ];
 
-  if (ticket.clienteNombre) lines.push(`Cliente: ${ticket.clienteNombre}`);
-  if (ticket.clienteTelefono) lines.push(`Tel: ${ticket.clienteTelefono}`);
+  if (ticket.clienteNombre) lines.push(...wrapWords(`Cliente: ${ticket.clienteNombre}`, cols));
+  if (ticket.clienteTelefono) lines.push(...wrapWords(`Tel: ${ticket.clienteTelefono}`, cols));
   if (ticket.clienteDireccion) {
-    lines.push(`DIRECCION ENTREGA: ${ticket.clienteDireccion}`);
+    lines.push(...wrapWords(`Dir: ${ticket.clienteDireccion}`, cols));
   } else if (ticket.canal === 'DOMICILIO') {
-    lines.push('DIRECCION ENTREGA: (Sin direccion)');
+    lines.push('Dir: (Sin direccion)');
   }
-  if (ticket.domiciliarioNombre) lines.push(`Domiciliario: ${ticket.domiciliarioNombre}`);
+  if (ticket.domiciliarioNombre) {
+    lines.push(...wrapWords(`Domicil.: ${ticket.domiciliarioNombre}`, cols));
+  }
 
   lines.push(line);
-  lines.push(cols === 32 ? 'CANT DESCRIPCION         TOTAL' : 'CANT  DESCRIPCION                  TOTAL');
+  lines.push(
+    isComanda
+      ? 'CANT / PRODUCTO'
+      : cols <= 32
+        ? 'CANT PRODUCTO              TOTAL'
+        : 'CANT  DESCRIPCION                  TOTAL'
+  );
   lines.push(line);
 
-  const nameWidth = cols === 32 ? 15 : 24;
   for (const it of ticket.items) {
-    const qtyStr = String(it.cantidad).padEnd(cols === 32 ? 4 : 5, ' ');
-    const nameStr = it.nombre.slice(0, nameWidth).padEnd(nameWidth, ' ');
     const displaySub = it.devuelto ? 0 : Math.round(it.subtotal);
-    const totStr = `$${displaySub.toLocaleString('es-CO')}`.padStart(
-      cols - qtyStr.length - nameStr.length,
-      ' '
+    const totalStr = `$${displaySub.toLocaleString('es-CO')}`;
+    lines.push(
+      ...itemRow58(it.cantidad, it.nombre, totalStr, cols, {
+        hidePrices: isComanda && displaySub === 0,
+      })
     );
-    lines.push(`${qtyStr}${nameStr}${totStr}`);
     if (it.devuelto) {
-      lines.push('  * (COMANDADO - DEVUELTO)');
+      lines.push(...wrapWords('* (COMANDADO - DEVUELTO)', cols, '  '));
     }
     if (it.notas) {
-      lines.push(`  * ${it.notas}`);
+      lines.push(...wrapWords(`* ${it.notas}`, cols, '  '));
+    }
+  }
+
+  if (!isComanda || ticket.total > 0) {
+    lines.push(line);
+    lines.push(...kvRow('SUBTOTAL:', `$${Math.round(ticket.subtotal).toLocaleString('es-CO')}`, cols));
+    if (ticket.descuento && ticket.descuento > 0) {
+      lines.push(...kvRow('DESCUENTO:', `-$${Math.round(ticket.descuento).toLocaleString('es-CO')}`, cols));
+    }
+    if (ticket.costoDomicilio && ticket.costoDomicilio > 0) {
+      lines.push(...kvRow('DOMICILIO:', `$${Math.round(ticket.costoDomicilio).toLocaleString('es-CO')}`, cols));
+    }
+    if (ticket.propina && ticket.propina > 0) {
+      lines.push(...kvRow('PROPINA:', `$${Math.round(ticket.propina).toLocaleString('es-CO')}`, cols));
+    }
+    lines.push(...kvRow('TOTAL:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
+
+    if (ticket.metodoPago) {
+      lines.push(...wrapWords(`PAGO: ${ticket.metodoPago}`, cols));
+    }
+    if (ticket.efectivoRecibido && ticket.efectivoRecibido > 0) {
+      lines.push(...kvRow('RECIBIDO:', `$${Math.round(ticket.efectivoRecibido).toLocaleString('es-CO')}`, cols));
+      lines.push(...kvRow('CAMBIO:', `$${Math.round(ticket.cambio || 0).toLocaleString('es-CO')}`, cols));
     }
   }
 
   lines.push(line);
-  lines.push(`SUBTOTAL:      $${Math.round(ticket.subtotal).toLocaleString('es-CO')}`);
-  if (ticket.descuento && ticket.descuento > 0) {
-    lines.push(`DESCUENTO:    -$${Math.round(ticket.descuento).toLocaleString('es-CO')}`);
-  }
-  if (ticket.costoDomicilio && ticket.costoDomicilio > 0) {
-    lines.push(`DOMICILIO:     $${Math.round(ticket.costoDomicilio).toLocaleString('es-CO')}`);
-  }
-  if (ticket.propina && ticket.propina > 0) {
-    lines.push(`PROPINA:       $${Math.round(ticket.propina).toLocaleString('es-CO')}`);
-  }
-  lines.push(`TOTAL:         $${Math.round(ticket.total).toLocaleString('es-CO')}`);
+  lines.push(...centerWrapped(ticket.footer || cfg.mensajePieTicket || '¡Gracias por su compra!', cols));
+  return enforceCols(lines, cols);
+}
 
-  if (ticket.metodoPago) {
-    lines.push(`PAGO: ${ticket.metodoPago}`);
-  }
-  if (ticket.efectivoRecibido && ticket.efectivoRecibido > 0) {
-    lines.push(`RECIBIDO:      $${Math.round(ticket.efectivoRecibido).toLocaleString('es-CO')}`);
-    lines.push(`CAMBIO:        $${Math.round(ticket.cambio || 0).toLocaleString('es-CO')}`);
-  }
-
-  lines.push(line);
-  lines.push(center(ticket.footer || cfg.mensajePieTicket || '¡Gracias por su compra!'));
-
-  const fitted = lines.flatMap((l) => {
-    if (l.length <= cols) return [l];
-    const chunks: string[] = [];
-    for (let i = 0; i < l.length; i += cols) {
-      chunks.push(l.slice(i, i + cols));
-    }
-    return chunks;
-  });
-  fitted.push('\n\n\n');
-
-  return fitted.join('\n');
+export function formatPeripheralTestSlip(params: {
+  nombre: string;
+  conexion: string;
+  direccion: string;
+  anchoMm?: 58 | 80;
+}): string {
+  const cols = getPaperCols(params.anchoMm ?? 58);
+  const line = sepLine(cols, '-');
+  const lines = [
+    ...centerWrapped('ELIANA POS — PRUEBA 58MM', cols),
+    line,
+    ...wrapWords(`Equipo: ${params.nombre}`, cols),
+    ...wrapWords(`Tipo: ${params.conexion}`, cols),
+    ...wrapWords(`Ruta: ${params.direccion}`, cols),
+    ...wrapWords(`Hora: ${new Date().toLocaleTimeString('es-CO')}`, cols),
+    line,
+    ...centerWrapped('IMPRESION CORRECTA', cols),
+  ];
+  return enforceCols(lines, cols);
 }
 
 export interface ReciboCajaTicketData {
@@ -223,64 +256,60 @@ export function formatReciboCajaTicket(
   configOverride?: ElianaPosConfig
 ): string {
   const cfg = configOverride || loadElianaPosConfig();
-  const cols = cfg.anchoTicketMm === 58 ? 32 : 42;
-  const line = '-'.repeat(cols);
-  const center = (txt: string) => {
-    const clean = txt.slice(0, cols);
-    const pad = Math.max(0, Math.floor((cols - clean.length) / 2));
-    return ' '.repeat(pad) + clean;
-  };
+  const cols = getPaperCols(cfg.anchoTicketMm ?? 58);
+  const line = sepLine(cols, '-');
 
   const lines: string[] = [
-    center(cfg.nombreComercial || 'Eliana POS'),
-    cfg.nit ? center(`NIT: ${cfg.nit}`) : '',
-    cfg.direccion ? center(cfg.direccion) : '',
+    ...centerWrapped(cfg.nombreComercial || 'Eliana POS', cols),
+    ...(cfg.nit ? centerWrapped(`NIT: ${cfg.nit}`, cols) : []),
+    ...(cfg.direccion ? centerWrapped(cfg.direccion, cols) : []),
     line,
-    center('RECIBO DE CAJA'),
-    center(`No. ${recibo.consecutivo}`),
+    ...centerWrapped('RECIBO DE CAJA', cols),
+    ...centerWrapped(`No. ${recibo.consecutivo}`, cols),
     line,
-    `Fecha: ${recibo.fecha} ${recibo.hora}`,
-    `Caja:  ${recibo.cajaNombre}`,
-    `Entrega: ${recibo.cajeroNombre}`,
-    `Tipo:  ${recibo.clasificacion}`,
-  ].filter(Boolean);
+    ...wrapWords(`Fecha: ${recibo.fecha} ${recibo.hora}`, cols),
+    ...wrapWords(`Caja: ${recibo.cajaNombre}`, cols),
+    ...wrapWords(`Entrega: ${recibo.cajeroNombre}`, cols),
+    ...wrapWords(`Tipo: ${recibo.clasificacion}`, cols),
+  ];
 
-  if (recibo.categoria) {
-    lines.push(`Categ.: ${recibo.categoria}`);
-  }
-  if (recibo.beneficiario) {
-    lines.push(`Benef.: ${recibo.beneficiario}`);
-  }
+  if (recibo.categoria) lines.push(...wrapWords(`Categ.: ${recibo.categoria}`, cols));
+  if (recibo.beneficiario) lines.push(...wrapWords(`Benef.: ${recibo.beneficiario}`, cols));
   lines.push(line);
   if (recibo.itemsDetalle && recibo.itemsDetalle.length > 0) {
-    lines.push('DETALLE DE CONCEPTOS / INSUMOS:');
+    lines.push('DETALLE DE CONCEPTOS:');
     for (const it of recibo.itemsDetalle) {
       lines.push(
-        `- ${it.cantidad} ${it.unidad_medida} ${it.concepto}: $${Math.round(it.subtotal).toLocaleString('es-CO')}`
+        ...itemRow58(
+          it.cantidad,
+          `${it.unidad_medida} ${it.concepto}`,
+          `$${Math.round(it.subtotal).toLocaleString('es-CO')}`,
+          cols
+        )
       );
     }
   } else {
-    lines.push(`Concepto: ${recibo.concepto}`);
+    lines.push(...wrapWords(`Concepto: ${recibo.concepto}`, cols));
     if (recibo.cantidad && recibo.unidadMedida) {
-      lines.push(`Cant.: ${recibo.cantidad} ${recibo.unidadMedida}`);
+      lines.push(...wrapWords(`Cant.: ${recibo.cantidad} ${recibo.unidadMedida}`, cols));
       if (recibo.costoUnitario) {
-        lines.push(`Costo Unit.: $${Math.round(recibo.costoUnitario).toLocaleString('es-CO')}`);
+        lines.push(...kvRow('Costo Unit.:', `$${Math.round(recibo.costoUnitario).toLocaleString('es-CO')}`, cols));
       }
     }
   }
   lines.push(line);
-  lines.push(`VALOR ENTREGADO: $${Math.round(recibo.valor).toLocaleString('es-CO')} COP`);
+  lines.push(...kvRow('ENTREGADO:', `$${Math.round(recibo.valor).toLocaleString('es-CO')}`, cols));
 
-  if (recibo.clasificacion.toLowerCase().includes('préstamo') || recibo.clasificacion.toLowerCase().includes('prestamo') || recibo.clasificacion.toLowerCase().includes('anticipo')) {
-    lines.push('Soporte de anticipo/prestamo a empleado.');
+  if (/pr[eé]stamo|anticipo|cobrar/i.test(recibo.clasificacion)) {
+    lines.push(...wrapWords('Soporte anticipo/prestamo.', cols));
   }
 
   lines.push('');
-  lines.push('Recibi conforme: ________________');
-  lines.push('C.C. / Firma:    ________________');
-  lines.push(`Entregado por: ${recibo.cajeroNombre}`);
+  lines.push('Recibi conforme: _______________'.slice(0, cols));
+  lines.push('C.C. / Firma:    _______________'.slice(0, cols));
+  lines.push(...wrapWords(`Entregado: ${recibo.cajeroNombre}`, cols));
 
-  return fitLinesToCols(lines, cols);
+  return enforceCols(lines, cols);
 }
 
 export function formatSalidaEfectivoThermalTicket(
@@ -288,41 +317,42 @@ export function formatSalidaEfectivoThermalTicket(
   configOverride?: ElianaPosConfig
 ): string {
   const cfg = configOverride || loadElianaPosConfig();
-  const cols = cfg.anchoTicketMm === 58 ? 32 : 42;
-  const line = '-'.repeat(cols);
-  const center = (txt: string) => {
-    const clean = txt.slice(0, cols);
-    const pad = Math.max(0, Math.floor((cols - clean.length) / 2));
-    return ' '.repeat(pad) + clean;
-  };
+  const cols = getPaperCols(cfg.anchoTicketMm ?? 58);
+  const line = sepLine(cols, '-');
 
   const lines: string[] = [
-    center(cfg.nombreComercial || 'Eliana POS'),
-    center('TICKET SALIDA DE EFECTIVO'),
-    center(`Soporte: ${recibo.consecutivo}`),
+    ...centerWrapped(cfg.nombreComercial || 'Eliana POS', cols),
+    ...centerWrapped('SALIDA DE EFECTIVO', cols),
+    ...centerWrapped(`Soporte: ${recibo.consecutivo}`, cols),
     line,
-    `Fecha: ${recibo.fecha} ${recibo.hora}`,
-    `Caja:  ${recibo.cajaNombre}`,
-    `Cajero:${recibo.cajeroNombre}`,
-    `Clase: ${recibo.clasificacion}`,
-    recibo.categoria ? `Categ: ${recibo.categoria}` : '',
-    recibo.beneficiario ? `Benef: ${recibo.beneficiario}` : '',
+    ...wrapWords(`Fecha: ${recibo.fecha} ${recibo.hora}`, cols),
+    ...wrapWords(`Caja: ${recibo.cajaNombre}`, cols),
+    ...wrapWords(`Cajero: ${recibo.cajeroNombre}`, cols),
+    ...wrapWords(`Clase: ${recibo.clasificacion}`, cols),
+    ...(recibo.categoria ? wrapWords(`Categ: ${recibo.categoria}`, cols) : []),
+    ...(recibo.beneficiario ? wrapWords(`Benef: ${recibo.beneficiario}`, cols) : []),
     line,
-  ].filter(Boolean);
+  ];
 
   if (recibo.itemsDetalle && recibo.itemsDetalle.length > 0) {
     for (const it of recibo.itemsDetalle) {
-      lines.push(`${it.cantidad} ${it.unidad_medida} ${it.concepto}`);
-      lines.push(`   $${Math.round(it.valor_unitario).toLocaleString('es-CO')} -> $${Math.round(it.subtotal).toLocaleString('es-CO')}`);
+      lines.push(
+        ...itemRow58(
+          it.cantidad,
+          `${it.unidad_medida} ${it.concepto}`,
+          `$${Math.round(it.subtotal).toLocaleString('es-CO')}`,
+          cols
+        )
+      );
     }
   } else {
-    lines.push(`Concepto: ${recibo.concepto}`);
+    lines.push(...wrapWords(`Concepto: ${recibo.concepto}`, cols));
   }
   lines.push(line);
-  lines.push(`TOTAL RETIRADO: $${Math.round(recibo.valor).toLocaleString('es-CO')} COP`);
+  lines.push(...kvRow('TOTAL RETIRADO:', `$${Math.round(recibo.valor).toLocaleString('es-CO')}`, cols));
   lines.push(line);
 
-  return fitLinesToCols(lines, cols);
+  return enforceCols(lines, cols);
 }
 
 export type PrintablePdfCategory =
@@ -617,7 +647,7 @@ export async function sendRawTicketOutput(
       consecutivo: pdfMeta.consecutivo,
       prefix: pdfMeta.prefix || title,
       rawText,
-      anchoMm: cfg.anchoTicketMm || 80,
+      anchoMm: cfg.anchoTicketMm || 58,
     });
   }
 
@@ -640,9 +670,9 @@ export async function sendRawTicketOutput(
     }
 
     if (typeof window !== 'undefined') {
-      const win = window.open('', '_blank', 'width=340,height=600');
+      const win = window.open('', '_blank', 'width=320,height=600');
       if (win) {
-        const mm = cfg.anchoTicketMm || 80;
+        const mm = cfg.anchoTicketMm || 58;
         win.document.write(`
           <html>
             <head>
@@ -691,7 +721,7 @@ export async function printSalidaEfectivoTicket(
     consecutivo: recibo.consecutivo,
     prefix: 'RECIBO_CAJA',
     rawText: reciboRaw,
-    anchoMm: cfg.anchoTicketMm || 80,
+    anchoMm: cfg.anchoTicketMm || 58,
   });
 
   const thermalRaw = formatSalidaEfectivoThermalTicket(recibo, cfg);
@@ -951,6 +981,25 @@ export async function lanRemotePrint(
   }
 }
 
+export async function lanRemoteOpenDrawer(
+  targetHostIp: string,
+  payload: { printerIp: string; model?: string }
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(`${normalizeLanBaseUrl(targetHostIp)}/lan/open-drawer`, {
+      method: 'POST',
+      headers: getLanHeaders(),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const data = (await res.json()) as { success?: boolean; error?: string };
+    return data.success ? { ok: true } : { ok: false, error: data.error || 'Error abriendo monedero por LAN' };
+  } catch (err: unknown) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Sin conexión con terminal de monedero' };
+  }
+}
+
 export async function lanGetPendingOps(
   ipCajaPrincipal: string
 ): Promise<Array<Record<string, unknown>>> {
@@ -1199,19 +1248,24 @@ function fmtStripTime(iso?: string | null): string {
   }
 }
 
-export function formatDetailedSalesStripTicket(input: DetailedSalesStripInput): string {
+export function formatDetailedSalesStripTicket(
+  input: DetailedSalesStripInput,
+  configOverride?: ElianaPosConfig
+): string {
+  const cfg = configOverride || loadElianaPosConfig();
+  const cols = getPaperCols(cfg.anchoTicketMm ?? 58);
   const lines: string[] = [];
-  const sep = '------------------------------------------';
-  const dsep = '==========================================';
+  const sep = sepLine(cols, '-');
+  const dsep = sepLine(cols, '=');
 
-  lines.push('CARNES & ASADOS LA FINCA');
-  lines.push('TIRA DETALLADA DE VENTAS (F5)');
+  lines.push(...centerWrapped(cfg.nombreComercial || 'CARNES & ASADOS LA FINCA', cols));
+  lines.push(...centerWrapped('TIRA DETALLADA DE VENTAS (F5)', cols));
   lines.push(dsep);
-  lines.push(`Fecha:    ${input.fecha}`);
-  lines.push(`Alcance:  ${input.scopeLabel}`);
-  lines.push(`Caja:     ${input.cajaActual}`);
-  lines.push(`Usuario:  ${input.impresoPor}`);
-  lines.push(`Impreso:  ${fmtStripTime(new Date().toISOString())}`);
+  lines.push(...wrapWords(`Fecha: ${input.fecha}`, cols));
+  lines.push(...wrapWords(`Alcance: ${input.scopeLabel}`, cols));
+  lines.push(...wrapWords(`Caja: ${input.cajaActual}`, cols));
+  lines.push(...wrapWords(`Usuario: ${input.impresoPor}`, cols));
+  lines.push(...wrapWords(`Impreso: ${fmtStripTime(new Date().toISOString())}`, cols));
   lines.push(dsep);
 
   const sessionMap = new Map<string, DetailedSalesStripSession>();
@@ -1219,7 +1273,6 @@ export function formatDetailedSalesStripTicket(input: DetailedSalesStripInput): 
     if (s?.id) sessionMap.set(s.id, s);
   }
 
-  // Agrupar órdenes por sesión / turno
   const groups = new Map<string, { title: string; ordenes: DetailedSalesStripOrder[] }>();
   for (const o of input.ordenes) {
     const sid = o.sesion_caja_id || '';
@@ -1228,7 +1281,7 @@ export function formatDetailedSalesStripTicket(input: DetailedSalesStripInput): 
     if (!groups.has(key)) {
       const title = ses
         ? `TURNO #${ses.numero_turno || 1} | ${ses.caja_nombre || o.caja_nombre || 'CAJA'} (${ses.cajero_nombre || o.cajero_nombre || 'Cajero'}) ${fmtStripTime(ses.hora_apertura)}-${ses.hora_cierre ? fmtStripTime(ses.hora_cierre) : 'ACTIVO'}`
-        : `SIN TURNO ASIGNADO | ${o.caja_nombre || 'GENERAL'}`;
+        : `SIN TURNO | ${o.caja_nombre || 'GENERAL'}`;
       groups.set(key, { title, ordenes: [] });
     }
     groups.get(key)!.ordenes.push(o);
@@ -1248,7 +1301,7 @@ export function formatDetailedSalesStripTicket(input: DetailedSalesStripInput): 
 
   for (const grp of Array.from(groups.values())) {
     lines.push('');
-    lines.push(grp.title);
+    lines.push(...wrapWords(grp.title, cols));
     lines.push(sep);
 
     const sorted = [...grp.ordenes].sort((a, b) =>
@@ -1268,33 +1321,40 @@ export function formatDetailedSalesStripTicket(input: DetailedSalesStripInput): 
             ? `Domicilio${o.cliente_direccion ? ` (${o.cliente_direccion})` : ''}`
             : 'Mostrador';
 
-      lines.push(`${o.consecutivo}  [${horaPago}]  ${canalTxt}`);
+      lines.push(...wrapWords(`${o.consecutivo} [${horaPago}] ${canalTxt}`, cols));
       lines.push(
-        `Caja: ${o.caja_nombre || '-'} | Caj: ${o.cajero_nombre || '-'} | Mes: ${o.mesero_nombre || 'N/A'}`
+        ...wrapWords(
+          `${o.caja_nombre || '-'} | Caj:${o.cajero_nombre || '-'} | Mes:${o.mesero_nombre || 'N/A'}`,
+          cols
+        )
       );
       if (o.cliente_nombre) {
-        lines.push(`Cli: ${o.cliente_nombre}${o.cliente_telefono ? ` (${o.cliente_telefono})` : ''}`);
+        lines.push(...wrapWords(`Cli: ${o.cliente_nombre}${o.cliente_telefono ? ` (${o.cliente_telefono})` : ''}`, cols));
       }
 
       const items = (o.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
       for (const it of items) {
-        const cant = Number(it.cantidad || 1);
-        const unit = fmtStripMoney(Number(it.precio_unitario || 0));
-        const sub = fmtStripMoney(Number(it.subtotal || 0));
-        lines.push(`  ${cant}x ${String(it.nombre_producto || '').slice(0, 22).padEnd(22)} ${unit} = ${sub}`);
+        lines.push(
+          ...itemRow58(
+            Number(it.cantidad || 1),
+            String(it.nombre_producto || ''),
+            fmtStripMoney(Number(it.subtotal || 0)),
+            cols
+          )
+        );
       }
 
       if (Number(o.descuento || 0) > 0) {
-        lines.push(`  Desc: -${fmtStripMoney(Number(o.descuento || 0))}`);
+        lines.push(...kvRow('Desc:', `-${fmtStripMoney(Number(o.descuento || 0))}`, cols));
         granDesc += Number(o.descuento || 0);
       }
       if (Number(o.propina || 0) > 0) {
-        lines.push(`  Propina: ${fmtStripMoney(Number(o.propina || 0))}`);
+        lines.push(...kvRow('Propina:', fmtStripMoney(Number(o.propina || 0)), cols));
         granPropina += Number(o.propina || 0);
       }
 
       if (isConsumo) {
-        lines.push(`  MEDIO: CONSUMO INTERNO (${fmtStripMoney(o.gran_total)})`);
+        lines.push(...kvRow('CONSUMO INT:', fmtStripMoney(o.gran_total), cols));
         granConsumo += Number(o.gran_total || 0);
         consumosList.push(o);
       } else {
@@ -1315,12 +1375,12 @@ export function formatDetailedSalesStripTicket(input: DetailedSalesStripInput): 
         if (dat > 0) medios.push(`DAT:${fmtStripMoney(dat)}`);
         if (trf > 0) medios.push(`TRF:${fmtStripMoney(trf)}`);
         if (cred > 0) medios.push(`CRED:${fmtStripMoney(cred)}`);
-        lines.push(`  PAGO: ${medios.length > 0 ? medios.join(' | ') : o.metodo_pago || 'EFECTIVO'}`);
-        lines.push(`  TOTAL FACTURA: ${fmtStripMoney(o.gran_total)}`);
+        lines.push(...wrapWords(`PAGO: ${medios.length > 0 ? medios.join(' | ') : o.metodo_pago || 'EFECTIVO'}`, cols));
+        lines.push(...kvRow('TOTAL FAC:', fmtStripMoney(o.gran_total), cols));
       }
       lines.push(sep);
     }
-    lines.push(`SUBTOTAL TURNO (${sorted.length} fac): ${fmtStripMoney(turnoTotal)}`);
+    lines.push(...kvRow(`SUBT. TURNO (${sorted.length}):`, fmtStripMoney(turnoTotal), cols));
     lines.push(dsep);
   }
 
@@ -1330,9 +1390,12 @@ export function formatDetailedSalesStripTicket(input: DetailedSalesStripInput): 
     lines.push(sep);
     for (const d of input.devoluciones) {
       lines.push(
-        `${d.orden_consecutivo || '-'} | ${d.nombre_producto || 'Ticket completo'} | -${fmtStripMoney(d.valor_devuelto)} (${d.metodo_reembolso || 'EFECTIVO'})`
+        ...wrapWords(
+          `${d.orden_consecutivo || '-'} | ${d.nombre_producto || 'Ticket'} | -${fmtStripMoney(d.valor_devuelto)}`,
+          cols
+        )
       );
-      if (d.motivo) lines.push(`  Motivo: ${d.motivo}`);
+      if (d.motivo) lines.push(...wrapWords(`Motivo: ${d.motivo}`, cols, '  '));
     }
   }
 
@@ -1341,7 +1404,7 @@ export function formatDetailedSalesStripTicket(input: DetailedSalesStripInput): 
     lines.push(`CONSUMOS INTERNOS (${consumosList.length})`);
     lines.push(sep);
     for (const c of consumosList) {
-      lines.push(`${c.consecutivo} | ${c.cliente_nombre || 'Personal'} | ${fmtStripMoney(c.gran_total)}`);
+      lines.push(...kvRow(`${c.consecutivo} ${c.cliente_nombre || ''}`.trim(), fmtStripMoney(c.gran_total), cols));
     }
   }
 
@@ -1350,7 +1413,9 @@ export function formatDetailedSalesStripTicket(input: DetailedSalesStripInput): 
     lines.push(`VENTAS A CREDITO (${creditosList.length})`);
     lines.push(sep);
     for (const cr of creditosList) {
-      lines.push(`${cr.consecutivo} | ${cr.cliente_nombre || 'Cliente'} | ${fmtStripMoney(cr.pago_credito || cr.gran_total)}`);
+      lines.push(
+        ...kvRow(`${cr.consecutivo} ${cr.cliente_nombre || ''}`.trim(), fmtStripMoney(cr.pago_credito || cr.gran_total), cols)
+      );
     }
   }
 
@@ -1358,23 +1423,21 @@ export function formatDetailedSalesStripTicket(input: DetailedSalesStripInput): 
   lines.push('');
   lines.push(dsep);
   lines.push('RESUMEN GENERAL DE VENTAS');
-  lines.push(`Facturas Venta:      ${input.ordenes.filter((o) => o.metodo_pago !== 'CONSUMO_INTERNO').length}`);
-  lines.push(`Efectivo:            ${fmtStripMoney(granEf)}`);
-  lines.push(`Datafono:            ${fmtStripMoney(granDat)}`);
-  lines.push(`Transferencias:      ${fmtStripMoney(granTrf)}`);
-  lines.push(`Creditos:            ${fmtStripMoney(granCred)}`);
-  lines.push(`Propinas:            ${fmtStripMoney(granPropina)}`);
-  lines.push(`Descuentos:         -${fmtStripMoney(granDesc)}`);
-  lines.push(`Consumos Internos:   ${fmtStripMoney(granConsumo)}`);
-  lines.push(`Devoluciones:       -${fmtStripMoney(totalDevoluciones)}`);
+  lines.push(...kvRow('Facturas Venta:', String(input.ordenes.filter((o) => o.metodo_pago !== 'CONSUMO_INTERNO').length), cols));
+  lines.push(...kvRow('Efectivo:', fmtStripMoney(granEf), cols));
+  lines.push(...kvRow('Datafono:', fmtStripMoney(granDat), cols));
+  lines.push(...kvRow('Transferencias:', fmtStripMoney(granTrf), cols));
+  lines.push(...kvRow('Creditos:', fmtStripMoney(granCred), cols));
+  lines.push(...kvRow('Propinas:', fmtStripMoney(granPropina), cols));
+  lines.push(...kvRow('Descuentos:', `-${fmtStripMoney(granDesc)}`, cols));
+  lines.push(...kvRow('Consumos Int.:', fmtStripMoney(granConsumo), cols));
+  lines.push(...kvRow('Devoluciones:', `-${fmtStripMoney(totalDevoluciones)}`, cols));
   lines.push(sep);
-  lines.push(`TOTAL BRUTO VENTAS:  ${fmtStripMoney(granTotalDia)}`);
-  lines.push(`TOTAL NETO (-DEV):   ${fmtStripMoney(Math.max(0, granTotalDia - totalDevoluciones))}`);
+  lines.push(...kvRow('TOTAL BRUTO:', fmtStripMoney(granTotalDia), cols));
+  lines.push(...kvRow('TOTAL NETO:', fmtStripMoney(Math.max(0, granTotalDia - totalDevoluciones)), cols));
   lines.push(dsep);
-  lines.push('');
-  lines.push('');
 
-  return lines.join('\n');
+  return enforceCols(lines, cols);
 }
 
 export async function printDetailedSalesStrip(

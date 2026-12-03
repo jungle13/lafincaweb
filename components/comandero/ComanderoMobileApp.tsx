@@ -9,7 +9,10 @@ import ComanderoLanSetupScreen from '@/components/comandero/ComanderoLanSetupScr
 import ComanderoPinScreen from '@/components/comandero/ComanderoPinScreen';
 import ComanderoTablesScreen from '@/components/comandero/ComanderoTablesScreen';
 import ComanderoOrderScreen from '@/components/comandero/ComanderoOrderScreen';
-import KitchenKanbanBoard from '@/components/cocina/KitchenKanbanBoard';
+import KitchenKanbanBoard, {
+  mergeKdsOrdenesWithPendingLocks,
+  type PendingKdsMove,
+} from '@/components/cocina/KitchenKanbanBoard';
 import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
 import {
@@ -69,6 +72,8 @@ export default function ComanderoMobileApp() {
   const mutationChainRef = useRef<Promise<void>>(Promise.resolve());
   const pollCycleRef = useRef(0);
   const debouncedSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openingOrderLockRef = useRef(false);
+  const pendingKdsMovesRef = useRef<Record<string, PendingKdsMove>>({});
   const hasCatalogRef = useRef(false);
   hasCatalogRef.current = state.productos.length > 0 && state.operarios.length > 0;
 
@@ -133,8 +138,11 @@ export default function ComanderoMobileApp() {
       }
       setState((prev) => ({
         mesas: res.state.mesas,
-        // No pisar el carrito optimista mientras haya mutaciones en vuelo
-        ordenes: inFlightMutationsRef.current > 0 ? prev.ordenes : res.state.ordenes,
+        // No pisar el carrito optimista mientras haya mutaciones en vuelo ni los movimientos KDS recientes
+        ordenes:
+          inFlightMutationsRef.current > 0
+            ? prev.ordenes
+            : mergeKdsOrdenesWithPendingLocks(res.state.ordenes, pendingKdsMovesRef.current),
         productos: res.isLite || res.state.productos.length === 0 ? prev.productos : res.state.productos,
         operarios: res.isLite || res.state.operarios.length === 0 ? prev.operarios : res.state.operarios,
         cajasCatalogo: res.state.cajasCatalogo || prev.cajasCatalogo,
@@ -276,7 +284,7 @@ export default function ComanderoMobileApp() {
   };
 
   const handleOpenMesa = async (mesa: PosMesa) => {
-    if (!activeWaiter) return;
+    if (!activeWaiter || openingOrderLockRef.current) return;
     if (mesa.orden_activa_id) {
       setActiveOrdenId(mesa.orden_activa_id);
       return;
@@ -291,6 +299,7 @@ export default function ComanderoMobileApp() {
       return;
     }
 
+    openingOrderLockRef.current = true;
     setBusy(true);
     try {
       const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
@@ -319,12 +328,14 @@ export default function ComanderoMobileApp() {
         setActiveOrdenId(targetId);
       }
     } finally {
+      openingOrderLockRef.current = false;
       setBusy(false);
     }
   };
 
   const handleCreateParaLlevar = async () => {
-    if (!activeWaiter) return;
+    if (!activeWaiter || openingOrderLockRef.current) return;
+    openingOrderLockRef.current = true;
     setBusy(true);
     try {
       const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
@@ -340,6 +351,7 @@ export default function ComanderoMobileApp() {
       await syncFromServer();
       if (res.orden?.id) setActiveOrdenId(res.orden.id);
     } finally {
+      openingOrderLockRef.current = false;
       setBusy(false);
     }
   };
@@ -537,6 +549,35 @@ export default function ComanderoMobileApp() {
     }
   };
 
+  const handleCancelUncommandedOrder = async () => {
+    if (!activeOrden) return;
+    const hasCommanded = (activeOrden.items || []).some(
+      (it) => it.estado_comanda === 'COMANDADO' || Boolean(it.comandado_at)
+    );
+    if (hasCommanded) {
+      notify('err', 'Este ticket ya fue comandado; requiere autorización en Caja.');
+      return;
+    }
+    const targetId = idMapRef.current[activeOrden.id] || activeOrden.id;
+    setBusy(true);
+    try {
+      const res = await sendComanderoOpSmart(lanConfig, 'ANULAR_ORDEN_COMPLETA', {
+        orden_id: targetId,
+        motivo: 'Ticket sin comandar cancelado desde comandero',
+      });
+      if (!res.success) {
+        notify('err', res.error || 'No se pudo cancelar el ticket.');
+        return;
+      }
+      activeMesaNumeroRef.current = null;
+      setActiveOrdenId(null);
+      await syncFromServer(false);
+      notify('ok', 'Ticket cancelado y mesa liberada.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSendComanda = async () => {
     if (!activeOrden || !activeWaiter) return;
     setBusy(true);
@@ -689,16 +730,25 @@ export default function ComanderoMobileApp() {
             onBack={() => setShowKitchenKanban(false)}
             backLabel="Salir de Cocina"
             onMoveEstado={async (ordenId, nextEstado) => {
+              pendingKdsMovesRef.current[ordenId] = {
+                estado: nextEstado,
+                expiresAt: Date.now() + 8000,
+              };
               setState((prev) => ({
                 ...prev,
                 ordenes: prev.ordenes.map((o) =>
-                  o.id === ordenId ? { ...o, estado_cocina: nextEstado } : o
+                  o.id === ordenId
+                    ? { ...o, estado_cocina: nextEstado, cocina_updated_at: new Date().toISOString() }
+                    : o
                 ),
               }));
-              await sendComanderoOpSmart(lanConfig, 'AVANZAR_KDS_COCINA', {
+              const res = await sendComanderoOpSmart(lanConfig, 'AVANZAR_KDS_COCINA', {
                 orden_id: ordenId,
                 estado_cocina: nextEstado,
               });
+              if (!res.success) {
+                delete pendingKdsMovesRef.current[ordenId];
+              }
               void syncFromServer();
             }}
           />
@@ -736,6 +786,7 @@ export default function ComanderoMobileApp() {
           onPrintPrecuenta={() => void handlePrintPrecuenta()}
           onTransferMesa={(num) => void handleTransferMesa(num)}
           onUnirMesa={(num) => void handleUnirMesa(num)}
+          onCancelUncommandedOrder={() => void handleCancelUncommandedOrder()}
         />
       ) : (
         <ComanderoTablesScreen

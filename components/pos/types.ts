@@ -12,6 +12,10 @@ export interface PosDispositivo {
   direccion: string;
   rol_uso: 'RECIBOS_CAJA' | 'COMANDAS_COCINA' | 'AMBOS' | 'KDS_COCINA' | 'SIN_ASIGNAR';
   caja_asignada_id?: string | null;
+  caja_host_usb_id?: string | null;
+  host_ip_lan?: string | null;
+  nombre_monedero?: string | null;
+  modelo_monedero?: string | null;
   tiene_monedero_rj11: boolean;
   modelo_hardware: string;
   ancho_papel: number;
@@ -124,6 +128,9 @@ export interface PosCaja {
   vinculada?: boolean;
   turno_abierto?: boolean;
   password_hash?: string;
+  impresora_recibos_id?: string | null;
+  impresora_comandas_id?: string | null;
+  monedero_dispositivo_id?: string | null;
 }
 
 export interface PosOrden {
