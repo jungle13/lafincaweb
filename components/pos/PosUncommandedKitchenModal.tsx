@@ -18,6 +18,8 @@ const NOTAS_RAPIDAS_COCINA = [
   'Para llevar ya',
 ];
 
+type ModalZone = 'INPUT' | 'CHIPS' | 'BTN_CANCEL' | 'BTN_CONFIRM';
+
 export default function PosUncommandedKitchenModal({
   isOpen,
   busy = false,
@@ -26,34 +28,126 @@ export default function PosUncommandedKitchenModal({
   onConfirmAndSend,
 }: PosUncommandedKitchenModalProps) {
   const [nota, setNota] = useState('');
+  const [zone, setZone] = useState<ModalZone>('INPUT');
+  const [chipIdx, setChipIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const chipRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const confirmBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setNota('');
+    setZone('INPUT');
+    setChipIdx(0);
     const t = setTimeout(() => {
       inputRef.current?.focus();
-    }, 50);
+    }, 30);
     return () => clearTimeout(t);
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (zone === 'INPUT') inputRef.current?.focus();
+    else if (zone === 'CHIPS') chipRefs.current[chipIdx]?.focus();
+    else if (zone === 'BTN_CANCEL') cancelBtnRef.current?.focus();
+    else if (zone === 'BTN_CONFIRM') confirmBtnRef.current?.focus();
+  }, [isOpen, zone, chipIdx]);
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (busy) return;
     await onConfirmAndSend(nota.trim());
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      return;
+    }
+
+    if (zone === 'INPUT') {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        setZone('CHIPS');
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleSubmit();
+      }
+      return;
+    }
+
+    if (zone === 'CHIPS') {
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        setChipIdx((i) => (i + 1) % NOTAS_RAPIDAS_COCINA.length);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        e.stopPropagation();
+        setChipIdx((i) => (i - 1 + NOTAS_RAPIDAS_COCINA.length) % NOTAS_RAPIDAS_COCINA.length);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        setZone('INPUT');
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        setZone('BTN_CONFIRM');
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        setNota(NOTAS_RAPIDAS_COCINA[chipIdx]);
+        setZone('BTN_CONFIRM');
+      }
+      return;
+    }
+
+    if (zone === 'BTN_CANCEL') {
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        e.stopPropagation();
+        setZone('BTN_CONFIRM');
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        setZone('CHIPS');
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+      return;
+    }
+
+    if (zone === 'BTN_CONFIRM') {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        e.stopPropagation();
+        setZone('BTN_CANCEL');
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        setZone('CHIPS');
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleSubmit();
+      }
+    }
   };
 
   return (
     <div
       data-pos-modal="true"
       className="fixed inset-0 z-[10012] bg-zinc-950/55 flex items-center justify-center p-4"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          onClose();
-        }
-      }}
+      onKeyDown={handleKeyDown}
     >
       <form
         onSubmit={(e) => void handleSubmit(e)}
@@ -103,22 +197,33 @@ export default function PosUncommandedKitchenModal({
             ref={inputRef}
             type="text"
             value={nota}
+            onFocus={() => setZone('INPUT')}
             onChange={(e) => setNota(e.target.value)}
             placeholder='Ej: "Preparar a la 1:30 PM", "Para llevar ya"...'
-            className="w-full px-3 py-2.5 border border-zinc-300 focus:border-zinc-900 rounded-lg text-sm font-medium text-zinc-900 outline-none"
+            className={`w-full px-3 py-2.5 border rounded-lg text-sm font-medium text-zinc-900 outline-none ${
+              zone === 'INPUT' ? 'border-blue-600 ring-2 ring-blue-500/30' : 'border-zinc-300'
+            }`}
           />
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {NOTAS_RAPIDAS_COCINA.map((n) => (
+          {NOTAS_RAPIDAS_COCINA.map((n, idx) => (
             <button
               key={n}
+              ref={(el) => {
+                chipRefs.current[idx] = el;
+              }}
               type="button"
               onClick={() => {
                 setNota(n);
-                inputRef.current?.focus();
+                setChipIdx(idx);
+                setZone('BTN_CONFIRM');
               }}
-              className="px-2.5 py-1 rounded-md bg-zinc-100 hover:bg-zinc-200 border border-zinc-200 text-[11px] font-medium text-zinc-700 cursor-pointer"
+              className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer outline-none ${
+                zone === 'CHIPS' && chipIdx === idx
+                  ? 'bg-blue-50 border-blue-600 text-blue-900 ring-2 ring-blue-500/30'
+                  : 'bg-zinc-100 hover:bg-zinc-200 border-zinc-200 text-zinc-700'
+              }`}
             >
               {n}
             </button>
@@ -127,19 +232,25 @@ export default function PosUncommandedKitchenModal({
 
         <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-200">
           <button
+            ref={cancelBtnRef}
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-xs font-semibold text-zinc-700 cursor-pointer"
+            className={`px-4 py-2 rounded-lg bg-white hover:bg-zinc-100 border text-xs font-semibold text-zinc-700 cursor-pointer outline-none ${
+              zone === 'BTN_CANCEL' ? 'border-zinc-900 ring-2 ring-zinc-400' : 'border-zinc-300'
+            }`}
           >
             Cancelar (ESC)
           </button>
           <button
+            ref={confirmBtnRef}
             type="submit"
             disabled={busy}
-            className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            className={`px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer outline-none ${
+              zone === 'BTN_CONFIRM' ? 'ring-2 ring-offset-1 ring-emerald-700' : ''
+            }`}
           >
             <ChefHat className="w-3.5 h-3.5" />
-            <span>{busy ? 'Enviando y Cobrando...' : 'Enviar Comanda y Cobrar (ENTER)'}</span>
+            <span>{busy ? 'Enviando...' : 'Enviar Comanda (ENTER)'}</span>
           </button>
         </div>
       </form>

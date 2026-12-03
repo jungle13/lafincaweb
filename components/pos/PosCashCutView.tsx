@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { AlertTriangle, CheckCircle2, Download, Printer, ShieldCheck, Unlock } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
+import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import type { ElianaPosConfig } from '@/lib/posConfig';
 import { openCashDrawer, printThermalTicket } from '@/lib/posHardwareBridge';
@@ -101,7 +102,7 @@ export default function PosCashCutView({
       salidasDiaCaja -
       devolucionesEfectivoHoy
   );
-  const efectivoEsperado = Math.max(0, efectivoEsperadoRaw);
+  const efectivoEsperado = roundToColombianCash50(Math.max(0, efectivoEsperadoRaw)).rounded;
 
   const totalCreditoTurno = Number(resumenDia.totalCredito || 0);
   const totalVendidoTurno =

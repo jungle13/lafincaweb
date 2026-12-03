@@ -90,22 +90,7 @@ const CATEGORIAS_POR_CLASIFICACION: Record<string, string[]> = {
   ],
 };
 
-const CAJEROS_OFICIALES = [
-  'JOHANNA',
-  'MARIA',
-  'CAROLINA',
-  'DANIELA',
-  'LUCERO',
-  'ANTONIO',
-  'NEYMAR',
-  'SALÓN',
-];
-
-const CAJAS_OFICIALES = [
-  'Caja 1',
-  'Caja 2',
-  'Caja 3',
-];
+// Listas de cajeros y cajas se obtienen dinámicamente desde BD (libro_caja_usuarios y pos_cajas)
 
 function formatDateTitle(fechaStr: string): string {
   if (!fechaStr) return '';
@@ -171,7 +156,7 @@ export default function LibrosApoyoContent({
   const [sesiones, setSesiones] = useState<LibroCajaSesion[]>(() => cached?.sesiones || []);
   const [usuarios, setUsuarios] = useState<LibroCajaUsuario[]>(() => cached?.usuarios || []);
   const [categoriasList, setCategoriasList] = useState<string[]>(() => cached?.categorias || []);
-  const [responsablesList, setResponsablesList] = useState<string[]>(() => cached?.responsables || CAJEROS_OFICIALES);
+  const [responsablesList, setResponsablesList] = useState<string[]>(() => cached?.responsables || []);
   const [conceptosSugeridos, setConceptosSugeridos] = useState<string[]>(() => cached?.conceptosSugeridos || []);
 
   // Conexión con Períodos Contables
@@ -501,7 +486,11 @@ export default function LibrosApoyoContent({
       setSesiones(json.sesiones || []);
       setUsuarios(json.usuarios || []);
       setCategoriasList(json.categorias || []);
-      setResponsablesList(json.responsables?.length ? json.responsables : CAJEROS_OFICIALES);
+      setResponsablesList(
+        json.responsables?.length
+          ? json.responsables
+          : (json.usuarios || []).map((u: LibroCajaUsuario) => u.nombre_cajero).filter(Boolean)
+      );
       setConceptosSugeridos(json.conceptosSugeridos || []);
       if (json.posDiaResumen) setPosDiaResumen(json.posDiaResumen);
       if (Array.isArray(json.bitacoraDia)) setBitacoraDia(json.bitacoraDia);
@@ -513,7 +502,9 @@ export default function LibrosApoyoContent({
         sesiones: json.sesiones || [],
         usuarios: json.usuarios || [],
         categorias: json.categorias || [],
-        responsables: json.responsables || CAJEROS_OFICIALES,
+        responsables:
+          json.responsables ||
+          (json.usuarios || []).map((u: LibroCajaUsuario) => u.nombre_cajero).filter(Boolean),
         conceptosSugeridos: json.conceptosSugeridos || [],
       });
     } catch (err: any) {
@@ -1686,7 +1677,7 @@ export default function LibrosApoyoContent({
                       const entradasSes = sesStats ? Number(sesStats.entradasEfectivo || 0) : 0;
                       const salidasSes = sesStats ? Number(sesStats.salidasEfectivo || 0) : Number(ses.total_salidas || 0);
 
-                      const efectivoEsperadoSes = baseIni + vEfectivo + entradasSes - salidasSes;
+                      const efectivoEsperadoSes = Math.round((baseIni + vEfectivo + entradasSes - salidasSes) / 50) * 50;
                       const efectivoContadoSes = Number(ses.efectivo_cierre || 0);
                       const posTurno = sesStats ? Number(sesStats.totalVendido || 0) : Number(ses.venta_pos || 0);
                       const cantOrdenesSes = sesStats ? Number(sesStats.cantidadOrdenes || 0) : 0;
@@ -2675,7 +2666,10 @@ export default function LibrosApoyoContent({
               onChange={(e) => setCajeroActivo(e.target.value)}
               className="w-full h-10 px-3 rounded-lg border border-slate-200 text-sm bg-white"
             >
-              {CAJEROS_OFICIALES.map((c) => (
+              {(usuarios.length > 0
+                ? usuarios.map((u) => u.nombre_cajero)
+                : responsablesList
+              ).map((c) => (
                 <option key={c} value={c}>{c}</option>
               ))}
             </select>

@@ -103,16 +103,8 @@ export interface LibroCajaKPIs {
   }[];
 }
 
-export function extractResponsableFromSoporte(soporteRaw: string, fallback = 'JOHANNA'): string {
+export function extractResponsableFromSoporte(soporteRaw: string, fallback = 'ADMINISTRACION'): string {
   const s = String(soporteRaw || '').toUpperCase().trim();
-  if (s.includes('JOHANNA')) return 'JOHANNA';
-  if (s.includes('MARIA') || s.includes('MARÍA')) return 'MARIA';
-  if (s.includes('CAROLINA')) return 'CAROLINA';
-  if (s.includes('DANIELA')) return 'DANIELA';
-  if (s.includes('LUCERO')) return 'LUCERO';
-  if (s.includes('ANTONIO')) return 'ANTONIO';
-  if (s.includes('NEYMAR')) return 'NEYMAR';
-  if (s.includes('SALON') || s.includes('SALÓN')) return 'SALÓN';
   if (s.includes('/')) {
     return s.split('/').pop()?.trim() || fallback;
   }
@@ -464,7 +456,7 @@ export async function recalcularHojaDiaria(fecha: string, tipoLibro: string = 'C
       total_ajustes: totalAjustes,
       efectivo_fisico_cierre: fisico,
       diferencia_cuadre: diferencia,
-      responsables_dia: Array.from(respSet).join(' / ') || 'JOHANNA',
+      responsables_dia: Array.from(respSet).join(' / ') || 'CAJA PRINCIPAL',
       estado: estadoDia,
       observaciones: '',
     });

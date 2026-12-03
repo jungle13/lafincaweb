@@ -554,13 +554,38 @@ function isComanderoTerminal(cfg: ElianaPosConfig): boolean {
   return false;
 }
 
-async function sendRawTicketOutput(
+const recentPrintFingerprints = new Map<string, number>();
+const printQueueByPrinter = new Map<string, Promise<unknown>>();
+const PRINT_DEDUP_WINDOW_MS = 10000;
+
+export function computePrintFingerprint(printerKey: string, title: string, rawText: string): string {
+  const normalizedTitle = (title || '').trim().toUpperCase();
+  const normalizedBody = (rawText || '').replace(/\s+/g, ' ').trim();
+  return `${printerKey}::${normalizedTitle}::${normalizedBody.slice(0, 400)}::${normalizedBody.length}`;
+}
+
+export function clearPrintGuardCache(): void {
+  recentPrintFingerprints.clear();
+}
+
+function enqueueSerializedPrint<T>(printerKey: string, job: () => Promise<T>): Promise<T> {
+  const prev = printQueueByPrinter.get(printerKey) || Promise.resolve();
+  const next = prev.then(job, job);
+  printQueueByPrinter.set(
+    printerKey,
+    next.catch(() => {})
+  );
+  return next;
+}
+
+export async function sendRawTicketOutput(
   title: string,
   rawText: string,
   cfg: ElianaPosConfig,
   printerIpOverride?: string,
-  pdfMeta?: { categoria: PrintablePdfCategory; consecutivo: string; prefix?: string }
-): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string }> {
+  pdfMeta?: { categoria: PrintablePdfCategory; consecutivo: string; prefix?: string },
+  options?: { allowDuplicate?: boolean }
+): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string; deduplicated?: boolean }> {
   const upTitle = (title || '').toUpperCase();
   let stationPrinter = '';
   if (cfg.impresorasEstaciones) {
@@ -573,8 +598,21 @@ async function sendRawTicketOutput(
   }
   const printerIp = printerIpOverride || stationPrinter || cfg.ipImpresora || '127.0.0.1:9100';
 
+  if (!options?.allowDuplicate) {
+    const now = Date.now();
+    for (const [k, ts] of Array.from(recentPrintFingerprints.entries())) {
+      if (now - ts > PRINT_DEDUP_WINDOW_MS) recentPrintFingerprints.delete(k);
+    }
+    const fp = computePrintFingerprint(printerIp, title, rawText);
+    const lastTs = recentPrintFingerprints.get(fp);
+    if (lastTs && now - lastTs < PRINT_DEDUP_WINDOW_MS) {
+      return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser', deduplicated: true };
+    }
+    recentPrintFingerprints.set(fp, now);
+  }
+
   if (pdfMeta) {
-    await archivePrintableAsPdf({
+    void archivePrintableAsPdf({
       categoria: pdfMeta.categoria,
       consecutivo: pdfMeta.consecutivo,
       prefix: pdfMeta.prefix || title,
@@ -583,44 +621,46 @@ async function sendRawTicketOutput(
     });
   }
 
-  if (isComanderoTerminal(cfg) && cfg.imprimirComandasPorPrincipal !== false && cfg.ipCajaPrincipal) {
-    const remoteRes = await lanRemotePrint(cfg.ipCajaPrincipal, { printerIp, content: rawText });
-    if (remoteRes.ok) return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser' };
-    if (!isTauriDesktop()) {
-      return { ok: false, mode: 'browser', error: remoteRes.error, rawText };
+  return enqueueSerializedPrint(printerIp, async () => {
+    if (isComanderoTerminal(cfg) && cfg.imprimirComandasPorPrincipal !== false && cfg.ipCajaPrincipal) {
+      const remoteRes = await lanRemotePrint(cfg.ipCajaPrincipal, { printerIp, content: rawText });
+      if (remoteRes.ok) return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser' };
+      if (!isTauriDesktop()) {
+        return { ok: false, mode: 'browser', error: remoteRes.error, rawText };
+      }
     }
-  }
 
-  if (isTauriDesktop()) {
-    const res = await invokeTauri<string>('print_escpos_ticket', {
-      printerIp,
-      content: rawText,
-    });
-    if (res.ok) return { ok: true, mode: 'tauri' };
-    return { ok: false, mode: 'tauri', error: res.error, rawText };
-  }
-
-  if (typeof window !== 'undefined') {
-    const win = window.open('', '_blank', 'width=340,height=600');
-    if (win) {
-      const mm = cfg.anchoTicketMm || 80;
-      win.document.write(`
-        <html>
-          <head>
-            <title>${title}</title>
-            <style>
-              @page { size: ${mm}mm auto; margin: 2mm; }
-              body { font-family: 'Courier New', monospace; font-size: 12px; white-space: pre-wrap; margin: 0; padding: 6px; }
-            </style>
-          </head>
-          <body>${rawText.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</body>
-          <script>window.onload = () => { window.print(); setTimeout(() => window.close(), 300); };</script>
-        </html>
-      `);
-      win.document.close();
+    if (isTauriDesktop()) {
+      const res = await invokeTauri<string>('print_escpos_ticket', {
+        printerIp,
+        content: rawText,
+      });
+      if (res.ok) return { ok: true, mode: 'tauri' };
+      return { ok: false, mode: 'tauri', error: res.error, rawText };
     }
-  }
-  return { ok: true, mode: 'browser' };
+
+    if (typeof window !== 'undefined') {
+      const win = window.open('', '_blank', 'width=340,height=600');
+      if (win) {
+        const mm = cfg.anchoTicketMm || 80;
+        win.document.write(`
+          <html>
+            <head>
+              <title>${title}</title>
+              <style>
+                @page { size: ${mm}mm auto; margin: 2mm; }
+                body { font-family: 'Courier New', monospace; font-size: 12px; white-space: pre-wrap; margin: 0; padding: 6px; }
+              </style>
+            </head>
+            <body>${rawText.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</body>
+            <script>window.onload = () => { window.print(); setTimeout(() => window.close(), 300); };</script>
+          </html>
+        `);
+        win.document.close();
+      }
+    }
+    return { ok: true, mode: 'browser' };
+  });
 }
 
 export async function printReciboCaja(
@@ -667,14 +707,22 @@ export async function printSalidaEfectivoTicket(
  */
 export async function printThermalTicket(
   ticket: ThermalTicketData,
-  printerIpOverride?: string
-): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string }> {
+  printerIpOverride?: string,
+  options?: { allowDuplicate?: boolean }
+): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string; deduplicated?: boolean }> {
   const cfg = loadElianaPosConfig();
   const rawText = formatThermalTicket(ticket, cfg);
-  return sendRawTicketOutput(ticket.titulo, rawText, cfg, printerIpOverride, {
-    categoria: inferPdfCategoryFromTitle(ticket.titulo),
-    consecutivo: ticket.consecutivo || 'TICKET',
-  });
+  return sendRawTicketOutput(
+    ticket.titulo,
+    rawText,
+    cfg,
+    printerIpOverride,
+    {
+      categoria: inferPdfCategoryFromTitle(ticket.titulo),
+      consecutivo: ticket.consecutivo || 'TICKET',
+    },
+    options
+  );
 }
 
 export async function printRawEscPosRemote(
@@ -1057,4 +1105,293 @@ export async function scanLanPrinters(): Promise<string[]> {
 export async function listWindowsPrinters(): Promise<string[]> {
   const res = await invokeTauri<string[]>('list_windows_printers');
   return res.ok && Array.isArray(res.data) ? res.data : [];
+}
+
+export interface DetailedSalesStripOrderItem {
+  nombre_producto: string;
+  cantidad: number;
+  precio_unitario: number;
+  subtotal: number;
+  estado_comanda?: string;
+}
+
+export interface DetailedSalesStripPago {
+  metodo_pago: string;
+  monto_aplicado: number;
+}
+
+export interface DetailedSalesStripOrder {
+  id: string;
+  consecutivo: string;
+  fecha?: string;
+  caja_nombre?: string;
+  cajero_nombre?: string;
+  mesero_nombre?: string | null;
+  canal_venta: string;
+  mesa_numero?: number | null;
+  cliente_nombre?: string | null;
+  cliente_telefono?: string | null;
+  cliente_direccion?: string | null;
+  metodo_pago?: string;
+  gran_total: number;
+  descuento?: number;
+  propina?: number;
+  pago_efectivo?: number;
+  pago_datafono?: number;
+  pago_transferencia?: number;
+  pago_credito?: number;
+  sesion_caja_id?: string | null;
+  pagado_at?: string | null;
+  closed_at?: string | null;
+  updated_at?: string | null;
+  items?: DetailedSalesStripOrderItem[];
+  pagos_detalle?: DetailedSalesStripPago[];
+}
+
+export interface DetailedSalesStripSession {
+  id: string;
+  numero_turno?: number;
+  caja_nombre?: string;
+  cajero_nombre?: string;
+  hora_apertura?: string | null;
+  hora_cierre?: string | null;
+  estado?: string;
+}
+
+export interface DetailedSalesStripDevolucion {
+  id?: string;
+  orden_consecutivo?: string;
+  nombre_producto?: string | null;
+  cantidad_devuelta?: number;
+  valor_devuelto: number;
+  metodo_reembolso?: string;
+  motivo?: string | null;
+  caja_nombre?: string | null;
+  cajero_nombre?: string;
+  sesion_caja_id?: string | null;
+  created_at?: string;
+}
+
+export interface DetailedSalesStripInput {
+  fecha: string;
+  scopeLabel: string;
+  impresoPor: string;
+  cajaActual: string;
+  ordenes: DetailedSalesStripOrder[];
+  devoluciones: DetailedSalesStripDevolucion[];
+  sesiones?: DetailedSalesStripSession[];
+}
+
+function fmtStripMoney(val: number): string {
+  return '$' + Math.round(Number(val || 0)).toLocaleString('es-CO');
+}
+
+function fmtStripTime(iso?: string | null): string {
+  if (!iso) return '--:--';
+  try {
+    return new Date(iso).toLocaleTimeString('es-CO', {
+      timeZone: 'America/Bogota',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '--:--';
+  }
+}
+
+export function formatDetailedSalesStripTicket(input: DetailedSalesStripInput): string {
+  const lines: string[] = [];
+  const sep = '------------------------------------------';
+  const dsep = '==========================================';
+
+  lines.push('CARNES & ASADOS LA FINCA');
+  lines.push('TIRA DETALLADA DE VENTAS (F5)');
+  lines.push(dsep);
+  lines.push(`Fecha:    ${input.fecha}`);
+  lines.push(`Alcance:  ${input.scopeLabel}`);
+  lines.push(`Caja:     ${input.cajaActual}`);
+  lines.push(`Usuario:  ${input.impresoPor}`);
+  lines.push(`Impreso:  ${fmtStripTime(new Date().toISOString())}`);
+  lines.push(dsep);
+
+  const sessionMap = new Map<string, DetailedSalesStripSession>();
+  for (const s of input.sesiones || []) {
+    if (s?.id) sessionMap.set(s.id, s);
+  }
+
+  // Agrupar órdenes por sesión / turno
+  const groups = new Map<string, { title: string; ordenes: DetailedSalesStripOrder[] }>();
+  for (const o of input.ordenes) {
+    const sid = o.sesion_caja_id || '';
+    const ses = sid ? sessionMap.get(sid) : undefined;
+    const key = ses ? `SES_${ses.id}` : `CAJA_${o.caja_nombre || 'GENERAL'}`;
+    if (!groups.has(key)) {
+      const title = ses
+        ? `TURNO #${ses.numero_turno || 1} | ${ses.caja_nombre || o.caja_nombre || 'CAJA'} (${ses.cajero_nombre || o.cajero_nombre || 'Cajero'}) ${fmtStripTime(ses.hora_apertura)}-${ses.hora_cierre ? fmtStripTime(ses.hora_cierre) : 'ACTIVO'}`
+        : `SIN TURNO ASIGNADO | ${o.caja_nombre || 'GENERAL'}`;
+      groups.set(key, { title, ordenes: [] });
+    }
+    groups.get(key)!.ordenes.push(o);
+  }
+
+  let granEf = 0;
+  let granDat = 0;
+  let granTrf = 0;
+  let granCred = 0;
+  let granConsumo = 0;
+  let granPropina = 0;
+  let granDesc = 0;
+  let granTotalDia = 0;
+
+  const creditosList: DetailedSalesStripOrder[] = [];
+  const consumosList: DetailedSalesStripOrder[] = [];
+
+  for (const grp of Array.from(groups.values())) {
+    lines.push('');
+    lines.push(grp.title);
+    lines.push(sep);
+
+    const sorted = [...grp.ordenes].sort((a, b) =>
+      String(a.pagado_at || a.closed_at || a.updated_at || '').localeCompare(
+        String(b.pagado_at || b.closed_at || b.updated_at || '')
+      )
+    );
+
+    let turnoTotal = 0;
+    for (const o of sorted) {
+      const isConsumo = o.metodo_pago === 'CONSUMO_INTERNO';
+      const horaPago = fmtStripTime(o.pagado_at || o.closed_at || o.updated_at);
+      const canalTxt =
+        o.canal_venta === 'SALON_MESA'
+          ? `Mesa ${o.mesa_numero ?? '?'}`
+          : o.canal_venta === 'DOMICILIO'
+            ? `Domicilio${o.cliente_direccion ? ` (${o.cliente_direccion})` : ''}`
+            : 'Mostrador';
+
+      lines.push(`${o.consecutivo}  [${horaPago}]  ${canalTxt}`);
+      lines.push(
+        `Caja: ${o.caja_nombre || '-'} | Caj: ${o.cajero_nombre || '-'} | Mes: ${o.mesero_nombre || 'N/A'}`
+      );
+      if (o.cliente_nombre) {
+        lines.push(`Cli: ${o.cliente_nombre}${o.cliente_telefono ? ` (${o.cliente_telefono})` : ''}`);
+      }
+
+      const items = (o.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
+      for (const it of items) {
+        const cant = Number(it.cantidad || 1);
+        const unit = fmtStripMoney(Number(it.precio_unitario || 0));
+        const sub = fmtStripMoney(Number(it.subtotal || 0));
+        lines.push(`  ${cant}x ${String(it.nombre_producto || '').slice(0, 22).padEnd(22)} ${unit} = ${sub}`);
+      }
+
+      if (Number(o.descuento || 0) > 0) {
+        lines.push(`  Desc: -${fmtStripMoney(Number(o.descuento || 0))}`);
+        granDesc += Number(o.descuento || 0);
+      }
+      if (Number(o.propina || 0) > 0) {
+        lines.push(`  Propina: ${fmtStripMoney(Number(o.propina || 0))}`);
+        granPropina += Number(o.propina || 0);
+      }
+
+      if (isConsumo) {
+        lines.push(`  MEDIO: CONSUMO INTERNO (${fmtStripMoney(o.gran_total)})`);
+        granConsumo += Number(o.gran_total || 0);
+        consumosList.push(o);
+      } else {
+        const ef = Number(o.pago_efectivo || 0);
+        const dat = Number(o.pago_datafono || 0);
+        const trf = Number(o.pago_transferencia || 0);
+        const cred = Number(o.pago_credito || 0);
+        granEf += ef;
+        granDat += dat;
+        granTrf += trf;
+        granCred += cred;
+        granTotalDia += Number(o.gran_total || 0);
+        turnoTotal += Number(o.gran_total || 0);
+        if (cred > 0) creditosList.push(o);
+
+        const medios: string[] = [];
+        if (ef > 0) medios.push(`EF:${fmtStripMoney(ef)}`);
+        if (dat > 0) medios.push(`DAT:${fmtStripMoney(dat)}`);
+        if (trf > 0) medios.push(`TRF:${fmtStripMoney(trf)}`);
+        if (cred > 0) medios.push(`CRED:${fmtStripMoney(cred)}`);
+        lines.push(`  PAGO: ${medios.length > 0 ? medios.join(' | ') : o.metodo_pago || 'EFECTIVO'}`);
+        lines.push(`  TOTAL FACTURA: ${fmtStripMoney(o.gran_total)}`);
+      }
+      lines.push(sep);
+    }
+    lines.push(`SUBTOTAL TURNO (${sorted.length} fac): ${fmtStripMoney(turnoTotal)}`);
+    lines.push(dsep);
+  }
+
+  if (input.devoluciones.length > 0) {
+    lines.push('');
+    lines.push(`DEVOLUCIONES (${input.devoluciones.length})`);
+    lines.push(sep);
+    for (const d of input.devoluciones) {
+      lines.push(
+        `${d.orden_consecutivo || '-'} | ${d.nombre_producto || 'Ticket completo'} | -${fmtStripMoney(d.valor_devuelto)} (${d.metodo_reembolso || 'EFECTIVO'})`
+      );
+      if (d.motivo) lines.push(`  Motivo: ${d.motivo}`);
+    }
+  }
+
+  if (consumosList.length > 0) {
+    lines.push('');
+    lines.push(`CONSUMOS INTERNOS (${consumosList.length})`);
+    lines.push(sep);
+    for (const c of consumosList) {
+      lines.push(`${c.consecutivo} | ${c.cliente_nombre || 'Personal'} | ${fmtStripMoney(c.gran_total)}`);
+    }
+  }
+
+  if (creditosList.length > 0) {
+    lines.push('');
+    lines.push(`VENTAS A CREDITO (${creditosList.length})`);
+    lines.push(sep);
+    for (const cr of creditosList) {
+      lines.push(`${cr.consecutivo} | ${cr.cliente_nombre || 'Cliente'} | ${fmtStripMoney(cr.pago_credito || cr.gran_total)}`);
+    }
+  }
+
+  const totalDevoluciones = input.devoluciones.reduce((acc, d) => acc + Number(d.valor_devuelto || 0), 0);
+  lines.push('');
+  lines.push(dsep);
+  lines.push('RESUMEN GENERAL DE VENTAS');
+  lines.push(`Facturas Venta:      ${input.ordenes.filter((o) => o.metodo_pago !== 'CONSUMO_INTERNO').length}`);
+  lines.push(`Efectivo:            ${fmtStripMoney(granEf)}`);
+  lines.push(`Datafono:            ${fmtStripMoney(granDat)}`);
+  lines.push(`Transferencias:      ${fmtStripMoney(granTrf)}`);
+  lines.push(`Creditos:            ${fmtStripMoney(granCred)}`);
+  lines.push(`Propinas:            ${fmtStripMoney(granPropina)}`);
+  lines.push(`Descuentos:         -${fmtStripMoney(granDesc)}`);
+  lines.push(`Consumos Internos:   ${fmtStripMoney(granConsumo)}`);
+  lines.push(`Devoluciones:       -${fmtStripMoney(totalDevoluciones)}`);
+  lines.push(sep);
+  lines.push(`TOTAL BRUTO VENTAS:  ${fmtStripMoney(granTotalDia)}`);
+  lines.push(`TOTAL NETO (-DEV):   ${fmtStripMoney(Math.max(0, granTotalDia - totalDevoluciones))}`);
+  lines.push(dsep);
+  lines.push('');
+  lines.push('');
+
+  return lines.join('\n');
+}
+
+export async function printDetailedSalesStrip(
+  input: DetailedSalesStripInput
+): Promise<{ ok: boolean; error?: string }> {
+  const cfg = loadElianaPosConfig();
+  const rawText = formatDetailedSalesStripTicket(input);
+  const res = await sendRawTicketOutput(
+    'TIRA DETALLADA DE VENTAS',
+    rawText,
+    cfg,
+    undefined,
+    {
+      categoria: 'Cierres_y_Tickets',
+      consecutivo: `TIRA-VENTAS-${input.fecha}`,
+    },
+    { allowDuplicate: true }
+  );
+  return { ok: res.ok, error: res.error };
 }

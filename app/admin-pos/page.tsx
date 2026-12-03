@@ -107,6 +107,7 @@ export default function AdminPosPage() {
   const [modalMesa, setModalMesa] = useState<Partial<Mesa> | null>(null);
   const [modalCliente, setModalCliente] = useState<Partial<Cliente> | null>(null);
   const [modalCat, setModalCat] = useState<(Partial<Categoria> & { old_nombre?: string }) | null>(null);
+  const [deleteOpConfirm, setDeleteOpConfirm] = useState<Operario | null>(null);
 
   const notify = (type: 'ok' | 'err', text: string) => {
     setMsg({ type, text });
@@ -456,17 +457,7 @@ export default function AdminPosPage() {
                               <button
                                 type="button"
                                 title="Eliminar personal"
-                                onClick={async () => {
-                                  if (!window.confirm(`¿Eliminar permanentemente a ${op.nombre_cajero} (@${op.username})?`)) return;
-                                  const res = await fetch(`/api/operarios?id=${op.id}`, { method: 'DELETE' });
-                                  const d = await res.json();
-                                  if (d?.success) {
-                                    notify('ok', `${op.nombre_cajero} eliminado.`);
-                                    void loadAll();
-                                  } else {
-                                    notify('err', d?.error || 'Error eliminando');
-                                  }
-                                }}
+                                onClick={() => setDeleteOpConfirm(op)}
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -1010,6 +1001,49 @@ export default function AdminPosPage() {
               <button type="submit" disabled={busy} className="px-4 py-2 rounded-xl bg-slate-900 text-white font-semibold cursor-pointer">Guardar</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {deleteOpConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-sm w-full p-5 space-y-4 shadow-xl text-xs">
+            <h3 className="font-bold text-sm text-slate-900">Eliminar Operario</h3>
+            <p className="text-slate-600">
+              ¿Eliminar permanentemente a <b>{deleteOpConfirm.nombre_cajero}</b> (@{deleteOpConfirm.username})?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteOpConfirm(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-semibold cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const res = await fetch(`/api/operarios?id=${deleteOpConfirm.id}`, { method: 'DELETE' });
+                    const d = await res.json();
+                    if (d?.success) {
+                      notify('ok', `${deleteOpConfirm.nombre_cajero} eliminado.`);
+                      setDeleteOpConfirm(null);
+                      void loadAll();
+                    } else {
+                      notify('err', d?.error || 'Error eliminando');
+                    }
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold cursor-pointer"
+              >
+                Sí, Eliminar
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

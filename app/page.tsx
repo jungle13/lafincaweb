@@ -230,6 +230,17 @@ const ALL_MODULES: QuickModule[] = [
     roles: ['ADMIN'],
   },
   {
+    code: 'MOD-15B',
+    title: 'Centro de Informes',
+    description: 'Generación de informes gerenciales, bitácora y exportación PDF, Excel y Térmica.',
+    href: '/informes',
+    category: 'ADMIN',
+    categoryLabel: 'Administración',
+    icon: FileSpreadsheet,
+    accentClass: 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]',
+    roles: ['ADMIN'],
+  },
+  {
     code: 'MOD-16',
     title: 'Períodos Contables',
     description: 'Administración de meses operativos y apertura de ciclos contables.',

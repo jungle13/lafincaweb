@@ -26,6 +26,7 @@ const VIEW_TITLES: Record<string, string> = {
   '/productos-venta': 'Productos de Venta',
   '/operarios': 'Gestión de Operarios',
   '/admin-pos': 'Administración del Punto POS',
+  '/informes': 'Centro de Informes Gerenciales',
   '/chat-bot': 'Historial Telegram Bot • Asistente IA',
 };
 

@@ -101,6 +101,9 @@ import PosSupervisorPinModal from '@/components/pos/PosSupervisorPinModal';
 import PosCancelCommandedItemModal from '@/components/pos/PosCancelCommandedItemModal';
 import PosManualDrawerModal from '@/components/pos/PosManualDrawerModal';
 import PosUncommandedKitchenModal from '@/components/pos/PosUncommandedKitchenModal';
+import PosLiveDuration from '@/components/pos/PosLiveDuration';
+import { discoverPrimaryServerOnSubnet } from '@/lib/comanderoLanClient';
+import { getTableWaiters } from '@/lib/staffFilters';
 import KitchenKanbanBoard from '@/components/cocina/KitchenKanbanBoard';
 import PosWaiterPinGate from '@/components/pos/PosWaiterPinGate';
 import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
@@ -261,7 +264,11 @@ export default function PosAppShell({
   const [shiftError, setShiftError] = useState<string | null>(null);
   const [offlineQueue, setOfflineQueue] = useState<OfflineOp[]>([]);
   const [forceCloseMode, setForceCloseMode] = useState(false);
-  const [shiftNowMs, setShiftNowMs] = useState<number>(() => Date.now());
+
+  // Blindaje de velocidad, idempotencia y circuit breaker
+  const inFlightActionKeysRef = useRef<Set<string>>(new Set());
+  const cloudFailureStreakRef = useRef(0);
+  const lastLanHealAtRef = useRef(0);
 
   // Navegación / selección
   const [zonaFiltro, setZonaFiltro] = useState('Todas');
@@ -338,10 +345,7 @@ export default function PosAppShell({
 
   const [showTableActionsMenu, setShowTableActionsMenu] = useState(false);
   const [showManualDrawerModal, setShowManualDrawerModal] = useState(false);
-  const [pendingUncommandedCheckout, setPendingUncommandedCheckout] = useState<{
-    payload: Parameters<typeof executeConfirmarCobro>[0];
-    pendingItems: PosOrdenItem[];
-  } | null>(null);
+  const [showUncommandedComandaModal, setShowUncommandedComandaModal] = useState(false);
 
   const [showVariosModal, setShowVariosModal] = useState(false);
   const [variosNombre, setVariosNombre] = useState('Artículo Varios');
@@ -479,9 +483,13 @@ export default function PosAppShell({
   );
 
   const safePrintTicket = useCallback(
-    async (ticket: ThermalTicketData, targetKind: 'CAJA' | 'COCINA' = 'CAJA') => {
+    async (
+      ticket: ThermalTicketData,
+      targetKind: 'CAJA' | 'COCINA' = 'CAJA',
+      options?: { allowDuplicate?: boolean }
+    ) => {
       const targetIp = resolvePrinterTarget(targetKind);
-      const res = await printThermalTicket(ticket, targetIp);
+      const res = await printThermalTicket(ticket, targetIp, options);
       if (!res.ok) {
         const errMsg = res.error || 'Error de conexión con impresora térmica';
         setFailedPrints((prev) => [
@@ -668,11 +676,6 @@ export default function PosAppShell({
         applyPosPayload(data);
         setIsOnline(true);
         setLanConnected(false);
-        try {
-          localStorage.setItem('eliana_pos_snapshot_v1', JSON.stringify(data));
-        } catch {
-          // ignore quota error
-        }
         if (posConfig.rolTerminal === 'PRINCIPAL') {
           const ops = await lanGetPendingOps(effectiveLanHost);
           setPendingLanCount(ops.length);
@@ -701,11 +704,33 @@ export default function PosAppShell({
             }
           }
         }
+        setTimeout(() => {
+          try {
+            localStorage.setItem('eliana_pos_snapshot_v1', JSON.stringify(data));
+          } catch {
+            // ignore quota error
+          }
+        }, 0);
         return;
       }
     } catch {
       setIsOnline(false);
-      const lanData = await lanGetState(effectiveLanHost, cajaNombre);
+      let lanData = await lanGetState(effectiveLanHost, cajaNombre);
+      if (!lanData && posConfig.rolTerminal !== 'PRINCIPAL' && Date.now() - lastLanHealAtRef.current > 15000) {
+        lastLanHealAtRef.current = Date.now();
+        try {
+          const discovered = await discoverPrimaryServerOnSubnet(effectiveLanHost, 4545);
+          if (discovered?.hostIp) {
+            const newHost = `${discovered.hostIp}:4545`;
+            const nextCfg = { ...posConfig, ipCajaPrincipal: newHost };
+            saveElianaPosConfig(nextCfg);
+            setPosConfig(nextCfg);
+            lanData = await lanGetState(newHost, cajaNombre);
+          }
+        } catch {
+          // ignore subnet scan errors
+        }
+      }
       if (lanData) {
         applyPosPayload(lanData);
         setLanConnected(true);
@@ -803,97 +828,137 @@ export default function PosAppShell({
         throw new Error(permCheck.reason || 'Acción no permitida en terminal Comandero.');
       }
 
-      const needsIdemp = action === 'REGISTRAR_PAGO_PARCIAL' || action === 'MOVIMIENTO_EFECTIVO_CAJA';
-      const idempKey =
-        needsIdemp && !payload.idempotency_key && typeof crypto !== 'undefined' && crypto.randomUUID
-          ? crypto.randomUUID()
-          : payload.idempotency_key;
-
-      const fullPayload: Record<string, unknown> = {
-        action,
-        caja_nombre: cajaNombre,
-        caja_id: boundCaja?.id || null,
-        sesion_caja_id: sesionActiva?.id || null,
-        cajero_nombre: cajeroNombre,
-        rol_terminal: isComanderoMode ? 'COMANDERO' : posConfig.rolTerminal,
-        ...payload,
-        ...(idempKey ? { idempotency_key: idempKey } : {}),
-      };
-
-      const runLanFallback = async () => {
-        const lanRes = await lanPostAction(effectiveLanHost, fullPayload);
-        if (lanRes && lanRes.success === false) {
-          throw new Error(String(lanRes.error || 'Operación rechazada por Caja Principal LAN.'));
+      // Mutex síncrono anti-doble-clic para operaciones críticas
+      const mutexActions = new Set([
+        'FACTURAR_ORDEN',
+        'ENVIAR_COMANDA',
+        'DEVOLVER_ITEM_FACTURADO',
+        'DEVOLVER_TICKET_COMPLETO',
+        'ABRIR_TURNO_CAJA',
+      ]);
+      const mutexKey = mutexActions.has(action)
+        ? `${action}:${String(payload.orden_id || payload.item_id || 'global')}`
+        : null;
+      if (mutexKey) {
+        if (inFlightActionKeysRef.current.has(mutexKey)) {
+          throw new Error('Operación ya en curso. Espera un instante...');
         }
-        if (lanRes?.success) {
-          setIsOnline(false);
-          setLanConnected(true);
-          setPendingLanCount((c) => c + 1);
-          const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
-          if (freshLan) applyPosPayload(freshLan);
-          return { ...lanRes, success: true, lan: true };
-        }
-        const queued: OfflineOp = {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          action,
-          payload: fullPayload,
-        };
-        const updated = [...offlineQueue, queued];
-        setOfflineQueue(updated);
-        localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(updated));
-        notify('ok', `Guardado en respaldo local (${updated.length} en cola).`);
-        return { success: true, offline: true };
-      };
-
-      if (!navigator.onLine || !isOnline || lanConnected || isLanHostedWeb) {
-        return runLanFallback();
+        inFlightActionKeysRef.current.add(mutexKey);
       }
 
-      const sendReq = async (bodyObj: Record<string, unknown>) => {
-        const res = await posFetch('/api/pos', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(bodyObj),
-          timeoutMs: 12000,
-        });
-        return res.json();
-      };
-
       try {
-        let data = await sendReq(fullPayload);
-        if (!data.success && data.code === 'SUPERVISOR_PIN_REQUIRED') {
-          const pin = await requestSupervisorPin(action);
-          if (!pin) throw new Error('Operación cancelada: requiere PIN de Supervisor.');
-          data = await sendReq({ ...fullPayload, supervisor_pin: pin });
+        const needsIdemp =
+          action === 'REGISTRAR_PAGO_PARCIAL' ||
+          action === 'MOVIMIENTO_EFECTIVO_CAJA' ||
+          action === 'FACTURAR_ORDEN' ||
+          action === 'ENVIAR_COMANDA' ||
+          action === 'DEVOLVER_ITEM_FACTURADO' ||
+          action === 'DEVOLVER_TICKET_COMPLETO' ||
+          action === 'ABRIR_TURNO_CAJA';
+        const idempKey =
+          needsIdemp && !payload.idempotency_key && typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : payload.idempotency_key;
+
+        const fullPayload: Record<string, unknown> = {
+          action,
+          caja_nombre: cajaNombre,
+          caja_id: boundCaja?.id || null,
+          sesion_caja_id: sesionActiva?.id || null,
+          cajero_nombre: cajeroNombre,
+          rol_terminal: isComanderoMode ? 'COMANDERO' : posConfig.rolTerminal,
+          ...payload,
+          ...(idempKey ? { idempotency_key: idempKey } : {}),
+        };
+
+        const runLanFallback = async () => {
+          let lanRes = await lanPostAction(effectiveLanHost, fullPayload);
+          if (!lanRes && posConfig.rolTerminal !== 'PRINCIPAL') {
+            const discovered = await discoverPrimaryServerOnSubnet(effectiveLanHost, 4545);
+            if (discovered?.hostIp) {
+              const newHost = `${discovered.hostIp}:4545`;
+              const nextCfg = { ...posConfig, ipCajaPrincipal: newHost };
+              saveElianaPosConfig(nextCfg);
+              setPosConfig(nextCfg);
+              lanRes = await lanPostAction(newHost, fullPayload);
+            }
+          }
+          if (lanRes && lanRes.success === false) {
+            throw new Error(String(lanRes.error || 'Operación rechazada por Caja Principal LAN.'));
+          }
+          if (lanRes?.success) {
+            setIsOnline(false);
+            setLanConnected(true);
+            setPendingLanCount((c) => c + 1);
+            const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
+            if (freshLan) applyPosPayload(freshLan);
+            return { ...lanRes, success: true, lan: true };
+          }
+          const queued: OfflineOp = {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            action,
+            payload: fullPayload,
+          };
+          const updated = [...offlineQueue, queued];
+          setOfflineQueue(updated);
+          localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(updated));
+          notify('ok', `Guardado en respaldo local (${updated.length} en cola).`);
+          return { success: true, offline: true };
+        };
+
+        if (!navigator.onLine || !isOnline || lanConnected || isLanHostedWeb) {
+          return await runLanFallback();
         }
-        if (!data.success) throw new Error(data.error || 'Error en operación POS');
-        if (posConfig.rolTerminal === 'PRINCIPAL') {
-          void fetchPosState('live');
-        }
-        return data;
-      } catch (err: unknown) {
-        // Si falló por error de red / timeout (no por validación de negocio), conmutar a LAN
-        const isAbortOrNetwork =
-          err instanceof TypeError ||
-          (err instanceof DOMException && err.name === 'TimeoutError') ||
-          (err instanceof Error && /network|fetch|timeout|failed to fetch/i.test(err.message));
-        if (isAbortOrNetwork) {
-          if (
-            action === 'ANULAR_ITEM_ORDEN' ||
-            action === 'ANULAR_ORDEN_COMPLETA' ||
-            action === 'DEVOLVER_ITEM_FACTURADO' ||
-            action === 'DEVOLVER_TICKET_COMPLETO' ||
-            action === 'REGISTRAR_APERTURA_CAJON_SIN_VENTA'
-          ) {
+
+        const sendReq = async (bodyObj: Record<string, unknown>) => {
+          const res = await posFetch('/api/pos', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(bodyObj),
+            timeoutMs: 3200,
+          });
+          return res.json();
+        };
+
+        try {
+          let data = await sendReq(fullPayload);
+          cloudFailureStreakRef.current = 0;
+          if (!data.success && data.code === 'SUPERVISOR_PIN_REQUIRED') {
             const pin = await requestSupervisorPin(action);
             if (!pin) throw new Error('Operación cancelada: requiere PIN de Supervisor.');
-            const supOk = await verifySupervisorPinOffline(pin, operarios);
-            if (!supOk.ok) throw new Error('PIN de supervisor inválido en modo offline.');
-            fullPayload.supervisor_pin = pin;
+            data = await sendReq({ ...fullPayload, supervisor_pin: pin });
           }
-          return runLanFallback();
+          if (!data.success) throw new Error(data.error || 'Error en operación POS');
+          return data;
+        } catch (err: unknown) {
+          // Si falló por error de red / timeout (no por validación de negocio), conmutar a LAN al instante
+          const isAbortOrNetwork =
+            err instanceof TypeError ||
+            (err instanceof DOMException && err.name === 'TimeoutError') ||
+            (err instanceof Error && /network|fetch|timeout|failed to fetch|aborted/i.test(err.message));
+          if (isAbortOrNetwork) {
+            cloudFailureStreakRef.current += 1;
+            if (
+              action === 'ANULAR_ITEM_ORDEN' ||
+              action === 'ANULAR_ORDEN_COMPLETA' ||
+              action === 'DEVOLVER_ITEM_FACTURADO' ||
+              action === 'DEVOLVER_TICKET_COMPLETO' ||
+              action === 'REGISTRAR_APERTURA_CAJON_SIN_VENTA'
+            ) {
+              const pin = await requestSupervisorPin(action);
+              if (!pin) throw new Error('Operación cancelada: requiere PIN de Supervisor.');
+              const supOk = await verifySupervisorPinOffline(pin, operarios);
+              if (!supOk.ok) throw new Error('PIN de supervisor inválido en modo offline.');
+              fullPayload.supervisor_pin = pin;
+            }
+            return await runLanFallback();
+          }
+          throw err;
         }
-        throw err;
+      } finally {
+        if (mutexKey) {
+          inFlightActionKeysRef.current.delete(mutexKey);
+        }
       }
     },
     [
@@ -905,13 +970,13 @@ export default function PosAppShell({
       isOnline,
       lanConnected,
       isLanHostedWeb,
-      posConfig.rolTerminal,
+      posConfig,
       effectiveLanHost,
-      fetchPosState,
       offlineQueue,
       notify,
       requestSupervisorPin,
       applyPosPayload,
+      operarios,
     ]
   );
 
@@ -1190,6 +1255,8 @@ export default function PosAppShell({
 
   const productosComunes = useMemo(() => productos.slice(0, 12), [productos]);
 
+  const meserosServicio = useMemo(() => getTableWaiters(operarios), [operarios]);
+
   const zonasDisponibles = useMemo(() => {
     if (zonasReales.length > 0) {
       return ['Todas', ...zonasReales.map((z) => z.nombre)];
@@ -1247,6 +1314,7 @@ export default function PosAppShell({
       focusCapture();
       return;
     }
+    setActiveTab('VENTAS');
     setBusyAction(true);
     try {
       const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
@@ -1255,28 +1323,45 @@ export default function PosAppShell({
         mesero_nombre: cajeroNombre,
         items: [],
       });
-      await fetchPosState();
-      if (res.orden?.id) setOrdenActivaId(res.orden.id);
-      setActiveTab('VENTAS');
+      if (res.orden?.id) {
+        const nuevaOrd = { ...(res.orden as PosOrden), items: (res.items as PosOrdenItem[]) || [] };
+        setOrdenes((prev) => [nuevaOrd, ...prev.filter((o) => o.id !== nuevaOrd.id)]);
+        setMesas((prev) =>
+          prev.map((m) =>
+            m.numero === mesa.numero
+              ? { ...m, estado: 'OCUPADA', orden_activa_id: nuevaOrd.id, mesero_actual: cajeroNombre, orden_activa: nuevaOrd }
+              : m
+          )
+        );
+        setOrdenActivaId(nuevaOrd.id);
+      } else {
+        void fetchPosState('live');
+      }
       focusCapture();
       notify('ok', `Mesa ${mesa.numero} abierta.`);
     } catch (e: unknown) {
       notify('err', e instanceof Error ? e.message : 'Error abriendo mesa');
+      void fetchPosState('live');
     } finally {
       setBusyAction(false);
     }
   };
 
   const handleNuevaVentaMostrador = useCallback(async () => {
+    setActiveTab('VENTAS');
     setBusyAction(true);
     try {
       const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
         canal_venta: 'MOSTRADOR_LLEVAR',
         items: [],
       });
-      await fetchPosState();
-      if (res.orden?.id) setOrdenActivaId(res.orden.id);
-      setActiveTab('VENTAS');
+      if (res.orden?.id) {
+        const nuevaOrd = { ...(res.orden as PosOrden), items: (res.items as PosOrdenItem[]) || [] };
+        setOrdenes((prev) => [nuevaOrd, ...prev.filter((o) => o.id !== nuevaOrd.id)]);
+        setOrdenActivaId(nuevaOrd.id);
+      } else {
+        void fetchPosState('live');
+      }
       focusCapture();
       notify('ok', 'Nuevo ticket abierto.');
     } catch (e: unknown) {
@@ -1855,7 +1940,7 @@ export default function PosAppShell({
     }
   }, [ordenActiva, itemsActivos, cajaNombre, cajeroNombre, executePosAction, fetchPosState, notify, safePrintTicket]);
 
-  const abrirModalCobro = useCallback(async () => {
+  const abrirModalCobro = useCallback(() => {
     if (isComanderoMode) {
       notify('err', 'Esta terminal es Comandero de Salón y no puede cobrar cuentas.');
       return;
@@ -1869,13 +1954,15 @@ export default function PosAppShell({
       notify('err', localLock.error || 'Esta cuenta está siendo cobrada en otra caja.');
       return;
     }
-    try {
-      await executePosAction('BLOQUEAR_ORDEN_COBRO', { orden_id: ordenActiva.id });
-      setShowCobroModal(true);
-    } catch (e: unknown) {
+    // Apertura en 0ms; adquiere candado distribuido en paralelo y revierte si otra caja la tomó
+    setShowCobroModal(true);
+    const targetOrdenId = ordenActiva.id;
+    void executePosAction('BLOQUEAR_ORDEN_COBRO', { orden_id: targetOrdenId }).catch((e: unknown) => {
+      setShowCobroModal(false);
       notify('err', e instanceof Error ? e.message : 'Cuenta bloqueada por otra caja.');
-    }
-  }, [isComanderoMode, ordenActiva, itemsActivos.length, cajaNombre, executePosAction, notify]);
+      void fetchPosState('live');
+    });
+  }, [isComanderoMode, ordenActiva, itemsActivos.length, cajaNombre, executePosAction, fetchPosState, notify]);
 
   const cerrarModalCobro = useCallback(() => {
     setShowCobroModal(false);
@@ -1982,21 +2069,43 @@ export default function PosAppShell({
           ticketData,
         };
         setLastPayment(memory);
-        localStorage.setItem(LAST_PAYMENT_KEY, JSON.stringify(memory));
+        setTimeout(() => {
+          try {
+            localStorage.setItem(LAST_PAYMENT_KEY, JSON.stringify(memory));
+          } catch {}
+        }, 0);
       }
 
-      await safePrintTicket(ticketData);
-
+      // Cerrar modal y liberar mesa en memoria local al instante (<10ms)
+      const closedOrderId = ordenActiva.id;
+      const closedConsecutivo = ordenActiva.consecutivo;
       setShowCobroModal(false);
       setOrdenActivaId(null);
-      await fetchPosState();
+      setOrdenes((prev) =>
+        prev.map((o) =>
+          o.id === closedOrderId
+            ? { ...o, estado: 'FACTURADA', metodo_pago: payload.metodo_pago, gran_total: totalFinal }
+            : o
+        )
+      );
+      setMesas((prev) =>
+        prev.map((m) =>
+          m.orden_activa_id === closedOrderId
+            ? { ...m, estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null, orden_activa: null }
+            : m
+        )
+      );
       focusCapture();
       notify(
         'ok',
         isConsumo
           ? `Consumo interno registrado (${formatMoney(totalFinal)}) sin cobro en caja.`
-          : `Factura ${ordenActiva.consecutivo} cobrada.`
+          : `Factura ${closedConsecutivo} cobrada.`
       );
+
+      // Impresión térmica y sincronización en segundo plano no bloqueante
+      void safePrintTicket(ticketData);
+      scheduleDebouncedLiveSync();
     } catch (e: unknown) {
       notify('err', e instanceof Error ? e.message : 'Error procesando orden');
     } finally {
@@ -2005,12 +2114,6 @@ export default function PosAppShell({
   };
 
   const handleConfirmarCobro = async (payload: Parameters<typeof executeConfirmarCobro>[0]) => {
-    if (!ordenActiva) return;
-    const pendientesCocina = itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE');
-    if (posConfig.habilitaComandasCocina && pendientesCocina.length > 0) {
-      setPendingUncommandedCheckout({ payload, pendingItems: pendientesCocina });
-      return;
-    }
     await executeConfirmarCobro(payload);
   };
 
@@ -2100,10 +2203,14 @@ export default function PosAppShell({
     if (!lastPayment.ticketData) {
       return notify('err', 'Aún no hay un ticket reciente en esta caja.');
     }
-    await safePrintTicket({
-      ...lastPayment.ticketData,
-      subtitulo: `COPIA DE TICKET (${lastPayment.consecutivo})`,
-    });
+    await safePrintTicket(
+      {
+        ...lastPayment.ticketData,
+        subtitulo: `COPIA DE TICKET (${lastPayment.consecutivo})`,
+      },
+      'CAJA',
+      { allowDuplicate: true }
+    );
     notify('ok', `Copia de ${lastPayment.consecutivo} enviada a impresora.`);
   };
 
@@ -2447,11 +2554,11 @@ export default function PosAppShell({
       }
 
       // Navegación por teclado dentro del modal Asignar Personal / Mesero (Alt+M)
-      if (showAsignarMeseroModal && operarios.length > 0) {
+      if (showAsignarMeseroModal && meserosServicio.length > 0) {
         const cols = typeof window !== 'undefined' && window.innerWidth >= 640 ? 3 : 2;
         if (e.key === 'ArrowRight') {
           e.preventDefault();
-          setFocusedMeseroIdx((i) => Math.min(operarios.length - 1, i + 1));
+          setFocusedMeseroIdx((i) => Math.min(meserosServicio.length - 1, i + 1));
           return;
         }
         if (e.key === 'ArrowLeft') {
@@ -2461,7 +2568,7 @@ export default function PosAppShell({
         }
         if (e.key === 'ArrowDown') {
           e.preventDefault();
-          setFocusedMeseroIdx((i) => Math.min(operarios.length - 1, i + cols));
+          setFocusedMeseroIdx((i) => Math.min(meserosServicio.length - 1, i + cols));
           return;
         }
         if (e.key === 'ArrowUp') {
@@ -2470,24 +2577,29 @@ export default function PosAppShell({
           return;
         }
         if (e.key === 'Enter' && ordenActiva) {
-          const op = operarios[focusedMeseroIdx];
+          const op = meserosServicio[focusedMeseroIdx];
           if (op) {
             e.preventDefault();
-            setBusyAction(true);
+            const targetOrdenId = ordenActiva.id;
+            const targetMesaNum = ordenActiva.mesa_numero;
+            setShowAsignarMeseroModal(false);
+            setOrdenes((prev) =>
+              prev.map((o) => (o.id === targetOrdenId ? { ...o, mesero_nombre: op.nombre_cajero } : o))
+            );
+            if (targetMesaNum) {
+              setMesas((prev) =>
+                prev.map((m) => (m.numero === targetMesaNum ? { ...m, mesero_actual: op.nombre_cajero } : m))
+              );
+            }
+            focusCapture();
+            notify('ok', `Mesero asignado: ${op.nombre_cajero}`);
             void executePosAction('ASIGNAR_MESERO_ORDEN', {
-              orden_id: ordenActiva.id,
+              orden_id: targetOrdenId,
               mesero_nombre: op.nombre_cajero,
-            })
-              .then(async () => {
-                setShowAsignarMeseroModal(false);
-                await fetchPosState();
-                focusCapture();
-                notify('ok', `Personal asignado: ${op.nombre_cajero}`);
-              })
-              .catch((err: unknown) => {
-                notify('err', err instanceof Error ? err.message : 'Error asignando personal');
-              })
-              .finally(() => setBusyAction(false));
+            }).catch((err: unknown) => {
+              notify('err', err instanceof Error ? err.message : 'Error asignando mesero');
+              void fetchPosState('live');
+            });
           }
           return;
         }
@@ -3167,12 +3279,7 @@ export default function PosAppShell({
   }, [loading, isComanderoMode, sesionActiva, forceCloseMode, goDashboard]);
 
   // Temporizador en vivo del turno abierto (HH:MM:SS)
-  useEffect(() => {
-    if (!sesionActiva?.hora_apertura) return;
-    setShiftNowMs(Date.now());
-    const t = setInterval(() => setShiftNowMs(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [sesionActiva?.hora_apertura]);
+  // Cronómetro de turno aislado en <PosLiveDuration /> (0 re-renders en PosAppShell)
 
   // Acceso 100% hermético: nunca renderiza la interfaz del POS hasta validar turno abierto (en Cajas) o Mesero (en Comanderos)
   if (loading) {
@@ -3324,10 +3431,6 @@ export default function PosAppShell({
       />
     );
   }
-
-  const shiftElapsedHMS = sesionActiva?.hora_apertura
-    ? formatDurationHMS(sesionActiva.hora_apertura, shiftNowMs)
-    : '00:00:00';
 
   return (
     <div
@@ -3585,7 +3688,7 @@ export default function PosAppShell({
             <span className="text-zinc-400">|</span>
             <span className="inline-flex items-center gap-1 font-mono tabular-nums">
               <Clock className="w-3 h-3 shrink-0" />
-              {shiftElapsedHMS}
+              <PosLiveDuration sinceIso={sesionActiva?.hora_apertura} />
             </span>
           </button>
 
@@ -3758,9 +3861,8 @@ export default function PosAppShell({
         )}
       </header>
 
-      {/* ==================== F1: VENTAS ==================== */}
-      {activeTab === 'VENTAS' && (
-        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+      {/* ==================== F1: VENTAS (Keep-Alive DOM 0ms) ==================== */}
+      <div className={activeTab === 'VENTAS' ? 'flex-1 flex flex-col min-h-0 overflow-hidden' : 'hidden'}>
           <div className="bg-white border-b border-zinc-200 px-2.5 lg:px-3 py-1.5 lg:py-2 flex flex-col gap-1.5 lg:gap-2 shrink-0">
             <form onSubmit={handleCaptureSubmit} className="flex items-center gap-1.5 sm:gap-2">
               <label className="hidden lg:inline text-xs font-semibold text-zinc-700 whitespace-nowrap">Código / Producto:</label>
@@ -3905,7 +4007,7 @@ export default function PosAppShell({
                         {ordenActiva.created_at && (
                           <span className="px-2 py-0.5 bg-white/80 border border-black/10 text-[11px] font-bold tabular-nums inline-flex items-center gap-1">
                             <Clock className="w-3 h-3" />
-                            {formatDurationHMS(ordenActiva.created_at, shiftNowMs)}
+                            <PosLiveDuration sinceIso={ordenActiva.created_at} />
                           </span>
                         )}
                       </div>
@@ -4539,11 +4641,10 @@ export default function PosAppShell({
             </div>
           </footer>
         </div>
-      )}
 
-      {/* ==================== F2: MAPA DE MESAS ==================== */}
-      {activeTab === 'MESAS' && posConfig.habilitaMesas && (
-        <div className="flex-1 flex flex-col p-2.5 sm:p-4 overflow-y-auto bg-zinc-100 safe-area-pb">
+      {/* ==================== F2: MAPA DE MESAS (Keep-Alive DOM 0ms) ==================== */}
+      {posConfig.habilitaMesas && (
+        <div className={activeTab === 'MESAS' ? 'flex-1 flex flex-col p-2.5 sm:p-4 overflow-y-auto bg-zinc-100 safe-area-pb' : 'hidden'}>
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 mb-3 sm:mb-4">
             <div className="flex items-center border border-zinc-300 divide-x divide-zinc-300 bg-white overflow-x-auto eliana-touch-scroll">
               {zonasDisponibles.map((z, zIdx) => {
@@ -4631,7 +4732,7 @@ export default function PosAppShell({
                         {(m.abierta_at || m.orden_activa.created_at) && (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold tabular-nums text-amber-900">
                             <Clock className="w-3 h-3" />
-                            {formatDurationHMS(m.abierta_at || m.orden_activa.created_at!, shiftNowMs)}
+                            <PosLiveDuration sinceIso={m.abierta_at || m.orden_activa.created_at!} />
                           </span>
                         )}
                       </div>
@@ -4688,7 +4789,7 @@ export default function PosAppShell({
         <div className="flex-1 min-h-0 overflow-hidden">
           <KitchenKanbanBoard
             ordenes={ordenes}
-            nowMs={shiftNowMs}
+            nowMs={Date.now()}
             themeMode={themeMode}
             busy={busyAction}
             onRefresh={() => void fetchPosState('live')}
@@ -4732,7 +4833,7 @@ export default function PosAppShell({
                       {dom.estado !== 'FACTURADA' && dom.created_at && (
                         <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 tabular-nums inline-flex items-center gap-1">
                           <Clock className="w-3 h-3" />
-                          {formatDurationHMS(dom.created_at, shiftNowMs)}
+                          <PosLiveDuration sinceIso={dom.created_at} />
                         </span>
                       )}
                       {dom.caja_nombre && (
@@ -4920,6 +5021,12 @@ export default function PosAppShell({
           creditosClientes={creditosClientes}
           habilitaPropinas={posConfig.habilitaPropinas}
           busyAction={busyAction}
+          hasPendingKitchenItems={
+            posConfig.habilitaComandasCocina &&
+            itemsActivos.some((it) => it.estado_comanda === 'PENDIENTE')
+          }
+          isUncommandedModalOpen={showUncommandedComandaModal}
+          onRequestSendComandaBeforePay={() => setShowUncommandedComandaModal(true)}
           onClose={cerrarModalCobro}
           onRegistrarPagoParcial={async (pago) => {
             try {
@@ -5081,13 +5188,13 @@ export default function PosAppShell({
       />
 
       <PosUncommandedKitchenModal
-        isOpen={Boolean(pendingUncommandedCheckout)}
+        isOpen={showUncommandedComandaModal}
         busy={busyAction}
-        pendingItems={pendingUncommandedCheckout?.pendingItems || []}
-        onClose={() => setPendingUncommandedCheckout(null)}
+        pendingItems={itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE')}
+        onClose={() => setShowUncommandedComandaModal(false)}
         onConfirmAndSend={async (notaCocina) => {
-          if (!ordenActiva || !pendingUncommandedCheckout) return;
-          const { payload, pendingItems } = pendingUncommandedCheckout;
+          if (!ordenActiva) return;
+          const pendingItems = itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE');
           setBusyAction(true);
           try {
             const res = await executePosAction('ENVIAR_COMANDA', {
@@ -5098,7 +5205,35 @@ export default function PosAppShell({
               Array.isArray(res.comandados) && res.comandados.length > 0
                 ? (res.comandados as PosOrdenItem[])
                 : pendingItems;
-            await safePrintTicket(
+            // Actualizar estado local en <10ms para que el botón de Cobrar ya quede libre
+            const comandadosIds = new Set(comandados.map((c) => c.id));
+            setOrdenes((prev) =>
+              prev.map((o) =>
+                o.id === ordenActiva.id
+                  ? {
+                      ...o,
+                      estado_cocina: 'NUEVO',
+                      items: (o.items || []).map((it) =>
+                        it.estado_comanda === 'PENDIENTE' || comandadosIds.has(it.id)
+                          ? {
+                              ...it,
+                              estado_comanda: 'COMANDADO',
+                              estado_kds: 'NUEVO',
+                              notas_comanda: notaCocina
+                                ? it.notas_comanda
+                                  ? `${it.notas_comanda} · ${notaCocina}`
+                                  : notaCocina
+                                : it.notas_comanda,
+                            }
+                          : it
+                      ),
+                    }
+                  : o
+              )
+            );
+            setShowUncommandedComandaModal(false);
+            notify('ok', 'Comanda enviada a cocina. Presiona ENTER para confirmar el pago.');
+            void safePrintTicket(
               {
                 titulo: 'COMANDA COCINA',
                 subtitulo: notaCocina ? `NOTA: ${notaCocina}` : undefined,
@@ -5108,8 +5243,8 @@ export default function PosAppShell({
                 cajero: cajeroNombre,
                 canal: ordenActiva.canal_venta,
                 mesaNumero: ordenActiva.mesa_numero,
-                clienteNombre: payload.cliente_nombre || ordenActiva.cliente_nombre,
-                clienteTelefono: payload.cliente_telefono || ordenActiva.cliente_telefono,
+                clienteNombre: ordenActiva.cliente_nombre,
+                clienteTelefono: ordenActiva.cliente_telefono,
                 clienteDireccion: ordenActiva.cliente_direccion,
                 domiciliarioNombre: ordenActiva.domiciliario_nombre,
                 items: comandados.map((x) => ({
@@ -5124,10 +5259,9 @@ export default function PosAppShell({
               },
               'COCINA'
             );
-            setPendingUncommandedCheckout(null);
-            await executeConfirmarCobro(payload);
           } catch (err: unknown) {
-            notify('err', err instanceof Error ? err.message : 'Error enviando comanda antes de cobrar');
+            notify('err', err instanceof Error ? err.message : 'Error enviando comanda');
+          } finally {
             setBusyAction(false);
           }
         }}
@@ -5197,6 +5331,9 @@ export default function PosAppShell({
           ordenesFacturadas={ordenesFacturadasHoy}
           consumosInternosHoy={consumosInternosHoy}
           devolucionesDia={devolucionesDia}
+          sesionesHoy={sesionesHoy}
+          currentSesionId={sesionActiva?.id || null}
+          cajeroActualNombre={cajeroNombre}
           busyAction={busyAction}
           onReimprimirOrden={async (orden) => {
             await safePrintTicket({
@@ -5279,7 +5416,12 @@ export default function PosAppShell({
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto p-1">
-              {operarios.map((op, opIdx) => {
+              {meserosServicio.length === 0 ? (
+                <div className="col-span-full py-6 text-center text-xs text-zinc-500">
+                  No hay personal activo con cargo &ldquo;Servicio&rdquo;. Créalos en Administración POS → Operarios.
+                </div>
+              ) : (
+              meserosServicio.map((op, opIdx) => {
                 const selected = ordenActiva.mesero_nombre === op.nombre_cajero;
                 const isKeyFocused = focusedMeseroIdx === opIdx;
                 return (
@@ -5287,22 +5429,31 @@ export default function PosAppShell({
                     key={op.id}
                     type="button"
                     disabled={busyAction}
-                    onClick={async () => {
-                      setBusyAction(true);
-                      try {
-                        await executePosAction('ASIGNAR_MESERO_ORDEN', {
-                          orden_id: ordenActiva.id,
-                          mesero_nombre: op.nombre_cajero,
-                        });
-                        setShowAsignarMeseroModal(false);
-                        await fetchPosState();
-                        focusCapture();
-                        notify('ok', `Personal asignado: ${op.nombre_cajero}`);
-                      } catch (e: unknown) {
-                        notify('err', e instanceof Error ? e.message : 'Error asignando personal');
-                      } finally {
-                        setBusyAction(false);
+                    onClick={() => {
+                      const targetOrdenId = ordenActiva.id;
+                      const targetMesaNum = ordenActiva.mesa_numero;
+                      setShowAsignarMeseroModal(false);
+                      setOrdenes((prev) =>
+                        prev.map((o) =>
+                          o.id === targetOrdenId ? { ...o, mesero_nombre: op.nombre_cajero } : o
+                        )
+                      );
+                      if (targetMesaNum) {
+                        setMesas((prev) =>
+                          prev.map((m) =>
+                            m.numero === targetMesaNum ? { ...m, mesero_actual: op.nombre_cajero } : m
+                          )
+                        );
                       }
+                      focusCapture();
+                      notify('ok', `Mesero asignado: ${op.nombre_cajero}`);
+                      void executePosAction('ASIGNAR_MESERO_ORDEN', {
+                        orden_id: targetOrdenId,
+                        mesero_nombre: op.nombre_cajero,
+                      }).catch((e: unknown) => {
+                        notify('err', e instanceof Error ? e.message : 'Error asignando personal');
+                        void fetchPosState('live');
+                      });
                     }}
                     className={`p-3.5 rounded-xl border text-left cursor-pointer transition ${
                       selected
@@ -5316,7 +5467,8 @@ export default function PosAppShell({
                     </div>
                   </button>
                 );
-              })}
+              })
+              )}
             </div>
           </div>
         </div>
@@ -5804,8 +5956,7 @@ export default function PosAppShell({
                   >
                     {rep}
                   </button>
-                ))
-              )}
+                )))}
             </div>
 
             <input

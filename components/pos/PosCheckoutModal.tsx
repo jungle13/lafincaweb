@@ -16,6 +16,9 @@ interface PosCheckoutModalProps {
   creditosClientes: ClienteCreditoResumen[];
   habilitaPropinas: boolean;
   busyAction: boolean;
+  hasPendingKitchenItems?: boolean;
+  isUncommandedModalOpen?: boolean;
+  onRequestSendComandaBeforePay?: () => void;
   onClose: () => void;
   onRegistrarPagoParcial?: (
     pago: Omit<PosOrdenPago, 'numero_pago' | 'id' | 'orden_id'>
@@ -60,6 +63,9 @@ export default function PosCheckoutModal({
   creditosClientes,
   habilitaPropinas,
   busyAction,
+  hasPendingKitchenItems = false,
+  isUncommandedModalOpen = false,
+  onRequestSendComandaBeforePay,
   onClose,
   onRegistrarPagoParcial,
   onEliminarPagoParcial,
@@ -654,6 +660,10 @@ export default function PosCheckoutModal({
       await handleCobroParcialSeleccion();
       return;
     }
+    if (hasPendingKitchenItems && onRequestSendComandaBeforePay) {
+      onRequestSendComandaBeforePay();
+      return;
+    }
     if (metodoPago === 'CONSUMO_INTERNO' && pagosRegistrados.length === 0) {
       submittingRef.current = true;
       try {
@@ -681,6 +691,8 @@ export default function PosCheckoutModal({
     rightEfInsuficiente,
     ningunSeleccionado,
     esSeleccionParcial,
+    hasPendingKitchenItems,
+    onRequestSendComandaBeforePay,
     handleCobroParcialSeleccion,
     metodoPago,
     pagosRegistrados.length,
@@ -709,6 +721,7 @@ export default function PosCheckoutModal({
     };
 
     const onKey = (e: KeyboardEvent) => {
+      if (isUncommandedModalOpen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -1105,6 +1118,7 @@ export default function PosCheckoutModal({
     operariosConsumoArea,
     onClose,
     handlePrimaryRightAction,
+    isUncommandedModalOpen,
   ]);
 
   return (

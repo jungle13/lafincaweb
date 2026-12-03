@@ -16,7 +16,11 @@ function getSupabase() {
 }
 
 async function authorizeManager(req: NextRequest) {
-  const token = req.cookies.get(AUTH_COOKIE_NAME)?.value;
+  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
+  const authHeader = req.headers.get('authorization');
+  const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
+  const token = cookieToken || bearer || elianaHeader;
   const session = await verifyAuthToken(token);
   if (!session) return null;
   const role = normalizeSystemRole(session.role, session.username);

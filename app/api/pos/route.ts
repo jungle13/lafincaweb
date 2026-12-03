@@ -184,6 +184,21 @@ export async function GET(request: Request) {
     if (errO) throw errO;
     if (errS) throw errS;
 
+    // Garantizar coherencia contable por sesion_caja_id incluso para órdenes abiertas en fechas anteriores
+    const sesionIdsHoy = (sesiones || []).map((s: any) => s.id).filter(Boolean);
+    let ordenesFinal = ordenes || [];
+    if (sesionIdsHoy.length > 0) {
+      const { data: extraOrdenes } = await supabase
+        .from('pos_ordenes')
+        .select('*, items:pos_orden_items(*), pagos_detalle:pos_orden_pagos(*)')
+        .in('sesion_caja_id', sesionIdsHoy)
+        .neq('fecha', fecha);
+      if (extraOrdenes && extraOrdenes.length > 0) {
+        const seen = new Set(ordenesFinal.map((o: any) => o.id));
+        ordenesFinal = [...ordenesFinal, ...extraOrdenes.filter((o: any) => !seen.has(o.id))];
+      }
+    }
+
     // Cargar catálogos estáticos y saldos SQL solo en scope=full
     let productos: any[] | null = null;
     let creditosMovs: any[] = [];
@@ -306,7 +321,7 @@ export async function GET(request: Request) {
       creditosMovs = credHoy || [];
     }
 
-    const ordenesEnriquecidas = (ordenes || []).map((o: any) => ({
+    const ordenesEnriquecidas = ordenesFinal.map((o: any) => ({
       ...o,
       items: Array.isArray(o.items)
         ? [...o.items].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
@@ -1376,13 +1391,16 @@ export async function POST(request: NextRequest) {
       const isConsumoInterno = body.metodo_pago === 'CONSUMO_INTERNO';
       if (!isConsumoInterno && !rpcRes?.already_invoiced) {
         invalidateVentasCache();
-        await recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
+        // Recálculo de hoja diaria en segundo plano para responder <150ms en caja
+        void recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
       } else if (isConsumoInterno && !rpcRes?.already_invoiced) {
-        try {
-          await supabase.rpc('rpc_sync_costeo_diario', { p_fecha: todayStr });
-        } catch {
-          // ignore sync error
-        }
+        void (async () => {
+          try {
+            await supabase.rpc('rpc_sync_costeo_diario', { p_fecha: todayStr });
+          } catch {
+            // ignore sync error
+          }
+        })();
       }
 
       return NextResponse.json({
@@ -2221,7 +2239,7 @@ export async function POST(request: NextRequest) {
             cliente_telefono: String(cliente_telefono || '').trim() || ordActual.cliente_telefono,
             cliente_direccion: String(cliente_direccion || '').trim() || ordActual.cliente_direccion,
             costo_domicilio: Number(costo_domicilio || 0),
-            domiciliario_nombre: String(domiciliario_nombre || '').trim() || 'Domiciliario 1',
+            domiciliario_nombre: String(domiciliario_nombre || '').trim() || null,
             estado_domicilio: 'RECIBIDO',
             updated_at: new Date().toISOString(),
           })

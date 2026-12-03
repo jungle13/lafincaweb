@@ -131,6 +131,7 @@ export interface PosOrden {
   consecutivo: string;
   fecha: string;
   caja_nombre: string;
+  sesion_caja_id?: string | null;
   cajero_nombre: string;
   mesero_nombre: string | null;
   canal_venta: 'SALON_MESA' | 'DOMICILIO' | 'MOSTRADOR_LLEVAR';
@@ -251,6 +252,7 @@ export interface InventarioMovimiento {
 export interface SesionCaja {
   id: string;
   caja_nombre: string;
+  sesion_caja_id?: string | null;
   cajero_nombre: string;
   usuario_username?: string;
   numero_turno: number;
@@ -302,6 +304,8 @@ export interface DevolucionDia {
   fecha: string;
   orden_id: string;
   orden_consecutivo: string;
+  caja_nombre?: string | null;
+  sesion_caja_id?: string | null;
   item_id?: string | null;
   nombre_producto: string;
   cantidad_devuelta: number;

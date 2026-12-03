@@ -15,9 +15,11 @@ import {
   X,
 } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
-import { formatColombiaTime } from '@/lib/dateUtils';
+import { roundToColombianCash50 } from '@/lib/colombianCurrency';
+import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
+import { printDetailedSalesStrip } from '@/lib/posHardwareBridge';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
-import type { DevolucionDia, PosOrden, PosOrdenItem } from './types';
+import type { DevolucionDia, PosOrden, PosOrdenItem, SesionCajaResumenHoy } from './types';
 
 interface PosSalesHistoryViewProps {
   currentCajaNombre: string;
@@ -25,6 +27,9 @@ interface PosSalesHistoryViewProps {
   ordenesFacturadas: PosOrden[];
   consumosInternosHoy: PosOrden[];
   devolucionesDia: DevolucionDia[];
+  sesionesHoy?: SesionCajaResumenHoy[];
+  currentSesionId?: string | null;
+  cajeroActualNombre?: string;
   busyAction: boolean;
   onReimprimirOrden: (orden: PosOrden) => Promise<void>;
   onDevolverItem: (payload: {
@@ -84,6 +89,9 @@ export default function PosSalesHistoryView({
   ordenesFacturadas,
   consumosInternosHoy,
   devolucionesDia,
+  sesionesHoy = [],
+  currentSesionId = null,
+  cajeroActualNombre = 'Cajero',
   busyAction,
   onReimprimirOrden,
   onDevolverItem,
@@ -104,6 +112,9 @@ export default function PosSalesHistoryView({
   const [devCantidad, setDevCantidad] = useState(1);
   const [devValorManual, setDevValorManual] = useState(0);
   const [devMotivo, setDevMotivo] = useState('Devolución en caja');
+  const [printScope, setPrintScope] = useState<'DIA_POR_TURNOS' | 'TURNO_ACTUAL' | 'FILTRADOS'>('DIA_POR_TURNOS');
+  const [printingStrip, setPrintingStrip] = useState(false);
+  const [stripMessage, setStripMessage] = useState<string | null>(null);
 
   const cajasDisponibles = useMemo(() => {
     const set = new Set<string>();
@@ -341,17 +352,103 @@ export default function PosSalesHistoryView({
             ))}
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar # factura, cliente, mesero, producto..."
-              className="w-full pl-9 pr-3 py-2 border border-zinc-300 rounded-lg text-xs font-medium outline-none focus:border-blue-500"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 bg-zinc-50 border border-zinc-300 rounded-lg p-1">
+              <select
+                value={printScope}
+                onChange={(e) => setPrintScope(e.target.value as 'DIA_POR_TURNOS' | 'TURNO_ACTUAL' | 'FILTRADOS')}
+                aria-label="Alcance de tira detallada"
+                className="px-2 py-1 rounded text-xs font-bold bg-white text-zinc-800 border border-zinc-200 outline-none cursor-pointer"
+              >
+                <option value="DIA_POR_TURNOS">Todo el Día por Turnos</option>
+                <option value="TURNO_ACTUAL">Turno Actual</option>
+                <option value="FILTRADOS">Tickets Filtrados</option>
+              </select>
+              <button
+                type="button"
+                disabled={printingStrip || busyAction}
+                onClick={async () => {
+                  setPrintingStrip(true);
+                  setStripMessage(null);
+                  try {
+                    const ordenesUnicasMap = new Map<string, PosOrden>();
+                    for (const o of ordenesFacturadas) ordenesUnicasMap.set(o.id, o);
+                    for (const o of consumosInternosHoy) ordenesUnicasMap.set(o.id, o);
+                    const todasOrdenes = Array.from(ordenesUnicasMap.values());
+
+                    let targetOrdenes = todasOrdenes;
+                    let targetDevs = devolucionesDia;
+                    let scopeLabel = 'TODO EL DIA POR TURNOS';
+
+                    if (printScope === 'TURNO_ACTUAL') {
+                      scopeLabel = currentSesionId ? 'TURNO ACTUAL' : `CAJA ${currentCajaNombre}`;
+                      targetOrdenes = todasOrdenes.filter((o) =>
+                        currentSesionId
+                          ? o.sesion_caja_id === currentSesionId
+                          : (o.caja_nombre || currentCajaNombre) === currentCajaNombre
+                      );
+                      targetDevs = devolucionesDia.filter((d) =>
+                        currentSesionId
+                          ? d.sesion_caja_id === currentSesionId
+                          : (d.caja_nombre || currentCajaNombre) === currentCajaNombre
+                      );
+                    } else if (printScope === 'FILTRADOS') {
+                      scopeLabel = `TICKETS FILTRADOS (${ticketsFiltrados.length})`;
+                      targetOrdenes = ticketsFiltrados;
+                      const ids = new Set(ticketsFiltrados.map((t) => t.id));
+                      targetDevs = devolucionesDia.filter((d) => ids.has(d.orden_id));
+                    }
+
+                    if (targetOrdenes.length === 0 && targetDevs.length === 0) {
+                      setStripMessage('No hay ventas ni devoluciones en el alcance elegido.');
+                      return;
+                    }
+
+                    const res = await printDetailedSalesStrip({
+                      fecha: getColombiaDateStr(),
+                      scopeLabel,
+                      impresoPor: cajeroActualNombre,
+                      cajaActual: currentCajaNombre,
+                      ordenes: targetOrdenes,
+                      devoluciones: targetDevs,
+                      sesiones: sesionesHoy,
+                    });
+                    setStripMessage(
+                      res.ok
+                        ? `Tira enviada (${targetOrdenes.length} factura(s)) y archivada en PDF.`
+                        : `Error al imprimir tira: ${res.error || 'Impresora no disponible'}`
+                    );
+                  } finally {
+                    setPrintingStrip(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-md bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                {printingStrip ? 'Imprimiendo...' : 'Imprimir Ventas'}
+              </button>
+            </div>
+
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar # factura, cliente, mesero, producto..."
+                className="w-full pl-9 pr-3 py-2 border border-zinc-300 rounded-lg text-xs font-medium outline-none focus:border-blue-500"
+              />
+            </div>
           </div>
         </div>
+        {stripMessage && (
+          <div className="px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-xs font-semibold text-blue-900 flex items-center justify-between">
+            <span>{stripMessage}</span>
+            <button type="button" onClick={() => setStripMessage(null)} className="text-blue-700 font-bold ml-3 cursor-pointer">
+              Cerrar
+            </button>
+          </div>
+        )}
 
         {subTab === 'FACTURAS' && (
           <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-100">
@@ -573,7 +670,9 @@ export default function PosSalesHistoryView({
                             (acc, d) => acc + Number(d.valor_devuelto || 0),
                             0
                           );
-                          const saldoDev = Math.max(0, Math.round(Number(ordenActiva.gran_total || 0) - yaDev));
+                          const saldoDev = roundToColombianCash50(
+                            Math.max(0, Math.round(Number(ordenActiva.gran_total || 0) - yaDev))
+                          ).rounded;
                           setDevItem(null);
                           setDevFullTicket(true);
                           setDevValorManual(saldoDev);
@@ -707,7 +806,9 @@ export default function PosSalesHistoryView({
                                       setDevFullTicket(false);
                                       setDevItem(it);
                                       setDevCantidad(restanteDevolucion);
-                                      setDevValorManual(Math.round(restanteDevolucion * Number(it.precio_unitario || 0)));
+                                      setDevValorManual(
+                                        roundToColombianCash50(Math.round(restanteDevolucion * Number(it.precio_unitario || 0))).rounded
+                                      );
                                       setDevMotivo('Devolución de producto');
                                     }}
                                     className="px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 flex items-center gap-1.5 cursor-pointer shrink-0"
@@ -956,7 +1057,9 @@ export default function PosSalesHistoryView({
                   onChange={(e) => {
                     const nextCant = Math.max(1, Math.min(Number(devItem.cantidad || 1), Number(e.target.value || 1)));
                     setDevCantidad(nextCant);
-                    setDevValorManual(Math.round(nextCant * Number(devItem.precio_unitario || 0)));
+                    setDevValorManual(
+                      roundToColombianCash50(Math.round(nextCant * Number(devItem.precio_unitario || 0))).rounded
+                    );
                   }}
                   className="w-full px-3 py-2 border border-zinc-300 rounded-xl text-sm font-bold"
                 />

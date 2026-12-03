@@ -1,10 +1,10 @@
 {
-  "appVersion": "1.5.0",
-  "publishedAt": "2026-12-02",
+  "appVersion": "1.6.0",
+  "publishedAt": "2026-12-03",
   "releaseNotes": [
-    "Interfaz despejada: Acciones de Mesa unificadas en dropdown (Alt+A), Shift+Enter para Nuevo Ticket, módulos secundarios en Más y eliminación de F9/F10",
-    "Cobro F12 más ágil (panel izquierdo oculto por defecto, Devuelta protagonista, Spacebar en billetes y envío automático de comanda si hay ítems pendientes)",
-    "Domicilios CRM por celular con autocompletado y dirección obligatoria en tickets, Cajón auditado con PDF único, Menú del Día configurable en BD (Sin Sopa y Porc principio #1) y Devoluciones solo en Efectivo"
+    "Velocidad instantánea (<10ms) con Keep-Alive de pestañas, reloj aislado, mutex síncrono, PrintGuard anti-duplicados y Circuit Breaker LAN 3.2s",
+    "Modal pre-cobro de comanda aislado con navegación por flechas sin abrir cajón; personal real 100% desde BD y Alt+M exclusivo de Servicio",
+    "Moneda colombiana ($50 COP), fecha contable exacta por turno, tira detallada de ventas por turno en F5 y Centro de Informes Gerenciales (/informes) con PDF, Excel y Térmica"
   ],
   "modules": {
     "POS": {
@@ -246,6 +246,21 @@
       "updatedAt": "2026-11-29",
       "description": "Bitácora de eventos críticos, anulaciones autorizadas y trazabilidad operativa.",
       "changelog": "Registro centralizado de eventos de auditoría."
+    },
+    "INFORMES": {
+      "title": "Centro de Informes",
+      "brandPrefix": "Centro",
+      "brandAccent": "Informes",
+      "subtitle": "Informes gerenciales, bitácora y exportación PDF/Excel",
+      "categoryGroup": "ADMINISTRACIÓN",
+      "areaBadge": "GERENCIA",
+      "href": "/informes",
+      "executionMode": "WEB_SUITE",
+      "cashierAllowed": false,
+      "version": "1.6.0",
+      "updatedAt": "2026-12-03",
+      "description": "Generación de informes personalizados de ventas, cortes X/Z, mermas, costeo y auditoría con exportación a PDF Carta, Excel y Térmica 80mm.",
+      "changelog": "Nuevo módulo exclusivo de Administración con plantillas guardadas."
     }
   }
 }

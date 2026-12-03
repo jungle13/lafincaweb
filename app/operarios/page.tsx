@@ -30,6 +30,7 @@ export default function OperariosPage() {
   const [loading, setLoading] = useState(true);
   const [filtroCargo, setFiltroCargo] = useState<string>('TODOS');
   const [showFormModal, setShowFormModal] = useState(false);
+  const [deleteOpTarget, setDeleteOpTarget] = useState<OperarioRow | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -259,13 +260,7 @@ export default function OperariosPage() {
                   {op.username.toLowerCase() !== 'admin' && (
                     <button
                       type="button"
-                      onClick={async () => {
-                        if (!window.confirm(`¿Eliminar a ${op.nombre_cajero} (@${op.username})?`)) return;
-                        const res = await fetch(`/api/operarios?id=${op.id}`, { method: 'DELETE' });
-                        const d = await res.json();
-                        if (d?.success) void loadOperarios();
-                        else alert(d?.error || 'Error eliminando');
-                      }}
+                      onClick={() => setDeleteOpTarget(op)}
                       title="Eliminar personal"
                       className="p-2.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 cursor-pointer"
                     >
@@ -419,6 +414,49 @@ export default function OperariosPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {deleteOpTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-sm w-full p-5 space-y-4 shadow-2xl">
+            <h3 className="text-base font-bold text-slate-900">Eliminar Personal</h3>
+            <p className="text-xs text-slate-600">
+              ¿Eliminar permanentemente a <b>{deleteOpTarget.nombre_cajero}</b> (@{deleteOpTarget.username})?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteOpTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const res = await fetch(`/api/operarios?id=${deleteOpTarget.id}`, { method: 'DELETE' });
+                    const d = await res.json();
+                    if (d?.success) {
+                      setDeleteOpTarget(null);
+                      void loadOperarios();
+                    } else {
+                      setErrorMsg(d?.error || 'Error eliminando personal');
+                      setDeleteOpTarget(null);
+                    }
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Sí, Eliminar
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

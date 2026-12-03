@@ -59,6 +59,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { label: 'Eliana POS (Caja)', href: '/pos', icon: Store },
       { label: 'Administración POS', href: '/admin-pos', icon: Building2, adminOnly: true },
+      { label: 'Centro de Informes', href: '/informes', icon: FileSpreadsheet, adminOnly: true },
       { label: 'Entradas por Compra', href: '/compras', icon: ShoppingCart },
       { label: 'Proveedores y Pagos', href: '/proveedores', icon: Building2 },
       { label: 'Salidas por Venta', href: '/ventas', icon: TrendingUp },
