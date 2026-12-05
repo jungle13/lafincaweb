@@ -88,6 +88,7 @@ import {
 } from '@/lib/posUiScaleEngine';
 import {
   appendOptimisticItemToOrder,
+  applyOptimisticManualTableState,
   applyOptimisticOpenTable,
   cancelOptimisticUncommandedOrder,
   createOptimisticOrderBase,
@@ -129,6 +130,7 @@ import PosProductsModule from '@/components/pos/PosProductsModule';
 import PosCashFlowModal from '@/components/pos/PosCashFlowModal';
 import PosInventoryModule from '@/components/pos/PosInventoryModule';
 import PosCheckoutModal from '@/components/pos/PosCheckoutModal';
+import PosTableManualStateModal from '@/components/pos/PosTableManualStateModal';
 import PosSupervisorPinModal from '@/components/pos/PosSupervisorPinModal';
 import PosCancelCommandedItemModal from '@/components/pos/PosCancelCommandedItemModal';
 import PosManualDrawerModal from '@/components/pos/PosManualDrawerModal';
@@ -356,6 +358,7 @@ export default function PosAppShell({
 
   // Modales y Terminal Multi-Caja
   const [showCobroModal, setShowCobroModal] = useState(false);
+  const [manualStateMesaTarget, setManualStateMesaTarget] = useState<PosMesa | null>(null);
   const [deviceId, setDeviceId] = useState('');
   const [ipLocal, setIpLocal] = useState('127.0.0.1');
   const [boundCaja, setBoundCaja] = useState<PosCaja | null>(() => {
@@ -1492,12 +1495,17 @@ export default function PosAppShell({
   }, [resumenTurnoCaja, isOnline, lanConnected, ordenesFacturadasHoy, sesionActiva?.id, cajaNombre]);
 
   const handleAbrirMesa = useCallback(
-    (mesa: PosMesa) => {
+    (mesa: PosMesa, forceOpenNew = false) => {
       if (mesa.orden_activa_id && mesa.orden_activa) {
         activeOrdenIdSyncRef.current = mesa.orden_activa.id;
         setOrdenActivaId(mesa.orden_activa.id);
         setActiveTab('VENTAS');
         focusCapture();
+        return;
+      }
+
+      if (!forceOpenNew && mesa.estado_manual) {
+        setManualStateMesaTarget(mesa);
         return;
       }
 
@@ -1968,6 +1976,7 @@ export default function PosAppShell({
             fecha: new Date().toLocaleString('es-CO'),
             caja: cajaNombre,
             cajero: cajeroNombre,
+            mesero: ordenActiva.mesero_nombre || cajeroNombre,
             canal: ordenActiva.canal_venta,
             mesaNumero: ordenActiva.mesa_numero,
             clienteNombre: ordenActiva.cliente_nombre,
@@ -2168,6 +2177,7 @@ export default function PosAppShell({
               fecha: new Date().toLocaleString('es-CO'),
               caja: cajaNombre,
               cajero: cajeroNombre,
+              mesero: snapshotOrden.mesero_nombre || cajeroNombre,
               canal: snapshotOrden.canal_venta,
               mesaNumero: snapshotOrden.mesa_numero,
               clienteNombre: snapshotOrden.cliente_nombre,
@@ -2216,6 +2226,7 @@ export default function PosAppShell({
               fecha: new Date().toLocaleString('es-CO'),
               caja: cajaNombre,
               cajero: cajeroNombre,
+              mesero: snapshotOrden.mesero_nombre || cajeroNombre,
               canal: snapshotOrden.canal_venta,
               mesaNumero: snapshotOrden.mesa_numero,
               clienteNombre: snapshotOrden.cliente_nombre,
@@ -2283,6 +2294,7 @@ export default function PosAppShell({
           fecha: new Date().toLocaleString('es-CO'),
           caja: cajaNombre,
           cajero: cajeroNombre,
+          mesero: snapshotOrden.mesero_nombre || cajeroNombre,
           canal: snapshotOrden.canal_venta,
           mesaNumero: snapshotOrden.mesa_numero,
           clienteNombre: snapshotOrden.cliente_nombre,
@@ -2371,6 +2383,8 @@ export default function PosAppShell({
     cliente_telefono: string;
     area_consumo: string;
     pagos_detalle: PosOrdenPago[];
+    mantener_mesa_ocupada?: boolean;
+    motivo_ocupacion_post_pago?: string;
   }) => {
     if (!ordenActiva) return;
     const isConsumo = payload.metodo_pago === 'CONSUMO_INTERNO';
@@ -2405,6 +2419,8 @@ export default function PosAppShell({
         descuento: isConsumo ? 0 : payload.descuento,
         efectivo_recibido: payload.efectivo_recibido,
         pagos_detalle: payload.pagos_detalle,
+        mantener_mesa_ocupada: payload.mantener_mesa_ocupada,
+        motivo_ocupacion_post_pago: payload.motivo_ocupacion_post_pago,
       });
 
       const ticketData: ThermalTicketData = {
@@ -2414,6 +2430,7 @@ export default function PosAppShell({
         fecha: new Date().toLocaleString('es-CO'),
         caja: cajaNombre,
         cajero: cajeroNombre,
+        mesero: ordenActiva.mesero_nombre || (ordenActiva.canal_venta === 'SALON_MESA' ? cajeroNombre : null),
         canal: ordenActiva.canal_venta,
         mesaNumero: ordenActiva.mesa_numero,
         clienteNombre: payload.cliente_nombre || ordenActiva.cliente_nombre,
@@ -2469,7 +2486,33 @@ export default function PosAppShell({
       setMesas((prev) =>
         prev.map((m) =>
           m.orden_activa_id === closedOrderId
-            ? { ...m, estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null, orden_activa: null }
+            ? payload.mantener_mesa_ocupada
+              ? {
+                  ...m,
+                  estado: 'LIBRE',
+                  orden_activa_id: null,
+                  abierta_at: null,
+                  orden_activa: null,
+                  estado_manual: 'OCUPADA_PAGADA',
+                  motivo_estado:
+                    payload.motivo_ocupacion_post_pago ||
+                    'Pagó por adelantado — consumiendo en mesa',
+                  estado_manual_por: cajeroNombre,
+                  estado_manual_at: new Date().toISOString(),
+                  mesero_actual: ordenActiva.mesero_nombre || m.mesero_actual || cajeroNombre,
+                }
+              : {
+                  ...m,
+                  estado: 'LIBRE',
+                  orden_activa_id: null,
+                  mesero_actual: null,
+                  abierta_at: null,
+                  estado_manual: null,
+                  motivo_estado: null,
+                  estado_manual_por: null,
+                  estado_manual_at: null,
+                  orden_activa: null,
+                }
             : m
         )
       );
@@ -5233,20 +5276,53 @@ export default function PosAppShell({
           <div className="border-t border-l border-zinc-300 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
             {mesasFiltradas.map((m, mIdx) => {
               const ocupada = m.estado !== 'LIBRE';
+              const manualState = !ocupada ? m.estado_manual : null;
               const isMesaFocused = mesasNavZone === 'TABLES' && focusedMesaIndex === mIdx;
               const unitedNums = m.orden_activa ? getOrdenMesaNumeros(m.orden_activa, mesas) : [];
               const isUnited = unitedNums.length > 1;
+              const badgeLabel =
+                m.estado === 'PRECUENTA_IMPRESA'
+                  ? 'PRECUENTA'
+                  : ocupada
+                    ? 'OCUPADA'
+                    : manualState === 'OCUPADA_PAGADA'
+                      ? 'OCUPADA · PAGÓ'
+                      : manualState === 'RESERVADA'
+                        ? 'RESERVADA'
+                        : manualState === 'FUERA_SERVICIO'
+                          ? 'FUERA SERVICIO'
+                          : 'LIBRE';
+              const badgeCls =
+                m.estado === 'PRECUENTA_IMPRESA'
+                  ? 'bg-blue-50 text-blue-700 border-blue-200'
+                  : ocupada
+                    ? 'bg-zinc-900 text-white border-zinc-900'
+                    : manualState === 'OCUPADA_PAGADA'
+                      ? 'bg-indigo-50 text-indigo-800 border-indigo-300'
+                      : manualState === 'RESERVADA'
+                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                        : manualState === 'FUERA_SERVICIO'
+                          ? 'bg-rose-50 text-rose-800 border-rose-300'
+                          : 'bg-zinc-100 text-zinc-600 border-zinc-200';
               return (
-                <button
+                <div
                   key={m.id}
                   ref={(el) => {
-                    mesaCardRefs.current[mIdx] = el;
+                    mesaCardRefs.current[mIdx] = el as unknown as HTMLButtonElement | null;
                   }}
                   data-testid={`pos-mesa-card-${m.numero}`}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => {
                     setFocusedMesaIndex(mIdx);
                     setMesasNavZone('TABLES');
                     void handleAbrirMesa(m);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      void handleAbrirMesa(m);
+                    }
                   }}
                   className={`p-4 border-r border-b border-zinc-300 text-left cursor-pointer flex flex-col justify-between min-h-[126px] transition-colors ${
                     isMesaFocused
@@ -5255,13 +5331,19 @@ export default function PosAppShell({
                         ? 'bg-white shadow-[inset_0_0_0_2px_#2563EB]'
                         : ocupada
                           ? 'bg-white shadow-[inset_0_0_0_2px_#111111]'
-                          : 'bg-white hover:bg-zinc-50'
+                          : manualState === 'OCUPADA_PAGADA'
+                            ? 'bg-indigo-50/30 shadow-[inset_0_0_0_2px_#4F46E5]'
+                            : manualState === 'RESERVADA'
+                              ? 'bg-amber-50/30 shadow-[inset_0_0_0_2px_#D97706]'
+                              : manualState === 'FUERA_SERVICIO'
+                                ? 'bg-zinc-100 opacity-80 shadow-[inset_0_0_0_2px_#71717A]'
+                                : 'bg-white hover:bg-zinc-50'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="font-bold text-base text-zinc-900">{m.nombre}</span>
-                    <span className={`font-mono text-[9.5px] font-bold px-1.5 py-0.5 border uppercase ${m.estado === 'PRECUENTA_IMPRESA' ? 'bg-blue-50 text-blue-700 border-blue-200' : ocupada ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-zinc-100 text-zinc-600 border-zinc-200'}`}>
-                      {m.estado}
+                    <span className={`font-mono text-[9.5px] font-bold px-1.5 py-0.5 border uppercase ${badgeCls}`}>
+                      {badgeLabel}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-1 mt-0.5">
@@ -5321,10 +5403,33 @@ export default function PosAppShell({
                         })()}
                       </div>
                     </div>
+                  ) : manualState ? (
+                    <div className="mt-2 pt-2 border-t border-zinc-200 space-y-1">
+                      <div className="text-[11px] font-semibold text-zinc-800 line-clamp-2">
+                        {m.motivo_estado || 'Sin motivo'}
+                      </div>
+                      <div className="flex items-center justify-between gap-1 text-[10px] text-zinc-500">
+                        <span className="truncate">{m.mesero_actual || m.estado_manual_por || ''}</span>
+                        <span className="font-mono font-bold text-blue-700 shrink-0">Gestionar →</span>
+                      </div>
+                    </div>
                   ) : (
-                    <div className="mt-2 text-xs text-zinc-500 font-medium">Clic para abrir</div>
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span className="text-xs text-zinc-500 font-medium">Clic para abrir</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setManualStateMesaTarget(m);
+                        }}
+                        className="px-2 py-0.5 border border-zinc-300 bg-white hover:bg-zinc-100 text-[10px] font-mono font-semibold text-zinc-700 cursor-pointer"
+                        title="Marcar ocupada (ya pagó), reservada o fuera de servicio"
+                      >
+                        Estado
+                      </button>
+                    </div>
                   )}
-                </button>
+                </div>
               );
             })}
           </div>
@@ -5514,7 +5619,7 @@ export default function PosAppShell({
           cajaNombre={cajaNombre}
           cajeroNombre={cajeroNombre}
           onOpenDrawerForCount={async () => {
-            await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
+            await openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
           }}
           canViewAllCajas={
             posConfig.rolTerminal === 'PRINCIPAL' ||
@@ -5712,7 +5817,7 @@ export default function PosAppShell({
                 cajasCatalogo,
               });
             } else {
-              await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
+              await openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
             }
             await safePrintTicket(
               {
@@ -5802,6 +5907,7 @@ export default function PosAppShell({
                 fecha: new Date().toLocaleString('es-CO'),
                 caja: cajaNombre,
                 cajero: cajeroNombre,
+                mesero: ordenActiva.mesero_nombre || cajeroNombre,
                 canal: ordenActiva.canal_venta,
                 mesaNumero: ordenActiva.mesa_numero,
                 clienteNombre: ordenActiva.cliente_nombre,
@@ -5903,6 +6009,7 @@ export default function PosAppShell({
               fecha: orden.fecha,
               caja: orden.caja_nombre,
               cajero: orden.cajero_nombre,
+              mesero: orden.mesero_nombre || orden.cajero_nombre,
               canal: orden.canal_venta,
               mesaNumero: orden.mesa_numero,
               clienteNombre: orden.cliente_nombre,
@@ -5928,7 +6035,7 @@ export default function PosAppShell({
             setBusyAction(true);
             try {
               await executePosAction('DEVOLVER_ITEM_FACTURADO', payload);
-              await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
+              await openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
               await fetchPosState();
               notify('ok', 'Devolución en efectivo registrada y descontada del cuadre.');
             } catch (e: unknown) {
@@ -5941,7 +6048,7 @@ export default function PosAppShell({
             setBusyAction(true);
             try {
               await executePosAction('DEVOLVER_TICKET_COMPLETO', payload);
-              await openCashDrawer(resolvePrinterTarget('CAJA'), '3NSTAR_CD350');
+              await openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
               await fetchPosState();
               notify('ok', 'Devolución completa en efectivo registrada.');
             } catch (e: unknown) {
@@ -6662,6 +6769,51 @@ export default function PosAppShell({
           onClose={() => {
             setCancelCommandedTarget(null);
             setCancelCommandedError(null);
+          }}
+        />
+      )}
+
+      {manualStateMesaTarget && (
+        <PosTableManualStateModal
+          mesa={manualStateMesaTarget}
+          busy={busyAction}
+          onClose={() => setManualStateMesaTarget(null)}
+          onOpenNewOrderOnMesa={(mesaObj) => {
+            setManualStateMesaTarget(null);
+            handleAbrirMesa(mesaObj, true);
+          }}
+          onSubmitState={async ({ mesa, estadoManual, motivo }) => {
+            setManualStateMesaTarget(null);
+            setMesas((prev) =>
+              applyOptimisticManualTableState({
+                mesas: prev,
+                mesaId: mesa.id,
+                mesaNumero: mesa.numero,
+                estadoManual,
+                motivo,
+                usuarioNombre: cajeroNombre,
+                meseroNombre: cajeroNombre,
+              })
+            );
+            notify(
+              'ok',
+              estadoManual
+                ? `${mesa.nombre} marcada como ${estadoManual === 'OCUPADA_PAGADA' ? 'Ocupada (Ya pagó)' : estadoManual === 'RESERVADA' ? 'Reservada' : 'Fuera de servicio'}.`
+                : `${mesa.nombre} liberada.`
+            );
+            try {
+              await executePosAction('CAMBIAR_ESTADO_MANUAL_MESA', {
+                mesa_id: mesa.id,
+                mesa_numero: mesa.numero,
+                estado_manual: estadoManual,
+                motivo,
+                mesero_nombre: cajeroNombre,
+              });
+              scheduleDebouncedLiveSync();
+            } catch (e: unknown) {
+              notify('err', e instanceof Error ? e.message : 'Error actualizando estado de mesa');
+              await fetchPosState('live');
+            }
           }}
         />
       )}

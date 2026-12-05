@@ -176,6 +176,8 @@ export interface PosOrden {
   pagos_detalle?: PosOrdenPago[];
 }
 
+export type EstadoManualMesa = 'OCUPADA_PAGADA' | 'RESERVADA' | 'FUERA_SERVICIO';
+
 export interface PosMesa {
   id: string;
   numero: number;
@@ -187,6 +189,10 @@ export interface PosMesa {
   mesero_actual: string | null;
   caja_ocupante?: string | null;
   abierta_at: string | null;
+  estado_manual?: EstadoManualMesa | null;
+  motivo_estado?: string | null;
+  estado_manual_por?: string | null;
+  estado_manual_at?: string | null;
   orden_activa?: PosOrden | null;
 }
 

@@ -277,7 +277,7 @@ export async function POST(req: NextRequest) {
     if (
       action !== 'ENCOLAR_IMPRESION_COMANDA' &&
       action !== 'AVANZAR_KDS_COCINA' &&
-      !isComanderoActionAllowed(action, true)
+      !isComanderoActionAllowed(action, true).allowed
     ) {
       return NextResponse.json(
         {
@@ -408,6 +408,26 @@ export async function POST(req: NextRequest) {
         .eq('orden_id', orden_id)
         .eq('estado_comanda', 'COMANDADO');
       return NextResponse.json({ success: true });
+    }
+
+    if (action === 'CAMBIAR_ESTADO_MANUAL_MESA') {
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc(
+        'rpc_pos_cambiar_estado_manual_mesa',
+        {
+          p_payload: {
+            mesa_id: body.mesa_id || null,
+            mesa_numero: body.mesa_numero ?? null,
+            estado_manual: body.estado_manual ?? null,
+            motivo: body.motivo || '',
+            usuario_nombre: cajeroNombre || cajaNombre,
+            mesero_nombre: body.mesero_nombre || cajeroNombre || null,
+          },
+        }
+      );
+      if (rpcErr) {
+        return NextResponse.json({ success: false, error: rpcErr.message }, { status: 422 });
+      }
+      return NextResponse.json({ success: true, mesa: rpcRes?.mesa || null });
     }
 
     if (action === 'ENCOLAR_IMPRESION_COMANDA') {

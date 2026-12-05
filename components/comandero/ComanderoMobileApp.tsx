@@ -15,6 +15,7 @@ import KitchenKanbanBoard, {
 } from '@/components/cocina/KitchenKanbanBoard';
 import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
+import PosTableManualStateModal from '@/components/pos/PosTableManualStateModal';
 import {
   fetchComanderoStateSmart,
   loadComanderoLanConfig,
@@ -28,6 +29,7 @@ import {
   type ConnectionTransportMode,
 } from '@/lib/comanderoLanClient';
 import {
+  applyOptimisticManualTableState,
   applyOptimisticOpenTable,
   cancelOptimisticUncommandedOrder,
   createOptimisticOrderBase,
@@ -74,6 +76,7 @@ export default function ComanderoMobileApp() {
   const [activeOrdenId, setActiveOrdenId] = useState<string | null>(null);
   const [showKitchenKanban, setShowKitchenKanban] = useState(false);
   const [compoundTarget, setCompoundTarget] = useState<ProductoVenta | null>(null);
+  const [manualStateMesaTarget, setManualStateMesaTarget] = useState<PosMesa | null>(null);
   const [busy, setBusy] = useState(false);
   const [retryingWifi, setRetryingWifi] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -728,6 +731,7 @@ export default function ComanderoMobileApp() {
         fecha: new Date().toLocaleString('es-CO'),
         caja: lanConfig.boundCajaNombre || 'Comandero Móvil',
         cajero: waiterName,
+        mesero: waiterName,
         canal: snapshotOrden.canal_venta,
         mesaNumero: snapshotOrden.mesa_numero,
         items: pendingItems.map((it) => ({
@@ -969,6 +973,7 @@ export default function ComanderoMobileApp() {
           onRefreshState={() => void syncFromServer()}
           onLogoutWaiter={() => setActiveWaiter(null)}
           onSelectMesa={(m) => void handleOpenMesa(m)}
+          onManageManualTableState={(m) => setManualStateMesaTarget(m)}
           onSelectOrdenParaLlevar={(o) => setActiveOrdenId(o.id)}
           onCreateParaLlevar={() => void handleCreateParaLlevar()}
         />
@@ -1022,6 +1027,60 @@ export default function ComanderoMobileApp() {
             </div>
           </div>
         </div>
+      )}
+
+      {manualStateMesaTarget && activeWaiter && (
+        <PosTableManualStateModal
+          mesa={manualStateMesaTarget}
+          busy={busy}
+          onClose={() => setManualStateMesaTarget(null)}
+          onOpenNewOrderOnMesa={(mesaObj) => {
+            setManualStateMesaTarget(null);
+            handleOpenMesa(mesaObj);
+          }}
+          onSubmitState={async ({ mesa, estadoManual, motivo }) => {
+            setManualStateMesaTarget(null);
+            setState((prev) => ({
+              ...prev,
+              mesas: applyOptimisticManualTableState({
+                mesas: prev.mesas,
+                mesaId: mesa.id,
+                mesaNumero: mesa.numero,
+                estadoManual,
+                motivo,
+                usuarioNombre: activeWaiter.nombre_cajero,
+                meseroNombre: activeWaiter.nombre_cajero,
+              }),
+            }));
+            void triggerHaptic(ImpactStyle.Light);
+            notify(
+              'ok',
+              estadoManual
+                ? `${mesa.nombre} actualizada.`
+                : `${mesa.nombre} liberada.`
+            );
+            inFlightMutationsRef.current += 1;
+            mutationChainRef.current = mutationChainRef.current.then(async () => {
+              try {
+                const res = await sendComanderoOpSmart(lanConfig, 'CAMBIAR_ESTADO_MANUAL_MESA', {
+                  mesa_id: mesa.id,
+                  mesa_numero: mesa.numero,
+                  estado_manual: estadoManual,
+                  motivo,
+                  cajero_nombre: activeWaiter.nombre_cajero,
+                  mesero_nombre: activeWaiter.nombre_cajero,
+                });
+                if (!res.success) {
+                  notify('err', res.error || 'No se pudo actualizar el estado de la mesa.');
+                  void syncFromServer(false);
+                }
+              } finally {
+                inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+                scheduleQuickLanSync();
+              }
+            });
+          }}
+        />
       )}
 
       {compoundTarget && (

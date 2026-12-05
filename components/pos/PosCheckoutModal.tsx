@@ -39,6 +39,8 @@ interface PosCheckoutModalProps {
     cliente_telefono: string;
     area_consumo: string;
     pagos_detalle: PosOrdenPago[];
+    mantener_mesa_ocupada?: boolean;
+    motivo_ocupacion_post_pago?: string;
   }) => Promise<void>;
 }
 
@@ -103,6 +105,8 @@ export default function PosCheckoutModal({
     return itemsActivos.filter((it) => !paidIds.has(it.id)).map((it) => it.id);
   });
   const [drawerStepReady, setDrawerStepReady] = useState(false);
+  const [mantenerMesaOcupada, setMantenerMesaOcupada] = useState(false);
+  const [motivoPostPago, setMotivoPostPago] = useState('Pagó por adelantado — consumiendo en mesa');
   const [showPartialPanel, setShowPartialPanel] = useState(
     () => (ordenActiva.pagos_detalle?.length || 0) > 0
   );
@@ -594,6 +598,9 @@ export default function PosCheckoutModal({
         cliente_telefono: clienteCreditoTel.trim() || ordenActiva.cliente_telefono || '',
         area_consumo: areaConsumo,
         pagos_detalle: [],
+        mantener_mesa_ocupada:
+          ordenActiva.canal_venta === 'SALON_MESA' ? mantenerMesaOcupada : false,
+        motivo_ocupacion_post_pago: mantenerMesaOcupada ? motivoPostPago.trim() : '',
       });
       return;
     }
@@ -643,6 +650,9 @@ export default function PosCheckoutModal({
       cliente_telefono: clienteCreditoTel.trim() || ordenActiva.cliente_telefono || '',
       area_consumo: areaConsumo,
       pagos_detalle: todosPagos,
+      mantener_mesa_ocupada:
+        ordenActiva.canal_venta === 'SALON_MESA' ? mantenerMesaOcupada : false,
+      motivo_ocupacion_post_pago: mantenerMesaOcupada ? motivoPostPago.trim() : '',
     });
   }, [
     busyAction,
@@ -659,6 +669,9 @@ export default function PosCheckoutModal({
     clienteCreditoTel,
     ordenActiva.cliente_nombre,
     ordenActiva.cliente_telefono,
+    ordenActiva.canal_venta,
+    mantenerMesaOcupada,
+    motivoPostPago,
     propinaTotalTicket,
     descuentoValor,
     totalFinalCobro,
@@ -1154,7 +1167,7 @@ export default function PosCheckoutModal({
             <p className="text-[11px] text-zinc-500 hidden sm:block">
               {showPartialPanel
                 ? 'Desmarca los platos que no se cobrarán ahora para registrar un pago parcial.'
-                : `Cobro total de ${itemsActivos.length} producto(s). Usa Pago Parcial si deseas dividir la cuenta.`}
+                : `Cobro total de ${itemsActivos.length} producto(s)${ordenActiva.mesero_nombre ? ` · Mesero: ${ordenActiva.mesero_nombre}` : ''}. Usa Pago Parcial si deseas dividir la cuenta.`}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -1508,7 +1521,10 @@ export default function PosCheckoutModal({
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => setMetodoPago(m.id)}
+                      onClick={() => {
+                        setMetodoPago(m.id);
+                        setDrawerStepReady(false);
+                      }}
                       className={`py-2 rounded-lg text-[11px] font-bold cursor-pointer ${
                         metodoPago === m.id ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-950'
                       }`}
@@ -1835,6 +1851,29 @@ export default function PosCheckoutModal({
               </>
             )}
 
+            {ordenActiva.canal_venta === 'SALON_MESA' && !esSeleccionParcial && (
+              <div className="px-3 py-2 rounded-xl border border-zinc-200 bg-zinc-50 space-y-1.5 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer font-semibold text-zinc-800">
+                  <input
+                    type="checkbox"
+                    checked={mantenerMesaOcupada}
+                    onChange={(e) => setMantenerMesaOcupada(e.target.checked)}
+                    className="w-4 h-4 accent-indigo-600 cursor-pointer"
+                  />
+                  <span>El cliente pagó por adelantado y sigue ocupando la mesa</span>
+                </label>
+                {mantenerMesaOcupada && (
+                  <input
+                    type="text"
+                    value={motivoPostPago}
+                    onChange={(e) => setMotivoPostPago(e.target.value)}
+                    placeholder="Motivo breve (ej: Consumiendo en mesa)..."
+                    className="w-full px-2.5 py-1.5 bg-white border border-zinc-300 rounded-lg text-[11px]"
+                  />
+                )}
+              </div>
+            )}
+
             <button
               ref={finalConfirmRef}
               type="button"
@@ -1863,6 +1902,29 @@ export default function PosCheckoutModal({
                           ? `Cobrar Saldo (${formatMoney(faltaPorCobrar)})`
                           : 'Cobrar'}
             </button>
+
+            <div className="flex items-center justify-end gap-2 pt-0.5">
+              {drawerStepReady && (
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => setDrawerStepReady(false)}
+                  className="px-3 py-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-[11px] font-semibold text-zinc-700 cursor-pointer"
+                >
+                  Cambiar método de pago
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={onClose}
+                className="px-3 py-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 text-[11px] font-semibold text-zinc-600 cursor-pointer transition"
+              >
+                {drawerStepReady
+                  ? 'Cancelar confirmación de pago y mantener cuenta (Esc)'
+                  : 'Cancelar cobro y volver al pedido (Esc)'}
+              </button>
+            </div>
           </div>
         </div>
       </div>

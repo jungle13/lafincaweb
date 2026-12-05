@@ -10,15 +10,33 @@ function getSupabase() {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
-async function isAdminReq(req: NextRequest): Promise<boolean> {
+async function isAdminOrBoundCajaReq(req: NextRequest): Promise<boolean> {
   const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
   const authHeader = req.headers.get('authorization');
   const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
   const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
   const token = cookieToken || bearer || elianaHeader;
   const session = await verifyAuthToken(token);
-  if (!session) return false;
-  return normalizeSystemRole(session.role, session.username) === 'ADMIN';
+  if (session) {
+    const role = normalizeSystemRole(session.role, session.username);
+    if (role === 'ADMIN' || role === 'GESTOR' || role === 'OPERATIVO_POS') {
+      return true;
+    }
+  }
+  const devId = req.headers.get('x-eliana-device-id')?.trim() || '';
+  if (devId) {
+    const supabase = getSupabase();
+    const { data: boundCaja } = await supabase
+      .from('pos_cajas')
+      .select('id, tipo_terminal, activa')
+      .eq('device_id', devId)
+      .eq('activa', true)
+      .maybeSingle();
+    if (boundCaja && boundCaja.tipo_terminal !== 'COMANDERO_SALON') {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function GET() {
@@ -102,9 +120,9 @@ export async function POST(req: NextRequest) {
               rol_uso: 'SIN_ASIGNAR',
               caja_host_usb_id: item?.caja_host_usb_id || null,
               host_ip_lan: item?.host_ip_lan || null,
-              tiene_monedero_rj11: false,
-              modelo_hardware: String(item?.modelo_hardware || '3NSTAR_RPT006'),
-              modelo_monedero: String(item?.modelo_monedero || '3NSTAR_CD350'),
+              tiene_monedero_rj11: Boolean(item?.tiene_monedero_rj11),
+              modelo_hardware: String(item?.modelo_hardware || 'GENERICA_TERMICA'),
+              modelo_monedero: String(item?.modelo_monedero || 'UNIVERSAL_RJ11'),
               ancho_papel: Number(item?.ancho_papel || 58),
               estado_conexion: 'ONLINE',
               ultima_deteccion_at: new Date().toISOString(),
@@ -136,8 +154,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, dispositivos: registered });
     }
 
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede crear dispositivos.' }, { status: 403 });
+    if (!(await isAdminOrBoundCajaReq(req))) {
+      return NextResponse.json({ success: false, error: 'No autorizado para registrar dispositivos.' }, { status: 403 });
     }
 
     const nombre = String(body?.nombre || '').trim();
@@ -160,8 +178,8 @@ export async function POST(req: NextRequest) {
         caja_asignada_id: body?.caja_asignada_id || null,
         tiene_monedero_rj11: Boolean(body?.tiene_monedero_rj11),
         nombre_monedero: body?.nombre_monedero ? String(body.nombre_monedero).trim() : null,
-        modelo_monedero: String(body?.modelo_monedero || '3NSTAR_CD350'),
-        modelo_hardware: String(body?.modelo_hardware || '3NSTAR_RPT006'),
+        modelo_monedero: String(body?.modelo_monedero || 'UNIVERSAL_RJ11'),
+        modelo_hardware: String(body?.modelo_hardware || 'GENERICA_TERMICA'),
         ancho_papel: Number(body?.ancho_papel || 58),
         es_contingencia_cocina: Boolean(body?.es_contingencia_cocina),
         estado_conexion: 'ONLINE',
@@ -206,8 +224,8 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ success: true, dispositivo: null });
     }
 
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede editar dispositivos.' }, { status: 403 });
+    if (!(await isAdminOrBoundCajaReq(req))) {
+      return NextResponse.json({ success: false, error: 'No autorizado para editar dispositivos.' }, { status: 403 });
     }
 
     const id = String(body?.id || '').trim();
@@ -224,8 +242,8 @@ export async function PUT(req: NextRequest) {
         caja_asignada_id: body?.caja_asignada_id || null,
         tiene_monedero_rj11: Boolean(body?.tiene_monedero_rj11),
         nombre_monedero: body?.nombre_monedero ? String(body.nombre_monedero).trim() : null,
-        modelo_monedero: String(body?.modelo_monedero || '3NSTAR_CD350'),
-        modelo_hardware: String(body?.modelo_hardware || '3NSTAR_RPT006'),
+        modelo_monedero: String(body?.modelo_monedero || 'UNIVERSAL_RJ11'),
+        modelo_hardware: String(body?.modelo_hardware || 'GENERICA_TERMICA'),
         ancho_papel: Number(body?.ancho_papel || 58),
         es_contingencia_cocina: Boolean(body?.es_contingencia_cocina),
         activo: body?.activo !== false,
@@ -247,8 +265,8 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede eliminar dispositivos.' }, { status: 403 });
+    if (!(await isAdminOrBoundCajaReq(req))) {
+      return NextResponse.json({ success: false, error: 'No autorizado para eliminar dispositivos.' }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);
     const id = String(searchParams.get('id') || '').trim();

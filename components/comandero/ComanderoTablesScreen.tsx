@@ -23,7 +23,8 @@ interface ComanderoTablesScreenProps {
   onOpenKitchenKanban?: () => void;
   onRefreshState: () => void;
   onLogoutWaiter: () => void;
-  onSelectMesa: (mesa: PosMesa) => void;
+  onSelectMesa: (mesa: PosMesa, forceOpenNew?: boolean) => void;
+  onManageManualTableState?: (mesa: PosMesa) => void;
   onSelectOrdenParaLlevar: (orden: PosOrden) => void;
   onCreateParaLlevar: () => void;
 }
@@ -45,6 +46,7 @@ export default function ComanderoTablesScreen({
   onRefreshState,
   onLogoutWaiter,
   onSelectMesa,
+  onManageManualTableState,
   onSelectOrdenParaLlevar,
   onCreateParaLlevar,
 }: ComanderoTablesScreenProps) {
@@ -272,6 +274,7 @@ export default function ComanderoTablesScreen({
             {mesasFiltradas.map((m) => {
               const ord = m.orden_activa_id ? ordenById.get(m.orden_activa_id) : undefined;
               const ocupada = m.estado !== 'LIBRE';
+              const manualState = !ocupada ? m.estado_manual : null;
               const precuenta = m.estado === 'PRECUENTA_IMPRESA';
               const isMine =
                 ocupada &&
@@ -279,10 +282,27 @@ export default function ComanderoTablesScreen({
                   waiter.nombre_cajero.toLowerCase().trim();
 
               return (
-                <button
+                <div
                   key={m.id}
-                  type="button"
-                  onClick={() => onSelectMesa(m)}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    if (manualState && onManageManualTableState) {
+                      onManageManualTableState(m);
+                    } else {
+                      onSelectMesa(m);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (manualState && onManageManualTableState) {
+                        onManageManualTableState(m);
+                      } else {
+                        onSelectMesa(m);
+                      }
+                    }
+                  }}
                   className={`p-3.5 border-r border-b ${t.border} text-left flex flex-col justify-between min-h-[118px] cursor-pointer transition-colors ${
                     precuenta
                       ? `${t.surface} shadow-[inset_0_0_0_2px_#2563EB]`
@@ -290,7 +310,13 @@ export default function ComanderoTablesScreen({
                         ? isMine
                           ? `${t.surface} shadow-[inset_0_0_0_2px_${t.isDark ? '#F4F4F6' : '#111111'}]`
                           : `${t.panel} shadow-[inset_0_0_0_2px_#71717A]`
-                        : t.surface
+                        : manualState === 'OCUPADA_PAGADA'
+                          ? `${t.surface} shadow-[inset_0_0_0_2px_#4F46E5]`
+                          : manualState === 'RESERVADA'
+                            ? `${t.surface} shadow-[inset_0_0_0_2px_#D97706]`
+                            : manualState === 'FUERA_SERVICIO'
+                              ? `${t.panel} opacity-75 shadow-[inset_0_0_0_2px_#71717A]`
+                              : t.surface
                   }`}
                 >
                   <div className="flex items-start justify-between gap-1.5">
@@ -304,10 +330,26 @@ export default function ComanderoTablesScreen({
                           ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
                           : ocupada
                             ? `${t.primaryBtn} ${t.border}`
-                            : `${t.panel} ${t.muted} ${t.border}`
+                            : manualState === 'OCUPADA_PAGADA'
+                              ? 'bg-indigo-600 text-white border-indigo-700'
+                              : manualState === 'RESERVADA'
+                                ? 'bg-amber-500 text-white border-amber-600'
+                                : manualState === 'FUERA_SERVICIO'
+                                  ? 'bg-rose-600 text-white border-rose-700'
+                                  : `${t.panel} ${t.muted} ${t.border}`
                       }`}
                     >
-                      {precuenta ? 'PRECUENTA' : ocupada ? 'OCUPADA' : 'LIBRE'}
+                      {precuenta
+                        ? 'PRECUENTA'
+                        : ocupada
+                          ? 'OCUPADA'
+                          : manualState === 'OCUPADA_PAGADA'
+                            ? 'OCUPADA · PAGÓ'
+                            : manualState === 'RESERVADA'
+                              ? 'RESERVADA'
+                              : manualState === 'FUERA_SERVICIO'
+                                ? 'FUERA SERV.'
+                                : 'LIBRE'}
                     </span>
                   </div>
                   {ocupada && ord?.estado_cocina && ord.estado_cocina !== 'PENDIENTE' && ord.estado_cocina !== 'ENTREGADO' && (
@@ -350,12 +392,35 @@ export default function ComanderoTablesScreen({
                         {ord.mesero_nombre || m.mesero_actual || 'Sin mesero'}
                       </div>
                     </div>
+                  ) : manualState ? (
+                    <div className={`mt-2 pt-2 border-t ${t.border} space-y-1`}>
+                      <div className={`text-[11px] font-semibold ${t.text} line-clamp-2`}>
+                        {m.motivo_estado || 'Ocupada sin ticket'}
+                      </div>
+                      <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-blue-500 font-bold">
+                        Tocar para liberar / editar →
+                      </div>
+                    </div>
                   ) : (
-                    <div className="mt-3 font-mono text-[10px] uppercase tracking-[0.08em] text-emerald-500 font-bold">
-                      Tocar para abrir →
+                    <div className="mt-3 flex items-center justify-between gap-1">
+                      <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-emerald-500 font-bold">
+                        Abrir →
+                      </span>
+                      {onManageManualTableState && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onManageManualTableState(m);
+                          }}
+                          className={`px-2 py-0.5 border ${t.secondaryBtn} font-mono text-[9.5px] font-bold uppercase cursor-pointer`}
+                        >
+                          Estado
+                        </button>
+                      )}
                     </div>
                   )}
-                </button>
+                </div>
               );
             })}
           </div>

@@ -6,6 +6,29 @@ import { generatePairingCode } from '@/lib/comanderoBridgeSecurity';
 
 export const dynamic = 'force-dynamic';
 
+async function canAssignPeripheralsReq(req: NextRequest): Promise<boolean> {
+  if (await isAdminReq(req)) return true;
+  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
+  const authHeader = req.headers.get('authorization');
+  const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
+  const token = cookieToken || bearer || elianaHeader;
+  const session = await verifyAuthToken(token);
+  if (session) return true;
+  const devId = req.headers.get('x-eliana-device-id')?.trim() || '';
+  if (devId) {
+    const supabase = getSupabase();
+    const { data: boundCaja } = await supabase
+      .from('pos_cajas')
+      .select('id, tipo_terminal, activa')
+      .eq('device_id', devId)
+      .eq('activa', true)
+      .maybeSingle();
+    if (boundCaja && boundCaja.tipo_terminal !== 'COMANDERO_SALON') return true;
+  }
+  return false;
+}
+
 function getSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -103,12 +126,17 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede editar cajas.' }, { status: 403 });
-    }
     const body = await req.json();
     const id = String(body?.id || '').trim();
     if (!id) return NextResponse.json({ success: false, error: 'Falta id de caja.' }, { status: 400 });
+
+    if (body?.action === 'ASSIGN_PERIPHERALS') {
+      if (!(await canAssignPeripheralsReq(req))) {
+        return NextResponse.json({ success: false, error: 'No autorizado para asignar periféricos.' }, { status: 403 });
+      }
+    } else if (!(await isAdminReq(req))) {
+      return NextResponse.json({ success: false, error: 'Solo el administrador puede editar cajas.' }, { status: 403 });
+    }
 
     const supabase = getSupabase();
 

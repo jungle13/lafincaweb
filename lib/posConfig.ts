@@ -1,6 +1,25 @@
 export type GiroNegocio = 'RESTAURANTE' | 'COMERCIO_RETAIL' | 'HIBRIDO';
-export type ModeloBascula = 'TORREY_MFQ' | 'RHINO_BAR' | 'CAS_PDII' | 'KRETZ' | 'GENERICA';
-export type ModeloCajon = 'EPSON_STD' | 'STAR_TSP' | 'CITIZEN' | 'POSLINE' | '3NSTAR_CD350';
+export type ModeloBascula =
+  | 'SERIAL_TIPO_A'
+  | 'SERIAL_TIPO_B'
+  | 'SERIAL_TIPO_C'
+  | 'SERIAL_TIPO_D'
+  | 'GENERICA'
+  | 'TORREY_MFQ'
+  | 'RHINO_BAR'
+  | 'CAS_PDII'
+  | 'KRETZ';
+export type ModeloCajon =
+  | 'UNIVERSAL_RJ11'
+  | 'PIN_2_STD'
+  | 'PIN_5_ALT'
+  | 'PULSO_RAPIDO'
+  | 'PULSO_CAMPANA'
+  | 'EPSON_STD'
+  | 'STAR_TSP'
+  | 'CITIZEN'
+  | 'POSLINE'
+  | '3NSTAR_CD350';
 export type RolTerminal = 'PRINCIPAL' | 'SECUNDARIA' | 'COMANDERO';
 
 export interface ElianaPosConfig {
@@ -86,10 +105,10 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
   imprimirComandasPorPrincipal: true,
   impresorasEstaciones: {},
 
-  modeloBascula: 'TORREY_MFQ',
+  modeloBascula: 'SERIAL_TIPO_A',
   puertoBascula: 'COM3',
-  modeloCajon: '3NSTAR_CD350',
-  ipImpresora: '127.0.0.1:9100',
+  modeloCajon: 'UNIVERSAL_RJ11',
+  ipImpresora: 'usb:default',
   anchoTicketMm: 58,
 
   autoCheckUpdates: true,
@@ -155,12 +174,17 @@ export function loadElianaPosConfig(): ElianaPosConfig {
       localStorage.setItem('eliana_migrated_58mm_v1', '1');
       localStorage.setItem(
         POS_CONFIG_STORAGE_KEY,
-        JSON.stringify({ ...DEFAULT_ELIANA_POS_CONFIG, ...parsed, anchoTicketMm: 58, modeloCajon: '3NSTAR_CD350' })
+        JSON.stringify({ ...DEFAULT_ELIANA_POS_CONFIG, ...parsed, anchoTicketMm: 58, modeloCajon: 'UNIVERSAL_RJ11' })
       );
     }
+    const cleanIpImp =
+      !parsed.ipImpresora || parsed.ipImpresora === '127.0.0.1:9100'
+        ? 'usb:default'
+        : parsed.ipImpresora;
     return {
       ...DEFAULT_ELIANA_POS_CONFIG,
       ...parsed,
+      ipImpresora: cleanIpImp,
       anchoTicketMm,
       zonasMesas:
         Array.isArray(parsed.zonasMesas) && parsed.zonasMesas.length > 0

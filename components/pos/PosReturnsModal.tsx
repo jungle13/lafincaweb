@@ -108,7 +108,7 @@ export default function PosReturnsModal({
                     <div>
                       <div className="font-bold text-zinc-900">{v.consecutivo}</div>
                       <div className="text-[11px] text-zinc-500">
-                        {v.metodo_pago} {v.cliente_nombre ? `• ${v.cliente_nombre}` : ''}
+                        {v.metodo_pago} · Mesero: {v.mesero_nombre || v.cajero_nombre} {v.cliente_nombre ? `• ${v.cliente_nombre}` : ''}
                       </div>
                     </div>
                     <div className="font-bold tabular-nums text-zinc-950">{formatMoney(v.gran_total)}</div>
@@ -125,7 +125,7 @@ export default function PosReturnsModal({
                   <div className="text-xs">
                     <div className="font-bold text-sm text-zinc-950">{ordenActiva.consecutivo}</div>
                     <div className="text-zinc-500">
-                      Canal: {ordenActiva.canal_venta} • Pago: {ordenActiva.metodo_pago}
+                      Canal: {ordenActiva.canal_venta} • Mesero: <b>{ordenActiva.mesero_nombre || ordenActiva.cajero_nombre}</b> • Pago: {ordenActiva.metodo_pago}
                     </div>
                   </div>
                   <button

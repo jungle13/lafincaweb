@@ -492,17 +492,17 @@ export default function PosTerminalSettingsModal({
                 {showAdvancedHw && (
                   <div className="p-4 border-t border-zinc-200 bg-white grid grid-cols-2 gap-3">
                     <div>
-                      <label className="font-semibold text-zinc-700 block mb-1">Modelo de Gramera / Báscula</label>
+                      <label className="font-semibold text-zinc-700 block mb-1">Protocolo de Gramera / Báscula</label>
                       <select
                         value={draft.modeloBascula}
                         onChange={(e) => setDraft({ ...draft, modeloBascula: e.target.value as ModeloBascula })}
                         className="w-full px-2.5 py-1.5 border border-zinc-300 font-semibold"
                       >
-                        <option value="TORREY_MFQ">Torrey MFQ / L-EQ</option>
-                        <option value="RHINO_BAR">Rhino (BAR / BACO / BAPO)</option>
-                        <option value="CAS_PDII">CAS (PD-I / PD-II / ERPLUS)</option>
-                        <option value="KRETZ">Kretz Single</option>
-                        <option value="GENERICA">Genérica Serial</option>
+                        <option value="SERIAL_TIPO_A">Protocolo Serial Tipo A (Estándar Peso)</option>
+                        <option value="SERIAL_TIPO_B">Protocolo Serial Tipo B</option>
+                        <option value="SERIAL_TIPO_C">Protocolo Serial Tipo C (ENQ)</option>
+                        <option value="SERIAL_TIPO_D">Protocolo Serial Tipo D</option>
+                        <option value="GENERICA">Genérica Serial RS-232 / USB</option>
                       </select>
                     </div>
                     <div>
@@ -516,26 +516,26 @@ export default function PosTerminalSettingsModal({
                       />
                     </div>
                     <div>
-                      <label className="font-semibold text-zinc-700 block mb-1">Perfil de Cajón Monedero</label>
+                      <label className="font-semibold text-zinc-700 block mb-1">Pulso de Cajón Monedero</label>
                       <select
                         value={draft.modeloCajon}
                         onChange={(e) => setDraft({ ...draft, modeloCajon: e.target.value as ModeloCajon })}
                         className="w-full px-2.5 py-1.5 border border-zinc-300 font-semibold"
                       >
-                        <option value="3NSTAR_CD350">3nStar CD350 (RJ11 24V)</option>
-                        <option value="EPSON_STD">Epson (TM-T88 / TM-T20 / Estándar)</option>
-                        <option value="STAR_TSP">Star Micronics (TSP600 / SP500)</option>
-                        <option value="CITIZEN">Citizen</option>
-                        <option value="POSLINE">PosLine</option>
+                        <option value="UNIVERSAL_RJ11">Pulso Universal RJ11 (Pin 2 + Pin 5 — Recomendado)</option>
+                        <option value="PIN_2_STD">Pulso Estándar RJ11 (Pin 2)</option>
+                        <option value="PIN_5_ALT">Pulso Alterno RJ11 (Pin 5)</option>
+                        <option value="PULSO_RAPIDO">Pulso Rápido RJ11</option>
+                        <option value="PULSO_CAMPANA">Pulso Corto (7ms)</option>
                       </select>
                     </div>
                     <div>
-                      <label className="font-semibold text-zinc-700 block mb-1">IP / Puerto Respaldo</label>
+                      <label className="font-semibold text-zinc-700 block mb-1">Cola USB o IP Respaldo</label>
                       <input
                         type="text"
                         value={draft.ipImpresora}
                         onChange={(e) => setDraft({ ...draft, ipImpresora: e.target.value })}
-                        placeholder="127.0.0.1:9100"
+                        placeholder="usb:default"
                         className="w-full px-2.5 py-1.5 border border-zinc-300 font-mono"
                       />
                     </div>

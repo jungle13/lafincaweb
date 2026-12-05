@@ -949,6 +949,26 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+    if (action === 'CAMBIAR_ESTADO_MANUAL_MESA') {
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc(
+        'rpc_pos_cambiar_estado_manual_mesa',
+        {
+          p_payload: {
+            mesa_id: body.mesa_id || null,
+            mesa_numero: body.mesa_numero ?? null,
+            estado_manual: body.estado_manual ?? null,
+            motivo: body.motivo || '',
+            usuario_nombre: cajeroNombre || cajaNombre,
+            mesero_nombre: body.mesero_nombre || null,
+          },
+        }
+      );
+      if (rpcErr) {
+        return NextResponse.json({ success: false, error: rpcErr.message }, { status: 422 });
+      }
+      return NextResponse.json({ success: true, mesa: rpcRes?.mesa || null });
+    }
+
     // 1. Abrir turno de caja (por Caja + Contraseña de Caja vinculada al equipo, o fallback usuario)
     if (action === 'ABRIR_TURNO_CAJA') {
       const efectivoInicial = Number(body.efectivo_inicial ?? body.base_inicial ?? 0);
@@ -1486,15 +1506,21 @@ export async function POST(request: NextRequest) {
           .from('pos_ordenes')
           .update({ bloqueada_cobro_por: null, bloqueada_cobro_hasta: null })
           .eq('id', body.orden_id);
-        await supabase
-          .from('pos_mesas')
-          .update({
-            estado: 'LIBRE',
-            orden_activa_id: null,
-            mesero_actual: null,
-            abierta_at: null,
-          })
-          .eq('orden_activa_id', body.orden_id);
+        if (!body.mantener_mesa_ocupada) {
+          await supabase
+            .from('pos_mesas')
+            .update({
+              estado: 'LIBRE',
+              orden_activa_id: null,
+              mesero_actual: null,
+              abierta_at: null,
+              estado_manual: null,
+              motivo_estado: null,
+              estado_manual_por: null,
+              estado_manual_at: null,
+            })
+            .eq('orden_activa_id', body.orden_id);
+        }
       }
 
       const isConsumoInterno = body.metodo_pago === 'CONSUMO_INTERNO';

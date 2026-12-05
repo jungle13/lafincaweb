@@ -313,8 +313,42 @@ function normalizeStatePayload(data: Record<string, unknown>): ComanderoLanState
 }
 
 let consecutiveLanFailures = 0;
+let lanIsolatedUntilMs = 0;
+let lanSilentProbeRunning = false;
 let autoHealRunning = false;
 let lastAutoHealTs = 0;
+
+export function isLanCurrentlyIsolated(nowMs = Date.now()): boolean {
+  return lanIsolatedUntilMs > nowMs;
+}
+
+export function markLanFailureForCircuitBreaker(hasCloudToken: boolean, nowMs = Date.now()): void {
+  consecutiveLanFailures += 1;
+  if (hasCloudToken && consecutiveLanFailures >= 2) {
+    lanIsolatedUntilMs = nowMs + 60_000;
+  }
+}
+
+export function resetLanIsolationState(): void {
+  consecutiveLanFailures = 0;
+  lanIsolatedUntilMs = 0;
+}
+
+function maybeTriggerSilentLanRecoveryProbe(cfg: ComanderoLanConfig): void {
+  if (lanSilentProbeRunning || !cfg.hostIp) return;
+  lanSilentProbeRunning = true;
+  void probeLanHost(cfg.hostIp, cfg.port, 500)
+    .then((found) => {
+      if (found) {
+        resetLanIsolationState();
+      } else {
+        lanIsolatedUntilMs = Date.now() + 60_000;
+      }
+    })
+    .finally(() => {
+      lanSilentProbeRunning = false;
+    });
+}
 
 const AUTO_HEAL_SUBNETS = ['192.168.80', '192.168.1', '192.168.0', '192.168.10', '192.168.20', '192.168.100', '10.0.0'];
 
@@ -464,8 +498,10 @@ export async function fetchComanderoStateSmart(
     };
   }
 
-  // 1. Intentar LAN directa si tenemos IP (respuesta <15ms y funciona sin internet)
-  if (hasLanHost) {
+  // 1. Intentar LAN directa si tenemos IP y el router Wi-Fi no presenta AP Isolation activo
+  const nowStart = Date.now();
+  const skipLanForIsolation = hasCloudToken && isLanCurrentlyIsolated(nowStart);
+  if (hasLanHost && !skipLanForIsolation) {
     const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
     const queryParts: string[] = [];
     if (cfg.boundCajaNombre) queryParts.push(`caja=${encodeURIComponent(cfg.boundCajaNombre)}`);
@@ -475,12 +511,12 @@ export async function fetchComanderoStateSmart(
       const res = await fetchWithTimeout(
         `${baseUrl}/lan/state${qs}`,
         { method: 'GET', headers: buildLanHeaders(cfg.lanKey), cache: 'no-store' },
-        hasCloudToken ? 900 : 1600
+        hasCloudToken ? 550 : 1600
       );
       if (res.ok) {
         const data = await res.json();
         const normalized = normalizeStatePayload(data);
-        consecutiveLanFailures = 0;
+        resetLanIsolationState();
 
         let unboundByAdmin = false;
         if (cfg.boundCajaId && Array.isArray(normalized.cajasCatalogo) && normalized.cajasCatalogo.length > 0) {
@@ -500,9 +536,12 @@ export async function fetchComanderoStateSmart(
           isLite: Boolean(options?.lite),
         };
       }
+      markLanFailureForCircuitBreaker(hasCloudToken);
     } catch {
-      consecutiveLanFailures += 1;
+      markLanFailureForCircuitBreaker(hasCloudToken);
     }
+  } else if (hasLanHost && hasCloudToken && lanIsolatedUntilMs > 0 && nowStart >= lanIsolatedUntilMs - 5000) {
+    maybeTriggerSilentLanRecoveryProbe(cfg);
   }
 
   // 2. Vía Universal Multi-Red (Datos Móviles 4G / otro Wi-Fi / Router con aislamiento) vía Puente Seguro Token
@@ -594,7 +633,8 @@ export async function sendComanderoOpSmart(
     ...payload,
   };
 
-  if (hasLanHost) {
+  const skipOpLan = hasCloudToken && isLanCurrentlyIsolated();
+  if (hasLanHost && !skipOpLan) {
     const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
     try {
       const res = await fetchWithTimeout(
@@ -604,11 +644,11 @@ export async function sendComanderoOpSmart(
           headers: buildLanHeaders(cfg.lanKey, true),
           body: JSON.stringify(bodyObj),
         },
-        hasCloudToken ? 1100 : 2500
+        hasCloudToken ? 650 : 2500
       );
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.success !== false) {
-        consecutiveLanFailures = 0;
+        resetLanIsolationState();
         return { success: true, ...data };
       }
       if (!hasCloudToken) {
@@ -618,8 +658,9 @@ export async function sendComanderoOpSmart(
           error: data?.error || `Error HTTP ${res.status}`,
         };
       }
+      markLanFailureForCircuitBreaker(hasCloudToken);
     } catch {
-      consecutiveLanFailures += 1;
+      markLanFailureForCircuitBreaker(hasCloudToken);
     }
   }
 
@@ -668,7 +709,8 @@ export async function printComandaSmart(
 ): Promise<{ success: boolean; error?: string }> {
   if (!content.trim()) return { success: true };
 
-  if (cfg.hostIp) {
+  const skipPrintLan = Boolean(cfg.deviceToken) && isLanCurrentlyIsolated();
+  if (cfg.hostIp && !skipPrintLan) {
     const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
     try {
       const res = await fetchWithTimeout(
@@ -678,12 +720,16 @@ export async function printComandaSmart(
           headers: buildLanHeaders(cfg.lanKey, true),
           body: JSON.stringify({ printerIp, content }),
         },
-        cfg.deviceToken ? 1100 : 2500
+        cfg.deviceToken ? 650 : 2500
       );
       const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.success) return { success: true };
+      if (res.ok && data?.success) {
+        resetLanIsolationState();
+        return { success: true };
+      }
+      markLanFailureForCircuitBreaker(Boolean(cfg.deviceToken));
     } catch {
-      // Fallback a cola remota en la nube
+      markLanFailureForCircuitBreaker(Boolean(cfg.deviceToken));
     }
   }
 
@@ -723,7 +769,7 @@ export async function waitComanderoLanChange(
   sinceVersion: number,
   signal?: AbortSignal
 ): Promise<{ ok: true; state: ComanderoLanState; unchanged?: boolean } | { ok: false }> {
-  if (!cfg.hostIp) return { ok: false };
+  if (!cfg.hostIp || (cfg.deviceToken && isLanCurrentlyIsolated())) return { ok: false };
   const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
   const qs = new URLSearchParams({
     since_version: String(sinceVersion),

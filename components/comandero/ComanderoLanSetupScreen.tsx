@@ -116,7 +116,14 @@ export default function ComanderoLanSetupScreen({
         }
       }
       if (!found) {
-        setErrorMsg('No se encontró Caja Principal en el Wi-Fi local.');
+        if (cloudReady) {
+          setShowEmergencyLan(false);
+          setErrorMsg(
+            'Tu router Wi-Fi aísla los celulares del cable Ethernet (AP Isolation), pero tienes conexión activa: elige tu comandera arriba, pon su contraseña y toca "Vincular y Entrar".'
+          );
+        } else {
+          setErrorMsg('No se encontró Caja Principal en el Wi-Fi local y no hay acceso a internet.');
+        }
         return;
       }
       setLanIp(found.hostIp);

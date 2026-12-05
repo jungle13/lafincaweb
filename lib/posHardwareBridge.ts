@@ -25,6 +25,7 @@ export interface ThermalTicketData {
   fecha: string;
   caja: string;
   cajero: string;
+  mesero?: string | null;
   canal: 'SALON_MESA' | 'DOMICILIO' | 'MOSTRADOR_LLEVAR';
   mesaNumero?: number | null;
   clienteNombre?: string | null;
@@ -119,6 +120,9 @@ export function formatThermalTicket(
     ...wrapWords(`Fecha: ${ticket.fecha}`, cols),
     ...wrapWords(`Caja: ${ticket.caja}`, cols),
     ...wrapWords(`Cajero: ${ticket.cajero}`, cols),
+    ...(ticket.mesero || ticket.canal === 'SALON_MESA'
+      ? wrapWords(`Mesero: ${ticket.mesero || ticket.cajero}`, cols)
+      : []),
     ...wrapWords(
       ticket.canal === 'SALON_MESA'
         ? `Canal: MESA ${ticket.mesaNumero || ''}`
@@ -626,7 +630,11 @@ export async function sendRawTicketOutput(
       }
     }
   }
-  const printerIp = printerIpOverride || stationPrinter || cfg.ipImpresora || '127.0.0.1:9100';
+  const rawTarget = printerIpOverride || stationPrinter || cfg.ipImpresora || '';
+  const printerIp =
+    !rawTarget || rawTarget === '127.0.0.1:9100' || rawTarget === 'localhost:9100'
+      ? 'usb:default'
+      : rawTarget;
 
   if (!options?.allowDuplicate) {
     const now = Date.now();
@@ -779,9 +787,14 @@ export async function openCashDrawer(
     return { ok: false, error: 'Terminal Comandero no tiene permitido abrir el cajón.' };
   }
   if (isTauriDesktop()) {
+    const rawTarget = printerIpOverride || cfg.ipImpresora || '';
+    const effectivePrinter =
+      !rawTarget || rawTarget === '127.0.0.1:9100' || rawTarget === 'localhost:9100'
+        ? 'usb:default'
+        : rawTarget;
     const res = await invokeTauri('open_cash_drawer', {
-      printerIp: printerIpOverride || cfg.ipImpresora || '127.0.0.1:9100',
-      model: modelOverride || cfg.modeloCajon || 'EPSON_STD',
+      printerIp: effectivePrinter,
+      model: modelOverride || cfg.modeloCajon || 'UNIVERSAL_RJ11',
     });
     return res.ok ? { ok: true } : { ok: false, error: res.error };
   }
@@ -789,7 +802,7 @@ export async function openCashDrawer(
 }
 
 /**
- * Lee peso en vivo desde una gramera serial (Torrey, Rhino, CAS, Kretz o WebSerial).
+ * Lee peso en vivo desde una báscula o gramera serial RS-232 / USB (o WebSerial).
  */
 export async function readScaleWeightOnce(
   portNameOverride?: string,
@@ -797,7 +810,7 @@ export async function readScaleWeightOnce(
 ): Promise<number | null> {
   const cfg = loadElianaPosConfig();
   const portName = portNameOverride || cfg.puertoBascula || 'COM3';
-  const model = modelOverride || cfg.modeloBascula || 'TORREY_MFQ';
+  const model = modelOverride || cfg.modeloBascula || 'SERIAL_TIPO_A';
 
   if (isTauriDesktop()) {
     const res = await invokeTauri<number>('read_scale_weight', { portName, model });
@@ -1181,9 +1194,36 @@ export async function scanLanPrinters(): Promise<string[]> {
   return res.ok && Array.isArray(res.data) ? res.data : [];
 }
 
+export interface WindowsPrinterDetailInfo {
+  name: string;
+  port_name: string;
+  driver_name: string;
+  share_name: string;
+  is_default: boolean;
+  is_network_port: boolean;
+  status: number;
+}
+
 export async function listWindowsPrinters(): Promise<string[]> {
   const res = await invokeTauri<string[]>('list_windows_printers');
   return res.ok && Array.isArray(res.data) ? res.data : [];
+}
+
+export async function listWindowsPrintersDetailed(): Promise<WindowsPrinterDetailInfo[]> {
+  const res = await invokeTauri<WindowsPrinterDetailInfo[]>('list_windows_printers_detailed');
+  if (res.ok && Array.isArray(res.data)) {
+    return res.data;
+  }
+  const names = await listWindowsPrinters();
+  return names.map((name, idx) => ({
+    name,
+    port_name: 'USB',
+    driver_name: '',
+    share_name: '',
+    is_default: idx === 0,
+    is_network_port: false,
+    status: 0,
+  }));
 }
 
 export interface DetailedSalesStripOrderItem {

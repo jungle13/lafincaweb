@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod local_db;
+mod winspool_native;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -1079,6 +1080,8 @@ impl LanStore {
                         "consecutivo": consecutivo,
                         "canal_venta": canal,
                         "mesa_numero": mesa_num,
+                        "cajero_nombre": op_json.get("cajero_nombre").cloned().unwrap_or(serde_json::json!("Cajero")),
+                        "mesero_nombre": op_json.get("mesero_nombre").cloned().unwrap_or(serde_json::Value::Null),
                         "cliente_nombre": op_json.get("cliente_nombre").cloned().unwrap_or(serde_json::Value::Null),
                         "cliente_telefono": op_json.get("cliente_telefono").cloned().unwrap_or(serde_json::Value::Null),
                         "cliente_direccion": op_json.get("cliente_direccion").cloned().unwrap_or(serde_json::Value::Null),
@@ -1104,6 +1107,10 @@ impl LanStore {
                             if let Some(m_obj) = m.as_object_mut() {
                                 m_obj.insert("estado".to_string(), serde_json::json!("OCUPADA"));
                                 m_obj.insert("orden_activa_id".to_string(), serde_json::json!(target_id));
+                                m_obj.insert("estado_manual".to_string(), serde_json::Value::Null);
+                                m_obj.insert("motivo_estado".to_string(), serde_json::Value::Null);
+                                m_obj.insert("estado_manual_por".to_string(), serde_json::Value::Null);
+                                m_obj.insert("estado_manual_at".to_string(), serde_json::Value::Null);
                             }
                         }
                     }
@@ -1567,6 +1574,17 @@ impl LanStore {
                     }
                 }
             }
+            let mantener_ocupada = action == "FACTURAR_ORDEN"
+                && op_json
+                    .get("mantener_mesa_ocupada")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+            let motivo_post_pago = op_json
+                .get("motivo_ocupacion_post_pago")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Pagó por adelantado — consumiendo en mesa".to_string());
             if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
                 for m in mesas.iter_mut() {
                     let num = m.get("numero").and_then(|n| n.as_i64());
@@ -1578,10 +1596,85 @@ impl LanStore {
                         if let Some(m_obj) = m.as_object_mut() {
                             m_obj.insert("estado".to_string(), serde_json::json!("LIBRE"));
                             m_obj.insert("orden_activa_id".to_string(), serde_json::Value::Null);
+                            if mantener_ocupada {
+                                m_obj.insert("estado_manual".to_string(), serde_json::json!("OCUPADA_PAGADA"));
+                                m_obj.insert("motivo_estado".to_string(), serde_json::json!(motivo_post_pago));
+                                m_obj.insert("estado_manual_por".to_string(), serde_json::json!(req_caja_nombre));
+                            } else {
+                                m_obj.insert("estado_manual".to_string(), serde_json::Value::Null);
+                                m_obj.insert("motivo_estado".to_string(), serde_json::Value::Null);
+                                m_obj.insert("estado_manual_por".to_string(), serde_json::Value::Null);
+                                m_obj.insert("estado_manual_at".to_string(), serde_json::Value::Null);
+                                m_obj.insert("mesero_actual".to_string(), serde_json::Value::Null);
+                            }
                         }
                     }
                 }
             }
+        } else if action == "CAMBIAR_ESTADO_MANUAL_MESA" {
+            let target_id = op_json.get("mesa_id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let target_num = op_json.get("mesa_numero").and_then(|v| v.as_i64());
+            let raw_est = op_json
+                .get("estado_manual")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_uppercase();
+            let motivo = op_json
+                .get("motivo")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let usuario = op_json
+                .get("cajero_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&req_caja_nombre)
+                .trim()
+                .to_string();
+            let mesero = op_json
+                .get("mesero_nombre")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let mut updated_mesa = serde_json::Value::Null;
+            if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
+                for m in mesas.iter_mut() {
+                    let mid = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let mnum = m.get("numero").and_then(|v| v.as_i64());
+                    let matched = (!target_id.is_empty() && mid == target_id)
+                        || (target_num.is_some() && mnum == target_num);
+                    if matched {
+                        if let Some(m_obj) = m.as_object_mut() {
+                            if raw_est.is_empty() || raw_est == "LIBRE" || raw_est == "NULL" {
+                                m_obj.insert("estado_manual".to_string(), serde_json::Value::Null);
+                                m_obj.insert("motivo_estado".to_string(), serde_json::Value::Null);
+                                m_obj.insert("estado_manual_por".to_string(), serde_json::Value::Null);
+                                m_obj.insert("estado_manual_at".to_string(), serde_json::Value::Null);
+                                let has_ord = m_obj
+                                    .get("orden_activa_id")
+                                    .and_then(|x| x.as_str())
+                                    .map(|s| !s.is_empty())
+                                    .unwrap_or(false);
+                                if !has_ord {
+                                    m_obj.insert("estado".to_string(), serde_json::json!("LIBRE"));
+                                    m_obj.insert("mesero_actual".to_string(), serde_json::Value::Null);
+                                }
+                            } else {
+                                m_obj.insert("estado_manual".to_string(), serde_json::json!(raw_est));
+                                m_obj.insert("motivo_estado".to_string(), serde_json::json!(motivo));
+                                m_obj.insert("estado_manual_por".to_string(), serde_json::json!(usuario));
+                                if let Some(ref ms) = mesero {
+                                    m_obj.insert("mesero_actual".to_string(), serde_json::json!(ms));
+                                }
+                            }
+                            updated_mesa = serde_json::Value::Object(m_obj.clone());
+                        }
+                        break;
+                    }
+                }
+            }
+            extra_resp.insert("mesa".to_string(), updated_mesa);
         } else if action == "CIERRE_PARCIAL_TURNO" || action == "CIERRE_TOTAL_CAJA" {
             let is_total = action == "CIERRE_TOTAL_CAJA";
             let next_ses_estado = if is_total { "CERRADA_TOTAL" } else { "CERRADA_PARCIAL" };
@@ -2139,31 +2232,71 @@ fn handle_lan_connection(
     let _ = stream.write_all(response.as_bytes());
 }
 
+fn ensure_windows_firewall_port_4545() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        if let Ok(out) = Command::new("netsh")
+            .args([
+                "advfirewall",
+                "firewall",
+                "show",
+                "rule",
+                "name=ELIANA POS LAN 4545",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if !out.status.success() {
+                let _ = Command::new("netsh")
+                    .args([
+                        "advfirewall",
+                        "firewall",
+                        "add",
+                        "rule",
+                        "name=ELIANA POS LAN 4545",
+                        "dir=in",
+                        "action=allow",
+                        "protocol=TCP",
+                        "localport=4545",
+                        "profile=any",
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+            }
+        }
+    }
+}
+
 fn start_lan_server(
     store: LanStore,
     health_state: Arc<Mutex<LanServerHealth>>,
     node_config: Arc<Mutex<LanNodeConfig>>,
     app_handle: tauri::AppHandle,
 ) {
-    thread::spawn(move || match TcpListener::bind("0.0.0.0:4545") {
-        Ok(listener) => {
-            if let Ok(mut h) = health_state.lock() {
-                h.running = true;
-                h.port = 4545;
-                h.bind_error = None;
+    thread::spawn(move || {
+        ensure_windows_firewall_port_4545();
+        match TcpListener::bind("0.0.0.0:4545") {
+            Ok(listener) => {
+                if let Ok(mut h) = health_state.lock() {
+                    h.running = true;
+                    h.port = 4545;
+                    h.bind_error = None;
+                }
+                for stream in listener.incoming().flatten() {
+                    let s = store.clone();
+                    let nc = node_config.clone();
+                    let a = app_handle.clone();
+                    thread::spawn(move || handle_lan_connection(stream, s, nc, a));
+                }
             }
-            for stream in listener.incoming().flatten() {
-                let s = store.clone();
-                let nc = node_config.clone();
-                let a = app_handle.clone();
-                thread::spawn(move || handle_lan_connection(stream, s, nc, a));
-            }
-        }
-        Err(e) => {
-            if let Ok(mut h) = health_state.lock() {
-                h.running = false;
-                h.port = 4545;
-                h.bind_error = Some(format!("No se pudo abrir puerto LAN 4545: {}", e));
+            Err(e) => {
+                if let Ok(mut h) = health_state.lock() {
+                    h.running = false;
+                    h.port = 4545;
+                    h.bind_error = Some(format!("No se pudo abrir puerto LAN 4545: {}", e));
+                }
             }
         }
     });
@@ -2400,81 +2533,8 @@ fn save_printable_pdf(
     Ok(full_path.to_string_lossy().to_string())
 }
 
-#[cfg(windows)]
-fn send_raw_bytes_windows_printer(printer_name: &str, bytes: &[u8]) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let tmp_bin = std::env::temp_dir().join(format!("eliana_raw_{}.bin", now_millis()));
-    fs::write(&tmp_bin, bytes).map_err(|e| format!("Error temporal RAW: {}", e))?;
-    let safe_name = printer_name.replace('\'', "''");
-    let safe_path = tmp_bin.to_string_lossy().replace('\'', "''");
-    let ps_script = format!(
-        r#"
-$code = @'
-using System;
-using System.IO;
-using System.Runtime.InteropServices;
-public class RawPrinterHelper {{
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)]
-  public class DOCINFOA {{
-    [MarshalAs(UnmanagedType.LPStr)] public string pDocName;
-    [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile;
-    [MarshalAs(UnmanagedType.LPStr)] public string pDataType;
-  }}
-  [DllImport("winspool.Drv", EntryPoint="OpenPrinterA", SetLastError=true, CharSet=CharSet.Ansi)]
-  public static extern bool OpenPrinter(string szPrinter, out IntPtr hPrinter, IntPtr pd);
-  [DllImport("winspool.Drv", EntryPoint="ClosePrinter", SetLastError=true)]
-  public static extern bool ClosePrinter(IntPtr hPrinter);
-  [DllImport("winspool.Drv", EntryPoint="StartDocPrinterA", SetLastError=true, CharSet=CharSet.Ansi)]
-  public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In] DOCINFOA di);
-  [DllImport("winspool.Drv", EntryPoint="EndDocPrinter", SetLastError=true)]
-  public static extern bool EndDocPrinter(IntPtr hPrinter);
-  [DllImport("winspool.Drv", EntryPoint="StartPagePrinter", SetLastError=true)]
-  public static extern bool StartPagePrinter(IntPtr hPrinter);
-  [DllImport("winspool.Drv", EntryPoint="EndPagePrinter", SetLastError=true)]
-  public static extern bool EndPagePrinter(IntPtr hPrinter);
-  [DllImport("winspool.Drv", EntryPoint="WritePrinter", SetLastError=true)]
-  public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);
-  public static void SendFile(string printerName, string filePath) {{
-    byte[] data = File.ReadAllBytes(filePath);
-    IntPtr hPrinter;
-    if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero)) throw new Exception("No se pudo abrir impresora " + printerName);
-    try {{
-      var di = new DOCINFOA {{ pDocName = "ELIANA POS", pDataType = "RAW" }};
-      if (!StartDocPrinter(hPrinter, 1, di)) throw new Exception("StartDocPrinter failed");
-      if (!StartPagePrinter(hPrinter)) throw new Exception("StartPagePrinter failed");
-      IntPtr unmanaged = Marshal.AllocCoTaskMem(data.Length);
-      Marshal.Copy(data, 0, unmanaged, data.Length);
-      int written;
-      WritePrinter(hPrinter, unmanaged, data.Length, out written);
-      Marshal.FreeCoTaskMem(unmanaged);
-      EndPagePrinter(hPrinter);
-      EndDocPrinter(hPrinter);
-    }} finally {{
-      ClosePrinter(hPrinter);
-    }}
-  }}
-}}
-'@
-Add-Type -TypeDefinition $code -Language CSharp
-[RawPrinterHelper]::SendFile('{safe_name}', '{safe_path}')
-"#
-    );
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    let _ = fs::remove_file(&tmp_bin);
-    match out {
-        Ok(res) if res.status.success() => Ok(()),
-        Ok(res) => Err(String::from_utf8_lossy(&res.stderr).trim().to_string()),
-        Err(e) => Err(format!("Error ejecutando spooler Windows: {}", e)),
-    }
-}
-
-#[cfg(not(windows))]
-fn send_raw_bytes_windows_printer(_printer_name: &str, _bytes: &[u8]) -> Result<(), String> {
-    Err("Impresión USB directa solo soportada en Windows".into())
+fn send_raw_bytes_windows_printer(printer_name: &str, bytes: &[u8]) -> Result<String, String> {
+    winspool_native::send_raw_to_windows_spooler(printer_name, bytes)
 }
 
 #[tauri::command]
@@ -2515,47 +2575,54 @@ fn scan_lan_printers() -> Vec<String> {
 
 #[tauri::command]
 fn list_windows_printers() -> Vec<String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        if let Ok(out) = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", "Get-Printer | Select-Object -ExpandProperty Name"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
-            if out.status.success() {
-                return String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .map(|l| l.trim().to_string())
-                    .filter(|l| !l.is_empty() && !l.starts_with("Microsoft ") && !l.eq_ignore_ascii_case("OneNote (Desktop)") && !l.eq_ignore_ascii_case("Fax"))
-                    .collect();
-            }
-        }
-    }
-    Vec::new()
+    winspool_native::list_windows_printers_detailed_native()
+        .into_iter()
+        .map(|p| p.name)
+        .collect()
+}
+
+#[tauri::command]
+fn list_windows_printers_detailed() -> Vec<winspool_native::WindowsPrinterDetail> {
+    winspool_native::list_windows_printers_detailed_native()
 }
 
 #[tauri::command]
 fn test_printer_connection(printer_ip: String) -> Result<String, String> {
-    if let Some(usb_name) = printer_ip.strip_prefix("usb:") {
-        let list = list_windows_printers();
-        if list.iter().any(|p| p.eq_ignore_ascii_case(usb_name.trim())) {
-            return Ok(format!("Impresora USB '{}' lista en Windows", usb_name.trim()));
+    match winspool_native::classify_printer_target(&printer_ip) {
+        winspool_native::PrinterTargetKind::WindowsSpooler(queue_hint) => {
+            let detailed = winspool_native::list_windows_printers_detailed_native();
+            if queue_hint.is_empty() || queue_hint.eq_ignore_ascii_case("default") {
+                if let Some(first) = detailed.first() {
+                    return Ok(format!(
+                        "Cola Windows '{}' lista en puerto {}",
+                        first.name, first.port_name
+                    ));
+                }
+                return Err("No se encontraron impresoras físicas instaladas en Windows.".into());
+            }
+            if let Some(found) = detailed.iter().find(|p| {
+                p.name.eq_ignore_ascii_case(&queue_hint)
+                    || p.port_name.eq_ignore_ascii_case(&queue_hint)
+            }) {
+                return Ok(format!(
+                    "Impresora '{}' lista en Windows (puerto {})",
+                    found.name, found.port_name
+                ));
+            }
+            Err(format!(
+                "No se encontró la impresora '{}' en el Spooler de Windows.",
+                queue_hint
+            ))
         }
-        return Err(format!("No se encontró impresora USB '{}'", usb_name.trim()));
+        winspool_native::PrinterTargetKind::TcpRaw(addr) => {
+            let parsed = addr
+                .parse()
+                .map_err(|e| format!("Dirección inválida ({}): {}", addr, e))?;
+            TcpStream::connect_timeout(&parsed, Duration::from_secs(2))
+                .map_err(|e| format!("Sin respuesta de impresora {}: {}", addr, e))?;
+            Ok(format!("Conexión TCP exitosa con {}", addr))
+        }
     }
-    let addr = if printer_ip.contains(':') {
-        printer_ip
-    } else {
-        format!("{}:9100", printer_ip)
-    };
-    let parsed = addr
-        .parse()
-        .map_err(|e| format!("Dirección inválida ({}): {}", addr, e))?;
-    TcpStream::connect_timeout(&parsed, Duration::from_secs(2))
-        .map_err(|e| format!("Sin respuesta de impresora {}: {}", addr, e))?;
-    Ok(format!("Conexión TCP exitosa con {}", addr))
 }
 
 #[tauri::command]
@@ -2566,6 +2633,7 @@ fn get_desktop_diagnostics(state: State<'_, LanHealthState>) -> serde_json::Valu
     let serial_ports: Vec<String> = serialport::available_ports()
         .map(|ports| ports.into_iter().map(|p| p.port_name).collect())
         .unwrap_or_default();
+    let windows_printers = winspool_native::list_windows_printers_detailed_native();
 
     serde_json::json!({
         "localIp": local_ip,
@@ -2576,6 +2644,7 @@ fn get_desktop_diagnostics(state: State<'_, LanHealthState>) -> serde_json::Valu
         "pendingOpsCount": pending_ops,
         "stateFileBytes": state_bytes,
         "serialPorts": serial_ports,
+        "windowsPrinters": windows_printers,
     })
 }
 
@@ -2586,79 +2655,66 @@ fn print_escpos_ticket(printer_ip: String, content: String) -> Result<String, St
     payload.extend_from_slice(&encode_cp850(&content));
     payload.extend_from_slice(&[0x1D, 0x56, 0x42, 0x00]);
 
-    if let Some(usb_name) = printer_ip.strip_prefix("usb:") {
-        send_raw_bytes_windows_printer(usb_name.trim(), &payload)?;
-        return Ok("Impreso correctamente por USB".into());
+    match winspool_native::classify_printer_target(&printer_ip) {
+        winspool_native::PrinterTargetKind::WindowsSpooler(queue_name) => {
+            let used = send_raw_bytes_windows_printer(&queue_name, &payload)?;
+            Ok(format!("Impreso correctamente en '{}'", used))
+        }
+        winspool_native::PrinterTargetKind::TcpRaw(addr) => {
+            let mut stream = TcpStream::connect_timeout(
+                &addr.parse().map_err(|e| format!("Dirección inválida: {}", e))?,
+                Duration::from_secs(3),
+            )
+            .map_err(|e| format!("No se pudo conectar con impresora {}: {}", addr, e))?;
+
+            stream
+                .write_all(&payload)
+                .map_err(|e| format!("Error enviando tirilla: {}", e))?;
+
+            Ok(format!("Impreso correctamente en {}", addr))
+        }
     }
-
-    let addr = if printer_ip.contains(':') {
-        printer_ip
-    } else {
-        format!("{}:9100", printer_ip)
-    };
-
-    let mut stream = TcpStream::connect_timeout(
-        &addr.parse().map_err(|e| format!("Dirección inválida: {}", e))?,
-        Duration::from_secs(3),
-    )
-    .map_err(|e| format!("No se pudo conectar con impresora {}: {}", addr, e))?;
-
-    stream
-        .write_all(&payload)
-        .map_err(|e| format!("Error enviando tirilla: {}", e))?;
-
-    Ok("Impreso correctamente".into())
 }
 
 #[tauri::command]
 fn open_cash_drawer(printer_ip: String, model: Option<String>) -> Result<String, String> {
-    // Perfiles de pulso RJ11 24V (incluye pulso dual 3nStar RPT006 + CD350 Pin 2 y Pin 5)
-    let pulse: Vec<u8> = match model.unwrap_or_else(|| "EPSON_STD".into()).as_str() {
-        "STAR_TSP" => vec![0x07],
-        "POSLINE" => vec![27, 112, 48, 55, 121],
-        "CITIZEN" => vec![27, 112, 0, 50, 250],
-        "3NSTAR_CD350" | "3NSTAR_RPT006" => vec![27, 112, 0, 25, 250, 27, 112, 1, 25, 250],
-        _ => vec![27, 112, 0, 25, 250, 27, 112, 1, 25, 250],
-    };
+    let pulse = winspool_native::build_drawer_pulse_bytes(model.as_deref());
 
-    if let Some(usb_name) = printer_ip.strip_prefix("usb:") {
-        send_raw_bytes_windows_printer(usb_name.trim(), &pulse)?;
-        return Ok("Cajón abierto por USB".into());
+    match winspool_native::classify_printer_target(&printer_ip) {
+        winspool_native::PrinterTargetKind::WindowsSpooler(queue_name) => {
+            let used = send_raw_bytes_windows_printer(&queue_name, &pulse)?;
+            Ok(format!("Cajón abierto vía '{}'", used))
+        }
+        winspool_native::PrinterTargetKind::TcpRaw(addr) => {
+            let mut stream = TcpStream::connect_timeout(
+                &addr.parse().map_err(|e| format!("Dirección inválida: {}", e))?,
+                Duration::from_secs(2),
+            )
+            .map_err(|e| format!("No se pudo conectar con impresora {}: {}", addr, e))?;
+
+            stream
+                .write_all(&pulse)
+                .map_err(|e| format!("Error abriendo cajón: {}", e))?;
+
+            Ok("Cajón abierto".into())
+        }
     }
-
-    let addr = if printer_ip.contains(':') {
-        printer_ip
-    } else {
-        format!("{}:9100", printer_ip)
-    };
-
-    let mut stream = TcpStream::connect_timeout(
-        &addr.parse().map_err(|e| format!("Dirección inválida: {}", e))?,
-        Duration::from_secs(2),
-    )
-    .map_err(|e| format!("No se pudo conectar con impresora {}: {}", addr, e))?;
-
-    stream
-        .write_all(&pulse)
-        .map_err(|e| format!("Error abriendo cajón: {}", e))?;
-
-    Ok("Cajón abierto".into())
 }
 
 #[tauri::command]
 fn read_scale_weight(port_name: String, model: Option<String>) -> Result<f64, String> {
-    let model_str = model.unwrap_or_else(|| "TORREY_MFQ".into());
+    let model_str = model.unwrap_or_else(|| "GENERICA".into());
     let mut port = serialport::new(&port_name, 9600)
         .timeout(Duration::from_millis(450))
         .open()
         .map_err(|e| format!("No se pudo abrir puerto {}: {}", port_name, e))?;
 
-    // Solicitud de trama según marca de gramera (Torrey, Rhino, CAS, Kretz)
+    // Solicitud universal de trama serial
     match model_str.as_str() {
-        "TORREY_MFQ" | "RHINO_BAR" | "KRETZ" => {
+        "TORREY_MFQ" | "RHINO_BAR" | "KRETZ" | "SERIAL_TIPO_A" | "SERIAL_TIPO_B" | "SERIAL_TIPO_D" => {
             let _ = port.write_all(b"P");
         }
-        "CAS_PDII" => {
+        "CAS_PDII" | "SERIAL_TIPO_C" => {
             let _ = port.write_all(&[0x05]);
         }
         _ => {}
@@ -2838,6 +2894,7 @@ fn main() {
             install_and_restart_update,
             scan_lan_printers,
             list_windows_printers,
+            list_windows_printers_detailed,
             test_printer_connection,
             get_desktop_diagnostics,
             set_webview_zoom,

@@ -236,7 +236,7 @@ export default function AdminPosPage() {
             {/* TAB MONITOREO: TORRE DE CONTROL */}
             {tab === 'MONITOREO' && <PosMonitoringDashboard />}
 
-            {/* TAB DISPOSITIVOS Y COCINA (IMPRESORAS 3NSTAR, MONEDERO CD350, KANBAN) */}
+            {/* TAB DISPOSITIVOS Y COCINA (IMPRESORAS TÉRMICAS, CAJONES MONEDEROS, KANBAN) */}
             {tab === 'DISPOSITIVOS' && <AdminDispositivosCocinaTab notify={notify} />}
 
             {/* TAB 0: CAJAS / TERMINALES POS */}

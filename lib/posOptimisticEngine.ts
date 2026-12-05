@@ -1,5 +1,6 @@
 import type {
   ComponenteCompuestoElegido,
+  EstadoManualMesa,
   PosMesa,
   PosOrden,
   PosOrdenItem,
@@ -143,12 +144,53 @@ export function applyOptimisticOpenTable(params: {
           estado: 'OCUPADA' as const,
           orden_activa_id: newOrd.id,
           mesero_actual: newOrd.mesero_nombre || params.cajeroNombre,
+          estado_manual: null,
+          motivo_estado: null,
+          estado_manual_por: null,
+          estado_manual_at: null,
           orden_activa: newOrd,
         }
       : m
   );
 
   return { ordenes, mesas, orden: newOrd };
+}
+
+export function applyOptimisticManualTableState(params: {
+  mesas: PosMesa[];
+  mesaId?: string;
+  mesaNumero?: number;
+  estadoManual: EstadoManualMesa | null;
+  motivo?: string | null;
+  usuarioNombre: string;
+  meseroNombre?: string | null;
+}): PosMesa[] {
+  const nowIso = new Date().toISOString();
+  const cleanMotivo = (params.motivo || '').trim() || null;
+  return params.mesas.map((m) => {
+    const match =
+      (params.mesaId && m.id === params.mesaId) ||
+      (params.mesaNumero !== undefined && m.numero === params.mesaNumero);
+    if (!match) return m;
+    if (!params.estadoManual) {
+      return {
+        ...m,
+        estado_manual: null,
+        motivo_estado: null,
+        estado_manual_por: null,
+        estado_manual_at: null,
+        ...(m.orden_activa_id ? {} : { estado: 'LIBRE' as const, mesero_actual: null, abierta_at: null }),
+      };
+    }
+    return {
+      ...m,
+      estado_manual: params.estadoManual,
+      motivo_estado: cleanMotivo,
+      estado_manual_por: params.usuarioNombre,
+      estado_manual_at: nowIso,
+      mesero_actual: params.meseroNombre || m.mesero_actual || null,
+    };
+  });
 }
 
 export function appendOptimisticItemToOrder(

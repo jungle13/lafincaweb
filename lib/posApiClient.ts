@@ -184,6 +184,12 @@ export async function posFetch(
   if (token && !mergedHeaders.has('Authorization')) {
     mergedHeaders.set('Authorization', `Bearer ${token}`);
   }
+  if (typeof window !== 'undefined' && !mergedHeaders.has('X-Eliana-Device-Id')) {
+    const devId = localStorage.getItem('eliana_pos_device_id_v1');
+    if (devId && devId.trim()) {
+      mergedHeaders.set('X-Eliana-Device-Id', devId.trim());
+    }
+  }
 
   return fetch(fullUrl, {
     ...rest,
