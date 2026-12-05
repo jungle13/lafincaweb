@@ -16,6 +16,69 @@ export const revalidate = 0;
 
 const logger = createLogger('api.pos');
 
+let cachedCajasDispositivos: {
+  expiresAt: number;
+  cajasCatalogo: Array<Record<string, unknown>>;
+  dispositivos: Array<Record<string, unknown>>;
+} | null = null;
+
+async function getCajasYDispositivosCached() {
+  const now = Date.now();
+  if (cachedCajasDispositivos && cachedCajasDispositivos.expiresAt > now) {
+    return {
+      cajasCatalogo: cachedCajasDispositivos.cajasCatalogo,
+      dispositivos: cachedCajasDispositivos.dispositivos,
+    };
+  }
+  let cajasCatalogo: Array<Record<string, unknown>> = [];
+  let dispositivos: Array<Record<string, unknown>> = [];
+  try {
+    const [{ data: cajasData }, { data: dispData }] = await Promise.all([
+      supabase
+        .from('pos_cajas')
+        .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, ultima_conexion_at, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
+        .eq('activa', true)
+        .order('es_principal', { ascending: false })
+        .order('nombre', { ascending: true }),
+      supabase
+        .from('pos_dispositivos')
+        .select('*')
+        .eq('activo', true)
+        .order('tipo', { ascending: true })
+        .order('nombre', { ascending: true }),
+    ]);
+    dispositivos = (dispData as Array<Record<string, unknown>>) || [];
+    cajasCatalogo = (cajasData || []).map((c: any) => ({
+      id: c.id,
+      nombre: c.nombre,
+      es_principal: Boolean(c.es_principal),
+      tipo_terminal: c.tipo_terminal || 'CAJA_COBRO',
+      device_id: c.device_id || null,
+      ip_local: c.ip_local || null,
+      vinculada: Boolean(c.device_id),
+      ultima_conexion_at: c.ultima_conexion_at || null,
+      impresora_recibos_id: c.impresora_recibos_id || null,
+      impresora_comandas_id: c.impresora_comandas_id || null,
+      monedero_dispositivo_id: c.monedero_dispositivo_id || null,
+      ...(c.password_caja
+        ? {
+            password_hash: createHash('sha256')
+              .update(String(c.password_caja).trim())
+              .digest('hex'),
+          }
+        : {}),
+    }));
+    cachedCajasDispositivos = {
+      expiresAt: now + 30_000,
+      cajasCatalogo,
+      dispositivos,
+    };
+  } catch {
+    cajasCatalogo = [];
+  }
+  return { cajasCatalogo, dispositivos };
+}
+
 function inferEstacionComanda(categoria: string, nombre: string): 'COCINA_PARRILLA' | 'BEBIDAS_BAR' | 'POSTRES_ENTRADAS' {
   const c = `${categoria || ''} ${nombre || ''}`.toLowerCase();
   if (
@@ -75,7 +138,8 @@ export async function GET(request: Request) {
     const fecha = searchParams.get('fecha') || getColombiaDateStr();
     const cajaNombre = searchParams.get('caja') || 'Caja 1';
     const rawScope = searchParams.get('scope');
-    const scope = rawScope === 'live' ? 'live' : 'full';
+    const scope = rawScope === 'live' ? 'live' : rawScope === 'delta' ? 'delta' : 'full';
+    const sinceParam = String(searchParams.get('since') || '').trim() || null;
     const pingDeviceId = String(searchParams.get('device_id') || '').trim();
 
     if (rawScope !== 'salidas_catalog' && (pingDeviceId || cajaNombre)) {
@@ -142,66 +206,101 @@ export async function GET(request: Request) {
       });
     }
 
-    const [
-      { data: mesas, error: errM },
-      { data: ordenes, error: errO },
-      { data: sesiones, error: errS },
-      { data: salidasCaja },
-      { data: alertas },
-      { data: devolucionesDia },
-      { data: diarioHoy },
-    ] = await Promise.all([
-      supabase.from('pos_mesas').select('*').order('numero', { ascending: true }),
-      supabase
-        .from('pos_ordenes')
-        .select('*, items:pos_orden_items(*), pagos_detalle:pos_orden_pagos(*)')
-        .or(`fecha.eq.${fecha},estado.in.(ABIERTA,PRECUENTA)`)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('libro_caja_sesiones')
-        .select('*')
-        .eq('fecha', fecha)
-        .order('numero_turno', { ascending: false }),
-      supabase
-        .from('libro_caja_registros')
-        .select('valor_pagado, caja_nombre, responsable_caja, concepto, created_at, sesion_id')
-        .eq('fecha', fecha)
-        .eq('tipo_libro', 'CAJA_MENOR'),
-      supabase
-        .from('pos_auditoria_eventos')
-        .select('*')
-        .eq('fecha', fecha)
-        .order('created_at', { ascending: false })
-        .limit(100),
-      supabase
-        .from('pos_devoluciones')
-        .select('*')
-        .eq('fecha', fecha)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('libro_caja_diario')
-        .select('estado')
-        .eq('fecha', fecha)
-        .eq('tipo_libro', 'CAJA_MENOR')
-        .maybeSingle(),
-    ]);
+    let mesas: any[] | null = null;
+    let ordenesFinal: any[] = [];
+    let sesiones: any[] | null = null;
+    let salidasCaja: any[] | null = null;
+    let alertas: any[] | null = null;
+    let devolucionesDia: any[] | null = null;
+    let diarioHoy: { estado?: string } | null = null;
+    let creditosHoyRpc: any[] | null = null;
+    let impresionesRpc: any[] | null = null;
+    let serverCursor: string = new Date().toISOString();
 
-    if (errM) throw errM;
-    if (errO) throw errO;
-    if (errS) throw errS;
+    const { data: snapRpc, error: snapRpcErr } = await supabase.rpc('rpc_pos_snapshot_delta', {
+      p_fecha: fecha,
+      p_since: scope === 'delta' ? sinceParam : null,
+    });
 
-    // Garantizar coherencia contable por sesion_caja_id incluso para órdenes abiertas en fechas anteriores
-    const sesionIdsHoy = (sesiones || []).map((s: any) => s.id).filter(Boolean);
-    let ordenesFinal = ordenes || [];
-    if (sesionIdsHoy.length > 0) {
-      const { data: extraOrdenes } = await supabase
-        .from('pos_ordenes')
-        .select('*, items:pos_orden_items(*), pagos_detalle:pos_orden_pagos(*)')
-        .in('sesion_caja_id', sesionIdsHoy)
-        .neq('fecha', fecha);
-      if (extraOrdenes && extraOrdenes.length > 0) {
-        const seen = new Set(ordenesFinal.map((o: any) => o.id));
-        ordenesFinal = [...ordenesFinal, ...extraOrdenes.filter((o: any) => !seen.has(o.id))];
+    if (!snapRpcErr && snapRpc && typeof snapRpc === 'object') {
+      mesas = Array.isArray((snapRpc as any).mesas) ? (snapRpc as any).mesas : [];
+      ordenesFinal = Array.isArray((snapRpc as any).ordenes) ? (snapRpc as any).ordenes : [];
+      sesiones = Array.isArray((snapRpc as any).sesiones) ? (snapRpc as any).sesiones : [];
+      salidasCaja = Array.isArray((snapRpc as any).salidas_caja) ? (snapRpc as any).salidas_caja : [];
+      alertas = Array.isArray((snapRpc as any).alertas) ? (snapRpc as any).alertas : [];
+      devolucionesDia = Array.isArray((snapRpc as any).devoluciones_dia) ? (snapRpc as any).devoluciones_dia : [];
+      diarioHoy = (snapRpc as any).diario_estado ? { estado: (snapRpc as any).diario_estado } : null;
+      creditosHoyRpc = Array.isArray((snapRpc as any).creditos_hoy) ? (snapRpc as any).creditos_hoy : [];
+      impresionesRpc = Array.isArray((snapRpc as any).impresiones_pendientes) ? (snapRpc as any).impresiones_pendientes : [];
+      if ((snapRpc as any).server_cursor) serverCursor = String((snapRpc as any).server_cursor);
+    } else {
+      const [
+        { data: mesasFb, error: errM },
+        { data: ordenesFb, error: errO },
+        { data: sesionesFb, error: errS },
+        { data: salidasFb },
+        { data: alertasFb },
+        { data: devFb },
+        { data: diarioFb },
+      ] = await Promise.all([
+        supabase.from('pos_mesas').select('*').order('numero', { ascending: true }),
+        supabase
+          .from('pos_ordenes')
+          .select('*, items:pos_orden_items(*), pagos_detalle:pos_orden_pagos(*)')
+          .or(`fecha.eq.${fecha},estado.in.(ABIERTA,PRECUENTA)`)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('libro_caja_sesiones')
+          .select('*')
+          .eq('fecha', fecha)
+          .order('numero_turno', { ascending: false }),
+        supabase
+          .from('libro_caja_registros')
+          .select('valor_pagado, caja_nombre, responsable_caja, concepto, created_at, sesion_id')
+          .eq('fecha', fecha)
+          .eq('tipo_libro', 'CAJA_MENOR'),
+        supabase
+          .from('pos_auditoria_eventos')
+          .select('*')
+          .eq('fecha', fecha)
+          .order('created_at', { ascending: false })
+          .limit(100),
+        supabase
+          .from('pos_devoluciones')
+          .select('*')
+          .eq('fecha', fecha)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('libro_caja_diario')
+          .select('estado')
+          .eq('fecha', fecha)
+          .eq('tipo_libro', 'CAJA_MENOR')
+          .maybeSingle(),
+      ]);
+
+      if (errM) throw errM;
+      if (errO) throw errO;
+      if (errS) throw errS;
+
+      mesas = mesasFb;
+      sesiones = sesionesFb;
+      salidasCaja = salidasFb;
+      alertas = alertasFb;
+      devolucionesDia = devFb;
+      diarioHoy = diarioFb;
+      ordenesFinal = ordenesFb || [];
+
+      const sesionIdsHoy = (sesiones || []).map((s: any) => s.id).filter(Boolean);
+      if (sesionIdsHoy.length > 0) {
+        const { data: extraOrdenes } = await supabase
+          .from('pos_ordenes')
+          .select('*, items:pos_orden_items(*), pagos_detalle:pos_orden_pagos(*)')
+          .in('sesion_caja_id', sesionIdsHoy)
+          .neq('fecha', fecha);
+        if (extraOrdenes && extraOrdenes.length > 0) {
+          const seen = new Set(ordenesFinal.map((o: any) => o.id));
+          ordenesFinal = [...ordenesFinal, ...extraOrdenes.filter((o: any) => !seen.has(o.id))];
+        }
       }
     }
 
@@ -318,8 +417,10 @@ export async function GET(request: Request) {
       categoriasRows = catsData || [];
       zonasRows = zonasData || [];
       clientesRows = clisData || [];
+    } else if (creditosHoyRpc !== null) {
+      creditosMovs = creditosHoyRpc;
     } else {
-      // En modo live solo traemos abonos de hoy para el cuadre de efectivo
+      // En modo live/delta solo traemos abonos de hoy para el cuadre de efectivo
       const { data: credHoy } = await supabase
         .from('pos_creditos_movimientos')
         .select('id, fecha, tipo, metodo_pago, monto, cliente_nombre, created_at, sesion_caja_id')
@@ -600,65 +701,30 @@ export async function GET(request: Request) {
     const jornadaCerradaTotal = !sesionActiva && ultimaSesionCaja?.estado === 'CERRADA_TOTAL';
 
     let impresionesRemotasPendientes: any[] = [];
-    try {
-      const { data: colaImp } = await supabase
-        .from('pos_cola_impresion')
-        .select('id, orden_id, estacion, printer_ip, contenido_escpos, creado_por, created_at')
-        .eq('fecha', fecha)
-        .eq('estado', 'PENDIENTE')
-        .order('created_at', { ascending: true })
-        .limit(25);
-      impresionesRemotasPendientes = colaImp || [];
-    } catch {
-      impresionesRemotasPendientes = [];
+    if (impresionesRpc !== null) {
+      impresionesRemotasPendientes = impresionesRpc;
+    } else {
+      try {
+        const { data: colaImp } = await supabase
+          .from('pos_cola_impresion')
+          .select('id, orden_id, estacion, printer_ip, contenido_escpos, creado_por, created_at')
+          .eq('fecha', fecha)
+          .eq('estado', 'PENDIENTE')
+          .order('created_at', { ascending: true })
+          .limit(25);
+        impresionesRemotasPendientes = colaImp || [];
+      } catch {
+        impresionesRemotasPendientes = [];
+      }
     }
 
-    let cajasCatalogo: Array<Record<string, unknown>> = [];
-    let dispositivos: Array<Record<string, unknown>> = [];
-    try {
-      const [{ data: cajasData }, { data: dispData }] = await Promise.all([
-        supabase
-          .from('pos_cajas')
-          .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, ultima_conexion_at, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
-          .eq('activa', true)
-          .order('es_principal', { ascending: false })
-          .order('nombre', { ascending: true }),
-        supabase
-          .from('pos_dispositivos')
-          .select('*')
-          .eq('activo', true)
-          .order('tipo', { ascending: true })
-          .order('nombre', { ascending: true }),
-      ]);
-      dispositivos = (dispData as Array<Record<string, unknown>>) || [];
-      cajasCatalogo = (cajasData || []).map((c: any) => ({
-        id: c.id,
-        nombre: c.nombre,
-        es_principal: Boolean(c.es_principal),
-        tipo_terminal: c.tipo_terminal || 'CAJA_COBRO',
-        device_id: c.device_id || null,
-        ip_local: c.ip_local || null,
-        vinculada: Boolean(c.device_id),
-        ultima_conexion_at: c.ultima_conexion_at || null,
-        impresora_recibos_id: c.impresora_recibos_id || null,
-        impresora_comandas_id: c.impresora_comandas_id || null,
-        monedero_dispositivo_id: c.monedero_dispositivo_id || null,
-        ...(c.password_caja
-          ? {
-              password_hash: createHash('sha256')
-                .update(String(c.password_caja).trim())
-                .digest('hex'),
-            }
-          : {}),
-      }));
-    } catch {
-      cajasCatalogo = [];
-    }
+    const { cajasCatalogo, dispositivos } = await getCajasYDispositivosCached();
 
-    return NextResponse.json({
+    const responsePayload = {
       success: true,
       scope,
       fecha,
+      serverCursor,
       mesas: mesasEnriquecidas,
       ordenes: ordenesEnriquecidas,
       ...(productos !== null ? { productos } : {}),
@@ -689,7 +755,25 @@ export async function GET(request: Request) {
       ...(clientesRows !== null ? { clientes: clientesRows } : {}),
       cajasAbiertasHoy,
       impresionesRemotasPendientes,
-    });
+    };
+
+    if (scope !== 'full') {
+      const sigSource = JSON.stringify({
+        mesas: mesasEnriquecidas,
+        ordenes: ordenesEnriquecidas,
+        sesiones: sesiones || [],
+        salidasDiaCaja,
+        impresionesRemotasPendientes,
+      });
+      const etag = `"${createHash('sha1').update(sigSource).digest('hex').slice(0, 16)}"`;
+      const ifNoneMatch = request.headers.get('if-none-match');
+      if (ifNoneMatch && ifNoneMatch === etag) {
+        return new NextResponse(null, { status: 304, headers: { ETag: etag } });
+      }
+      return NextResponse.json(responsePayload, { headers: { ETag: etag } });
+    }
+
+    return NextResponse.json(responsePayload);
   } catch (err: any) {
     logger.error('get_pos_failed', err);
     return NextResponse.json(
@@ -1042,11 +1126,27 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 3. Enviar Comanda a Cocina (Comanda única unificada + Kanban NUEVO)
+    // 3. Enviar Comanda a Cocina (RPC 1-roundtrip con fallback automático)
     if (action === 'ENVIAR_COMANDA') {
       const { orden_id, nota_comanda_general = '' } = body;
-      const nowIso = new Date().toISOString();
       const notaExtra = String(nota_comanda_general || '').trim();
+      const { data: rpcCom, error: rpcComErr } = await supabase.rpc('rpc_pos_enviar_comanda', {
+        p_orden_id: orden_id,
+        p_nota_general: notaExtra,
+      });
+      if (!rpcComErr && rpcCom && typeof rpcCom === 'object') {
+        const comandados = Array.isArray((rpcCom as any).comandados) ? (rpcCom as any).comandados : [];
+        const porEstacion: Record<string, any[]> = comandados.length > 0 ? { COCINA: comandados } : {};
+        return NextResponse.json({
+          success: true,
+          comandados,
+          porEstacion,
+          orden: (rpcCom as any).orden || null,
+          items: (rpcCom as any).items || [],
+        });
+      }
+
+      const nowIso = new Date().toISOString();
       const { data: pendientes } = await supabase
         .from('pos_orden_items')
         .select('*')
@@ -2211,7 +2311,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, totalDevuelto: Number(rpcRes?.totalDevuelto || 0) });
     }
 
-    // 15E. Cambiar canal de una orden abierta (Mostrador -> Mesa o Domicilio, conservando insumos)
+    // 15E. Cambiar canal de una orden abierta (RPC 1-roundtrip con fallback)
     if (action === 'CAMBIAR_CANAL_ORDEN') {
       const {
         orden_id,
@@ -2225,6 +2325,38 @@ export async function POST(request: NextRequest) {
       } = body;
       if (!orden_id || !canal_venta) {
         return NextResponse.json({ success: false, error: 'orden_id y canal_venta requeridos' }, { status: 400 });
+      }
+
+      const { data: rpcCanal, error: rpcCanalErr } = await supabase.rpc('rpc_pos_cambiar_canal_o_mesa', {
+        p_payload: {
+          orden_id,
+          canal_venta,
+          mesa_numero,
+          cajero_nombre: cajeroNombre,
+          cliente_nombre,
+          cliente_telefono,
+          cliente_direccion,
+          costo_domicilio,
+          domiciliario_nombre,
+        },
+      });
+      if (!rpcCanalErr && rpcCanal && typeof rpcCanal === 'object') {
+        if (String(canal_venta).toUpperCase() === 'DOMICILIO' && String(cliente_telefono || '').trim()) {
+          void supabase.rpc('rpc_upsert_cliente_domicilio', {
+            p_telefono: String(cliente_telefono || '').trim(),
+            p_nombre: String(cliente_nombre || '').trim(),
+            p_direccion: String(cliente_direccion || '').trim(),
+            p_incrementar_pedido: true,
+          });
+        }
+        return NextResponse.json({
+          success: true,
+          orden: (rpcCanal as any).orden || null,
+          items: (rpcCanal as any).items || [],
+        });
+      }
+      if (rpcCanalErr && /ocupada|no encontrada|no soportado/i.test(String(rpcCanalErr.message || ''))) {
+        return NextResponse.json({ success: false, error: rpcCanalErr.message }, { status: 400 });
       }
 
       const { data: ordActual } = await supabase.from('pos_ordenes').select('*').eq('id', orden_id).single();
@@ -2481,7 +2613,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, orden });
     }
 
-    // 19. Unir dos mesas ocupadas (mueve ítems y pagos de origen a destino y libera origen)
+    // 19. Unir dos mesas ocupadas (RPC 1-roundtrip con fallback)
     if (action === 'UNIR_MESAS') {
       const { orden_origen_id, orden_destino_id } = body;
       if (!orden_origen_id || !orden_destino_id || orden_origen_id === orden_destino_id) {
@@ -2489,6 +2621,24 @@ export async function POST(request: NextRequest) {
           { success: false, error: 'Debes seleccionar dos órdenes/mesas distintas para unir.' },
           { status: 400 }
         );
+      }
+
+      const { data: rpcUnir, error: rpcUnirErr } = await supabase.rpc('rpc_pos_unir_mesas', {
+        p_orden_origen_id: orden_origen_id,
+        p_orden_destino_id: orden_destino_id,
+        p_caja_nombre: cajaNombre,
+        p_cajero_nombre: cajeroNombre,
+        p_fecha: todayStr,
+      });
+      if (!rpcUnirErr && rpcUnir && typeof rpcUnir === 'object') {
+        return NextResponse.json({
+          success: true,
+          orden: (rpcUnir as any).orden || null,
+          items: (rpcUnir as any).items || [],
+        });
+      }
+      if (rpcUnirErr && /distintas|abiertas|encontrada/i.test(String(rpcUnirErr.message || ''))) {
+        return NextResponse.json({ success: false, error: rpcUnirErr.message }, { status: 400 });
       }
 
       const [{ data: orig }, { data: dest }] = await Promise.all([
@@ -2837,6 +2987,63 @@ export async function POST(request: NextRequest) {
           .in('id', ids);
       }
       return NextResponse.json({ success: true, confirmed: ids.length });
+    }
+
+    // 22. Sincronización por Lotes Outbox desde Nodo Maestro Local (:4545)
+    if (action === 'SYNC_OUTBOX_BATCH') {
+      const ops = Array.isArray(body.ops) ? body.ops.slice(0, 25) : [];
+      const ackedOpIds: string[] = [];
+      const failedOps: Array<{ op_id: string; error: string }> = [];
+      const idMap: Record<string, string> = {};
+
+      const internalUrl = request.url;
+      const forwardHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authHdr) forwardHeaders['Authorization'] = authHdr;
+      const cookieHdr = request.headers.get('cookie');
+      if (cookieHdr) forwardHeaders['cookie'] = cookieHdr;
+
+      for (const rawOp of ops) {
+        if (!rawOp || typeof rawOp !== 'object' || !rawOp.action) continue;
+        const opId = String(rawOp.op_id || '');
+        try {
+          const resolvedOp: Record<string, unknown> = { ...rawOp };
+          if (typeof resolvedOp.orden_id === 'string' && idMap[resolvedOp.orden_id]) {
+            resolvedOp.orden_id = idMap[resolvedOp.orden_id];
+          }
+          if (typeof resolvedOp.temp_orden_id === 'string' && idMap[resolvedOp.temp_orden_id]) {
+            resolvedOp.orden_id = idMap[resolvedOp.temp_orden_id];
+          }
+          const subReq = new NextRequest(internalUrl, {
+            method: 'POST',
+            headers: forwardHeaders,
+            body: JSON.stringify(resolvedOp),
+          });
+          const subRes = await POST(subReq);
+          const subData = await subRes.json().catch(() => ({}));
+          if (subRes.ok && subData?.success !== false) {
+            if (opId) ackedOpIds.push(opId);
+            if (subData?.orden?.id) {
+              if (typeof rawOp.temp_orden_id === 'string' && rawOp.temp_orden_id) {
+                idMap[rawOp.temp_orden_id] = String(subData.orden.id);
+              }
+              if (typeof rawOp.orden_id === 'string' && rawOp.orden_id) {
+                idMap[rawOp.orden_id] = String(subData.orden.id);
+              }
+            }
+          } else {
+            failedOps.push({ op_id: opId, error: String(subData?.error || `HTTP ${subRes.status}`) });
+          }
+        } catch (batchErr: any) {
+          failedOps.push({ op_id: opId, error: batchErr?.message || 'Error en lote outbox' });
+        }
+      }
+
+      return NextResponse.json({
+        success: true,
+        ackedOpIds,
+        failedOps,
+        idMap,
+      });
     }
 
     return NextResponse.json({ success: false, error: 'Acción POS no reconocida' }, { status: 400 });

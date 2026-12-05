@@ -59,6 +59,7 @@ import {
   type ElianaPosConfig,
 } from '@/lib/posConfig';
 import {
+  enqueueThermalPrintJob,
   lanAckPendingOps,
   lanGetIdMap,
   lanGetPendingOps,
@@ -66,16 +67,41 @@ import {
   lanMergeIdMap,
   lanPostAction,
   lanSyncSnapshot,
+  lanWaitChange,
   minimizeDesktopApp,
   closeDesktopApp,
   openCashDrawer,
   printThermalTicket,
   printRawEscPosRemote,
   readScaleWeightOnce,
+  subscribeThermalPrintQueue,
   syncLanNodeConfigToRust,
+  type ThermalPrintQueueStatus,
   type ThermalTicketData,
   useBarcodeScanner,
 } from '@/lib/posHardwareBridge';
+import {
+  applyPosUiScale,
+  applyShortcutsVisibilityAttr,
+  resolveEffectiveUiScale,
+  stepUiScalePct,
+} from '@/lib/posUiScaleEngine';
+import {
+  appendOptimisticItemToOrder,
+  applyOptimisticOpenTable,
+  cancelOptimisticUncommandedOrder,
+  createOptimisticOrderBase,
+  generatePosUuid,
+  markOptimisticOrderCommanded,
+  markOptimisticOrderPrecuenta,
+  mergeOptimisticOrders,
+  mergeServerSnapshotRespectingInFlight,
+  moveOrChangeOptimisticOrderChannel,
+  removeOptimisticPendingItem,
+  updateOptimisticItemQtyOrPrice,
+} from '@/lib/posOptimisticEngine';
+import ElianaModalScope from '@/components/ui/ElianaModalScope';
+import { hasActiveModalNavLayer } from '@/lib/elianaKeyboardNavEngine';
 import {
   autoDiscoverAndRegisterPeripherals,
   executeOpenTargetDrawer,
@@ -278,8 +304,20 @@ export default function PosAppShell({
 
   // Blindaje de velocidad, idempotencia y circuit breaker
   const inFlightActionKeysRef = useRef<Set<string>>(new Set());
+  const inFlightOrderIdsRef = useRef<Set<string>>(new Set());
+  const lanVersionRef = useRef<number>(1);
+  const serverCursorRef = useRef<string | null>(null);
   const cloudFailureStreakRef = useRef(0);
   const lastLanHealAtRef = useRef(0);
+  const [mandatoryWaitLabel, setMandatoryWaitLabel] = useState<string | null>(null);
+  const [printQueueStatus, setPrintQueueStatus] = useState<ThermalPrintQueueStatus>({
+    pendingCount: 0,
+    activeLabel: null,
+    lastError: null,
+  });
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1366
+  );
 
   // Navegación / selección
   const [zonaFiltro, setZonaFiltro] = useState('Todas');
@@ -633,9 +671,24 @@ export default function PosAppShell({
   }, [refreshTerminalCajas, isLanHostedWeb]);
 
   const applyPosPayload = useCallback((data: Record<string, unknown>) => {
-    setMesas((data.mesas as PosMesa[]) || []);
-    if (inFlightPosMutationsRef.current === 0) {
-      setOrdenes((data.ordenes as PosOrden[]) || []);
+    if (typeof data.lanVersion === 'number' && data.lanVersion > 0) {
+      lanVersionRef.current = data.lanVersion;
+    }
+    if (typeof data.serverCursor === 'string' && data.serverCursor) {
+      serverCursorRef.current = data.serverCursor;
+    }
+    if (Array.isArray(data.mesas)) {
+      setMesas(data.mesas as PosMesa[]);
+    }
+    if (Array.isArray(data.ordenes)) {
+      const serverOrds = data.ordenes as PosOrden[];
+      if (inFlightPosMutationsRef.current === 0 && inFlightOrderIdsRef.current.size === 0) {
+        setOrdenes(serverOrds);
+      } else {
+        setOrdenes((prev) =>
+          mergeServerSnapshotRespectingInFlight(prev, serverOrds, inFlightOrderIdsRef.current)
+        );
+      }
     }
     if (Array.isArray(data.productos)) setProductos(data.productos as ProductoVenta[]);
     setSesionActiva((data.sesionActiva as SesionCaja) || null);
@@ -778,34 +831,148 @@ export default function PosAppShell({
     }
   }, [isLanHostedWeb, cajaNombre, posConfig.rolTerminal, effectiveLanHost, applyPosPayload, notify]);
 
+  // Motor de Escala UI (Zoom 70%-140% / Auto-Ajuste) y Visibilidad de Insignias (.eliana-kbd)
+  const effectiveScaleDecimal = useMemo(
+    () => resolveEffectiveUiScale(posConfig, viewportWidth),
+    [posConfig, viewportWidth]
+  );
+  const effectiveScalePct = Math.round(effectiveScaleDecimal * 100);
+
+  useEffect(() => {
+    void applyPosUiScale(effectiveScaleDecimal);
+  }, [effectiveScaleDecimal]);
+
+  useEffect(() => {
+    applyShortcutsVisibilityAttr(posConfig.mostrarAtajosTeclado !== false);
+  }, [posConfig.mostrarAtajosTeclado]);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    return subscribeThermalPrintQueue((st) => setPrintQueueStatus(st));
+  }, []);
+
+  const handleAdjustUiScale = useCallback((deltaSteps: number | 'AUTO') => {
+    setPosConfig((prev) => {
+      const next: ElianaPosConfig =
+        deltaSteps === 'AUTO'
+          ? { ...prev, escalaInterfazModo: 'AUTO', escalaInterfazPct: 100 }
+          : {
+              ...prev,
+              escalaInterfazModo: 'MANUAL',
+              escalaInterfazPct: stepUiScalePct(
+                prev.escalaInterfazModo === 'MANUAL' && typeof prev.escalaInterfazPct === 'number'
+                  ? prev.escalaInterfazPct
+                  : Math.round(resolveEffectiveUiScale(prev, window.innerWidth) * 100),
+                deltaSteps
+              ),
+            };
+      saveElianaPosConfig(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleShowShortcuts = useCallback(() => {
+    setPosConfig((prev) => {
+      const next: ElianaPosConfig = {
+        ...prev,
+        mostrarAtajosTeclado: prev.mostrarAtajosTeclado === false ? true : false,
+      };
+      saveElianaPosConfig(next);
+      return next;
+    });
+  }, []);
+
+  // Atajos de Zoom rápido (Ctrl + + / Ctrl + - / Ctrl + 0 y Ctrl + Rueda)
+  useEffect(() => {
+    const onZoomKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey) return;
+      if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        handleAdjustUiScale(1);
+      } else if (e.key === '-' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        handleAdjustUiScale(-1);
+      } else if (e.key === '0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        handleAdjustUiScale('AUTO');
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      handleAdjustUiScale(e.deltaY < 0 ? 1 : -1);
+    };
+    window.addEventListener('keydown', onZoomKey);
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      window.removeEventListener('keydown', onZoomKey);
+      window.removeEventListener('wheel', onWheel);
+    };
+  }, [handleAdjustUiScale]);
+
   useEffect(() => {
     void fetchPosState('full');
   }, [fetchPosState]);
 
-  // Polling continuo: en Offline/LAN cada 2.5s contra Caja Principal; en línea cada 5s en todas las cajas para sincronizar mesas/comandas al instante
+  // Suscripción Long-Poll instantánea en LAN (<25ms) + respaldo periódico desacoplado
   useEffect(() => {
-    const intervalMs = !isOnline || lanConnected || isLanHostedWeb ? 2500 : 5000;
+    if (!lanConnected && !isLanHostedWeb && isOnline) return;
+    const ctrl = new AbortController();
+    let active = true;
+    const loop = async () => {
+      while (active && !ctrl.signal.aborted) {
+        const res = await lanWaitChange(
+          effectiveLanHost,
+          lanVersionRef.current,
+          cajaNombre,
+          10000,
+          ctrl.signal
+        );
+        if (!active || ctrl.signal.aborted) break;
+        if (res && !res.unchanged) {
+          applyPosPayload(res);
+          setLanConnected(true);
+        } else if (!res) {
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+    };
+    void loop();
+    return () => {
+      active = false;
+      ctrl.abort();
+    };
+  }, [isOnline, lanConnected, isLanHostedWeb, effectiveLanHost, cajaNombre, applyPosPayload]);
+
+  useEffect(() => {
+    const intervalMs = lanConnected || isLanHostedWeb ? 12000 : 5000;
     const timer = setInterval(() => {
-      if (!isOnline || lanConnected || isLanHostedWeb) {
-        void lanGetState(effectiveLanHost, cajaNombre).then((lanData) => {
-          if (lanData) {
-            applyPosPayload(lanData);
-            setLanConnected(true);
-          }
-        });
+      if (lanConnected || isLanHostedWeb) {
+        if (isOnline && !isLanHostedWeb) {
+          void fetchPosState('live');
+        }
       } else {
         void fetchPosState('live');
       }
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [isOnline, lanConnected, isLanHostedWeb, effectiveLanHost, cajaNombre, applyPosPayload, fetchPosState]);
+  }, [isOnline, lanConnected, isLanHostedWeb, fetchPosState]);
 
-  // Auto-bloqueo de seguridad para cambio rápido de mesero en terminales Comandero
+  // Auto-bloqueo de seguridad con throttle de 10s (cero overhead por tecla)
   useEffect(() => {
     if (!isComanderoMode || !activeWaiter) return;
     const sec = Math.max(10, Number(posConfig.autoBloqueoMeseroSegundos ?? 45));
     let timer = setTimeout(() => setActiveWaiter(null), sec * 1000);
+    let lastReset = Date.now();
     const reset = () => {
+      const now = Date.now();
+      if (now - lastReset < 10000) return;
+      lastReset = now;
       clearTimeout(timer);
       timer = setTimeout(() => setActiveWaiter(null), sec * 1000);
     };
@@ -1035,71 +1202,54 @@ export default function PosAppShell({
         }
       };
 
-      // Paso 1A: Drenar FIFO las operaciones de la Caja Principal LAN
-      for (const rawOp of lanOps) {
-        processed += 1;
-        setSyncingProgress({ current: processed, total: totalOps });
-        const payload = { ...rawOp };
-        const opId = typeof payload.op_id === 'string' ? payload.op_id : '';
-        const tempOrdenId = typeof payload.temp_orden_id === 'string' ? payload.temp_orden_id : '';
-        const tempSesionId = typeof payload.temp_sesion_id === 'string' ? payload.temp_sesion_id : '';
-        const rawItems = Array.isArray(payload.items) ? (payload.items as Array<Record<string, unknown>>) : [];
-
-        delete payload.op_id;
-        delete payload.queuedAt;
-        delete payload.temp_orden_id;
-        delete payload.temp_sesion_id;
-
-        remapPayload(payload);
+      // Paso 1A: Drenar FIFO por lotes (SYNC_OUTBOX_BATCH) de la Caja Principal LAN
+      const chunkSize = 25;
+      for (let offset = 0; offset < lanOps.length; offset += chunkSize) {
+        const chunk = lanOps.slice(offset, offset + chunkSize);
+        const preparedChunk = chunk.map((rawOp) => {
+          const payload = { ...rawOp };
+          const tempOrdenId = typeof payload.temp_orden_id === 'string' ? payload.temp_orden_id : '';
+          const tempSesionId = typeof payload.temp_sesion_id === 'string' ? payload.temp_sesion_id : '';
+          delete payload.queuedAt;
+          delete payload.temp_orden_id;
+          delete payload.temp_sesion_id;
+          remapPayload(payload);
+          return { ...payload, ...(tempOrdenId ? { temp_orden_id: tempOrdenId } : {}), ...(tempSesionId ? { temp_sesion_id: tempSesionId } : {}) };
+        });
 
         try {
-          const res = await posFetch('/api/pos', {
+          const batchRes = await posFetch('/api/pos', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-            timeoutMs: 12000,
+            body: JSON.stringify({
+              action: 'SYNC_OUTBOX_BATCH',
+              caja_nombre: cajaNombre,
+              cajero_nombre: cajeroNombre,
+              ops: preparedChunk,
+            }),
+            timeoutMs: 15000,
           });
-          const data = await res.json().catch(() => ({}));
-          if (data?.success) {
-            if (opId) ackedIds.push(opId);
-            if (tempOrdenId && data.orden?.id) {
-              tempIdMap[tempOrdenId] = data.orden.id;
-              newMappings[tempOrdenId] = data.orden.id;
+          const batchData = await batchRes.json().catch(() => ({}));
+          if (batchRes.ok && batchData?.success) {
+            const batchAcked = Array.isArray(batchData.ackedOpIds) ? (batchData.ackedOpIds as string[]) : [];
+            for (const aid of batchAcked) {
+              if (aid) ackedIds.push(aid);
             }
-            if (tempSesionId && data.sesion?.id) {
-              tempIdMap[tempSesionId] = data.sesion.id;
-              newMappings[tempSesionId] = data.sesion.id;
-            }
-            // Mapear off-item-* si el servidor devolvió los ítems recién insertados
-            if (rawItems.length > 0 && Array.isArray(data.items)) {
-              const serverItems = data.items as Array<{ id?: string; nombre_producto?: string }>;
-              const tail = serverItems.slice(-rawItems.length);
-              rawItems.forEach((ri, idx) => {
-                const localItemId = typeof ri.id === 'string' ? ri.id : '';
-                const srvItem = tail[idx];
-                if (localItemId && srvItem?.id) {
-                  tempIdMap[localItemId] = srvItem.id;
-                  newMappings[localItemId] = srvItem.id;
+            if (batchData.idMap && typeof batchData.idMap === 'object') {
+              for (const [k, v] of Object.entries(batchData.idMap as Record<string, string>)) {
+                if (k && v) {
+                  tempIdMap[k] = v;
+                  newMappings[k] = v;
                 }
-              });
+              }
             }
-          } else if (res.status >= 400 && res.status < 500) {
-            console.warn('[SyncFIFO] Operación rechazada por servidor:', payload.action, data?.error);
-            if (opId) {
-              ackedIds.push(opId);
-              failedLanOpRetriesRef.current.delete(opId);
-            }
-          } else if (opId) {
-            const tries = (failedLanOpRetriesRef.current.get(opId) || 0) + 1;
-            failedLanOpRetriesRef.current.set(opId, tries);
-            console.warn('[SyncFIFO] Error 5xx en operación LAN (intento ' + tries + '/3):', payload.action, data?.error);
-            if (tries >= 3) {
-              ackedIds.push(opId);
-              failedLanOpRetriesRef.current.delete(opId);
-            }
+            processed += chunk.length;
+            setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
+            continue;
           }
+          break;
         } catch {
-          break; // Cortar en orden FIFO si vuelve a caer la red
+          break;
         }
       }
 
@@ -1341,73 +1491,113 @@ export default function PosAppShell({
     };
   }, [resumenTurnoCaja, isOnline, lanConnected, ordenesFacturadasHoy, sesionActiva?.id, cajaNombre]);
 
-  const handleAbrirMesa = async (mesa: PosMesa) => {
-    if (mesa.orden_activa_id && mesa.orden_activa) {
-      setOrdenActivaId(mesa.orden_activa.id);
+  const handleAbrirMesa = useCallback(
+    (mesa: PosMesa) => {
+      if (mesa.orden_activa_id && mesa.orden_activa) {
+        activeOrdenIdSyncRef.current = mesa.orden_activa.id;
+        setOrdenActivaId(mesa.orden_activa.id);
+        setActiveTab('VENTAS');
+        focusCapture();
+        return;
+      }
+
+      const newUuid = generatePosUuid();
+      const opt = applyOptimisticOpenTable({
+        ordenes,
+        mesas,
+        mesaNumero: mesa.numero,
+        cajaNombre,
+        cajeroNombre,
+        meseroNombre: cajeroNombre,
+        ordenId: newUuid,
+      });
+
+      activeOrdenIdSyncRef.current = opt.orden.id;
+      setOrdenes(opt.ordenes);
+      setMesas(opt.mesas);
+      setOrdenActivaId(opt.orden.id);
       setActiveTab('VENTAS');
       focusCapture();
-      return;
-    }
-    setActiveTab('VENTAS');
-    setBusyAction(true);
-    try {
-      const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-        canal_venta: 'SALON_MESA',
-        mesa_numero: mesa.numero,
-        mesero_nombre: cajeroNombre,
-        items: [],
-      });
-      if (res.orden?.id) {
-        const nuevaOrd = { ...(res.orden as PosOrden), items: (res.items as PosOrdenItem[]) || [] };
-        setOrdenes((prev) => [nuevaOrd, ...prev.filter((o) => o.id !== nuevaOrd.id)]);
-        setMesas((prev) =>
-          prev.map((m) =>
-            m.numero === mesa.numero
-              ? { ...m, estado: 'OCUPADA', orden_activa_id: nuevaOrd.id, mesero_actual: cajeroNombre, orden_activa: nuevaOrd }
-              : m
-          )
-        );
-        setOrdenActivaId(nuevaOrd.id);
-      } else {
-        void fetchPosState('live');
-      }
-      focusCapture();
-      notify('ok', `Mesa ${mesa.numero} abierta.`);
-    } catch (e: unknown) {
-      notify('err', e instanceof Error ? e.message : 'Error abriendo mesa');
-      void fetchPosState('live');
-    } finally {
-      setBusyAction(false);
-    }
-  };
 
-  const handleNuevaVentaMostrador = useCallback(async () => {
+      if (opt.orden.id !== newUuid) {
+        return;
+      }
+
+      inFlightPosMutationsRef.current += 1;
+      inFlightOrderIdsRef.current.add(newUuid);
+      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+        try {
+          const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+            orden_id: newUuid,
+            canal_venta: 'SALON_MESA',
+            mesa_numero: mesa.numero,
+            mesero_nombre: cajeroNombre,
+            items: [],
+          });
+          if (res.orden?.id && res.orden.id !== newUuid) {
+            optimisticOrderIdMapRef.current[newUuid] = String(res.orden.id);
+            if (activeOrdenIdSyncRef.current === newUuid) {
+              activeOrdenIdSyncRef.current = String(res.orden.id);
+              setOrdenActivaId(String(res.orden.id));
+            }
+          }
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error abriendo mesa');
+          await fetchPosState('live');
+        } finally {
+          inFlightOrderIdsRef.current.delete(newUuid);
+          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+          scheduleDebouncedLiveSync();
+        }
+      });
+    },
+    [ordenes, mesas, cajaNombre, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify]
+  );
+
+  const handleNuevaVentaMostrador = useCallback(() => {
     if (creatingTicketLockRef.current) return;
     creatingTicketLockRef.current = true;
+    const newUuid = generatePosUuid();
+    const nuevaOrd = createOptimisticOrderBase({
+      id: newUuid,
+      cajaNombre,
+      cajeroNombre,
+      canalVenta: 'MOSTRADOR_LLEVAR',
+    });
+
+    activeOrdenIdSyncRef.current = newUuid;
+    setOrdenes((prev) => [nuevaOrd, ...prev]);
+    setOrdenActivaId(newUuid);
     setActiveTab('VENTAS');
-    setBusyAction(true);
-    try {
-      const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-        canal_venta: 'MOSTRADOR_LLEVAR',
-        items: [],
-      });
-      if (res.orden?.id) {
-        const nuevaOrd = { ...(res.orden as PosOrden), items: (res.items as PosOrdenItem[]) || [] };
-        setOrdenes((prev) => [nuevaOrd, ...prev.filter((o) => o.id !== nuevaOrd.id)]);
-        activeOrdenIdSyncRef.current = nuevaOrd.id;
-        setOrdenActivaId(nuevaOrd.id);
-      } else {
-        void fetchPosState('live');
+    focusCapture();
+    creatingTicketLockRef.current = false;
+
+    inFlightPosMutationsRef.current += 1;
+    inFlightOrderIdsRef.current.add(newUuid);
+    orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+      try {
+        const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+          orden_id: newUuid,
+          canal_venta: 'MOSTRADOR_LLEVAR',
+          items: [],
+        });
+        if (res.orden?.id && res.orden.id !== newUuid) {
+          optimisticOrderIdMapRef.current[newUuid] = String(res.orden.id);
+          if (activeOrdenIdSyncRef.current === newUuid) {
+            activeOrdenIdSyncRef.current = String(res.orden.id);
+            setOrdenActivaId(String(res.orden.id));
+          }
+        }
+      } catch (e: unknown) {
+        notify('err', e instanceof Error ? e.message : 'Error creando ticket');
+        await fetchPosState('live');
+      } finally {
+        inFlightOrderIdsRef.current.delete(newUuid);
+        inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+        scheduleDebouncedLiveSync();
       }
-      focusCapture();
-      notify('ok', 'Nuevo ticket abierto.');
-    } catch (e: unknown) {
-      notify('err', e instanceof Error ? e.message : 'Error creando ticket');
-    } finally {
-      creatingTicketLockRef.current = false;
-      setBusyAction(false);
-    }
-  }, [executePosAction, fetchPosState, focusCapture, notify]);
+    });
+  }, [cajaNombre, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify]);
 
   const scheduleDebouncedLiveSync = useCallback(() => {
     if (debouncedPosSyncRef.current) clearTimeout(debouncedPosSyncRef.current);
@@ -1669,37 +1859,49 @@ export default function PosAppShell({
     setShowMayoreoModal(true);
   }, [itemsActivos, selectedItemId, notify]);
 
-  const handleGuardarMayoreo = async () => {
+  const handleGuardarMayoreo = () => {
     const sel = itemsActivos.find((i) => i.id === selectedItemId);
     if (!sel || !ordenActiva) return;
-    setBusyAction(true);
-    try {
-      await executePosAction('ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
-        orden_id: ordenActiva.id,
-        item_id: sel.id,
-        cantidad: mayoreoCantidad,
-        precio_unitario: mayoreoPrecio,
-        notas_comanda: mayoreoNotas.trim() || null,
-      });
-      setShowMayoreoModal(false);
-      await fetchPosState();
-      focusCapture();
-      notify('ok', 'Precio y cantidad actualizados.');
-    } catch (e: unknown) {
-      notify('err', e instanceof Error ? e.message : 'Error actualizando línea');
-    } finally {
-      setBusyAction(false);
-    }
+    const targetOrdenId = ordenActiva.id;
+    const nextNotas = mayoreoNotas.trim() || undefined;
+    setOrdenes((prev) =>
+      updateOptimisticItemQtyOrPrice(prev, targetOrdenId, sel.id, mayoreoCantidad, mayoreoPrecio, nextNotas)
+    );
+    setShowMayoreoModal(false);
+    focusCapture();
+    notify('ok', 'Precio y cantidad actualizados.');
+
+    inFlightPosMutationsRef.current += 1;
+    inFlightOrderIdsRef.current.add(targetOrdenId);
+    orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+      try {
+        await executePosAction('ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
+          orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+          item_id: sel.id,
+          cantidad: mayoreoCantidad,
+          precio_unitario: mayoreoPrecio,
+          notas_comanda: mayoreoNotas.trim() || null,
+        });
+      } catch (e: unknown) {
+        notify('err', e instanceof Error ? e.message : 'Error actualizando línea');
+        await fetchPosState('live');
+      } finally {
+        inFlightOrderIdsRef.current.delete(targetOrdenId);
+        inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+        scheduleDebouncedLiveSync();
+      }
+    });
   };
 
   const handleAnularItem = useCallback(
-    async (item: PosOrdenItem) => {
+    (item: PosOrdenItem) => {
       if (!ordenActiva) return;
       if (item.estado_comanda !== 'PENDIENTE' || Boolean(item.comandado_at)) {
         setCancelCommandedError(null);
         setCancelCommandedTarget(item);
         return;
       }
+      const targetOrdenId = ordenActiva.id;
       const currentIdx = itemsActivos.findIndex((i) => i.id === item.id);
       const remaining = itemsActivos.filter((i) => i.id !== item.id);
       const nextSelected =
@@ -1707,24 +1909,32 @@ export default function PosAppShell({
           ? remaining[Math.min(currentIdx, remaining.length - 1)].id
           : null;
 
-      setBusyAction(true);
-      try {
-        await executePosAction('ANULAR_ITEM_ORDEN', {
-          item_id: item.id,
-          orden_id: ordenActiva.id,
-          motivo: 'Ajuste antes de comandar',
-          usuario: cajeroNombre,
-        });
-        setSelectedItemId(nextSelected);
-        if (!nextSelected) setNavZone('SEARCH');
-        await fetchPosState();
-      } catch (e: unknown) {
-        notify('err', e instanceof Error ? e.message : 'Error anulando producto');
-      } finally {
-        setBusyAction(false);
-      }
+      setOrdenes((prev) => removeOptimisticPendingItem(prev, targetOrdenId, item.id));
+      setSelectedItemId(nextSelected);
+      if (!nextSelected) setNavZone('SEARCH');
+      focusCapture();
+
+      inFlightPosMutationsRef.current += 1;
+      inFlightOrderIdsRef.current.add(targetOrdenId);
+      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+        try {
+          await executePosAction('ANULAR_ITEM_ORDEN', {
+            item_id: item.id,
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            motivo: 'Ajuste antes de comandar',
+            usuario: cajeroNombre,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error anulando producto');
+          await fetchPosState('live');
+        } finally {
+          inFlightOrderIdsRef.current.delete(targetOrdenId);
+          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+          scheduleDebouncedLiveSync();
+        }
+      });
     },
-    [ordenActiva, itemsActivos, cajeroNombre, executePosAction, fetchPosState, notify]
+    [ordenActiva, itemsActivos, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, scheduleDebouncedLiveSync]
   );
 
   const handleConfirmCancelCommanded = async ({
@@ -1861,10 +2071,48 @@ export default function PosAppShell({
 
   const handleConfirmarCancelarTicket = useCallback(async () => {
     if (!ordenActiva) return;
+    const hasCommanded = (ordenActiva.items || []).some(
+      (i) => i.estado_comanda !== 'PENDIENTE' && i.estado_comanda !== 'ANULADO'
+    );
+    const targetOrden = ordenActiva;
+    const targetId = optimisticOrderIdMapRef.current[targetOrden.id] || targetOrden.id;
+
+    if (!hasCommanded) {
+      const next = cancelOptimisticUncommandedOrder(ordenes, mesas, targetOrden.id);
+      setOrdenes(next.ordenes);
+      setMesas(next.mesas);
+      setShowCancelarTicketModal(false);
+      activeOrdenIdSyncRef.current = null;
+      setOrdenActivaId(null);
+      setSelectedItemId(null);
+      setNavZone('SEARCH');
+      focusCapture();
+      notify('ok', `Ticket ${getOrdenTabLabel(targetOrden)} cancelado.`);
+
+      inFlightPosMutationsRef.current += 1;
+      inFlightOrderIdsRef.current.add(targetOrden.id);
+      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+        try {
+          await executePosAction('ANULAR_ORDEN_COMPLETA', {
+            orden_id: targetId,
+            motivo: 'Ticket cancelado en caja',
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error cancelando ticket');
+          await fetchPosState('live');
+        } finally {
+          inFlightOrderIdsRef.current.delete(targetOrden.id);
+          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+          scheduleDebouncedLiveSync();
+        }
+      });
+      return;
+    }
+
     setBusyAction(true);
+    setMandatoryWaitLabel('Validando autorización de Supervisor y anulando ticket en cocina...');
     try {
       await orderMutationChainRef.current;
-      const targetId = optimisticOrderIdMapRef.current[ordenActiva.id] || ordenActiva.id;
       await executePosAction('ANULAR_ORDEN_COMPLETA', {
         orden_id: targetId,
         motivo: 'Ticket cancelado en caja',
@@ -1874,15 +2122,16 @@ export default function PosAppShell({
       setOrdenActivaId(null);
       setSelectedItemId(null);
       setNavZone('SEARCH');
-      await fetchPosState();
+      await fetchPosState('live');
       focusCapture();
-      notify('ok', `Ticket ${getOrdenTabLabel(ordenActiva)} cancelado.`);
+      notify('ok', `Ticket ${getOrdenTabLabel(targetOrden)} cancelado.`);
     } catch (e: unknown) {
       notify('err', e instanceof Error ? e.message : 'Error cancelando ticket');
     } finally {
+      setMandatoryWaitLabel(null);
       setBusyAction(false);
     }
-  }, [ordenActiva, executePosAction, fetchPosState, focusCapture, notify]);
+  }, [ordenActiva, ordenes, mesas, executePosAction, fetchPosState, focusCapture, notify, scheduleDebouncedLiveSync]);
 
   const handleEliminarTicket = () => {
     if (!ordenActiva) return;
@@ -1890,7 +2139,7 @@ export default function PosAppShell({
   };
 
   const handleEnviarComanda = useCallback(
-    async (forceResend = false) => {
+    (forceResend = false) => {
       if (!ordenActiva) return;
       const pendientes = itemsActivos.filter((i) => i.estado_comanda === 'PENDIENTE');
       if (pendientes.length === 0 && !forceResend) {
@@ -1902,70 +2151,77 @@ export default function PosAppShell({
         setShowReenviarComandaModal(true);
         return;
       }
-      setBusyAction(true);
-      try {
-        if (pendientes.length > 0) {
-          const res = await executePosAction('ENVIAR_COMANDA', { orden_id: ordenActiva.id });
-          const rawPorEstacion = (res.porEstacion || {}) as Record<string, PosOrdenItem[]>;
-          const porEstacion: Record<string, PosOrdenItem[]> = { ...rawPorEstacion };
-          if (Object.keys(porEstacion).length === 0) {
-            const listaComandados =
-              Array.isArray(res.comandados) && res.comandados.length > 0
-                ? (res.comandados as PosOrdenItem[])
-                : pendientes;
-            for (const it of listaComandados) {
-              const est = it.estacion_comanda || 'COCINA_PARRILLA';
-              if (!porEstacion[est]) porEstacion[est] = [];
-              porEstacion[est].push(it);
-            }
-          }
-          for (const [, its] of Object.entries(porEstacion)) {
-            if (its.length > 0) {
-              await safePrintTicket(
-                {
-                  titulo: 'COMANDA COCINA',
-                  consecutivo: ordenActiva.consecutivo,
-                  fecha: new Date().toLocaleString('es-CO'),
-                  caja: cajaNombre,
-                  cajero: cajeroNombre,
-                  canal: ordenActiva.canal_venta,
-                  mesaNumero: ordenActiva.mesa_numero,
-                  clienteNombre: ordenActiva.cliente_nombre,
-                  clienteTelefono: ordenActiva.cliente_telefono,
-                  clienteDireccion: ordenActiva.cliente_direccion,
-                  domiciliarioNombre: ordenActiva.domiciliario_nombre,
-                  items: its.map((x) => ({
-                    nombre: x.nombre_producto,
-                    cantidad: x.cantidad,
-                    precioUnitario: x.precio_unitario,
-                    subtotal: x.subtotal,
-                    notas: x.notas_comanda,
-                  })),
-                  subtotal: its.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-                  total: its.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-                },
-                'COCINA'
-              );
-            }
-          }
-          await fetchPosState();
-          focusCapture();
-          notify('ok', `Comanda enviada (${pendientes.length} ítems).`);
-        } else {
-          // Reenvío completo unificado de comanda ya enviada
-          await safePrintTicket(
+
+      const snapshotOrden = ordenActiva;
+      const targetOrdenId = snapshotOrden.id;
+
+      if (pendientes.length > 0) {
+        setOrdenes((prev) => markOptimisticOrderCommanded(prev, targetOrdenId));
+        focusCapture();
+        notify('ok', `Comanda enviada (${pendientes.length} ítems).`);
+
+        enqueueThermalPrintJob(`Comanda ${snapshotOrden.consecutivo}`, () =>
+          safePrintTicket(
             {
-              titulo: 'REENVÍO COMANDA COCINA',
-              consecutivo: ordenActiva.consecutivo,
+              titulo: 'COMANDA COCINA',
+              consecutivo: snapshotOrden.consecutivo,
               fecha: new Date().toLocaleString('es-CO'),
               caja: cajaNombre,
               cajero: cajeroNombre,
-              canal: ordenActiva.canal_venta,
-              mesaNumero: ordenActiva.mesa_numero,
-              clienteNombre: ordenActiva.cliente_nombre,
-              clienteTelefono: ordenActiva.cliente_telefono,
-              clienteDireccion: ordenActiva.cliente_direccion,
-              domiciliarioNombre: ordenActiva.domiciliario_nombre,
+              canal: snapshotOrden.canal_venta,
+              mesaNumero: snapshotOrden.mesa_numero,
+              clienteNombre: snapshotOrden.cliente_nombre,
+              clienteTelefono: snapshotOrden.cliente_telefono,
+              clienteDireccion: snapshotOrden.cliente_direccion,
+              domiciliarioNombre: snapshotOrden.domiciliario_nombre,
+              items: pendientes.map((x) => ({
+                nombre: x.nombre_producto,
+                cantidad: x.cantidad,
+                precioUnitario: x.precio_unitario,
+                subtotal: x.subtotal,
+                notas: x.notas_comanda,
+              })),
+              subtotal: pendientes.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+              total: pendientes.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+            },
+            'COCINA'
+          )
+        );
+
+        inFlightPosMutationsRef.current += 1;
+        inFlightOrderIdsRef.current.add(targetOrdenId);
+        orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+          try {
+            await executePosAction('ENVIAR_COMANDA', {
+              orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            });
+          } catch (e: unknown) {
+            notify('err', e instanceof Error ? e.message : 'Error enviando comanda');
+            await fetchPosState('live');
+          } finally {
+            inFlightOrderIdsRef.current.delete(targetOrdenId);
+            inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+            scheduleDebouncedLiveSync();
+          }
+        });
+      } else {
+        setShowReenviarComandaModal(false);
+        focusCapture();
+        notify('ok', `Comanda reenviada a cocina (${itemsActivos.length} ítems).`);
+        enqueueThermalPrintJob(`Reenvío ${snapshotOrden.consecutivo}`, () =>
+          safePrintTicket(
+            {
+              titulo: 'REENVÍO COMANDA COCINA',
+              consecutivo: snapshotOrden.consecutivo,
+              fecha: new Date().toLocaleString('es-CO'),
+              caja: cajaNombre,
+              cajero: cajeroNombre,
+              canal: snapshotOrden.canal_venta,
+              mesaNumero: snapshotOrden.mesa_numero,
+              clienteNombre: snapshotOrden.cliente_nombre,
+              clienteTelefono: snapshotOrden.cliente_telefono,
+              clienteDireccion: snapshotOrden.cliente_direccion,
+              domiciliarioNombre: snapshotOrden.domiciliario_nombre,
               items: itemsActivos.map((x) => ({
                 nombre: x.nombre_producto,
                 cantidad: x.cantidad,
@@ -1977,79 +2233,89 @@ export default function PosAppShell({
               total: itemsActivos.reduce((a, b) => a + Number(b.subtotal || 0), 0),
             },
             'COCINA'
-          );
-          setShowReenviarComandaModal(false);
-          focusCapture();
-          notify('ok', `Comanda reenviada a cocina (${itemsActivos.length} ítems).`);
-        }
-      } catch (e: unknown) {
-        notify('err', e instanceof Error ? e.message : 'Error enviando comanda');
-      } finally {
-        setBusyAction(false);
+          )
+        );
       }
     },
-    [ordenActiva, itemsActivos, cajaNombre, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, safePrintTicket]
+    [ordenActiva, itemsActivos, cajaNombre, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, safePrintTicket, scheduleDebouncedLiveSync]
   );
 
-  const handleImprimirPrecuenta = useCallback(async () => {
+  const handleImprimirPrecuenta = useCallback(() => {
     if (!ordenActiva) return;
-    setBusyAction(true);
-    try {
-      await executePosAction('IMPRIMIR_PRECUENTA', { orden_id: ordenActiva.id });
-      // Incluir ítems activos + ítems que alcanzaron a comandarse pero fueron devueltos (en $0)
-      const devueltosComandados = (ordenActiva.items || []).filter(
-        (it) =>
-          it.estado_comanda === 'ANULADO' &&
-          (Boolean(it.comandado_at) || it.estado_kds === 'CANCELADO')
-      );
-      const precuentaItems = [
-        ...itemsActivos.map((it) => ({
-          nombre: it.nombre_producto,
-          cantidad: it.cantidad,
-          precioUnitario: it.precio_unitario,
-          subtotal: it.subtotal,
-          notas: it.notas_comanda,
-          devuelto: false,
-        })),
-        ...devueltosComandados.map((it) => ({
-          nombre: it.nombre_producto,
-          cantidad: it.cantidad,
-          precioUnitario: 0,
-          subtotal: 0,
-          notas: it.motivo_anulacion || undefined,
-          devuelto: true,
-        })),
-      ];
-      await safePrintTicket(
+    const snapshotOrden = ordenActiva;
+    const targetOrdenId = snapshotOrden.id;
+    const next = markOptimisticOrderPrecuenta(ordenes, mesas, targetOrdenId);
+    setOrdenes(next.ordenes);
+    setMesas(next.mesas);
+    focusCapture();
+    notify('ok', 'Precuenta enviada a impresora (sin propina).');
+
+    const devueltosComandados = (snapshotOrden.items || []).filter(
+      (it) =>
+        it.estado_comanda === 'ANULADO' &&
+        (Boolean(it.comandado_at) || it.estado_kds === 'CANCELADO')
+    );
+    const precuentaItems = [
+      ...itemsActivos.map((it) => ({
+        nombre: it.nombre_producto,
+        cantidad: it.cantidad,
+        precioUnitario: it.precio_unitario,
+        subtotal: it.subtotal,
+        notas: it.notas_comanda,
+        devuelto: false,
+      })),
+      ...devueltosComandados.map((it) => ({
+        nombre: it.nombre_producto,
+        cantidad: it.cantidad,
+        precioUnitario: 0,
+        subtotal: 0,
+        notas: it.motivo_anulacion || undefined,
+        devuelto: true,
+      })),
+    ];
+
+    enqueueThermalPrintJob(`Precuenta ${snapshotOrden.consecutivo}`, () =>
+      safePrintTicket(
         {
           titulo: 'PRECUENTA',
           subtitulo: 'Documento informativo - No es factura',
-          consecutivo: ordenActiva.consecutivo,
+          consecutivo: snapshotOrden.consecutivo,
           fecha: new Date().toLocaleString('es-CO'),
           caja: cajaNombre,
           cajero: cajeroNombre,
-          canal: ordenActiva.canal_venta,
-          mesaNumero: ordenActiva.mesa_numero,
-          clienteNombre: ordenActiva.cliente_nombre,
-          clienteTelefono: ordenActiva.cliente_telefono,
-          clienteDireccion: ordenActiva.cliente_direccion,
-          domiciliarioNombre: ordenActiva.domiciliario_nombre,
+          canal: snapshotOrden.canal_venta,
+          mesaNumero: snapshotOrden.mesa_numero,
+          clienteNombre: snapshotOrden.cliente_nombre,
+          clienteTelefono: snapshotOrden.cliente_telefono,
+          clienteDireccion: snapshotOrden.cliente_direccion,
+          domiciliarioNombre: snapshotOrden.domiciliario_nombre,
           items: precuentaItems,
-          subtotal: ordenActiva.subtotal_bruto,
+          subtotal: snapshotOrden.subtotal_bruto,
           propina: 0,
-          costoDomicilio: ordenActiva.costo_domicilio,
-          total: ordenActiva.subtotal_bruto + Number(ordenActiva.costo_domicilio || 0),
+          costoDomicilio: snapshotOrden.costo_domicilio,
+          total: snapshotOrden.subtotal_bruto + Number(snapshotOrden.costo_domicilio || 0),
         },
         'CAJA'
-      );
-      await fetchPosState();
-      notify('ok', 'Precuenta impresa (sin propina).');
-    } catch (e: unknown) {
-      notify('err', e instanceof Error ? e.message : 'Error imprimiendo precuenta');
-    } finally {
-      setBusyAction(false);
-    }
-  }, [ordenActiva, itemsActivos, cajaNombre, cajeroNombre, executePosAction, fetchPosState, notify, safePrintTicket]);
+      )
+    );
+
+    inFlightPosMutationsRef.current += 1;
+    inFlightOrderIdsRef.current.add(targetOrdenId);
+    orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+      try {
+        await executePosAction('IMPRIMIR_PRECUENTA', {
+          orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+        });
+      } catch (e: unknown) {
+        notify('err', e instanceof Error ? e.message : 'Error registrando precuenta');
+        await fetchPosState('live');
+      } finally {
+        inFlightOrderIdsRef.current.delete(targetOrdenId);
+        inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+        scheduleDebouncedLiveSync();
+      }
+    });
+  }, [ordenActiva, ordenes, mesas, itemsActivos, cajaNombre, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, safePrintTicket, scheduleDebouncedLiveSync]);
 
   const abrirModalCobro = useCallback(() => {
     if (isComanderoMode) {
@@ -2122,6 +2388,7 @@ export default function PosAppShell({
       : Math.max(0, payload.efectivo_recibido - payload.pago_efectivo);
 
     setBusyAction(true);
+    setMandatoryWaitLabel('Registrando cobro atómico y liberando mesa...');
     try {
       await executePosAction('FACTURAR_ORDEN', {
         orden_id: ordenActiva.id,
@@ -2215,11 +2482,12 @@ export default function PosAppShell({
       );
 
       // Impresión térmica y sincronización en segundo plano no bloqueante
-      void safePrintTicket(ticketData);
+      enqueueThermalPrintJob(`Factura ${closedConsecutivo}`, () => safePrintTicket(ticketData));
       scheduleDebouncedLiveSync();
     } catch (e: unknown) {
       notify('err', e instanceof Error ? e.message : 'Error procesando orden');
     } finally {
+      setMandatoryWaitLabel(null);
       setBusyAction(false);
     }
   };
@@ -2237,77 +2505,124 @@ export default function PosAppShell({
   }, [mesas, ordenActiva]);
 
   const handleAsignarMesaSeleccionada = useCallback(
-    async (m: PosMesa) => {
+    (m: PosMesa) => {
       if (!ordenActiva) return;
       const libre = m.estado === 'LIBRE' || m.orden_activa_id === ordenActiva.id;
       if (!libre || busyAction) return;
-      setBusyAction(true);
-      try {
-        await executePosAction('CAMBIAR_CANAL_ORDEN', {
-          orden_id: ordenActiva.id,
-          canal_venta: 'SALON_MESA',
-          mesa_numero: m.numero,
-        });
-        setShowAsignarMesaModal(false);
-        await fetchPosState();
-        focusCapture();
-        notify('ok', `Ticket asignado a ${m.nombre}.`);
-      } catch (err: unknown) {
-        notify('err', err instanceof Error ? err.message : 'Error asignando mesa');
-      } finally {
-        setBusyAction(false);
-      }
+      const targetOrdenId = ordenActiva.id;
+      const next = moveOrChangeOptimisticOrderChannel({
+        ordenes,
+        mesas,
+        ordenId: targetOrdenId,
+        canalVenta: 'SALON_MESA',
+        mesaNumero: m.numero,
+        cajeroNombre,
+      });
+      setOrdenes(next.ordenes);
+      setMesas(next.mesas);
+      setShowAsignarMesaModal(false);
+      focusCapture();
+      notify('ok', `Ticket asignado a ${m.nombre}.`);
+
+      inFlightPosMutationsRef.current += 1;
+      inFlightOrderIdsRef.current.add(targetOrdenId);
+      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+        try {
+          await executePosAction('CAMBIAR_CANAL_ORDEN', {
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            canal_venta: 'SALON_MESA',
+            mesa_numero: m.numero,
+          });
+        } catch (err: unknown) {
+          notify('err', err instanceof Error ? err.message : 'Error asignando mesa');
+          await fetchPosState('live');
+        } finally {
+          inFlightOrderIdsRef.current.delete(targetOrdenId);
+          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+          scheduleDebouncedLiveSync();
+        }
+      });
     },
-    [ordenActiva, busyAction, executePosAction, fetchPosState, focusCapture, notify]
+    [ordenActiva, ordenes, mesas, busyAction, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, scheduleDebouncedLiveSync]
   );
 
-  const handleDesasignarAMostrador = useCallback(async () => {
+  const handleDesasignarAMostrador = useCallback(() => {
     if (!ordenActiva || busyAction) return;
     if (ordenActiva.canal_venta === 'MOSTRADOR_LLEVAR') {
       notify('ok', 'El ticket ya se encuentra en Mostrador.');
       return;
     }
     const eraDom = ordenActiva.canal_venta === 'DOMICILIO';
-    setBusyAction(true);
-    try {
-      await executePosAction('CAMBIAR_CANAL_ORDEN', {
-        orden_id: ordenActiva.id,
-        canal_venta: 'MOSTRADOR_LLEVAR',
-      });
-      await fetchPosState();
-      focusCapture();
-      notify(
-        'ok',
-        eraDom
-          ? 'Domicilio desasignado: el ticket pasó a Mostrador.'
-          : 'Mesa desasignada: el ticket pasó a Mostrador.'
-      );
-    } catch (err: unknown) {
-      notify('err', err instanceof Error ? err.message : 'Error desasignando a Mostrador');
-    } finally {
-      setBusyAction(false);
-    }
-  }, [ordenActiva, busyAction, executePosAction, fetchPosState, focusCapture, notify]);
+    const targetOrdenId = ordenActiva.id;
+    const next = moveOrChangeOptimisticOrderChannel({
+      ordenes,
+      mesas,
+      ordenId: targetOrdenId,
+      canalVenta: 'MOSTRADOR_LLEVAR',
+      cajeroNombre,
+    });
+    setOrdenes(next.ordenes);
+    setMesas(next.mesas);
+    focusCapture();
+    notify(
+      'ok',
+      eraDom
+        ? 'Domicilio desasignado: el ticket pasó a Mostrador.'
+        : 'Mesa desasignada: el ticket pasó a Mostrador.'
+    );
 
-  const handleAsignarCliente = async (e: React.FormEvent) => {
+    inFlightPosMutationsRef.current += 1;
+    inFlightOrderIdsRef.current.add(targetOrdenId);
+    orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+      try {
+        await executePosAction('CAMBIAR_CANAL_ORDEN', {
+          orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+          canal_venta: 'MOSTRADOR_LLEVAR',
+        });
+      } catch (err: unknown) {
+        notify('err', err instanceof Error ? err.message : 'Error desasignando a Mostrador');
+        await fetchPosState('live');
+      } finally {
+        inFlightOrderIdsRef.current.delete(targetOrdenId);
+        inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+        scheduleDebouncedLiveSync();
+      }
+    });
+  }, [ordenActiva, ordenes, mesas, busyAction, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, scheduleDebouncedLiveSync]);
+
+  const handleAsignarCliente = (e: React.FormEvent) => {
     e.preventDefault();
     if (!ordenActiva) return;
-    setBusyAction(true);
-    try {
-      await executePosAction('ASIGNAR_CLIENTE_ORDEN', {
-        orden_id: ordenActiva.id,
-        cliente_nombre: asignarNombre.trim(),
-        cliente_telefono: asignarTel.trim(),
-      });
-      setShowAsignarClienteModal(false);
-      await fetchPosState();
-      focusCapture();
-      notify('ok', `Cliente "${asignarNombre.trim() || 'Sin asignar'}" actualizado.`);
-    } catch (err: unknown) {
-      notify('err', err instanceof Error ? err.message : 'Error asignando cliente');
-    } finally {
-      setBusyAction(false);
-    }
+    const targetOrdenId = ordenActiva.id;
+    const nombre = asignarNombre.trim();
+    const tel = asignarTel.trim();
+    setOrdenes((prev) =>
+      prev.map((o) =>
+        o.id === targetOrdenId ? { ...o, cliente_nombre: nombre || null, cliente_telefono: tel || null } : o
+      )
+    );
+    setShowAsignarClienteModal(false);
+    focusCapture();
+    notify('ok', `Cliente "${nombre || 'Sin asignar'}" actualizado.`);
+
+    inFlightPosMutationsRef.current += 1;
+    inFlightOrderIdsRef.current.add(targetOrdenId);
+    orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+      try {
+        await executePosAction('ASIGNAR_CLIENTE_ORDEN', {
+          orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+          cliente_nombre: nombre,
+          cliente_telefono: tel,
+        });
+      } catch (err: unknown) {
+        notify('err', err instanceof Error ? err.message : 'Error asignando cliente');
+        await fetchPosState('live');
+      } finally {
+        inFlightOrderIdsRef.current.delete(targetOrdenId);
+        inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+        scheduleDebouncedLiveSync();
+      }
+    });
   };
 
   const handleReimprimirUltimo = async () => {
@@ -2375,58 +2690,114 @@ export default function PosAppShell({
     [clientesDomicilioCache]
   );
 
-  const handleCrearDomicilio = async () => {
+  const handleCrearDomicilio = () => {
     if (!domNombre.trim() || !domTelefono.trim() || !domDireccion.trim()) {
       return notify('err', 'Nombre, teléfono y dirección son obligatorios.');
     }
-    setBusyAction(true);
-    try {
-      if (domModoConversion && ordenActiva) {
-        await executePosAction('CAMBIAR_CANAL_ORDEN', {
-          orden_id: ordenActiva.id,
-          canal_venta: 'DOMICILIO',
-          cliente_nombre: domNombre.trim(),
-          cliente_telefono: domTelefono.trim(),
-          cliente_direccion: domDireccion.trim(),
-          costo_domicilio: domCostoEnvio,
-          domiciliario_nombre: domRepartidor,
-        });
-        setShowDomicilioModal(false);
-        setDomModoConversion(false);
-        setDomNombre('');
-        setDomTelefono('');
-        setDomDireccion('');
-        setDomDistanciaInfo('');
-        await fetchPosState();
-        focusCapture();
-        notify('ok', 'Ticket convertido a Domicilio conservando sus productos.');
-      } else {
-        const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-          canal_venta: 'DOMICILIO',
-          cliente_nombre: domNombre.trim(),
-          cliente_telefono: domTelefono.trim(),
-          cliente_direccion: domDireccion.trim(),
-          costo_domicilio: domCostoEnvio,
-          domiciliario_nombre: domRepartidor,
-          items: [],
-        });
-        setShowDomicilioModal(false);
-        setDomNombre('');
-        setDomTelefono('');
-        setDomDireccion('');
-        setDomDistanciaInfo('');
-        await fetchPosState();
-        if (res.orden?.id) {
-          setOrdenActivaId(res.orden.id);
-          setActiveTab('VENTAS');
+    const cleanNombre = domNombre.trim();
+    const cleanTel = domTelefono.trim();
+    const cleanDir = domDireccion.trim();
+    const cleanRep = domRepartidor;
+    const cleanEnvio = domCostoEnvio;
+    const isConv = Boolean(domModoConversion && ordenActiva);
+
+    setShowDomicilioModal(false);
+    setDomModoConversion(false);
+    setDomNombre('');
+    setDomTelefono('');
+    setDomDireccion('');
+    setDomDistanciaInfo('');
+    focusCapture();
+
+    if (isConv && ordenActiva) {
+      const targetOrdenId = ordenActiva.id;
+      const next = moveOrChangeOptimisticOrderChannel({
+        ordenes,
+        mesas,
+        ordenId: targetOrdenId,
+        canalVenta: 'DOMICILIO',
+        clienteNombre: cleanNombre,
+        clienteTelefono: cleanTel,
+        clienteDireccion: cleanDir,
+        costoDomicilio: cleanEnvio,
+        domiciliarioNombre: cleanRep,
+        cajeroNombre,
+      });
+      setOrdenes(next.ordenes);
+      setMesas(next.mesas);
+      notify('ok', 'Ticket convertido a Domicilio conservando sus productos.');
+
+      inFlightPosMutationsRef.current += 1;
+      inFlightOrderIdsRef.current.add(targetOrdenId);
+      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+        try {
+          await executePosAction('CAMBIAR_CANAL_ORDEN', {
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            canal_venta: 'DOMICILIO',
+            cliente_nombre: cleanNombre,
+            cliente_telefono: cleanTel,
+            cliente_direccion: cleanDir,
+            costo_domicilio: cleanEnvio,
+            domiciliario_nombre: cleanRep,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error convirtiendo a domicilio');
+          await fetchPosState('live');
+        } finally {
+          inFlightOrderIdsRef.current.delete(targetOrdenId);
+          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+          scheduleDebouncedLiveSync();
         }
-        focusCapture();
-        notify('ok', 'Domicilio creado.');
-      }
-    } catch (e: unknown) {
-      notify('err', e instanceof Error ? e.message : 'Error creando domicilio');
-    } finally {
-      setBusyAction(false);
+      });
+    } else {
+      const newUuid = generatePosUuid();
+      const domOrd = createOptimisticOrderBase({
+        id: newUuid,
+        cajaNombre,
+        cajeroNombre,
+        canalVenta: 'DOMICILIO',
+        clienteNombre: cleanNombre,
+        clienteTelefono: cleanTel,
+        clienteDireccion: cleanDir,
+        domiciliarioNombre: cleanRep,
+        costoDomicilio: cleanEnvio,
+      });
+      activeOrdenIdSyncRef.current = newUuid;
+      setOrdenes((prev) => [domOrd, ...prev]);
+      setOrdenActivaId(newUuid);
+      setActiveTab('VENTAS');
+      notify('ok', 'Domicilio creado.');
+
+      inFlightPosMutationsRef.current += 1;
+      inFlightOrderIdsRef.current.add(newUuid);
+      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+        try {
+          const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+            orden_id: newUuid,
+            canal_venta: 'DOMICILIO',
+            cliente_nombre: cleanNombre,
+            cliente_telefono: cleanTel,
+            cliente_direccion: cleanDir,
+            costo_domicilio: cleanEnvio,
+            domiciliario_nombre: cleanRep,
+            items: [],
+          });
+          if (res.orden?.id && res.orden.id !== newUuid) {
+            optimisticOrderIdMapRef.current[newUuid] = String(res.orden.id);
+            if (activeOrdenIdSyncRef.current === newUuid) {
+              activeOrdenIdSyncRef.current = String(res.orden.id);
+              setOrdenActivaId(String(res.orden.id));
+            }
+          }
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error creando domicilio');
+          await fetchPosState('live');
+        } finally {
+          inFlightOrderIdsRef.current.delete(newUuid);
+          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+          scheduleDebouncedLiveSync();
+        }
+      });
     }
   };
 
@@ -2734,6 +3105,20 @@ export default function PosAppShell({
         showExitModal ||
         (typeof document !== 'undefined' && Boolean(document.querySelector('[data-pos-modal="true"]')))
       ) {
+        return;
+      }
+
+      if (hasActiveModalNavLayer()) return;
+
+      // Atajo rápido global en Comandero: F4 o Ctrl+L -> Cambiar de Mesero en 0ms
+      if (
+        isComanderoMode &&
+        ((e.key === 'F4' && !e.shiftKey) || (e.ctrlKey && e.key.toLowerCase() === 'l'))
+      ) {
+        e.preventDefault();
+        setShowMoreToolsMenu(false);
+        setShowTableActionsMenu(false);
+        setActiveWaiter(null);
         return;
       }
 
@@ -3806,10 +4191,14 @@ export default function PosAppShell({
           {isComanderoMode ? (
             <button
               type="button"
+              data-testid="comandero-switch-waiter-btn"
               onClick={() => setActiveWaiter(null)}
-              title="Bloquear Comandero / Cambiar de Mesero"
+              title="Bloquear Comandero / Cambiar de Mesero (F4)"
               className="px-3 h-8 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-300 text-sky-900 font-bold flex items-center gap-1.5 cursor-pointer transition"
             >
+              <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-sky-300 bg-white text-sky-800">
+                F4
+              </span>
               <UserCheck className="w-3.5 h-3.5 text-sky-700" />
               <span className="hidden lg:inline">Cambiar Mesero</span>
             </button>
@@ -3942,6 +4331,50 @@ export default function PosAppShell({
             >
               <Maximize2 className="w-4 h-4" /> Pantalla Completa
             </button>
+            <div className="px-3.5 py-2 border-y border-zinc-200 bg-zinc-50/70 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-zinc-700">Tamaño UI</span>
+                <div className="flex items-center border border-zinc-300 bg-white divide-x divide-zinc-300">
+                  <button
+                    type="button"
+                    data-testid="ui-zoom-out-btn"
+                    onClick={() => handleAdjustUiScale(-1)}
+                    title="Reducir tamaño (Ctrl + -)"
+                    className="w-6 h-6 flex items-center justify-center text-xs font-bold text-zinc-800 hover:bg-zinc-100 cursor-pointer"
+                  >
+                    -
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ui-zoom-auto-btn"
+                    onClick={() => handleAdjustUiScale('AUTO')}
+                    title="Ajuste automático por pantalla (Ctrl + 0)"
+                    className="px-2 h-6 flex items-center justify-center font-mono text-[10px] font-semibold text-zinc-800 hover:bg-zinc-100 cursor-pointer"
+                  >
+                    {posConfig.escalaInterfazModo === 'MANUAL' ? `${effectiveScalePct}%` : `Auto ${effectiveScalePct}%`}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="ui-zoom-in-btn"
+                    onClick={() => handleAdjustUiScale(1)}
+                    title="Aumentar tamaño (Ctrl + +)"
+                    className="w-6 h-6 flex items-center justify-center text-xs font-bold text-zinc-800 hover:bg-zinc-100 cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+              <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                <span className="text-[11px] font-semibold text-zinc-700">Mostrar atajos en botones</span>
+                <input
+                  type="checkbox"
+                  data-testid="toggle-show-shortcuts-checkbox"
+                  checked={posConfig.mostrarAtajosTeclado !== false}
+                  onChange={handleToggleShowShortcuts}
+                  className="w-3.5 h-3.5 accent-zinc-900 cursor-pointer"
+                />
+              </label>
+            </div>
             <button
               type="button"
               onClick={() => { setShowMoreToolsMenu(false); void fetchPosState(); }}
@@ -5986,53 +6419,137 @@ export default function PosAppShell({
           busyAction={busyAction}
           onClose={() => setShowTableTransferModal(false)}
           onMoverMesa={async (mesaDestino) => {
-            setBusyAction(true);
-            try {
-              await executePosAction('CAMBIAR_CANAL_ORDEN', {
-                orden_id: ordenActiva.id,
-                canal_venta: 'SALON_MESA',
-                mesa_id: mesaDestino.id,
-                mesa_numero: mesaDestino.numero,
-              });
-              await fetchPosState();
-              setShowTableTransferModal(false);
-              notify('ok', `Pedido movido a ${mesaDestino.nombre}.`);
-            } catch (e: unknown) {
-              notify('err', e instanceof Error ? e.message : 'Error moviendo mesa');
-            } finally {
-              setBusyAction(false);
-            }
+            const targetOrdenId = ordenActiva.id;
+            const next = moveOrChangeOptimisticOrderChannel({
+              ordenes,
+              mesas,
+              ordenId: targetOrdenId,
+              canalVenta: 'SALON_MESA',
+              mesaNumero: mesaDestino.numero,
+              cajeroNombre,
+            });
+            setOrdenes(next.ordenes);
+            setMesas(next.mesas);
+            setShowTableTransferModal(false);
+            focusCapture();
+            notify('ok', `Pedido movido a ${mesaDestino.nombre}.`);
+
+            inFlightPosMutationsRef.current += 1;
+            inFlightOrderIdsRef.current.add(targetOrdenId);
+            orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+              try {
+                await executePosAction('CAMBIAR_CANAL_ORDEN', {
+                  orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+                  canal_venta: 'SALON_MESA',
+                  mesa_id: mesaDestino.id,
+                  mesa_numero: mesaDestino.numero,
+                });
+              } catch (e: unknown) {
+                notify('err', e instanceof Error ? e.message : 'Error moviendo mesa');
+                await fetchPosState('live');
+              } finally {
+                inFlightOrderIdsRef.current.delete(targetOrdenId);
+                inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+                scheduleDebouncedLiveSync();
+              }
+            });
           }}
           onUnirMesaContigua={async (mesaContigua) => {
-            setBusyAction(true);
-            try {
-              await executePosAction('UNIR_MESA_CONTIGUA', {
-                orden_id: ordenActiva.id,
-                mesa_contigua_numero: mesaContigua.numero,
+            const targetOrdenId = ordenActiva.id;
+            setShowTableTransferModal(false);
+            if (mesaContigua.orden_activa_id && mesaContigua.orden_activa_id !== targetOrdenId) {
+              const merged = mergeOptimisticOrders({
+                ordenes,
+                mesas,
+                ordenOrigenId: mesaContigua.orden_activa_id,
+                ordenDestinoId: targetOrdenId,
               });
-              await fetchPosState();
-              setShowTableTransferModal(false);
-              notify('ok', `Mesa ${mesaContigua.numero} unida al ticket.`);
-            } catch (e: unknown) {
-              notify('err', e instanceof Error ? e.message : 'Error uniendo mesa contigua');
-            } finally {
-              setBusyAction(false);
+              setOrdenes(merged.ordenes);
+              setMesas(merged.mesas);
+            } else {
+              const curNums = Array.from(
+                new Set([
+                  ...(Array.isArray(ordenActiva.mesas_unidas) ? ordenActiva.mesas_unidas : []),
+                  ...(ordenActiva.mesa_numero ? [ordenActiva.mesa_numero] : []),
+                  mesaContigua.numero,
+                ])
+              ).sort((a, b) => a - b);
+              setOrdenes((prev) =>
+                prev.map((o) =>
+                  o.id === targetOrdenId ? { ...o, mesa_numero: curNums[0], mesas_unidas: curNums } : o
+                )
+              );
+              setMesas((prev) =>
+                prev.map((m) =>
+                  m.numero === mesaContigua.numero
+                    ? { ...m, estado: 'OCUPADA', orden_activa_id: targetOrdenId }
+                    : m
+                )
+              );
             }
+            focusCapture();
+            notify('ok', `Mesa ${mesaContigua.numero} unida al ticket.`);
+
+            inFlightPosMutationsRef.current += 1;
+            inFlightOrderIdsRef.current.add(targetOrdenId);
+            orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+              try {
+                await executePosAction('UNIR_MESA_CONTIGUA', {
+                  orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+                  mesa_contigua_numero: mesaContigua.numero,
+                });
+              } catch (e: unknown) {
+                notify('err', e instanceof Error ? e.message : 'Error uniendo mesa contigua');
+                await fetchPosState('live');
+              } finally {
+                inFlightOrderIdsRef.current.delete(targetOrdenId);
+                inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+                scheduleDebouncedLiveSync();
+              }
+            });
           }}
           onSepararMesaContigua={async (mesaSeparar) => {
-            setBusyAction(true);
-            try {
-              await executePosAction('SEPARAR_MESA_CONTIGUA', {
-                orden_id: ordenActiva.id,
-                mesa_numero_separar: mesaSeparar.numero,
-              });
-              await fetchPosState();
-              notify('ok', `${mesaSeparar.nombre} separada y liberada.`);
-            } catch (e: unknown) {
-              notify('err', e instanceof Error ? e.message : 'Error separando mesa');
-            } finally {
-              setBusyAction(false);
-            }
+            const targetOrdenId = ordenActiva.id;
+            const curNums = (
+              Array.isArray(ordenActiva.mesas_unidas) && ordenActiva.mesas_unidas.length > 0
+                ? ordenActiva.mesas_unidas
+                : ordenActiva.mesa_numero
+                  ? [ordenActiva.mesa_numero]
+                  : []
+            ).filter((n) => n !== mesaSeparar.numero);
+            setOrdenes((prev) =>
+              prev.map((o) =>
+                o.id === targetOrdenId
+                  ? { ...o, mesa_numero: curNums[0] || o.mesa_numero, mesas_unidas: curNums }
+                  : o
+              )
+            );
+            setMesas((prev) =>
+              prev.map((m) =>
+                m.numero === mesaSeparar.numero
+                  ? { ...m, estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, orden_activa: null }
+                  : m
+              )
+            );
+            notify('ok', `${mesaSeparar.nombre} separada y liberada.`);
+
+            inFlightPosMutationsRef.current += 1;
+            inFlightOrderIdsRef.current.add(targetOrdenId);
+            orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+              try {
+                await executePosAction('SEPARAR_MESA_CONTIGUA', {
+                  orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+                  mesa_numero_separar: mesaSeparar.numero,
+                });
+              } catch (e: unknown) {
+                notify('err', e instanceof Error ? e.message : 'Error separando mesa');
+                await fetchPosState('live');
+              } finally {
+                inFlightOrderIdsRef.current.delete(targetOrdenId);
+                inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+                scheduleDebouncedLiveSync();
+              }
+            });
           }}
         />
       )}
@@ -6046,8 +6563,13 @@ export default function PosAppShell({
         />
       )}
 
-      {domiciliarioTargetOrden && (
-        <div className="fixed inset-0 z-[9995] bg-zinc-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <ElianaModalScope
+        open={Boolean(domiciliarioTargetOrden)}
+        onClose={() => setDomiciliarioTargetOrden(null)}
+        handleEnterOnInputs
+        className="fixed inset-0 z-[9995] bg-zinc-950/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+      >
+        {domiciliarioTargetOrden && (
           <div className="bg-white rounded-2xl border border-zinc-300 max-w-sm w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
               <div>
@@ -6105,22 +6627,23 @@ export default function PosAppShell({
               </button>
               <button
                 type="button"
+                data-nav-submit="true"
                 disabled={busyAction || !domiciliarioDraftName.trim()}
-                onClick={async () => {
-                  setBusyAction(true);
-                  try {
-                    await executePosAction('ASIGNAR_DOMICILIARIO_ORDEN', {
-                      orden_id: domiciliarioTargetOrden.id,
-                      domiciliario_nombre: domiciliarioDraftName.trim(),
-                    });
-                    await fetchPosState();
-                    notify('ok', `Domiciliario asignado: ${domiciliarioDraftName.trim()}`);
-                    setDomiciliarioTargetOrden(null);
-                  } catch (e: unknown) {
+                onClick={() => {
+                  const targetOrd = domiciliarioTargetOrden;
+                  const repName = domiciliarioDraftName.trim();
+                  setOrdenes((prev) =>
+                    prev.map((o) => (o.id === targetOrd.id ? { ...o, domiciliario_nombre: repName } : o))
+                  );
+                  setDomiciliarioTargetOrden(null);
+                  notify('ok', `Domiciliario asignado: ${repName}`);
+                  void executePosAction('ASIGNAR_DOMICILIARIO_ORDEN', {
+                    orden_id: optimisticOrderIdMapRef.current[targetOrd.id] || targetOrd.id,
+                    domiciliario_nombre: repName,
+                  }).catch((e: unknown) => {
                     notify('err', e instanceof Error ? e.message : 'Error asignando domiciliario');
-                  } finally {
-                    setBusyAction(false);
-                  }
+                    void fetchPosState('live');
+                  });
                 }}
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
               >
@@ -6128,8 +6651,8 @@ export default function PosAppShell({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </ElianaModalScope>
       {cancelCommandedTarget && (
         <PosCancelCommandedItemModal
           item={cancelCommandedTarget}
@@ -6141,6 +6664,28 @@ export default function PosAppShell({
             setCancelCommandedError(null);
           }}
         />
+      )}
+
+      {printQueueStatus.pendingCount > 0 && (
+        <div className="fixed bottom-3 right-3 z-[9990] px-3 py-1.5 border border-zinc-300 bg-white text-zinc-800 font-mono text-[10px] flex items-center gap-2">
+          <Printer className="w-3.5 h-3.5 text-blue-600 animate-pulse" />
+          <span>Imprimiendo {printQueueStatus.activeLabel || 'ticket'} ({printQueueStatus.pendingCount})...</span>
+        </div>
+      )}
+
+      {mandatoryWaitLabel && (
+        <div
+          data-pos-modal="true"
+          className="fixed inset-0 z-[10050] bg-zinc-950/60 backdrop-blur-[1px] flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-zinc-300 max-w-sm w-full p-5 text-center space-y-2.5">
+            <RefreshCw className="w-6 h-6 text-zinc-900 animate-spin mx-auto" />
+            <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.08em] text-zinc-900">
+              Operación Crítica en Curso
+            </div>
+            <p className="text-xs text-zinc-600">{mandatoryWaitLabel}</p>
+          </div>
+        </div>
       )}
     </div>
   );

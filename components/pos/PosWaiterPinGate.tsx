@@ -124,6 +124,14 @@ export default function PosWaiterPinGate({
         e.preventDefault();
         const op = meserosList[focusedIdx];
         if (op) handleChooseWaiter(op);
+      } else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        const idx = Number(e.key) - 1;
+        const op = meserosList[idx];
+        if (op) {
+          e.preventDefault();
+          setFocusedIdx(idx);
+          handleChooseWaiter(op);
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -223,7 +231,19 @@ export default function PosWaiterPinGate({
               type="password"
               inputMode="numeric"
               value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setPinInput(nextVal);
+                setPinError(null);
+                const clean = nextVal.trim();
+                if (clean.length >= 4 && pendingWaiter?.pin_hash) {
+                  void hashWaiterPin(pendingWaiter.id, clean).then((computed) => {
+                    if (computed === pendingWaiter.pin_hash) {
+                      onSelectWaiter(pendingWaiter);
+                    }
+                  });
+                }
+              }}
               placeholder="PIN de 4 dígitos"
               className="w-full px-4 py-2.5 border border-zinc-300 text-center text-lg font-mono tracking-[0.35em] bg-white focus:outline-none focus:border-zinc-900"
             />
@@ -284,7 +304,7 @@ export default function PosWaiterPinGate({
                 <UtensilsCrossed className="w-4 h-4 text-zinc-600" />
                 <span>Selecciona tu usuario para tomar pedidos y comandar</span>
               </div>
-              <span className="text-[11px] font-mono text-zinc-500">↑↓←→ + Enter</span>
+              <span className="eliana-kbd text-[11px] font-mono text-zinc-500">1–9 · ↑↓←→ + Enter</span>
             </div>
 
             {meserosList.length === 0 ? (
@@ -297,6 +317,7 @@ export default function PosWaiterPinGate({
                   <button
                     key={op.id}
                     type="button"
+                    data-testid={`waiter-card-${idx}`}
                     onClick={() => handleChooseWaiter(op)}
                     className={`p-3 border text-left transition cursor-pointer flex flex-col gap-1 ${
                       focusedIdx === idx
@@ -305,7 +326,20 @@ export default function PosWaiterPinGate({
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <UserCheck className="w-4 h-4 opacity-75" />
+                      <div className="flex items-center gap-1.5">
+                        {idx < 9 && (
+                          <span
+                            className={`eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border ${
+                              focusedIdx === idx
+                                ? 'border-white/30 bg-white/15 text-white'
+                                : 'border-zinc-300 bg-white text-zinc-600'
+                            }`}
+                          >
+                            {idx + 1}
+                          </span>
+                        )}
+                        <UserCheck className="w-4 h-4 opacity-75" />
+                      </div>
                       {requierePin && op.pin_hash && <Lock className="w-3 h-3 opacity-60" />}
                     </div>
                     <div className="font-bold text-xs truncate">{op.nombre_cajero}</div>

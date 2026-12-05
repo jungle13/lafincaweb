@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRightLeft, Merge, Unlink, X } from 'lucide-react';
+import { useElianaNavLayer } from '@/components/ui/ElianaModalScope';
 import { formatMoney } from '@/lib/formatters';
 import {
   formatOrdenMesasLabel,
@@ -35,6 +36,16 @@ export default function PosTableTransferModal({
 }: PosTableTransferModalProps) {
   const [tab, setTab] = useState<'MOVER' | 'UNIR'>(initialTab);
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const modalRootRef = useRef<HTMLDivElement | null>(null);
+
+  useElianaNavLayer({
+    active: true,
+    containerRef: modalRootRef,
+    priority: 25,
+    onEscape: onClose,
+    autoFocusOnOpen: false,
+    trapArrows: false,
+  });
 
   useEffect(() => {
     setTab(initialTab);
@@ -119,6 +130,8 @@ export default function PosTableTransferModal({
 
   return (
     <div
+      ref={modalRootRef}
+      data-pos-modal="true"
       data-testid="pos-table-transfer-modal"
       className="fixed inset-0 z-[9995] bg-zinc-950/55 backdrop-blur-[1px] flex items-center justify-center p-4"
     >

@@ -925,14 +925,44 @@ export async function lanSyncSnapshot(ipCajaPrincipal: string, snapshot: unknown
 
 export async function lanGetState<T = Record<string, unknown>>(
   ipCajaPrincipal: string,
-  cajaNombre?: string
+  cajaNombre?: string,
+  sinceVersion?: number
 ): Promise<T | null> {
   try {
-    const qs = cajaNombre ? `?caja=${encodeURIComponent(cajaNombre)}` : '';
+    const params = new URLSearchParams();
+    if (cajaNombre) params.set('caja', cajaNombre);
+    if (typeof sinceVersion === 'number' && sinceVersion > 0) params.set('since_version', String(sinceVersion));
+    const qs = params.toString() ? `?${params.toString()}` : '';
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/state${qs}`, {
       headers: getLanHeaders(),
       cache: 'no-store',
       signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function lanWaitChange<T = Record<string, unknown>>(
+  ipCajaPrincipal: string,
+  sinceVersion: number,
+  cajaNombre?: string,
+  timeoutMs = 10000,
+  signal?: AbortSignal
+): Promise<T | null> {
+  try {
+    const params = new URLSearchParams({
+      since_version: String(sinceVersion),
+      timeout_ms: String(timeoutMs),
+      lite: '1',
+    });
+    if (cajaNombre) params.set('caja', cajaNombre);
+    const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/wait-change?${params.toString()}`, {
+      headers: getLanHeaders(),
+      cache: 'no-store',
+      signal: signal || AbortSignal.timeout(timeoutMs + 2500),
     });
     if (!res.ok) return null;
     return (await res.json()) as T;
@@ -1457,4 +1487,139 @@ export async function printDetailedSalesStrip(
     { allowDuplicate: true }
   );
   return { ok: res.ok, error: res.error };
+}
+
+export interface LocalDbStatusInfo {
+  dbPath: string;
+  sizeBytes: number;
+  totalOrdenesLocales: number;
+  pendingOutboxCount: number;
+  journalMode: string;
+}
+
+export interface LocalBackupExportInfo {
+  backupDir: string;
+  dbBackupPath: string;
+  csvBackupPath: string;
+  ordenesExportadas: number;
+}
+
+export async function setDesktopUiZoom(scale: number): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  const clamped = Math.max(0.7, Math.min(1.4, Number(scale) || 1));
+  const res = await invokeTauri('set_webview_zoom', { scale: clamped });
+  return res.ok;
+}
+
+export async function getLocalDbStatus(): Promise<
+  { ok: true; data: LocalDbStatusInfo } | { ok: false; error: string }
+> {
+  return invokeTauri<LocalDbStatusInfo>('get_local_db_status');
+}
+
+export async function exportLocalBackupNow(): Promise<
+  { ok: true; data: LocalBackupExportInfo } | { ok: false; error: string }
+> {
+  return invokeTauri<LocalBackupExportInfo>('export_local_backup_now');
+}
+
+export interface ThermalPrintQueueStatus {
+  pendingCount: number;
+  activeLabel: string | null;
+  lastError: string | null;
+}
+
+type PrintQueueJob = {
+  id: string;
+  label: string;
+  run: () => Promise<{ ok: boolean; error?: string } | void>;
+};
+
+const printQueue: PrintQueueJob[] = [];
+let printWorkerRunning = false;
+let currentPrintStatus: ThermalPrintQueueStatus = {
+  pendingCount: 0,
+  activeLabel: null,
+  lastError: null,
+};
+const printListeners = new Set<(status: ThermalPrintQueueStatus) => void>();
+
+function emitPrintStatus() {
+  const snapshot = { ...currentPrintStatus };
+  printListeners.forEach((cb) => {
+    try {
+      cb(snapshot);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+export function subscribeThermalPrintQueue(
+  cb: (status: ThermalPrintQueueStatus) => void
+): () => void {
+  printListeners.add(cb);
+  cb({ ...currentPrintStatus });
+  return () => {
+    printListeners.delete(cb);
+  };
+}
+
+async function drainThermalPrintQueue() {
+  if (printWorkerRunning) return;
+  printWorkerRunning = true;
+  try {
+    while (printQueue.length > 0) {
+      const job = printQueue.shift()!;
+      currentPrintStatus = {
+        pendingCount: printQueue.length + 1,
+        activeLabel: job.label,
+        lastError: null,
+      };
+      emitPrintStatus();
+      try {
+        const res = await job.run();
+        if (res && typeof res === 'object' && res.ok === false) {
+          currentPrintStatus = {
+            pendingCount: printQueue.length,
+            activeLabel: null,
+            lastError: res.error || `Error imprimiendo ${job.label}`,
+          };
+          emitPrintStatus();
+        }
+      } catch (err) {
+        currentPrintStatus = {
+          pendingCount: printQueue.length,
+          activeLabel: null,
+          lastError: err instanceof Error ? err.message : `Error imprimiendo ${job.label}`,
+        };
+        emitPrintStatus();
+      }
+    }
+  } finally {
+    printWorkerRunning = false;
+    currentPrintStatus = {
+      pendingCount: 0,
+      activeLabel: null,
+      lastError: currentPrintStatus.lastError,
+    };
+    emitPrintStatus();
+  }
+}
+
+export function enqueueThermalPrintJob(
+  label: string,
+  run: () => Promise<{ ok: boolean; error?: string } | void>
+): void {
+  printQueue.push({
+    id: `pq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    label,
+    run,
+  });
+  currentPrintStatus = {
+    ...currentPrintStatus,
+    pendingCount: printQueue.length,
+  };
+  emitPrintStatus();
+  void drainThermalPrintQueue();
 }

@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import { Search, UserCheck, X } from 'lucide-react';
+import ElianaModalScope from '@/components/ui/ElianaModalScope';
 import { formatMoney } from '@/lib/formatters';
 import type { ClienteCreditoResumen } from './types';
 
@@ -62,7 +63,11 @@ export default function PosCreditsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-zinc-200 flex items-center justify-center p-4">
+    <ElianaModalScope
+      open
+      onClose={onClose}
+      className="fixed inset-0 z-50 bg-zinc-200 flex items-center justify-center p-4"
+    >
       <div className="bg-white rounded-xl border border-zinc-300 max-w-4xl w-full p-5 space-y-4 shadow-xl max-h-[90vh] flex flex-col">
         <div className="flex items-center justify-between border-b border-zinc-200 pb-3 shrink-0">
           <div className="flex items-center gap-2">
@@ -212,6 +217,6 @@ export default function PosCreditsModal({
           </div>
         </div>
       </div>
-    </div>
+    </ElianaModalScope>
   );
 }

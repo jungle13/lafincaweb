@@ -7,5 +7,18 @@ const supabaseKey = isServer
   : process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 
 export const supabase = createClient(supabaseUrl, supabaseKey, {
-  auth: { persistSession: !isServer },
+  auth: {
+    persistSession: !isServer,
+    autoRefreshToken: !isServer,
+    detectSessionInUrl: !isServer,
+  },
+  global: {
+    headers: {
+      'x-client-info': isServer ? 'eliana-pos-server-stateless' : 'eliana-pos-client',
+    },
+  },
 });
+
+export function getSupabaseServerAdmin() {
+  return supabase;
+}

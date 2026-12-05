@@ -51,11 +51,27 @@ body {
   min-height: 100dvh;
 }
 
-/* Ocultar insignias de atajos de teclado físico en pantallas táctiles (< 1024px) */
+/* Ocultar insignias de atajos de teclado físico en pantallas táctiles (< 1024px) o por preferencia del usuario */
 @media (max-width: 1023px) {
   .eliana-kbd {
     display: none !important;
   }
+}
+
+[data-hide-shortcuts="true"] .eliana-kbd {
+  display: none !important;
+}
+
+/* Anillo de foco nítido para navegación espacial por teclado en modales y módulos */
+.eliana-pos-editorial button:focus-visible,
+.eliana-pos-editorial input:focus-visible,
+.eliana-pos-editorial select:focus-visible,
+.eliana-pos-editorial textarea:focus-visible,
+[data-pos-modal="true"] button:focus-visible,
+[data-pos-modal="true"] input:focus-visible,
+[data-pos-modal="true"] select:focus-visible {
+  outline: 2px solid #2563EB !important;
+  outline-offset: -2px !important;
 }
 
 /* Compactar barras en teléfonos en orientación horizontal (landscape) */

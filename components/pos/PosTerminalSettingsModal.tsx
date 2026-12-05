@@ -9,7 +9,17 @@ import {
   type ModeloBascula,
   type ModeloCajon,
 } from '@/lib/posConfig';
-import { checkLanHealth, getLocalLanIp, syncLanNodeConfigToRust } from '@/lib/posHardwareBridge';
+import {
+  checkLanHealth,
+  exportLocalBackupNow,
+  getLocalDbStatus,
+  getLocalLanIp,
+  isTauriDesktop,
+  openLocalFolder,
+  syncLanNodeConfigToRust,
+  type LocalDbStatusInfo,
+} from '@/lib/posHardwareBridge';
+import ElianaModalScope from '@/components/ui/ElianaModalScope';
 import { posFetch } from '@/lib/posApiClient';
 import { clearTerminalBinding, getOrCreateDeviceId, loadTerminalBindingSync } from '@/lib/terminalIdentity';
 import AdminDispositivosCocinaTab from '@/components/admin-pos/AdminDispositivosCocinaTab';
@@ -33,10 +43,18 @@ export default function PosTerminalSettingsModal({
   const [unbinding, setUnbinding] = useState(false);
   const [hwStatusMsg, setHwStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showAdvancedHw, setShowAdvancedHw] = useState(false);
+  const [localDbInfo, setLocalDbInfo] = useState<LocalDbStatusInfo | null>(null);
+  const [backupStatusMsg, setBackupStatusMsg] = useState<string>('');
+  const [exportingBackup, setExportingBackup] = useState(false);
   const currentBinding = loadTerminalBindingSync();
 
   useEffect(() => {
     getLocalLanIp().then((ip) => setLocalIpDetected(ip));
+    if (isTauriDesktop()) {
+      void getLocalDbStatus().then((r) => {
+        if (r.ok) setLocalDbInfo(r.data);
+      });
+    }
   }, []);
 
   const handleChangeGiro = (giro: GiroNegocio) => {
@@ -109,7 +127,11 @@ export default function PosTerminalSettingsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-zinc-200 flex items-center justify-center p-4">
+    <ElianaModalScope
+      open
+      onClose={onClose}
+      className="fixed inset-0 z-50 bg-zinc-200 flex items-center justify-center p-4"
+    >
       <div className="bg-white rounded-xl border border-zinc-300 max-w-2xl w-full p-5 space-y-4 shadow-xl max-h-[90vh] flex flex-col">
         <div className="flex items-center justify-between border-b border-zinc-200 pb-3 shrink-0">
           <div className="flex items-center gap-2">
@@ -364,6 +386,62 @@ export default function PosTerminalSettingsModal({
 
               {lanTestStatus && <div className="text-xs font-semibold text-blue-700">{lanTestStatus}</div>}
 
+              {isTauriDesktop() && (
+                <div className="p-3.5 border border-zinc-200 bg-zinc-50 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                        BASE DE DATOS LOCAL SQLITE (WAL) Y RESPALDOS SIN INTERNET
+                      </div>
+                      <div className="text-[11px] text-zinc-700 mt-0.5">
+                        {localDbInfo
+                          ? `${localDbInfo.totalOrdenesLocales} órdenes guardadas en equipo · Cola Outbox: ${localDbInfo.pendingOutboxCount} · ${(localDbInfo.sizeBytes / 1024).toFixed(0)} KB`
+                          : 'Motor local SQLite activo para operación 100% autónoma sin internet.'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={exportingBackup}
+                        onClick={async () => {
+                          setExportingBackup(true);
+                          setBackupStatusMsg('');
+                          const res = await exportLocalBackupNow();
+                          setExportingBackup(false);
+                          if (res.ok) {
+                            setBackupStatusMsg(
+                              `Copia local exportada (${res.data.ordenesExportadas} órdenes) en ${res.data.backupDir}`
+                            );
+                          } else {
+                            setBackupStatusMsg(res.error);
+                          }
+                        }}
+                        className="px-3 py-1.5 bg-zinc-900 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {exportingBackup ? 'Exportando...' : 'Exportar Copia Local (.DB + Excel CSV)'}
+                      </button>
+                      {backupStatusMsg && backupStatusMsg.includes('en ') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const dir = backupStatusMsg.split('en ').pop() || '';
+                            if (dir) void openLocalFolder(dir);
+                          }}
+                          className="px-2.5 py-1.5 border border-zinc-300 bg-white text-[11px] font-semibold text-zinc-800 cursor-pointer"
+                        >
+                          Abrir Carpeta
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {backupStatusMsg && (
+                    <div className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5">
+                      {backupStatusMsg}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="pt-2 border-t border-zinc-200 flex items-center justify-between">
                 <span className="text-[11px] text-zinc-500">
                   ¿Necesitas cambiar este computador a otro rol o caja?
@@ -498,6 +576,6 @@ export default function PosTerminalSettingsModal({
           </button>
         </div>
       </div>
-    </div>
+    </ElianaModalScope>
   );
 }

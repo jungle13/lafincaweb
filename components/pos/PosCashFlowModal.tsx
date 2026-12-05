@@ -10,6 +10,7 @@ import {
 } from '@/lib/posHardwareBridge';
 import { posFetch } from '@/lib/posApiClient';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
+import { useElianaNavLayer } from '@/components/ui/ElianaModalScope';
 import type { SalidaCajaItemDetalle } from './types';
 
 export type SalidaClasificacion =
@@ -628,9 +629,20 @@ export default function PosCashFlowModal({
   }, [cantidadInsumo, montoNum]);
 
   const isDisabled = busyAction || localSubmitting;
+  const cashFlowRootRef = useRef<HTMLDivElement | null>(null);
+
+  useElianaNavLayer({
+    active: true,
+    containerRef: cashFlowRootRef,
+    priority: 30,
+    onEscape: onClose,
+    autoFocusOnOpen: false,
+    trapArrows: false,
+  });
 
   return (
     <div
+      ref={cashFlowRootRef}
       data-pos-modal="true"
       role="dialog"
       aria-modal="true"

@@ -1,14 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod local_db;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State, WindowEvent};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -127,7 +129,12 @@ fn clear_terminal_binding_disk(app: tauri::AppHandle) -> Result<(), String> {
 struct LanStore {
     file_path: PathBuf,
     lock: Arc<Mutex<()>>,
+    ram_cache: Arc<RwLock<String>>,
+    version_notify: Arc<(Mutex<u64>, Condvar)>,
+    local_db: Option<local_db::LocalPosDb>,
 }
+
+const DEFAULT_EMPTY_LAN_STATE: &str = r#"{"success":true,"mesas":[],"ordenes":[],"productos":[],"sesiones":[],"sesionesPorCaja":{},"salidasDiaCaja":0,"salidasPorCaja":{},"jornadaCerradaPorCaja":{},"eventosTurno":[],"creditosClientes":[],"devolucionesDia":[],"pendingOps":[],"idMap":{},"lanVersion":1}"#;
 
 static LAN_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -143,14 +150,109 @@ fn now_millis() -> u128 {
 }
 
 impl LanStore {
+    fn new(file_path: PathBuf, local_db: Option<local_db::LocalPosDb>) -> Self {
+        let initial_raw = local_db
+            .as_ref()
+            .and_then(|db| db.load_snapshot())
+            .or_else(|| fs::read_to_string(&file_path).ok())
+            .unwrap_or_else(|| DEFAULT_EMPTY_LAN_STATE.to_string());
+
+        if let Some(ref db) = local_db {
+            if db.load_snapshot().is_none() && initial_raw != DEFAULT_EMPTY_LAN_STATE {
+                db.save_snapshot_and_index(&initial_raw);
+            }
+        }
+
+        let initial_ver = serde_json::from_str::<serde_json::Value>(&initial_raw)
+            .ok()
+            .and_then(|v| v.get("lanVersion").and_then(|n| n.as_u64()))
+            .unwrap_or(1);
+
+        Self {
+            file_path,
+            lock: Arc::new(Mutex::new(())),
+            ram_cache: Arc::new(RwLock::new(initial_raw)),
+            version_notify: Arc::new((Mutex::new(initial_ver), Condvar::new())),
+            local_db,
+        }
+    }
+
+    fn read_raw_cached(&self) -> String {
+        if let Ok(guard) = self.ram_cache.read() {
+            if !guard.is_empty() {
+                return guard.clone();
+            }
+        }
+        DEFAULT_EMPTY_LAN_STATE.to_string()
+    }
+
+    fn current_version(&self) -> u64 {
+        self.version_notify
+            .0
+            .lock()
+            .map(|v| *v)
+            .unwrap_or(1)
+    }
+
+    fn notify_version(&self, ver: u64) {
+        let (lock, cvar) = &*self.version_notify;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = ver;
+            cvar.notify_all();
+        }
+    }
+
+    fn wait_for_change(&self, since_version: u64, timeout_ms: u64) -> u64 {
+        let (lock, cvar) = &*self.version_notify;
+        let Ok(mut guard) = lock.lock() else {
+            return since_version;
+        };
+        if *guard != since_version {
+            return *guard;
+        }
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(250, 15000));
+        while *guard == since_version {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let wait_dur = deadline.saturating_duration_since(now);
+            let res = cvar.wait_timeout(guard, wait_dur);
+            match res {
+                Ok((g, timeout_res)) => {
+                    guard = g;
+                    if timeout_res.timed_out() {
+                        break;
+                    }
+                }
+                Err(poisoned) => {
+                    guard = poisoned.into_inner().0;
+                    break;
+                }
+            }
+        }
+        *guard
+    }
+
     fn write_atomic(&self, content: &str) {
+        if let Ok(mut guard) = self.ram_cache.write() {
+            *guard = content.to_string();
+        }
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(content) {
+            if let Some(ver) = val.get("lanVersion").and_then(|v| v.as_u64()) {
+                self.notify_version(ver);
+            }
+        }
+        if let Some(ref db) = self.local_db {
+            db.save_snapshot_and_index(content);
+            return;
+        }
         if let Some(parent) = self.file_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
         let tmp_path = self.file_path.with_extension("json.tmp");
         if let Ok(mut file) = fs::File::create(&tmp_path) {
             if file.write_all(content.as_bytes()).is_ok() {
-                let _ = file.sync_all();
                 let _ = fs::rename(&tmp_path, &self.file_path);
             }
         }
@@ -165,10 +267,27 @@ impl LanStore {
     }
 
     fn read_state_for_caja_opts(&self, caja_nombre: Option<&str>, lite_mode: bool) -> String {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = fs::read_to_string(&self.file_path).unwrap_or_else(|_| {
-            r#"{"success":true,"mesas":[],"ordenes":[],"productos":[],"sesiones":[],"sesionesPorCaja":{},"salidasDiaCaja":0,"salidasPorCaja":{},"jornadaCerradaPorCaja":{},"eventosTurno":[],"creditosClientes":[],"devolucionesDia":[],"pendingOps":[],"idMap":{},"lanVersion":1}"#.to_string()
-        });
+        self.read_state_for_caja_opts_since(caja_nombre, lite_mode, None)
+    }
+
+    fn read_state_for_caja_opts_since(
+        &self,
+        caja_nombre: Option<&str>,
+        lite_mode: bool,
+        since_version: Option<u64>,
+    ) -> String {
+        let cur_ver = self.current_version();
+        if let Some(sv) = since_version {
+            if sv > 0 && sv == cur_ver {
+                return serde_json::json!({
+                    "success": true,
+                    "unchanged": true,
+                    "lanVersion": cur_ver
+                })
+                .to_string();
+            }
+        }
+        let raw = self.read_raw_cached();
         let needs_transform = lite_mode || caja_nombre.map(|c| !c.trim().is_empty()).unwrap_or(false);
         if needs_transform {
             if let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -240,9 +359,12 @@ impl LanStore {
     }
 
     fn stats(&self) -> (usize, u64) {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let bytes = fs::metadata(&self.file_path).map(|m| m.len()).unwrap_or(0);
-        let raw = fs::read_to_string(&self.file_path).unwrap_or_default();
+        let raw = self.read_raw_cached();
+        let bytes = if let Some(ref db) = self.local_db {
+            db.get_status().size_bytes
+        } else {
+            fs::metadata(&self.file_path).map(|m| m.len()).unwrap_or(raw.len() as u64)
+        };
         let pending = serde_json::from_str::<serde_json::Value>(&raw)
             .ok()
             .and_then(|v| v.get("pendingOps").and_then(|p| p.as_array()).map(|a| a.len()))
@@ -252,7 +374,7 @@ impl LanStore {
 
     fn write_state(&self, content: &str) {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let existing_raw = fs::read_to_string(&self.file_path).unwrap_or_default();
+        let existing_raw = self.read_raw_cached();
         let existing_root = serde_json::from_str::<serde_json::Value>(&existing_raw).ok();
 
         if let Ok(mut next_root) = serde_json::from_str::<serde_json::Value>(content) {
@@ -475,8 +597,7 @@ impl LanStore {
     }
 
     fn list_terminals_for_lan(&self) -> String {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = fs::read_to_string(&self.file_path).unwrap_or_else(|_| "{}".to_string());
+        let raw = self.read_raw_cached();
         let root: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
         let sanitized: Vec<serde_json::Value> = root
             .get("cajasCatalogo")
@@ -516,7 +637,7 @@ impl LanStore {
             );
         }
 
-        let raw = fs::read_to_string(&self.file_path).unwrap_or_else(|_| "{}".to_string());
+        let raw = self.read_raw_cached();
         let mut root: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
 
         let mut matched_terminal: Option<serde_json::Value> = None;
@@ -619,8 +740,7 @@ impl LanStore {
     }
 
     fn read_id_map(&self) -> String {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = fs::read_to_string(&self.file_path).unwrap_or_else(|_| "{}".to_string());
+        let raw = self.read_raw_cached();
         let root: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
         let map = root.get("idMap").cloned().unwrap_or_else(|| serde_json::json!({}));
         serde_json::json!({ "success": true, "idMap": map }).to_string()
@@ -628,7 +748,7 @@ impl LanStore {
 
     fn merge_id_map(&self, incoming: &serde_json::Value) -> serde_json::Value {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = fs::read_to_string(&self.file_path).unwrap_or_else(|_| "{}".to_string());
+        let raw = self.read_raw_cached();
         let mut root: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
         if let Some(root_obj) = root.as_object_mut() {
             let map_val = root_obj.entry("idMap").or_insert_with(|| serde_json::json!({}));
@@ -649,8 +769,7 @@ impl LanStore {
     }
 
     fn read_pending_ops(&self) -> String {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = fs::read_to_string(&self.file_path).unwrap_or_else(|_| "{}".to_string());
+        let raw = self.read_raw_cached();
         let root: serde_json::Value =
             serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
         let ops = root
@@ -662,7 +781,7 @@ impl LanStore {
 
     fn ack_pending_ops(&self, op_ids: &[String]) -> usize {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = fs::read_to_string(&self.file_path).unwrap_or_else(|_| "{}".to_string());
+        let raw = self.read_raw_cached();
         let mut root: serde_json::Value =
             serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
         let mut remaining = 0usize;
@@ -673,6 +792,9 @@ impl LanStore {
             });
             remaining = arr.len();
         }
+        if let Some(ref db) = self.local_db {
+            db.ack_outbox_batch(op_ids);
+        }
         if let Ok(serialized) = serde_json::to_string(&root) {
             self.write_atomic(&serialized);
         }
@@ -681,9 +803,7 @@ impl LanStore {
 
     fn apply_and_queue_action(&self, mut op_json: serde_json::Value) -> serde_json::Value {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = fs::read_to_string(&self.file_path).unwrap_or_else(|_| {
-            r#"{"success":true,"mesas":[],"ordenes":[],"productos":[],"sesiones":[],"salidasDiaCaja":0,"eventosTurno":[],"creditosClientes":[],"devolucionesDia":[],"pendingOps":[],"lanVersion":1}"#.to_string()
-        });
+        let raw = self.read_raw_cached();
         let mut root: serde_json::Value =
             serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
 
@@ -1552,6 +1672,11 @@ impl LanStore {
             op_obj.insert("queuedAt".to_string(), serde_json::json!(ts as u64));
         }
 
+        if let Some(ref db) = self.local_db {
+            let eff_idemp = if idemp.is_empty() { op_id.clone() } else { idemp.clone() };
+            db.enqueue_outbox(&op_id, &eff_idemp, &action, &op_json.to_string());
+        }
+
         let next_ver = root.get("lanVersion").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
         if let Some(obj) = root.as_object_mut() {
             obj.insert("lanVersion".to_string(), serde_json::json!(next_ver));
@@ -1842,7 +1967,38 @@ fn handle_lan_connection(
             .find(|(k, _)| *k == "lite")
             .map(|(_, v)| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
-        ("200 OK", store.read_state_for_caja_opts(caja_param.as_deref(), lite_mode))
+        let since_ver = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "since_version")
+            .and_then(|(_, v)| v.parse::<u64>().ok());
+        ("200 OK", store.read_state_for_caja_opts_since(caja_param.as_deref(), lite_mode, since_ver))
+    } else if method == "GET" && path == "/lan/wait-change" {
+        let caja_param = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "caja")
+            .map(|(_, v)| decode_query_param(v));
+        let lite_mode = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "lite")
+            .map(|(_, v)| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(true);
+        let since_ver = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "since_version")
+            .and_then(|(_, v)| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        let timeout_ms = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "timeout_ms")
+            .and_then(|(_, v)| v.parse::<u64>().ok())
+            .unwrap_or(10000);
+        store.wait_for_change(since_ver, timeout_ms);
+        ("200 OK", store.read_state_for_caja_opts_since(caja_param.as_deref(), lite_mode, Some(since_ver)))
     } else if method == "GET" && path == "/lan/pending" {
         ("200 OK", store.read_pending_ops())
     } else if method == "POST" && path == "/lan/pending/ack" {
@@ -2571,6 +2727,41 @@ async fn open_suite_module_window(
 }
 
 #[tauri::command]
+fn set_webview_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
+    let clamped = scale.clamp(0.70, 1.40);
+    window
+        .set_zoom(clamped)
+        .map_err(|e| format!("No se pudo ajustar zoom de ventana: {}", e))
+}
+
+#[tauri::command]
+fn get_local_db_status(state: State<'_, LanHealthState>) -> Result<local_db::LocalDbStatus, String> {
+    match state.store.local_db {
+        Some(ref db) => Ok(db.get_status()),
+        None => Err("Base de datos local SQLite no inicializada.".to_string()),
+    }
+}
+
+#[tauri::command]
+fn export_local_backup_now(
+    app: tauri::AppHandle,
+    state: State<'_, LanHealthState>,
+) -> Result<local_db::BackupExportResult, String> {
+    let db = state
+        .store
+        .local_db
+        .as_ref()
+        .ok_or_else(|| "Base de datos local SQLite no inicializada.".to_string())?;
+    let docs_dir = app
+        .path()
+        .document_dir()
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| format!("No se pudo resolver carpeta Documentos: {}", e))?;
+    let backup_dir = docs_dir.join("ELIANA_Datos_Locales").join("Respaldos");
+    db.export_backup_now(&backup_dir)
+}
+
+#[tauri::command]
 fn open_external_browser(url: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
@@ -2607,10 +2798,9 @@ fn main() {
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from("."));
             let file_path = data_dir.join("eliana_pos_lan_state.json");
-            let store = LanStore {
-                file_path: file_path.clone(),
-                lock: Arc::new(Mutex::new(())),
-            };
+            let db_path = data_dir.join("eliana_pos_local.db");
+            let local_db = local_db::LocalPosDb::open(db_path).ok();
+            let store = LanStore::new(file_path.clone(), local_db);
             let health = Arc::new(Mutex::new(LanServerHealth {
                 running: false,
                 port: 4545,
@@ -2649,7 +2839,10 @@ fn main() {
             scan_lan_printers,
             list_windows_printers,
             test_printer_connection,
-            get_desktop_diagnostics
+            get_desktop_diagnostics,
+            set_webview_zoom,
+            get_local_db_status,
+            export_local_backup_now
         ])
         .run(tauri::generate_context!())
         .expect("Error iniciando ELIANA POS");
@@ -2672,10 +2865,7 @@ mod tests {
             std::process::id()
         ));
         let _ = fs::remove_file(&tmp_file);
-        let store = LanStore {
-            file_path: tmp_file.clone(),
-            lock: Arc::new(Mutex::new(())),
-        };
+        let store = LanStore::new(tmp_file.clone(), None);
         store.write_state(r#"{"mesas":[{"numero":2,"estado":"LIBRE"},{"numero":3,"estado":"LIBRE"}],"ordenes":[],"pendingOps":[]}"#);
         let r1 = store.apply_and_queue_action(serde_json::json!({
             "action": "ABRIR_O_AGREGAR_ORDEN",
@@ -2730,10 +2920,7 @@ mod tests {
             std::process::id()
         ));
         let _ = fs::remove_file(&tmp_file);
-        let store = LanStore {
-            file_path: tmp_file.clone(),
-            lock: Arc::new(Mutex::new(())),
-        };
+        let store = LanStore::new(tmp_file.clone(), None);
         store.write_state(r#"{
             "mesas":[{"numero":1,"estado":"LIBRE"},{"numero":8,"estado":"OCUPADA","orden_activa_id":"ord-8"}],
             "ordenes":[{"id":"ord-8","estado":"ABIERTA","mesa_numero":8,"items":[]}],

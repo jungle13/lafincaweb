@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Unlock, X } from 'lucide-react';
+import ElianaModalScope from '@/components/ui/ElianaModalScope';
 import type { PosDispositivo } from './types';
 
 interface PosManualDrawerModalProps {
@@ -61,15 +62,11 @@ export default function PosManualDrawerModal({
   };
 
   return (
-    <div
-      data-pos-modal="true"
+    <ElianaModalScope
+      open={isOpen}
+      priority={35}
+      onClose={onClose}
       className="fixed inset-0 z-[10010] bg-zinc-900/40 flex items-center justify-center p-4"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          onClose();
-        }
-      }}
     >
       <form
         onSubmit={(e) => void handleSubmit(e)}
@@ -172,6 +169,6 @@ export default function PosManualDrawerModal({
           </button>
         </div>
       </form>
-    </div>
+    </ElianaModalScope>
   );
 }

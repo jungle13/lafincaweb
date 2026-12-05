@@ -14,6 +14,7 @@ import {
 import { type ElianaPosConfig } from '@/lib/posConfig';
 import { DESKTOP_SERVER_URL_KEY, getApiBaseUrl, posFetch } from '@/lib/posApiClient';
 import { getDefaultPrintablesDir, openLocalFolder } from '@/lib/posHardwareBridge';
+import ElianaModalScope from '@/components/ui/ElianaModalScope';
 
 interface ElianaLauncherSettingsModalProps {
   config: ElianaPosConfig;
@@ -110,7 +111,12 @@ export default function ElianaLauncherSettingsModal({
     : 'bg-white border-zinc-300 text-zinc-900 placeholder:text-zinc-400';
 
   return (
-    <div className="fixed inset-0 z-[10005] bg-zinc-950/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+    <ElianaModalScope
+      open
+      priority={40}
+      onClose={onClose}
+      className="fixed inset-0 z-[10005] bg-zinc-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+    >
       <form
         onSubmit={handleSubmit}
         className={`rounded-2xl border max-w-3xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[90vh] ${
@@ -416,6 +422,6 @@ export default function ElianaLauncherSettingsModal({
           </button>
         </div>
       </form>
-    </div>
+    </ElianaModalScope>
   );
 }

@@ -14,6 +14,7 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
@@ -38,6 +39,8 @@ interface ComanderoOrderScreenProps {
   onTransferMesa: (targetMesaNumero: number) => void;
   onUnirMesa: (targetMesaNumero: number) => void;
   onCancelUncommandedOrder?: () => void;
+  waiterName?: string;
+  onSwitchWaiter?: () => void;
 }
 
 const QUICK_NOTE_CHIPS = [
@@ -67,6 +70,8 @@ export default function ComanderoOrderScreen({
   onTransferMesa,
   onUnirMesa,
   onCancelUncommandedOrder,
+  waiterName,
+  onSwitchWaiter,
 }: ComanderoOrderScreenProps) {
   const t = getComanderoTheme(themeMode);
 
@@ -158,13 +163,26 @@ export default function ComanderoOrderScreen({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowMoreMenu((v) => !v)}
-          className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center shrink-0 cursor-pointer`}
-        >
-          <MoreHorizontal className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onSwitchWaiter && (
+            <button
+              type="button"
+              onClick={onSwitchWaiter}
+              title="Cambiar de Mesero"
+              className="h-9 px-2.5 border border-sky-400/50 bg-sky-500/10 text-sky-600 font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+            >
+              <UserCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="max-w-[72px] truncate hidden sm:inline">{waiterName || 'Mesero'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowMoreMenu((v) => !v)}
+            className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center shrink-0 cursor-pointer`}
+          >
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
+        </div>
       </header>
 
       {showMoreMenu && (

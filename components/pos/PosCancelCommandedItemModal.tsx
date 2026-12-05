@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Lock, Printer, ShieldAlert, X } from 'lucide-react';
+import ElianaModalScope from '@/components/ui/ElianaModalScope';
 import type { PosOrdenItem } from './types';
 
 interface PosCancelCommandedItemModalProps {
@@ -41,8 +42,10 @@ export default function PosCancelCommandedItemModal({
   };
 
   return (
-    <div
-      data-pos-modal="true"
+    <ElianaModalScope
+      open
+      priority={55}
+      onClose={onClose}
       className="fixed inset-0 z-[10060] bg-zinc-950/60 backdrop-blur-[1px] flex items-center justify-center p-4"
     >
       <form
@@ -159,6 +162,6 @@ export default function PosCancelCommandedItemModal({
           </button>
         </div>
       </form>
-    </div>
+    </ElianaModalScope>
   );
 }

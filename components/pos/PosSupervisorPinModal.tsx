@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { ShieldAlert, X } from 'lucide-react';
+import ElianaModalScope from '@/components/ui/ElianaModalScope';
 
 interface PosSupervisorPinModalProps {
   actionLabel: string;
@@ -17,7 +18,12 @@ export default function PosSupervisorPinModal({
   const [pin, setPin] = useState('');
 
   return (
-    <div className="fixed inset-0 z-[10050] bg-zinc-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+    <ElianaModalScope
+      open
+      priority={50}
+      onClose={onCancel}
+      className="fixed inset-0 z-[10050] bg-zinc-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -70,6 +76,6 @@ export default function PosSupervisorPinModal({
           </button>
         </div>
       </form>
-    </div>
+    </ElianaModalScope>
   );
 }

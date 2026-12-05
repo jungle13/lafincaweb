@@ -6,6 +6,7 @@ import { formatMoney } from '@/lib/formatters';
 import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { openCashDrawer } from '@/lib/posHardwareBridge';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
+import { useElianaNavLayer } from '@/components/ui/ElianaModalScope';
 import type { ClienteCreditoResumen, OperarioPos, PosOrden, PosOrdenItem, PosOrdenPago, ProductoVenta } from './types';
 
 interface PosCheckoutModalProps {
@@ -122,6 +123,16 @@ export default function PosCheckoutModal({
   const consumoNoteRef = useRef<HTMLTextAreaElement | null>(null);
   const finalConfirmRef = useRef<HTMLButtonElement | null>(null);
   const submittingRef = useRef(false);
+  const checkoutRootRef = useRef<HTMLDivElement | null>(null);
+
+  useElianaNavLayer({
+    active: !isUncommandedModalOpen,
+    containerRef: checkoutRootRef,
+    priority: 30,
+    onEscape: onClose,
+    autoFocusOnOpen: false,
+    trapArrows: false,
+  });
 
   const AREAS_CONSUMO = useMemo(() => {
     const cargoSet = new Set<string>();
@@ -1123,6 +1134,7 @@ export default function PosCheckoutModal({
 
   return (
     <div
+      ref={checkoutRootRef}
       data-pos-modal="true"
       role="dialog"
       aria-modal="true"

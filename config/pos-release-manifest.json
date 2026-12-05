@@ -1,10 +1,10 @@
 {
-  "appVersion": "1.8.0",
-  "publishedAt": "2026-12-03",
+  "appVersion": "1.9.0",
+  "publishedAt": "2026-12-04",
   "releaseNotes": [
-    "Creación instantánea de ticket (<1ms) sin duplicados al pulsar rápido productos en Menú del Día y auto-scroll en barra de tickets",
-    "Cancelación libre de tickets no comandados en Comandero Móvil y Escritorio, KDS Kanban táctil sin rebote y estándar térmico 58mm (32 col)",
-    "Arquitectura Plug & Play de periféricos (3nStar RPT006 + CD350) con auto-detección, pruebas 1-clic y asignación por terminal"
+    "Motor Local-First SQLite (WAL) + Caché RAM (<0.2ms) + Long-Polling LAN (<25ms) y respaldos locales (.DB + Excel CSV) sin internet",
+    "Ejecución instantánea (<1ms) en todos los botones de Caja y Comanderos, impresión asíncrona no bloqueante y atajo rápido F4 / 1-9 para cambiar de mesero",
+    "Escala Adaptativa (Zoom UI 70%-140% / Auto), checkbox para mostrar/ocultar insignias de atajos y motor universal de navegación espacial 2D en modales"
   ],
   "modules": {
     "POS": {
@@ -17,8 +17,8 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "1.8.0",
-      "updatedAt": "2026-12-01",
+      "version": "1.9.0",
+      "updatedAt": "2026-12-04",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
       "changelog": "Soporte nativo LAN (:4545) para el aplicativo Android instalable ELIANA Comandero (.apk) y diseño Responsive Editorial 1px."
     },

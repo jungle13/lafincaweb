@@ -48,6 +48,11 @@ export interface ElianaPosConfig {
   startupScreen?: 'HUB' | 'POS_VENTAS';
   themeDesktop?: 'LIGHT' | 'DARK';
   carpetaImpresionesPdf?: string;
+
+  // 6. Escala Adaptativa (Zoom UI) y Visibilidad de Atajos (.eliana-kbd)
+  escalaInterfazModo?: 'AUTO' | 'MANUAL';
+  escalaInterfazPct?: number;
+  mostrarAtajosTeclado?: boolean;
 }
 
 export const POS_CONFIG_STORAGE_KEY = 'eliana_pos_terminal_config_v1';
@@ -92,6 +97,10 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
   startupScreen: 'HUB',
   themeDesktop: 'LIGHT',
   carpetaImpresionesPdf: '',
+
+  escalaInterfazModo: 'AUTO',
+  escalaInterfazPct: 100,
+  mostrarAtajosTeclado: true,
 };
 
 export function getPresetForGiro(giro: GiroNegocio): Partial<ElianaPosConfig> {

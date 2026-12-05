@@ -717,3 +717,44 @@ export async function printComandaSmart(
 
   return { success: false, error: 'Sin conexión Wi-Fi con Caja Principal para imprimir.' };
 }
+
+export async function waitComanderoLanChange(
+  cfg: ComanderoLanConfig,
+  sinceVersion: number,
+  signal?: AbortSignal
+): Promise<{ ok: true; state: ComanderoLanState; unchanged?: boolean } | { ok: false }> {
+  if (!cfg.hostIp) return { ok: false };
+  const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
+  const qs = new URLSearchParams({
+    since_version: String(sinceVersion),
+    timeout_ms: '10000',
+    lite: '1',
+  });
+  if (cfg.boundCajaNombre) qs.set('caja', cfg.boundCajaNombre);
+  try {
+    const res = await fetch(`${baseUrl}/lan/wait-change?${qs.toString()}`, {
+      method: 'GET',
+      headers: buildLanHeaders(cfg.lanKey),
+      cache: 'no-store',
+      signal: signal || AbortSignal.timeout(12500),
+    });
+    if (!res.ok) return { ok: false };
+    const data = await res.json();
+    if (data?.unchanged) {
+      return {
+        ok: true,
+        unchanged: true,
+        state: {
+          mesas: [],
+          ordenes: [],
+          productos: [],
+          operarios: [],
+          lanVersion: Number(data?.lanVersion || sinceVersion),
+        },
+      };
+    }
+    return { ok: true, state: normalizeStatePayload(data) };
+  } catch {
+    return { ok: false };
+  }
+}
