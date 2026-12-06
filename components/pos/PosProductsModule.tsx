@@ -60,6 +60,19 @@ export default function PosProductsModule({
   const [showMenuDiaModal, setShowMenuDiaModal] = useState(false);
   const [editingProd, setEditingProd] = useState<Partial<ProductoVenta>>({});
   const [compoundTarget, setCompoundTarget] = useState<ProductoVenta | null>(null);
+  const [kardexInsumos, setKardexInsumos] = useState<Array<{ id: string; nombre: string; codigo?: string; tipo_control_inventario?: string }>>([]);
+
+  useEffect(() => {
+    if (!showFormModal) return;
+    fetch('/api/catalogo', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((j) => {
+        if (Array.isArray(j?.data)) {
+          setKardexInsumos(j.data);
+        }
+      })
+      .catch(() => {});
+  }, [showFormModal]);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const cardRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -488,7 +501,7 @@ export default function PosProductsModule({
                 />
               </div>
 
-              <div className="col-span-2 pt-1">
+              <div className="col-span-2 pt-1 space-y-2">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -497,9 +510,36 @@ export default function PosProductsModule({
                     className="w-4 h-4 rounded"
                   />
                   <span className="font-semibold text-zinc-800">
-                    Controlar stock unitario en F4 Inventario (solo bebidas, desechables o insumos)
+                    Controlar stock unitario (Kardex Automático POS 1:1)
                   </span>
                 </label>
+
+                <div>
+                  <label className="font-semibold text-zinc-700 block mb-1">
+                    Vincular a Insumo Maestro (para KARDEX_POS 1:1)
+                  </label>
+                  <select
+                    value={editingProd.insumo_id || ''}
+                    onChange={(e) => {
+                      const insId = e.target.value || null;
+                      setEditingProd({
+                        ...editingProd,
+                        insumo_id: insId,
+                        controla_inventario: insId ? true : editingProd.controla_inventario,
+                      });
+                    }}
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-xl bg-white text-xs font-semibold"
+                  >
+                    <option value="">Sin vínculo directo (plato preparado / receta)</option>
+                    {kardexInsumos
+                      .filter((i) => !i.tipo_control_inventario || i.tipo_control_inventario === 'KARDEX_POS')
+                      .map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {i.nombre} {i.codigo ? `(${i.codigo})` : ''}
+                        </option>
+                      ))}
+                  </select>
+                </div>
               </div>
 
               <div className="col-span-2">

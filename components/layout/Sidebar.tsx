@@ -23,7 +23,8 @@ import {
   Calculator,
   Store,
   Layers,
-  CalendarRange
+  CalendarRange,
+  ArrowDownUp
 } from 'lucide-react';
 import { useSidebar } from '@/context/SidebarContext';
 import { useAuth } from '@/context/AuthContext';
@@ -94,6 +95,7 @@ const NAV_SECTIONS: NavSection[] = [
       { label: 'Catálogo Productos POS', href: '/productos-venta', icon: UtensilsCrossed },
       { label: 'Fichas Técnicas y Recetas', href: '/recetas', icon: BookOpen },
       { label: 'Maestro de Insumos', href: '/catalogo', icon: Beef },
+      { label: 'Kardex e Inventario', href: '/kardex', icon: ArrowDownUp },
     ],
   },
 ];

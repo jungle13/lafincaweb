@@ -7,6 +7,14 @@ import {
   fetchHierarchyTree,
   resolveClassificationForContext,
 } from '@/lib/categoryHierarchyEngine';
+import {
+  computePurchaseConversion,
+  normalizePresentacionCompra,
+} from '@/lib/inventoryConversionEngine';
+import {
+  applyPurchaseToCatalogAndKardex,
+  rollbackPurchaseFromKardex,
+} from '@/services/kardexService';
 
 export const dynamic = 'force-dynamic';
 
@@ -150,9 +158,18 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
     const detailRows: Record<string, unknown>[] = [];
     for (const it of itemsInput) {
-      const cant = Number(it.cantidad || 1) || 1;
-      const unitCost = Number(it.costo_unitario || 0) || 0;
-      const totalLine = Number((it.valor_compra ?? cant * unitCost).toFixed(2));
+      const cantPres = Number(it.cantidad_presentacion ?? it.cantidad ?? 1) || 1;
+      const factorPres = Math.max(0.0001, Number(it.unidades_por_presentacion || 1));
+      const presentacion = normalizePresentacionCompra(it.presentacion_compra);
+      const unitCostRaw = Number(it.costo_unitario || 0) || 0;
+      const totalLine = Number((it.valor_compra ?? cantPres * unitCostRaw).toFixed(2));
+      const conv = computePurchaseConversion({
+        cantidadPresentacion: cantPres,
+        unidadesPorPresentacion: factorPres,
+        valorTotalLinea: totalLine,
+      });
+      const cant = conv.cantidadBase;
+      const unitCost = conv.costoUnitarioBase;
 
       const resolvedClass = resolveClassificationForContext(flatOptions, {
         subcategoriaId: it.subcategoria_id || null,
@@ -177,6 +194,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       }
 
       detailRows.push({
+        id: crypto.randomUUID(),
         compra_id: params.id,
         insumo_id: insumoId,
         periodo_id: periodoId,
@@ -198,6 +216,11 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
         costo_unitario_kg: unitCost,
         valor_compra: totalLine,
         costo_total: totalLine,
+        presentacion_compra: presentacion,
+        unidades_por_presentacion: factorPres,
+        cantidad_presentacion: conv.cantidadPresentacion,
+        cantidad_base: conv.cantidadBase,
+        costo_unitario_base: conv.costoUnitarioBase,
         origen: String(body?.origen || existing.origen || 'Edición Manual'),
         observaciones: String(it.observaciones || '').trim() || null,
       });
@@ -234,9 +257,41 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
     if (errUpd) throw errUpd;
 
+    await rollbackPurchaseFromKardex(supabase, {
+      compraId: params.id,
+      fecha,
+      referenciaDocumento: numeroFactura,
+      usuarioId: 'Edición Factura',
+    });
+
     await supabase.from('compras_detalle').delete().eq('compra_id', params.id);
     const { error: errDet } = await supabase.from('compras_detalle').insert(detailRows);
     if (errDet) throw errDet;
+
+    for (const ln of detailRows) {
+      if (ln.insumo_id) {
+        await applyPurchaseToCatalogAndKardex(supabase, {
+          insumoId: String(ln.insumo_id),
+          cantidadBase: Number(ln.cantidad_base || ln.cantidad || 0),
+          costoUnitarioBase: Number(ln.costo_unitario_base || ln.costo_unitario || 0),
+          fecha,
+          origenModulo: 'FACTURA_PROVEEDOR',
+          presentacionCompra: String(ln.presentacion_compra || 'UNIDAD'),
+          cantidadPresentacion: Number(ln.cantidad_presentacion || ln.cantidad || 0),
+          unidadesPorPresentacion: Number(ln.unidades_por_presentacion || 1),
+          referenciaDocumento: numeroFactura,
+          referenciaId: String(ln.id),
+          idempotencyKey: `compra_detalle:${ln.id}`,
+          observacion: `Edición Factura ${numeroFactura} · ${proveedor}`,
+          usuarioId: 'Edición Factura',
+          numeroFacturaMeta: {
+            numero: numeroFactura,
+            fecha,
+            proveedor,
+          },
+        });
+      }
+    }
 
     await supabase.rpc('fn_recalcular_estado_pago_compra', { p_compra_id: params.id });
 
@@ -280,6 +335,13 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
         { status: 409 }
       );
     }
+
+    await rollbackPurchaseFromKardex(supabase, {
+      compraId: params.id,
+      fecha: String(existing.fecha || new Date().toISOString().slice(0, 10)).slice(0, 10),
+      referenciaDocumento: existing.numero_factura,
+      usuarioId: 'Eliminación Factura',
+    });
 
     await supabase.from('compras_detalle').delete().eq('compra_id', params.id);
     const { error: errDel } = await supabase.from('compras').delete().eq('id', params.id);

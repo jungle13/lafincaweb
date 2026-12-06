@@ -15,11 +15,49 @@ import { createLogger } from '@/lib/logger';
 import { getContiguousTableAnalysis, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
 import { evaluateCheckoutLock, hashWaiterPin, isComanderoActionAllowed } from '@/lib/posMultiTerminal';
 import { resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
+import {
+  applyPurchaseToCatalogAndKardex,
+  registrarMermaPorCancelacionComandada,
+} from '@/services/kardexService';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 const logger = createLogger('api.pos');
+
+async function syncCrmOrderLifecycle(
+  ordenId: string | null | undefined,
+  patch: Record<string, unknown>,
+  bitacoraNote?: string,
+  usuarioNombre?: string
+) {
+  if (!ordenId) return;
+  try {
+    const { data: crmPed } = await supabase
+      .from('crm_pedidos')
+      .select('id, cliente_id, codigo_pedido')
+      .eq('pos_orden_id', ordenId)
+      .maybeSingle();
+    if (!crmPed) return;
+
+    await supabase
+      .from('crm_pedidos')
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq('id', crmPed.id);
+
+    if (bitacoraNote) {
+      await supabase.from('crm_bitacora_seguimiento').insert({
+        cliente_id: crmPed.cliente_id,
+        tipo_evento: 'ACTUALIZACION_POS',
+        nota: bitacoraNote,
+        usuario_nombre: usuarioNombre || 'Caja POS',
+        pedido_id: crmPed.id,
+      });
+    }
+  } catch (err) {
+    console.warn('[POS->CRM] Error sincronizando pedido CRM:', err);
+  }
+}
 
 let cachedCajasDispositivos: {
   expiresAt: number;
@@ -163,10 +201,10 @@ export async function GET(request: Request) {
     }
 
     if (rawScope === 'salidas_catalog') {
-      const [insumosRes, empleadosRes, recientesRes, catContabRes, hierarchyRes] = await Promise.all([
+      const [insumosRes, empleadosRes, recientesRes, hierarchyRes] = await Promise.all([
         supabase
           .from('catalogo_insumos')
-          .select('id, codigo, nombre, categoria, subcategoria_id, subcategoria_concepto, categoria_contable_id, unidad_medida, costo_unitario_kg')
+          .select('id, codigo, nombre, categoria, subcategoria_id, subcategoria_concepto, unidad_medida, medida_sistema, presentacion_compra, unidades_por_presentacion, tipo_control_inventario, costo_unitario_base, costo_unitario_kg')
           .eq('activo', true)
           .order('nombre', { ascending: true }),
         supabase
@@ -180,11 +218,6 @@ export async function GET(request: Request) {
           .eq('tipo_libro', 'CAJA_MENOR')
           .order('created_at', { ascending: false })
           .limit(60),
-        supabase
-          .from('contabilidad_categorias')
-          .select('id, codigo_slug, nombre, grupo_contable, cuenta_puc_codigo, es_gasto_fijo, aplica_pos_caja_menor')
-          .eq('activa', true)
-          .order('orden_visual', { ascending: true }),
         fetchHierarchyTree(supabase),
       ]);
 
@@ -210,7 +243,7 @@ export async function GET(request: Request) {
         empleados: empleadosRes.data || [],
         conceptosGastoRecientes: Array.from(conceptosSet).slice(0, 30),
         categoriasGastoRecientes: Array.from(categoriasExtraSet).slice(0, 15),
-        categoriasContables: catContabRes.data || [],
+        categoriasContables: [],
         subcategoriasPos,
       });
     }
@@ -729,6 +762,27 @@ export async function GET(request: Request) {
 
     const { cajasCatalogo, dispositivos } = await getCajasYDispositivosCached();
 
+    let pedidosCrm: any[] = [];
+    try {
+      const { data: crmRows } = await supabase
+        .from('crm_pedidos')
+        .select('*, items:crm_pedido_items(*)')
+        .in('estado_operativo', [
+          'PENDIENTE_CAJA',
+          'TOMADO_EN_CAJA',
+          'EN_ESPERA_CAJA',
+          'COMANDADO_COCINA',
+          'EN_RUTA_DOMICILIO',
+        ])
+        .order('fecha_entrega', { ascending: true })
+        .order('created_at', { ascending: false })
+        .limit(80);
+      pedidosCrm = crmRows || [];
+    } catch {
+      pedidosCrm = [];
+    }
+    const pedidosCrmPendientesCount = pedidosCrm.filter((p) => p.estado_operativo === 'PENDIENTE_CAJA').length;
+
     const responsePayload = {
       success: true,
       scope,
@@ -764,6 +818,8 @@ export async function GET(request: Request) {
       ...(clientesRows !== null ? { clientes: clientesRows } : {}),
       cajasAbiertasHoy,
       impresionesRemotasPendientes,
+      pedidosCrm,
+      pedidosCrmPendientesCount,
     };
 
     if (scope !== 'full') {
@@ -773,6 +829,7 @@ export async function GET(request: Request) {
         sesiones: sesiones || [],
         salidasDiaCaja,
         impresionesRemotasPendientes,
+        pedidosCrmPendientesCount,
       });
       const etag = `"${createHash('sha1').update(sigSource).digest('hex').slice(0, 16)}"`;
       const ifNoneMatch = request.headers.get('if-none-match');
@@ -1244,6 +1301,15 @@ export async function POST(request: NextRequest) {
         pendientes && pendientes.length > 0 ? { COCINA: pendientes } : {};
 
       const recalc = await recalcularTotalesOrden(orden_id);
+      void syncCrmOrderLifecycle(
+        orden_id,
+        {
+          estado_operativo: 'COMANDADO_COCINA',
+          comandado_at: new Date().toISOString(),
+        },
+        `Pedido comandado a cocina desde ${cajaNombre} por ${cajeroNombre}.`,
+        cajeroNombre
+      );
       return NextResponse.json({
         success: true,
         comandados: pendientes || [],
@@ -1358,7 +1424,26 @@ export async function POST(request: NextRequest) {
           .eq('id', orden_id);
       }
 
-      // Si ya se había comandado o ya se había impreso precuenta -> Alerta Antifraude
+      // Si ya se había comandado o ya se había impreso precuenta -> Alerta Antifraude + Merma automática
+      if (wasCommanded) {
+        await registrarMermaPorCancelacionComandada(supabase, {
+          fecha: todayStr,
+          ordenConsecutivo: ord.consecutivo || String(orden_id).slice(0, 8),
+          itemsComandados: [
+            {
+              producto_id: item.producto_id,
+              nombre_producto: item.nombre_producto,
+              categoria: item.categoria,
+              unidad: item.unidad,
+              cantidad: Number(item.cantidad || 1),
+              precio_unitario: Number(item.precio_unitario || 0),
+            },
+          ],
+          motivo,
+          usuario: authorizedBy || cajeroNombre,
+        });
+      }
+
       if (wasCommanded || Number(ord.precuenta_impresa_veces || 0) > 0) {
         const isPostPrecuenta = Number(ord.precuenta_impresa_veces || 0) > 0;
         await supabase.from('pos_auditoria_eventos').insert({
@@ -1545,6 +1630,24 @@ export async function POST(request: NextRequest) {
             // ignore sync error
           }
         })();
+      }
+
+      if (body.orden_id) {
+        const ordCob = rpcRes?.orden;
+        void syncCrmOrderLifecycle(
+          body.orden_id,
+          {
+            estado_operativo: 'COBRADO',
+            cobrado_at: new Date().toISOString(),
+            factura_consecutivo: ordCob?.consecutivo || null,
+            metodo_pago_final: body.metodo_pago || ordCob?.metodo_pago || null,
+            valor_cobrado: Number(ordCob?.gran_total || 0),
+            caja_asignada_nombre: cajaNombre,
+            cajero_asignado_nombre: cajeroNombre,
+          },
+          `Cobrado en ${cajaNombre} por ${cajeroNombre}. Factura ${ordCob?.consecutivo || ''} (${body.metodo_pago || ordCob?.metodo_pago || ''}) por $${Number(ordCob?.gran_total || 0).toLocaleString('es-CO')}.`,
+          cajeroNombre
+        );
       }
 
       return NextResponse.json({
@@ -1951,6 +2054,11 @@ export async function POST(request: NextRequest) {
           cantidad,
           unidad_medida: unidadMedida,
           costo_unitario: costoUnitario,
+          presentacion_compra: itemsDetalle[0]?.presentacion_compra || body.presentacion_compra || 'UNIDAD',
+          unidades_por_presentacion: itemsDetalle[0]?.unidades_por_presentacion || body.unidades_por_presentacion || 1,
+          cantidad_presentacion: cantidad,
+          cantidad_base: cantidad,
+          costo_unitario_base: costoUnitario,
           sesion_id: body.sesion_id || body.sesion_caja_id || null,
           idempotency_key: idempKey,
         })
@@ -1960,21 +2068,42 @@ export async function POST(request: NextRequest) {
 
       if (clasificacion === 'Costo / Insumo') {
         if (itemsDetalle.length > 0) {
-          for (const it of itemsDetalle) {
-            if (it.insumo_id && it.valor_unitario > 0) {
-              await supabase
-                .from('catalogo_insumos')
-                .update({ costo_unitario_kg: it.valor_unitario })
-                .eq('id', it.insumo_id)
-                .eq('costo_unitario_kg', 0);
+          for (let idxIt = 0; idxIt < itemsDetalle.length; idxIt++) {
+            const it = itemsDetalle[idxIt];
+            if (it.insumo_id && Number(it.cantidad || 0) > 0) {
+              await applyPurchaseToCatalogAndKardex(supabase, {
+                insumoId: String(it.insumo_id),
+                cantidadBase: Number(it.cantidad || 0),
+                costoUnitarioBase: Number(it.valor_unitario || 0),
+                fecha: todayStr,
+                origenModulo: 'CAJA_POS',
+                presentacionCompra: it.presentacion_compra || 'UNIDAD',
+                cantidadPresentacion: Number(it.cantidad || 0),
+                unidadesPorPresentacion: Number(it.unidades_por_presentacion || 1),
+                referenciaDocumento: reciboConsecutivo,
+                referenciaId: insertedReg?.id || null,
+                idempotencyKey: `caja_pos:${insertedReg?.id || reciboConsecutivo}:${idxIt}`,
+                observacion: `Salida Caja POS (${cajaNombre}) · ${it.concepto}`,
+                usuarioId: cajeroNombre,
+              });
             }
           }
-        } else if (insumoId && costoUnitario && costoUnitario > 0) {
-          await supabase
-            .from('catalogo_insumos')
-            .update({ costo_unitario_kg: costoUnitario })
-            .eq('id', insumoId)
-            .eq('costo_unitario_kg', 0);
+        } else if (insumoId && cantidad && cantidad > 0) {
+          await applyPurchaseToCatalogAndKardex(supabase, {
+            insumoId,
+            cantidadBase: cantidad,
+            costoUnitarioBase: costoUnitario || 0,
+            fecha: todayStr,
+            origenModulo: 'CAJA_POS',
+            presentacionCompra: body.presentacion_compra || 'UNIDAD',
+            cantidadPresentacion: cantidad,
+            unidadesPorPresentacion: Number(body.unidades_por_presentacion || 1),
+            referenciaDocumento: reciboConsecutivo,
+            referenciaId: insertedReg?.id || null,
+            idempotencyKey: `caja_pos:${insertedReg?.id || reciboConsecutivo}:0`,
+            observacion: `Salida Caja POS (${cajaNombre}) · ${conceptoTexto}`,
+            usuarioId: cajeroNombre,
+          });
         }
       }
 
@@ -2017,11 +2146,12 @@ export async function POST(request: NextRequest) {
 
       const { data: itemsOrden } = await supabase
         .from('pos_orden_items')
-        .select('id, estado_comanda, comandado_at')
+        .select('id, producto_id, nombre_producto, categoria, unidad, cantidad, precio_unitario, estado_comanda, comandado_at')
         .eq('orden_id', orden_id);
-      const tieneComandados = (itemsOrden || []).some(
+      const comandadosList = (itemsOrden || []).filter(
         (it) => it.estado_comanda === 'COMANDADO' || Boolean(it.comandado_at)
       );
+      const tieneComandados = comandadosList.length > 0;
 
       let autorizadoPor = cajeroNombre || 'OPERADOR';
       if (tieneComandados) {
@@ -2052,6 +2182,16 @@ export async function POST(request: NextRequest) {
           .or(`orden_activa_id.eq.${orden_id}${orden.mesa_numero ? `,numero.eq.${orden.mesa_numero}` : ''}`);
       }
 
+      if (tieneComandados) {
+        await registrarMermaPorCancelacionComandada(supabase, {
+          fecha: todayStr,
+          ordenConsecutivo: orden.consecutivo || String(orden_id).slice(0, 8),
+          itemsComandados: comandadosList,
+          motivo: String(motivo || 'Cancelación en caja'),
+          usuario: autorizadoPor,
+        });
+      }
+
       await supabase.from('pos_auditoria_eventos').insert({
         fecha: todayStr,
         caja_nombre: cajaNombre,
@@ -2066,6 +2206,19 @@ export async function POST(request: NextRequest) {
         valor_afectado: Number(orden.gran_total || 0),
         descripcion: `Ticket ${orden.consecutivo} cancelado por ${cajeroNombre}. Motivo: ${motivo || 'Cancelación en caja'}.`,
       });
+
+      void syncCrmOrderLifecycle(
+        orden_id,
+        {
+          estado_operativo: 'ANULADO',
+          anulado_at: new Date().toISOString(),
+          anulado_por: autorizadoPor,
+          motivo_anulacion: String(motivo || 'Cancelación en caja'),
+          tenia_comanda_al_anular: tieneComandados,
+        },
+        `Pedido anulado en ${cajaNombre} por ${autorizadoPor}. Motivo: ${motivo || 'Cancelación en caja'}${tieneComandados ? ' (Ítems comandados enviados a Merma)' : ''}.`,
+        autorizadoPor
+      );
 
       return NextResponse.json({ success: true });
     }
@@ -2571,7 +2724,8 @@ export async function POST(request: NextRequest) {
         inv_maximo: Number(inv_maximo || 0),
         controla_inventario: typeof controla_inventario === 'boolean'
           ? controla_inventario
-          : ['BEBIDAS', 'DESECHABLES', 'INSUMOS'].includes(catUpper),
+          : Boolean(body.insumo_id) || ['BEBIDAS', 'DESECHABLES', 'INSUMOS'].includes(catUpper),
+        ...(body.insumo_id !== undefined ? { insumo_id: body.insumo_id || null } : {}),
         ...(paso_menu_dia !== undefined ? { paso_menu_dia: validPaso } : {}),
         ...(orden_menu_dia !== undefined ? { orden_menu_dia: Number(orden_menu_dia || 100) } : {}),
         activo: true,
@@ -2663,7 +2817,45 @@ export async function POST(request: NextRequest) {
         .select('*')
         .single();
       if (error) throw error;
+      void syncCrmOrderLifecycle(
+        orden_id,
+        {
+          canal_ejecucion_pos: 'DOMICILIO',
+          domiciliario_asignado: cleanDom,
+          estado_operativo: 'EN_RUTA_DOMICILIO',
+        },
+        cleanDom ? `Domiciliario asignado en POS: ${cleanDom}.` : undefined,
+        cajeroNombre
+      );
       return NextResponse.json({ success: true, orden });
+    }
+
+    // 18B. Tomar un Pedido CRM en Caja POS (con lock multi-caja)
+    if (action === 'TOMAR_PEDIDO_CRM_EN_CAJA') {
+      const { pedido_id } = body;
+      if (!pedido_id) {
+        return NextResponse.json({ success: false, error: 'pedido_id requerido' }, { status: 400 });
+      }
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_tomar_pedido_crm_en_caja', {
+        p_pedido_id: pedido_id,
+        p_caja_id: body.caja_id || null,
+        p_caja_nombre: cajaNombre,
+        p_cajero_nombre: cajeroNombre,
+        p_sesion_caja_id: body.sesion_caja_id || body.sesion_id || null,
+      });
+      if (rpcErr) {
+        const isLock = /CONFLICT_LOCK/i.test(String(rpcErr.message || ''));
+        return NextResponse.json(
+          { success: false, error: rpcErr.message },
+          { status: isLock ? 409 : 400 }
+        );
+      }
+      return NextResponse.json({
+        success: true,
+        orden: rpcRes?.orden || null,
+        items: rpcRes?.items || [],
+        reopened: Boolean(rpcRes?.reopened),
+      });
     }
 
     // 19. Unir dos mesas ocupadas (RPC 1-roundtrip con fallback)

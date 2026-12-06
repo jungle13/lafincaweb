@@ -24,7 +24,13 @@ export interface InsumoCatalogItem {
   codigo?: string | null;
   nombre: string;
   categoria: string;
+  subcategoria_id?: string | null;
+  subcategoria_concepto?: string | null;
   unidad_medida?: string | null;
+  presentacion_compra?: string | null;
+  unidades_por_presentacion?: number | null;
+  tipo_control_inventario?: string | null;
+  costo_unitario_base?: number | null;
   costo_unitario_kg?: number | null;
 }
 
@@ -52,29 +58,7 @@ const CLASIFICACIONES: Array<{ id: SalidaClasificacion; label: string; sub: stri
   { id: 'Préstamo / Anticipo', label: 'Préstamo / Anticipo', sub: 'Soporte empleado (no P&G)' },
 ];
 
-const CATEGORIAS_GASTO_DEFAULT = [
-  'Gastos Generales y Papelería',
-  'Gastos Servicios Públicos',
-  'Gas Operativo',
-  'Gastos de Arrendamiento',
-  'Gastos de Mantenimiento y Adecuaciones',
-  'Gastos de Transporte y Diligencias',
-  'Gastos de Limpieza y Aseo',
-  'Teléfono Fijo',
-  'Internet',
-  'Facturación Electrónica Dataico',
-];
-
-const UNIDADES_INSUMO = ['Kg', 'Und', 'Lt', 'Lb', 'Paq', 'Bulto', 'Gr'];
-const CATEGORIAS_INSUMO_RAPIDO = [
-  'Carnes y Proteínas',
-  'Frutas y Verduras',
-  'Granos y Harinas',
-  'Bebidas y Licores',
-  'Hielos',
-  'Desechables y Empaques',
-  'Otros Insumos',
-];
+const UNIDADES_INSUMO = ['Kg', 'Und', 'Paquete', 'Caja', 'Paca', 'Bulto'];
 
 interface SubcategoriaPosOption {
   subcategoria_id: string;
@@ -249,28 +233,15 @@ export default function PosCashFlowModal({
     const fromHier = subcategoriasPos
       .filter((s) => s.visible_en_pos && s.grupo_pos === 'GASTOS')
       .map((s) => s.subcategoria_nombre);
-    if (fromHier.length > 0) {
-      return Array.from(new Set([...fromHier, ...categoriasExtra]));
-    }
-    const fromDb = categoriasContables
-      .filter((c) => c.grupo_contable === 'GASTO_OPERATIVO' || c.grupo_contable === 'GASTO_ADMINISTRATIVO')
-      .map((c) => c.nombre);
-    const set = new Set<string>(
-      fromDb.length > 0 ? [...fromDb, ...categoriasExtra] : [...CATEGORIAS_GASTO_DEFAULT, ...categoriasExtra]
-    );
-    return Array.from(set);
-  }, [subcategoriasPos, categoriasContables, categoriasExtra]);
+    return Array.from(new Set([...fromHier, ...categoriasExtra]));
+  }, [subcategoriasPos, categoriasExtra]);
 
   const categoriasCostoDirecto = useMemo(() => {
     const fromHier = subcategoriasPos
       .filter((s) => s.visible_en_pos && s.grupo_pos === 'INSUMOS_COSTOS')
       .map((s) => s.subcategoria_nombre);
-    if (fromHier.length > 0) return Array.from(new Set(fromHier));
-    const fromDb = categoriasContables
-      .filter((c) => c.grupo_contable === 'COSTO_DIRECTO' && !c.codigo_slug.includes('MOD'))
-      .map((c) => c.nombre);
-    return fromDb.length > 0 ? fromDb : CATEGORIAS_INSUMO_RAPIDO;
-  }, [subcategoriasPos, categoriasContables]);
+    return Array.from(new Set(fromHier));
+  }, [subcategoriasPos]);
 
   const cargosDisponibles = useMemo(() => {
     return Array.from(
@@ -376,13 +347,20 @@ export default function PosCashFlowModal({
         montoRef.current?.focus();
         return notify('err', 'Ingresa el costo total del insumo.');
       }
+      const factorPres =
+        unidadMedida === 'Caja' || unidadMedida === 'Paca' || unidadMedida === 'Bulto' || unidadMedida === 'Paquete'
+          ? Math.max(1, Number(selectedInsumo?.unidades_por_presentacion || 1))
+          : 1;
+      const baseQty = cant * factorPres;
       const nuevo: SalidaCajaItemDetalle = {
         concepto: nombre,
         insumo_id: selectedInsumo?.id || null,
-        cantidad: cant,
-        unidad_medida: unidadMedida,
-        valor_unitario: Math.round(montoNum / cant),
+        cantidad: baseQty,
+        unidad_medida: selectedInsumo?.unidad_medida || unidadMedida,
+        valor_unitario: baseQty > 0 ? Math.round(montoNum / baseQty) : montoNum,
         subtotal: montoNum,
+        presentacion_compra: factorPres > 1 ? unidadMedida.toUpperCase() : 'UNIDAD',
+        unidades_por_presentacion: factorPres,
       };
       setItemsAgregados((prev) => [...prev, nuevo]);
       setSelectedInsumo(null);

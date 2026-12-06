@@ -17,7 +17,15 @@ import {
   Sun,
   Trash2,
   X,
+  FileDown,
 } from 'lucide-react';
+import {
+  applyOptimisticBatchInsert,
+  applyOptimisticDeleteRegistro,
+  applyOptimisticUpdateRegistro,
+  reconcileOptimisticBatch,
+} from '@/lib/costeoOptimisticEngine';
+import { generateContadosHoyMultiColPdf } from '@/lib/exportCosteoContadosHoyPdf';
 import {
   PosCatalogItem,
   PosEquivalenceOption,
@@ -167,6 +175,7 @@ export default function CosteoDiarioPosPage() {
   const [draftsByInsumoId, setDraftsByInsumoId] = useState<Record<string, DraftPartialCount[]>>({});
   const [editingSavedId, setEditingSavedId] = useState<string | null>(null);
   const [editingSavedQty, setEditingSavedQty] = useState<string>('');
+  const [pdfColumnsCount, setPdfColumnsCount] = useState<3 | 4>(4);
 
   // Máquina de foco espacial por teclado
   const [focusZone, setFocusZone] = useState<CosteoFocusZone>('GRID');
@@ -249,19 +258,26 @@ export default function CosteoDiarioPosPage() {
   }, [showParallelPanel]);
 
   const loadData = useCallback(async () => {
-    if (!getCachedData('catalogo_insumos_list') || !getCachedData('costeo_diario_sheets_v1')) {
+    const dayCacheKey = `costeo_diario_day_${selectedDate}_v1`;
+    const cachedDay = getCachedData<SheetSummary[]>(dayCacheKey);
+    if (cachedDay && cachedDay.length > 0) {
+      setSheets(cachedDay);
+      setLoading(false);
+    } else if (!getCachedData('catalogo_insumos_list')) {
       setLoading(true);
     }
     try {
+      const hasCat = Boolean(getCachedData('catalogo_insumos_list'));
+      const hasPlatos = Boolean(getCachedData('productos_venta_list_v1'));
       const [catRes, sheetsRes, platosRes] = await Promise.all([
-        fetch('/api/catalogo', { cache: 'no-store' }),
-        fetch('/api/costeo-diario', { cache: 'no-store' }),
-        fetch('/api/productos-venta', { cache: 'no-store' }),
+        hasCat ? Promise.resolve(null) : fetch('/api/catalogo', { cache: 'no-store' }),
+        fetch(`/api/costeo-diario?fecha=${encodeURIComponent(selectedDate)}`, { cache: 'no-store' }),
+        hasPlatos ? Promise.resolve(null) : fetch('/api/productos-venta', { cache: 'no-store' }),
       ]);
       const [catJson, sheetsJson, platosJson] = await Promise.all([
-        catRes.json(),
+        catRes ? catRes.json() : Promise.resolve(null),
         sheetsRes.json(),
-        platosRes.json(),
+        platosRes ? platosRes.json() : Promise.resolve(null),
       ]);
 
       if (Array.isArray(catJson?.data)) {
@@ -283,22 +299,14 @@ export default function CosteoDiarioPosPage() {
       }
       if (Array.isArray(sheetsJson?.sheets)) {
         setSheets(sheetsJson.sheets);
-        setCachedData('costeo_diario_sheets_v1', sheetsJson.sheets);
-        const sp = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-        if (!sp?.get('fecha') && !hasPersistedValue('pos_selected_date') && sheetsJson.sheets.length > 0) {
-          const today = new Date().toISOString().slice(0, 10);
-          const hasToday = sheetsJson.sheets.some((s: SheetSummary) => s.dateStr === today);
-          if (!hasToday) {
-            setSelectedDate(sheetsJson.sheets[0].dateStr);
-          }
-        }
+        setCachedData(dayCacheKey, sheetsJson.sheets);
       }
     } catch (err) {
       console.error('Error cargando datos de ingreso rápido:', err);
     } finally {
       setLoading(false);
     }
-  }, [setSelectedDate]);
+  }, [selectedDate]);
 
   useEffect(() => {
     void loadData();
@@ -360,9 +368,11 @@ export default function CosteoDiarioPosPage() {
     });
   }, [activeSheet, activeVistaMeta.matchUiTipos, selectedItem?.nombre]);
 
+  const combinedCatalogPool = useMemo(() => [...catalog, ...platosVenta], [catalog, platosVenta]);
+
   const f5Board = useMemo(
-    () => buildCountedTodayBoard(activeSheet, [...catalog, ...platosVenta]),
-    [activeSheet, catalog, platosVenta]
+    () => buildCountedTodayBoard(activeSheet, combinedCatalogPool),
+    [activeSheet, combinedCatalogPool]
   );
 
   const getEffectivePriceInfo = useCallback(
@@ -458,7 +468,7 @@ export default function CosteoDiarioPosPage() {
 
   useEffect(() => {
     if (focusZone === 'GRID' && cardRefs.current[gridIdx]) {
-      cardRefs.current[gridIdx]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      cardRefs.current[gridIdx]?.scrollIntoView({ block: 'nearest', behavior: 'auto' });
     }
   }, [focusZone, gridIdx]);
 
@@ -592,7 +602,7 @@ export default function CosteoDiarioPosPage() {
   );
 
   const handleCommitPosEntry = useCallback(async () => {
-    if (!selectedItem || !selectedEq || saving) return;
+    if (!selectedItem || !selectedEq) return;
 
     const entriesToSave: DraftPartialCount[] = [...activeDraftPartials];
     if (evalResult.valid && calculatedPreview.baseQty > 0) {
@@ -615,7 +625,32 @@ export default function CosteoDiarioPosPage() {
       return;
     }
 
-    setSaving(true);
+    const tempIds = entriesToSave.map((_, i) => `opt-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`);
+    const idempKeys = entriesToSave.map((_, i) => `costeo-${selectedDate}-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`);
+    const sumTotal = summarizeDraftPartials(entriesToSave);
+
+    // UI Optimista instantánea (<5ms)
+    setSheets((prev) =>
+      applyOptimisticBatchInsert(prev, {
+        dateStr: selectedDate,
+        uiTipo: activeVistaMeta.uiTipo,
+        entries: entriesToSave,
+        tempIds,
+      })
+    );
+    setDraftsByInsumoId((prev) => {
+      const next = { ...prev };
+      delete next[selectedItem.id];
+      return next;
+    });
+    setExpr('');
+    setFocusZone('GRID');
+    showToastMsg(
+      'ok',
+      `✓ ${selectedItem.nombre}: +${sumTotal.totalBaseQty} ${sumTotal.baseUnit} (${entriesToSave.length} reg.)`
+    );
+
+    // Sincronización en background (1 roundtrip, sin bloquear captura siguiente)
     try {
       const res = await fetch('/api/costeo-diario', {
         method: 'POST',
@@ -626,7 +661,7 @@ export default function CosteoDiarioPosPage() {
           titulo: activeSheet?.title || `${selectedDate} - Hoja Costeo Cocina`,
           pos_sales: activeSheet?.posSales || 0,
           targetView: activeView,
-          movimientos: entriesToSave.map((entry) => ({
+          movimientos: entriesToSave.map((entry, idx) => ({
             tipo: activeVistaMeta.uiTipo,
             insumo_id: entry.esPlatoVenta ? null : entry.insumoId,
             nombre_insumo: entry.insumoNombre,
@@ -636,38 +671,19 @@ export default function CosteoDiarioPosPage() {
             costo_unitario: entry.unitPrice,
             total: entry.total,
             observaciones: entry.observaciones || undefined,
+            idempotency_key: idempKeys[idx],
           })),
         }),
       });
-
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Error guardando el lote de conteos.');
       }
-
-      const sumTotal = summarizeDraftPartials(entriesToSave);
-      setDraftsByInsumoId((prev) => {
-        const next = { ...prev };
-        delete next[selectedItem.id];
-        return next;
-      });
-      setExpr('');
-      setFocusZone('GRID');
-      showToastMsg(
-        'ok',
-        `✓ ${selectedItem.nombre}: +${sumTotal.totalBaseQty} ${sumTotal.baseUnit} (${entriesToSave.length} reg.)`
-      );
-
-      fetch('/api/costeo-diario', { cache: 'no-store' })
-        .then((r) => r.json())
-        .then((d) => {
-          if (Array.isArray(d?.sheets)) setSheets(d.sheets);
-        })
-        .catch(() => {});
+      if (Array.isArray(data.movimientos) && data.movimientos.length > 0) {
+        setSheets((prev) => reconcileOptimisticBatch(prev, selectedDate, tempIds, data.movimientos));
+      }
     } catch (err: any) {
-      showToastMsg('err', err?.message || 'Error al registrar.');
-    } finally {
-      setSaving(false);
+      showToastMsg('err', err?.message || 'Error al sincronizar conteo.');
     }
   }, [
     activeDraftPartials,
@@ -680,7 +696,6 @@ export default function CosteoDiarioPosPage() {
     customUnitPrice,
     evalResult.sum,
     evalResult.valid,
-    saving,
     selectedDate,
     selectedEq,
     selectedItem,
@@ -689,6 +704,10 @@ export default function CosteoDiarioPosPage() {
 
   const handleDeleteSavedRegistro = useCallback(
     async (reg: SavedRegistroView) => {
+      // Optimista inmediato (<5ms)
+      const snapshot = sheets;
+      setSheets((prev) => applyOptimisticDeleteRegistro(prev, selectedDate, reg.id));
+      showToastMsg('ok', `Eliminado: ${reg.itemName}`);
       try {
         const res = await fetch('/api/costeo-diario', {
           method: 'POST',
@@ -699,17 +718,13 @@ export default function CosteoDiarioPosPage() {
             registroIds: [reg.id],
           }),
         });
-        if (res.ok) {
-          showToastMsg('ok', `Eliminado: ${reg.itemName}`);
-          const r = await fetch('/api/costeo-diario', { cache: 'no-store' });
-          const d = await r.json();
-          if (Array.isArray(d?.sheets)) setSheets(d.sheets);
-        }
+        if (!res.ok) throw new Error('Error eliminando registro');
       } catch (err) {
-        console.error('Error eliminando registro:', err);
+        setSheets(snapshot);
+        showToastMsg('err', 'No se pudo eliminar en servidor; revertido.');
       }
     },
-    [selectedDate, showToastMsg]
+    [selectedDate, sheets, showToastMsg]
   );
 
   const handleSaveEditedRegistro = useCallback(
@@ -719,6 +734,11 @@ export default function CosteoDiarioPosPage() {
         showToastMsg('err', 'La cantidad debe ser mayor a 0.');
         return;
       }
+      const nextTotal = Math.round(nextQty * reg.unitPrice);
+      const snapshot = sheets;
+      setEditingSavedId(null);
+      setSheets((prev) => applyOptimisticUpdateRegistro(prev, selectedDate, reg.id, nextQty, nextTotal));
+      showToastMsg('ok', `Actualizado ${reg.itemName}: ${nextQty} ${reg.unidad}`);
       try {
         const res = await fetch('/api/costeo-diario', {
           method: 'POST',
@@ -733,23 +753,18 @@ export default function CosteoDiarioPosPage() {
               cantidad: nextQty,
               unidad: reg.unidad,
               costo_unitario: reg.unitPrice,
-              total: Math.round(nextQty * reg.unitPrice),
+              total: nextTotal,
               observaciones: reg.observaciones || '',
             },
           }),
         });
-        if (res.ok) {
-          setEditingSavedId(null);
-          showToastMsg('ok', `Actualizado ${reg.itemName}: ${nextQty} ${reg.unidad}`);
-          const r = await fetch('/api/costeo-diario', { cache: 'no-store' });
-          const d = await r.json();
-          if (Array.isArray(d?.sheets)) setSheets(d.sheets);
-        }
+        if (!res.ok) throw new Error('Error actualizando');
       } catch {
-        showToastMsg('err', 'Error actualizando registro.');
+        setSheets(snapshot);
+        showToastMsg('err', 'Error actualizando registro; revertido.');
       }
     },
-    [activeVistaMeta.uiTipo, editingSavedQty, selectedDate, showToastMsg]
+    [activeVistaMeta.uiTipo, editingSavedQty, selectedDate, sheets, showToastMsg]
   );
 
   const eqOptionsForSelected = useMemo(
@@ -1635,6 +1650,41 @@ export default function CosteoDiarioPosPage() {
                     <span className={microTxt}>MERMAS: </span>
                     <b className="tabular-nums text-rose-600 dark:text-rose-400">${f5Board.costoMermas.toLocaleString('es-CO')}</b>
                   </div>
+                  <div className="flex items-center border border-current/20">
+                    <button
+                      type="button"
+                      onClick={() => setPdfColumnsCount(3)}
+                      className={`px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                        pdfColumnsCount === 3 ? 'bg-zinc-900 text-white' : 'bg-white text-zinc-700'
+                      }`}
+                    >
+                      3 Col
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPdfColumnsCount(4)}
+                      className={`px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                        pdfColumnsCount === 4 ? 'bg-zinc-900 text-white' : 'bg-white text-zinc-700'
+                      }`}
+                    >
+                      4 Col
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pdf = generateContadosHoyMultiColPdf({
+                        board: f5Board,
+                        dateStr: selectedDate,
+                        columnsCount: pdfColumnsCount,
+                      });
+                      pdf.save(`Contados_Hoy_${selectedDate}_${pdfColumnsCount}col.pdf`);
+                    }}
+                    className="px-3 py-1 bg-zinc-900 hover:bg-zinc-800 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    Exportar PDF
+                  </button>
                 </div>
               </div>
 

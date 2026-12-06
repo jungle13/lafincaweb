@@ -9,6 +9,11 @@ import {
   fetchHierarchyTree,
   resolveClassificationForContext,
 } from '@/lib/categoryHierarchyEngine';
+import {
+  computePurchaseConversion,
+  normalizePresentacionCompra,
+} from '@/lib/inventoryConversionEngine';
+import { applyPurchaseToCatalogAndKardex } from '@/services/kardexService';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -105,9 +110,18 @@ export async function POST(request: Request) {
     const lineasToInsert: Record<string, unknown>[] = [];
 
     for (const it of items) {
-      const cant = Number(it.cantidad || 1) || 1;
-      const costo = Number(it.costo_unitario || 0) || 0;
-      const subtotal = Number(it.valor_compra ?? cant * costo) || 0;
+      const cantPres = Number(it.cantidad_presentacion ?? it.cantidad ?? 1) || 1;
+      const factorPres = Math.max(0.0001, Number(it.unidades_por_presentacion || 1));
+      const presentacion = normalizePresentacionCompra(it.presentacion_compra);
+      const costoRaw = Number(it.costo_unitario || 0) || 0;
+      const subtotal = Number(it.valor_compra ?? cantPres * costoRaw) || 0;
+      const conv = computePurchaseConversion({
+        cantidadPresentacion: cantPres,
+        unidadesPorPresentacion: factorPres,
+        valorTotalLinea: subtotal,
+      });
+      const cant = conv.cantidadBase;
+      const costo = conv.costoUnitarioBase;
       subtotalItems += subtotal;
 
       const resolvedClass = resolveClassificationForContext(flatOptions, {
@@ -177,6 +191,11 @@ export async function POST(request: Request) {
         costo_unitario_kg: costo,
         valor_compra: subtotal,
         costo_total: subtotal,
+        presentacion_compra: presentacion,
+        unidades_por_presentacion: factorPres,
+        cantidad_presentacion: conv.cantidadPresentacion,
+        cantidad_base: conv.cantidadBase,
+        costo_unitario_base: conv.costoUnitarioBase,
         origen: origen || 'Registro manual',
         observaciones: it.observaciones || observaciones || null,
         periodo_id: targetPeriodo,
@@ -237,6 +256,31 @@ export async function POST(request: Request) {
     if (errDetalle) {
       await supabase.from('compras').delete().eq('id', compraId);
       throw errDetalle;
+    }
+
+    for (const ln of lineasToInsert) {
+      if (ln.insumo_id) {
+        await applyPurchaseToCatalogAndKardex(supabase, {
+          insumoId: String(ln.insumo_id),
+          cantidadBase: Number(ln.cantidad_base || ln.cantidad || 0),
+          costoUnitarioBase: Number(ln.costo_unitario_base || ln.costo_unitario || 0),
+          fecha,
+          origenModulo: 'FACTURA_PROVEEDOR',
+          presentacionCompra: String(ln.presentacion_compra || 'UNIDAD'),
+          cantidadPresentacion: Number(ln.cantidad_presentacion || ln.cantidad || 0),
+          unidadesPorPresentacion: Number(ln.unidades_por_presentacion || 1),
+          referenciaDocumento: finalNumeroFactura,
+          referenciaId: String(ln.id),
+          idempotencyKey: `compra_detalle:${ln.id}`,
+          observacion: `Factura ${finalNumeroFactura} · ${finalProveedor}`,
+          usuarioId: 'Facturación',
+          numeroFacturaMeta: {
+            numero: finalNumeroFactura,
+            fecha,
+            proveedor: finalProveedor,
+          },
+        });
+      }
     }
 
     try {

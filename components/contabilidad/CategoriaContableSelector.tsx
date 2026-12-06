@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Check, Plus, Settings2, X } from 'lucide-react';
 import { posFetch } from '@/lib/posApiClient';
+import type { HierarchyFlatOption } from '@/lib/categoryHierarchyEngine';
 
 export interface CategoriaContableItem {
   id: string;
@@ -28,11 +29,18 @@ interface CategoriaContableSelectorProps {
 }
 
 const GRUPO_LABELS: Record<CategoriaContableItem['grupo_contable'], string> = {
-  COSTO_DIRECTO: 'Costos Directos (6140 / 7205)',
-  GASTO_OPERATIVO: 'Gastos Operativos (52xx)',
-  GASTO_ADMINISTRATIVO: 'Gastos Administrativos y Fijos (51xx)',
-  CUENTA_POR_COBRAR: 'Cuentas por Cobrar (13xx)',
+  COSTO_DIRECTO: 'Costos Directos',
+  GASTO_OPERATIVO: 'Gastos Operativos',
+  GASTO_ADMINISTRATIVO: 'Gastos Administrativos y Fijos',
+  CUENTA_POR_COBRAR: 'Cuentas por Cobrar / Préstamos',
 };
+
+function mapNaturalezaToGrupo(nat?: string): CategoriaContableItem['grupo_contable'] {
+  if (nat === 'COSTO_DIRECTO' || nat === 'MANO_DE_OBRA') return 'COSTO_DIRECTO';
+  if (nat === 'GASTO_OPERATIVO') return 'GASTO_OPERATIVO';
+  if (nat === 'CUENTA_POR_COBRAR') return 'CUENTA_POR_COBRAR';
+  return 'GASTO_ADMINISTRATIVO';
+}
 
 export default function CategoriaContableSelector({
   value,
@@ -53,8 +61,21 @@ export default function CategoriaContableSelector({
     try {
       const res = await posFetch('/api/contabilidad/categorias', { cache: 'no-store' });
       const json = await res.json();
-      if (json.success && Array.isArray(json.categorias)) {
-        setCategorias(json.categorias);
+      if (json.success && Array.isArray(json.flatOptions)) {
+        const mapped: CategoriaContableItem[] = (json.flatOptions as HierarchyFlatOption[])
+          .filter((o) => o.activa !== false)
+          .map((o) => ({
+            id: o.subcategoria_id,
+            codigo_slug: o.categoria_principal_slug,
+            nombre: o.subcategoria_nombre,
+            grupo_contable: mapNaturalezaToGrupo(o.naturaleza_gerencial),
+            cuenta_puc_codigo: o.codigo_puc || '',
+            es_gasto_fijo: o.naturaleza_gerencial === 'GASTO_FIJO',
+            aplica_facturas_proveedor: o.aplica_factura_proveedor,
+            aplica_pos_caja_menor: o.visible_en_pos,
+            activa: o.activa !== false,
+          }));
+        setCategorias(mapped);
       }
     } catch {
       // ignore
@@ -138,7 +159,7 @@ export default function CategoriaContableSelector({
             <optgroup key={g.grupo} label={g.label}>
               {g.items.map((c) => (
                 <option key={c.id} value={c.nombre}>
-                  {c.nombre} ({c.cuenta_puc_codigo}){c.es_gasto_fijo ? ' · Fijo' : ''}
+                  {c.nombre}{c.es_gasto_fijo ? ' · Fijo' : ''}
                 </option>
               ))}
             </optgroup>

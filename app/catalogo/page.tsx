@@ -24,10 +24,21 @@ import type { HierarchyFlatOption } from '@/lib/categoryHierarchyEngine';
 import { formatMoney, normalizeStr } from '@/lib/formatters';
 import { getCachedData, setCachedData, invalidateCache } from '@/lib/dataCache';
 import { usePersistedState } from '@/lib/usePersistedState';
+import {
+  MEDIDA_SISTEMA_OPTIONS,
+  PRESENTACION_COMPRA_OPTIONS,
+  TIPO_CONTROL_INVENTARIO_OPTIONS,
+  getDefaultBaseUnitFromMedida,
+} from '@/lib/inventoryConversionEngine';
+import type {
+  MedidaSistema,
+  PresentacionCompra,
+  TipoControlInventario,
+} from '@/types/categorias';
 
 const CACHE_KEY = 'catalogo_insumos_list';
 
-export type TipoMedida = 'KGS' | 'UNIDADES' | 'KGS_Y_UNIDADES' | 'PAQUETES';
+export type TipoMedida = MedidaSistema;
 
 export interface CatalogoInsumo {
   id: string;
@@ -38,47 +49,21 @@ export interface CatalogoInsumo {
   subcategoria_concepto?: string | null;
   unidad_medida: string;
   tipo_medida: TipoMedida;
+  medida_sistema?: MedidaSistema;
+  presentacion_compra?: PresentacionCompra;
+  unidades_por_presentacion?: number;
+  tipo_control_inventario?: TipoControlInventario;
+  costo_unitario_base?: number;
+  stock_actual_base?: number;
+  stock_minimo_base?: number;
   peso_estandar_porcion_kg: number;
   costo_unitario_kg: number;
   stock_minimo_kg: number;
   es_carne: boolean;
   activo: boolean;
   observaciones?: string;
+  productos_pos_vinculados?: Array<{ id: string; nombre: string }>;
 }
-
-const CATEGORIAS_PREDEFINIDAS = [
-  'CARNE DE RES',
-  'CARNE DE CERDO',
-  'CARNE POLLO',
-  'PESCADOS Y MARISCOS',
-  'EMBUTIDOS',
-  'VERDURAS',
-  'GRANOS Y ABARROTES',
-  'DESECHABLES',
-  'BEBIDAS',
-  'SERVICIOS'
-];
-
-const CATEGORY_DISPLAY_NAMES: Record<string, string> = {
-  'CARNE DE RES': 'Carne de Res',
-  'CARNE DE CERDO': 'Carne de Cerdo',
-  'CARNE POLLO': 'Carne Pollo',
-  'PESCADOS Y MARISCOS': 'Pescados y Mariscos',
-  'EMBUTIDOS': 'Embutidos',
-  'VERDURAS': 'Verduras',
-  'GRANOS Y ABARROTES': 'Granos y Abarrotes',
-  'DESECHABLES': 'Desechables',
-  'BEBIDAS': 'Bebidas',
-  'SERVICIOS': 'Servicios',
-};
-
-const CATEGORIAS_CARNICAS = [
-  'CARNE DE RES',
-  'CARNE DE CERDO',
-  'CARNE POLLO',
-  'PESCADOS Y MARISCOS',
-  'EMBUTIDOS'
-];
 
 type SortField = 
   | 'codigo'
@@ -111,24 +96,30 @@ export default function CatalogoPage() {
   // Form State
   const [formCodigo, setFormCodigo] = useState('');
   const [formNombre, setFormNombre] = useState('');
-  const [formCategoria, setFormCategoria] = useState('CARNE DE RES');
+  const [formCategoria, setFormCategoria] = useState('');
   const [formSubcategoriaId, setFormSubcategoriaId] = useState<string | null>(null);
   const [formSubcategoriaNombre, setFormSubcategoriaNombre] = useState<string | null>(null);
   const [hierarchyOptions, setHierarchyOptions] = useState<HierarchyFlatOption[]>([]);
+  const [productosPos, setProductosPos] = useState<Array<{ id: string; nombre: string; insumo_id?: string | null }>>([]);
   const [formUnidad, setFormUnidad] = useState('Kg');
   const [formTipoMedida, setFormTipoMedida] = useState<TipoMedida>('KGS_Y_UNIDADES');
+  const [formPresentacionCompra, setFormPresentacionCompra] = useState<PresentacionCompra>('UNIDAD');
+  const [formUnidadesPorPresentacion, setFormUnidadesPorPresentacion] = useState('1');
+  const [formTipoControlInventario, setFormTipoControlInventario] = useState<TipoControlInventario>('SOLO_COSTO');
+  const [formProductoPosId, setFormProductoPosId] = useState<string>('');
   const [formPesoGramos, setFormPesoGramos] = useState('333');
   const [formCostoUnitario, setFormCostoUnitario] = useState('');
   const [formStockMinimo, setFormStockMinimo] = useState('');
-  const [formEsCarne, setFormEsCarne] = useState(true);
+  const [formEsCarne, setFormEsCarne] = useState(false);
   const [formObservaciones, setFormObservaciones] = useState('');
 
   const loadCatalogo = async (silent = false) => {
     try {
       if (!silent) setLoading(true);
-      const [res, catRes] = await Promise.all([
+      const [res, catRes, posRes] = await Promise.all([
         posFetch(`/api/catalogo?fresh=1&t=${Date.now()}`, { cache: 'no-store' }),
         posFetch('/api/contabilidad/categorias', { cache: 'no-store' }),
+        posFetch('/api/productos-venta', { cache: 'no-store' }),
       ]);
       const data = await res.json();
       if (data.data) {
@@ -138,6 +129,10 @@ export default function CatalogoPage() {
       const catJson = await catRes.json();
       if (catJson?.flatOptions) {
         setHierarchyOptions(catJson.flatOptions);
+      }
+      const posJson = await posRes.json();
+      if (Array.isArray(posJson?.data)) {
+        setProductosPos(posJson.data);
       }
     } catch (e) {
       console.error('Error cargando catalogo:', e);
@@ -164,7 +159,8 @@ export default function CatalogoPage() {
     return insumos.filter((item) => {
       if (selectedCat === 'CARNES' && !item.es_carne) return false;
       if (selectedCat !== 'ALL' && selectedCat !== 'CARNES') {
-        if (normalizeStr(item.categoria) !== normalizeStr(selectedCat)) return false;
+        const subName = normalizeStr(item.subcategoria_concepto || item.categoria || '');
+        if (subName !== normalizeStr(selectedCat)) return false;
       }
 
       if (!cleanSearch) return true;
@@ -199,29 +195,26 @@ export default function CatalogoPage() {
   const totalInsumos = insumos.length;
   const totalCarnes = insumos.filter((i) => i.es_carne).length;
 
-  // Conteo dinámico estandarizado por cada categoría
-  const categoryCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    insumos.forEach((item) => {
-      const cat = item.categoria || '';
-      counts[cat] = (counts[cat] || 0) + 1;
-    });
-    return counts;
+  // Conteo dinámico estandarizado por cada subcategoría activa
+  const dynamicSubcategoryTabs = useMemo(() => {
+    const countMap = new Map<string, { label: string; count: number }>();
+    for (const item of insumos) {
+      const label = (item.subcategoria_concepto || item.categoria || 'Sin Subcategoría').trim();
+      const key = normalizeStr(label);
+      const curr = countMap.get(key);
+      if (curr) curr.count += 1;
+      else countMap.set(key, { label, count: 1 });
+    }
+    return Array.from(countMap.values()).sort((a, b) => a.label.localeCompare(b.label, 'es'));
   }, [insumos]);
 
-  // Sincronizar automáticamente unidad según el tipo de medida
+  // Sincronizar automáticamente unidad base según la Medida en Sistema (4 unidades)
   const handleTipoMedidaChange = (t: TipoMedida) => {
     setFormTipoMedida(t);
-    if (t === 'UNIDADES') {
-      setFormUnidad('Und');
+    setFormUnidad(getDefaultBaseUnitFromMedida(t));
+    if (t === 'UNIDADES' || t === 'PAQUETES' || t === 'KGS') {
       setFormEsCarne(false);
-    } else if (t === 'PAQUETES') {
-      setFormUnidad('Paquete');
-      setFormEsCarne(false);
-    } else if (t === 'KGS') {
-      setFormUnidad('Kg');
     } else if (t === 'KGS_Y_UNIDADES') {
-      setFormUnidad('Kg');
       setFormEsCarne(true);
       if (!formPesoGramos || parseFloat(formPesoGramos) <= 0) {
         setFormPesoGramos('333');
@@ -229,31 +222,38 @@ export default function CatalogoPage() {
     }
   };
 
-  // Al cambiar categoría, sugerir el tipo de medida inteligente
-  const handleCategoriaChange = (cat: string) => {
-    setFormCategoria(cat);
-    const isMeatCategory = CATEGORIAS_CARNICAS.includes(cat);
-    setFormEsCarne(isMeatCategory);
-    if (isMeatCategory && formTipoMedida !== 'KGS_Y_UNIDADES' && formTipoMedida !== 'KGS') {
-      setFormTipoMedida('KGS_Y_UNIDADES');
-      setFormUnidad('Kg');
+  const handleSubcategoriaSelect = (opt: HierarchyFlatOption) => {
+    setFormSubcategoriaId(opt.subcategoria_id);
+    setFormSubcategoriaNombre(opt.subcategoria_nombre);
+    setFormCategoria(opt.subcategoria_nombre);
+    if (opt.medida_sistema_sugerida) {
+      handleTipoMedidaChange(opt.medida_sistema_sugerida);
+    }
+    if (opt.tipo_control_inventario_sugerido) {
+      setFormTipoControlInventario(opt.tipo_control_inventario_sugerido);
     }
   };
 
   const openCreateModal = () => {
     setSelectedItem(null);
     const nextNum = totalInsumos + 1;
-    setFormCodigo(`CAR-${String(nextNum).padStart(3, '0')}`);
+    setFormCodigo(`INS-${String(nextNum).padStart(3, '0')}`);
     setFormNombre('');
-    setFormCategoria('CARNE DE RES');
-    setFormSubcategoriaId(null);
-    setFormSubcategoriaNombre(null);
-    setFormTipoMedida('KGS_Y_UNIDADES');
-    setFormUnidad('Kg');
+    const defaultOpt = hierarchyOptions.find((o) => o.activa && o.aplica_factura_proveedor) || hierarchyOptions[0];
+    setFormCategoria(defaultOpt?.subcategoria_nombre || '');
+    setFormSubcategoriaId(defaultOpt?.subcategoria_id || null);
+    setFormSubcategoriaNombre(defaultOpt?.subcategoria_nombre || null);
+    const sugMedida = defaultOpt?.medida_sistema_sugerida || 'UNIDADES';
+    setFormTipoMedida(sugMedida);
+    setFormUnidad(getDefaultBaseUnitFromMedida(sugMedida));
+    setFormPresentacionCompra('UNIDAD');
+    setFormUnidadesPorPresentacion('1');
+    setFormTipoControlInventario(defaultOpt?.tipo_control_inventario_sugerido || 'SOLO_COSTO');
+    setFormProductoPosId('');
     setFormPesoGramos('333');
-    setFormCostoUnitario('20000');
-    setFormStockMinimo('10');
-    setFormEsCarne(true);
+    setFormCostoUnitario('0');
+    setFormStockMinimo('5');
+    setFormEsCarne(sugMedida === 'KGS_Y_UNIDADES');
     setFormObservaciones('');
     setModalMode('CREATE');
   };
@@ -262,15 +262,20 @@ export default function CatalogoPage() {
     setSelectedItem(item);
     setFormCodigo(item.codigo || '');
     setFormNombre(item.nombre);
-    setFormCategoria(item.categoria || 'CARNE DE RES');
+    setFormCategoria(item.subcategoria_concepto || item.categoria || '');
     setFormSubcategoriaId(item.subcategoria_id || null);
-    setFormSubcategoriaNombre(item.subcategoria_concepto || null);
-    setFormTipoMedida(item.tipo_medida || 'KGS_Y_UNIDADES');
-    setFormUnidad(item.unidad_medida || 'Kg');
+    setFormSubcategoriaNombre(item.subcategoria_concepto || item.categoria || null);
+    const m = (item.medida_sistema || item.tipo_medida || 'UNIDADES') as TipoMedida;
+    setFormTipoMedida(m);
+    setFormUnidad(item.unidad_medida || getDefaultBaseUnitFromMedida(m));
+    setFormPresentacionCompra(item.presentacion_compra || 'UNIDAD');
+    setFormUnidadesPorPresentacion(String(item.unidades_por_presentacion || 1));
+    setFormTipoControlInventario(item.tipo_control_inventario || 'SOLO_COSTO');
+    setFormProductoPosId(item.productos_pos_vinculados?.[0]?.id || '');
     const pesoKg = item.peso_estandar_porcion_kg || 0;
     setFormPesoGramos(pesoKg > 0 ? String(Math.round(pesoKg * 1000)) : '333');
-    setFormCostoUnitario(String(item.costo_unitario_kg || 0));
-    setFormStockMinimo(String(item.stock_minimo_kg || 0));
+    setFormCostoUnitario(String(item.costo_unitario_base ?? item.costo_unitario_kg ?? 0));
+    setFormStockMinimo(String(item.stock_minimo_base ?? item.stock_minimo_kg ?? 0));
     setFormEsCarne(item.es_carne);
     setFormObservaciones(item.observaciones || '');
     setModalMode('EDIT');
@@ -279,24 +284,35 @@ export default function CatalogoPage() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formNombre.trim()) return alert('El nombre es obligatorio.');
+    if (!formSubcategoriaId) return alert('Debes seleccionar una Subcategoría del sistema.');
 
     setSaving(true);
     try {
       const pesoKg = formTipoMedida === 'KGS_Y_UNIDADES' ? (parseFloat(formPesoGramos) || 333) / 1000 : 0;
+      const unitsPerPres = Math.max(0.0001, parseFloat(formUnidadesPorPresentacion) || 1);
+      const costoBase = parseFloat(formCostoUnitario) || 0;
+      const stockMin = parseFloat(formStockMinimo) || 0;
 
       const payload = {
         id: selectedItem?.id,
         codigo: formCodigo.trim(),
         nombre: formNombre.trim(),
-        categoria: formCategoria,
+        categoria: formSubcategoriaNombre || formCategoria,
         subcategoria_id: formSubcategoriaId,
         subcategoria_concepto: formSubcategoriaNombre,
         unidad_medida: formUnidad,
         tipo_medida: formTipoMedida,
+        medida_sistema: formTipoMedida,
+        presentacion_compra: formPresentacionCompra,
+        unidades_por_presentacion: unitsPerPres,
+        tipo_control_inventario: formTipoControlInventario,
+        producto_pos_id: formTipoControlInventario === 'KARDEX_POS' ? (formProductoPosId || null) : null,
         peso_estandar_porcion_kg: Number(pesoKg.toFixed(3)),
-        costo_unitario_kg: parseFloat(formCostoUnitario) || 0,
-        stock_minimo_kg: parseFloat(formStockMinimo) || 0,
-        es_carne: formEsCarne || formTipoMedida === 'KGS_Y_UNIDADES' || CATEGORIAS_CARNICAS.includes(formCategoria),
+        costo_unitario_kg: costoBase,
+        costo_unitario_base: costoBase,
+        stock_minimo_kg: stockMin,
+        stock_minimo_base: stockMin,
+        es_carne: formTipoMedida === 'KGS_Y_UNIDADES' && formEsCarne,
         activo: true,
         observaciones: formObservaciones.trim(),
       };
@@ -442,10 +458,10 @@ export default function CatalogoPage() {
         {[
           { key: 'ALL', label: `Todos (${totalInsumos})` },
           { key: 'CARNES', label: `Carnes (${totalCarnes})` },
-          ...CATEGORIAS_PREDEFINIDAS.map((c) => ({
-            key: c,
-            label: `${CATEGORY_DISPLAY_NAMES[c] || c} (${categoryCounts[c] || 0})`
-          }))
+          ...dynamicSubcategoryTabs.map((t) => ({
+            key: t.label,
+            label: `${t.label} (${t.count})`,
+          })),
         ].map((cat) => {
           const isSelected = selectedCat === cat.key;
           return (
@@ -603,7 +619,7 @@ export default function CatalogoPage() {
                       {/* Categoría */}
                       <td className="py-2 px-3 whitespace-nowrap">
                         <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
-                          {CATEGORY_DISPLAY_NAMES[item.categoria] || item.categoria}
+                          {item.subcategoria_concepto || item.categoria}
                         </span>
                       </td>
 
@@ -616,22 +632,22 @@ export default function CatalogoPage() {
                       <td className="py-2 px-3 whitespace-nowrap">
                         {item.tipo_medida === 'UNIDADES' && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
-                            Solo Unidades
+                            Unidades
                           </span>
                         )}
                         {item.tipo_medida === 'PAQUETES' && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
-                            Paquetes
+                            Bolsa/Paquete
                           </span>
                         )}
                         {item.tipo_medida === 'KGS' && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
-                            Solo Kilos
+                            Solo Kilogramos
                           </span>
                         )}
-                        {(!item.tipo_medida || item.tipo_medida === 'KGS_Y_UNIDADES') && (
+                        {item.tipo_medida === 'KGS_Y_UNIDADES' && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-50 text-blue-700 border border-blue-200">
-                            Kgs y Und
+                            Kgs y Unidades
                           </span>
                         )}
                       </td>
@@ -721,7 +737,7 @@ export default function CatalogoPage() {
                   <div className="flex items-center gap-1.5 flex-wrap mt-1">
                     <span className="font-mono text-[10px] text-slate-400">{item.codigo}</span>
                     <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-700 font-medium border border-slate-200">
-                      {CATEGORY_DISPLAY_NAMES[item.categoria] || item.categoria}
+                      {item.subcategoria_concepto || item.categoria}
                     </span>
                   </div>
                 </div>
@@ -814,54 +830,119 @@ export default function CatalogoPage() {
             </div>
           </div>
 
-          {/* Fila 2: Categoría y Medición Principal */}
+          {/* Fila 2: Subcategoría Única y Medición Principal */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             <div>
               <label className="block text-slate-700 font-semibold mb-2 text-xs uppercase tracking-wider">
-                Categoría
+                Subcategoría *
               </label>
-              <select
-                value={formCategoria}
-                onChange={(e) => handleCategoriaChange(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-lg border border-slate-200 focus:border-slate-400 focus:ring-2 focus:ring-slate-900/5 text-slate-800 bg-white outline-none cursor-pointer text-sm transition-all shadow-2xs"
-              >
-                {CATEGORIAS_PREDEFINIDAS.map((c) => (
-                  <option key={c} value={c}>
-                    {CATEGORY_DISPLAY_NAMES[c] || c}
-                  </option>
-                ))}
-              </select>
-              <div className="mt-2">
-                <label className="block text-slate-500 font-semibold mb-1 text-[11px] uppercase tracking-wider">
-                  Subcategoría Contable / Compras
-                </label>
-                <SubcategoriaQuickPicker
-                  valueId={formSubcategoriaId}
-                  valueNombre={formSubcategoriaNombre}
-                  options={hierarchyOptions}
-                  contextFilter="FACTURA_PROVEEDOR"
-                  onChange={(opt) => {
-                    setFormSubcategoriaId(opt.subcategoria_id);
-                    setFormSubcategoriaNombre(opt.subcategoria_nombre);
-                  }}
-                />
-              </div>
+              <SubcategoriaQuickPicker
+                valueId={formSubcategoriaId}
+                valueNombre={formSubcategoriaNombre}
+                options={hierarchyOptions}
+                contextFilter="ALL"
+                onChange={handleSubcategoriaSelect}
+              />
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                Fuente única de categorías activas (sin PUC bloqueante).
+              </p>
             </div>
 
             <div>
               <label className="block text-slate-700 font-semibold mb-2 text-xs uppercase tracking-wider">
-                Medición en Sistema *
+                Medida en Sistema *
               </label>
               <select
                 value={formTipoMedida}
                 onChange={(e) => handleTipoMedidaChange(e.target.value as TipoMedida)}
                 className="w-full h-11 px-3.5 rounded-lg border border-slate-200 focus:border-slate-400 focus:ring-2 focus:ring-slate-900/5 text-slate-900 bg-white font-medium text-sm cursor-pointer outline-none transition-all shadow-2xs truncate"
               >
-                <option value="KGS_Y_UNIDADES">Kgs y Unidades (Carnes porcionadas)</option>
-                <option value="UNIDADES">Solo Unidades (Huevos, chorizos, tamales)</option>
-                <option value="PAQUETES">Paquetes (Papas francesas, verduras)</option>
-                <option value="KGS">Solo Kilos (Sin porcionar / granel)</option>
+                {MEDIDA_SISTEMA_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
+            </div>
+          </div>
+
+          {/* Fila 2B: Conversión de Compra y Modo de Inventario (Kardex) */}
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1.5 text-xs uppercase tracking-wider">
+                  Presentación de Compra
+                </label>
+                <select
+                  value={formPresentacionCompra}
+                  onChange={(e) => setFormPresentacionCompra(e.target.value as PresentacionCompra)}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 outline-none"
+                >
+                  {PRESENTACION_COMPRA_OPTIONS.map((p) => (
+                    <option key={p.value} value={p.value}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1.5 text-xs uppercase tracking-wider">
+                  Unidades base por {formPresentacionCompra.toLowerCase()}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={formUnidadesPorPresentacion}
+                  onChange={(e) => setFormUnidadesPorPresentacion(e.target.value)}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white font-mono text-sm text-slate-900 outline-none"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  1 {formPresentacionCompra} = <b>{Number(formUnidadesPorPresentacion || 1)}</b> {formUnidad} base
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
+              <div>
+                <label className="block text-slate-700 font-semibold mb-1.5 text-xs uppercase tracking-wider">
+                  Control de Inventario (Kardex)
+                </label>
+                <select
+                  value={formTipoControlInventario}
+                  onChange={(e) => setFormTipoControlInventario(e.target.value as TipoControlInventario)}
+                  className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 outline-none"
+                >
+                  {TIPO_CONTROL_INVENTARIO_OPTIONS.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  {TIPO_CONTROL_INVENTARIO_OPTIONS.find((m) => m.value === formTipoControlInventario)?.description}
+                </p>
+              </div>
+
+              {formTipoControlInventario === 'KARDEX_POS' && (
+                <div>
+                  <label className="block text-slate-700 font-semibold mb-1.5 text-xs uppercase tracking-wider">
+                    Producto POS vinculado (1:1)
+                  </label>
+                  <select
+                    value={formProductoPosId}
+                    onChange={(e) => setFormProductoPosId(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 outline-none"
+                  >
+                    <option value="">Sin vincular aún</option>
+                    {productosPos.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.nombre}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
           </div>
 

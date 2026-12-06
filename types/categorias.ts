@@ -14,6 +14,50 @@ export type GrupoPosSalida =
 
 export type TipoItemCatalogo = 'INSUMO' | 'SERVICIO_GASTO' | 'MANO_OBRA';
 
+export type MedidaSistema = 'KGS' | 'KGS_Y_UNIDADES' | 'UNIDADES' | 'PAQUETES';
+
+export type PresentacionCompra = 'CAJA' | 'PACA' | 'BULTO' | 'PAQUETE' | 'UNIDAD';
+
+export type TipoControlInventario = 'KARDEX_POS' | 'CONTROL_BODEGA' | 'SOLO_COSTO';
+
+export type KardexTipoMovimiento =
+  | 'COMPRA'
+  | 'VENTA_POS'
+  | 'MERMA'
+  | 'DANO_PERDIDA'
+  | 'TRASLADO_COCINA'
+  | 'AJUSTE_FISICO'
+  | 'DEVOLUCION';
+
+export type KardexOrigenModulo =
+  | 'FACTURA_PROVEEDOR'
+  | 'CAJA_POS'
+  | 'VENTA_POS'
+  | 'KARDEX_MANUAL'
+  | 'COSTEO_COCINA';
+
+export interface KardexMovimiento {
+  id: string;
+  fecha: string;
+  insumo_id: string;
+  tipo_movimiento: KardexTipoMovimiento;
+  origen_modulo: KardexOrigenModulo;
+  presentacion_compra?: string | null;
+  cantidad_presentacion?: number | null;
+  unidades_por_presentacion: number;
+  cantidad_base: number;
+  unidad_base: string;
+  costo_unitario_base: number;
+  costo_total: number;
+  stock_anterior: number;
+  stock_resultante: number;
+  referencia_documento?: string | null;
+  referencia_id?: string | null;
+  observacion?: string | null;
+  usuario_id?: string | null;
+  created_at: string;
+}
+
 export interface Subcategoria {
   id: string;
   categoria_principal_id: string;
@@ -21,7 +65,10 @@ export interface Subcategoria {
   nombre_normalizado: string;
   codigo_puc: string | null;
   visible_en_pos: boolean;
+  grupo_pos?: GrupoPosSalida | null;
   grupo_pos_override: GrupoPosSalida | null;
+  tipo_control_inventario_sugerido?: TipoControlInventario;
+  medida_sistema_sugerida?: MedidaSistema;
   orden_visual: number;
   activa: boolean;
   descripcion: string | null;
@@ -64,6 +111,13 @@ export interface InsumoCatalogoNormalizado {
   tipo_item: TipoItemCatalogo;
   unidad_medida: string;
   tipo_medida: string | null;
+  medida_sistema?: MedidaSistema;
+  presentacion_compra?: PresentacionCompra;
+  unidades_por_presentacion?: number;
+  tipo_control_inventario?: TipoControlInventario;
+  costo_unitario_base?: number;
+  stock_actual_base?: number;
+  stock_minimo_base?: number;
   controla_inventario_bodega: boolean;
   es_carne: boolean;
   ultimo_costo_compra: number;
@@ -78,6 +132,11 @@ export interface CompraLineaItemInput {
   unidad: string;
   costo_unitario: number;
   valor_compra: number;
+  presentacion_compra?: PresentacionCompra | null;
+  unidades_por_presentacion?: number;
+  cantidad_presentacion?: number;
+  cantidad_base?: number;
+  costo_unitario_base?: number;
   subcategoria_id: string | null;
   categoria_principal_id?: string | null;
   subcategoria_nombre?: string | null;

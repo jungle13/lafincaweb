@@ -8,7 +8,15 @@ import { formatMoney } from '@/lib/formatters';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import { posFetch } from '@/lib/posApiClient';
 import type { HierarchyFlatOption } from '@/lib/categoryHierarchyEngine';
-import type { InsumoCatalogoNormalizado } from '@/types/categorias';
+import type {
+  InsumoCatalogoNormalizado,
+  PresentacionCompra,
+  TipoControlInventario,
+} from '@/types/categorias';
+import {
+  PRESENTACION_COMPRA_OPTIONS,
+  computePurchaseConversion,
+} from '@/lib/inventoryConversionEngine';
 import ProveedorSmartCombobox from '@/components/compras/ProveedorSmartCombobox';
 import InsumoAutocompleteSelector from '@/components/catalogo/InsumoAutocompleteSelector';
 import SubcategoriaQuickPicker from '@/components/contabilidad/SubcategoriaQuickPicker';
@@ -24,6 +32,9 @@ interface LineDraft {
   unidad: string;
   costo_unitario: number;
   valor_compra: number;
+  presentacion_compra: PresentacionCompra;
+  unidades_por_presentacion: number;
+  tipo_control_inventario?: TipoControlInventario;
 }
 
 interface FacturaFormViewProps {
@@ -43,6 +54,9 @@ const emptyLine = (defaultSub?: HierarchyFlatOption | null): LineDraft => ({
   unidad: 'Und',
   costo_unitario: 0,
   valor_compra: 0,
+  presentacion_compra: 'UNIDAD',
+  unidades_por_presentacion: 1,
+  tipo_control_inventario: 'SOLO_COSTO',
 });
 
 export default function FacturaFormView({ mode, compraId }: FacturaFormViewProps) {
@@ -182,6 +196,9 @@ export default function FacturaFormView({ mode, compraId }: FacturaFormViewProps
           subcategoria_id: l.subcategoria_id,
           subcategoria_nombre: l.subcategoria_nombre,
           cantidad: Number(l.cantidad || 1),
+          cantidad_presentacion: Number(l.cantidad || 1),
+          presentacion_compra: l.presentacion_compra || 'UNIDAD',
+          unidades_por_presentacion: Math.max(0.0001, Number(l.unidades_por_presentacion || 1)),
           unidad: l.unidad || 'Und',
           costo_unitario: Number(l.costo_unitario || 0),
           valor_compra: Number(l.valor_compra || 0),
@@ -348,11 +365,15 @@ export default function FacturaFormView({ mode, compraId }: FacturaFormViewProps
               <div className="divide-y divide-neutral-100">
                 {lines.map((line, idx) => {
                   const isLast = idx === lines.length - 1;
+                  const convPreview = computePurchaseConversion({
+                    cantidadPresentacion: line.cantidad,
+                    unidadesPorPresentacion: line.unidades_por_presentacion || 1,
+                    valorTotalLinea: line.valor_compra,
+                  });
+                  const hasConversion = (line.unidades_por_presentacion || 1) > 1 || line.presentacion_compra !== 'UNIDAD';
                   return (
-                    <div
-                      key={idx}
-                      className="p-2 grid grid-cols-1 md:grid-cols-12 gap-2 items-center bg-white"
-                    >
+                    <div key={idx} className="p-2 bg-white space-y-1.5">
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
                       <div className="md:col-span-4">
                         <InsumoAutocompleteSelector
                           value={line.nombre_insumo}
@@ -366,11 +387,20 @@ export default function FacturaFormView({ mode, compraId }: FacturaFormViewProps
                             const opt = sel.subcategoria_id
                               ? flatOptions.find((o) => o.subcategoria_id === sel.subcategoria_id)
                               : null;
+                            const catMatch = sel.insumo_id
+                              ? catalogo.find((c) => c.id === sel.insumo_id)
+                              : null;
+                            const pres = (catMatch?.presentacion_compra || 'UNIDAD') as PresentacionCompra;
+                            const factor = Math.max(1, Number(catMatch?.unidades_por_presentacion || 1));
+                            const unitCostBase = sel.costo_unitario > 0 ? sel.costo_unitario : line.costo_unitario;
                             updateLine(idx, {
                               insumo_id: sel.insumo_id,
                               nombre_insumo: sel.nombre_insumo,
                               unidad: sel.unidad || line.unidad,
-                              costo_unitario: sel.costo_unitario > 0 ? sel.costo_unitario : line.costo_unitario,
+                              presentacion_compra: pres,
+                              unidades_por_presentacion: factor,
+                              tipo_control_inventario: catMatch?.tipo_control_inventario || 'SOLO_COSTO',
+                              costo_unitario: factor > 1 ? Math.round(unitCostBase * factor) : unitCostBase,
                               subcategoria_id: sel.subcategoria_id || line.subcategoria_id,
                               subcategoria_nombre: sel.subcategoria_nombre || line.subcategoria_nombre,
                               categoria_principal_nombre:
@@ -456,6 +486,59 @@ export default function FacturaFormView({ mode, compraId }: FacturaFormViewProps
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
+                      </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pl-1 text-[11px] text-neutral-500">
+                        <div className="flex items-center gap-2">
+                          <span>Presentación:</span>
+                          <select
+                            value={line.presentacion_compra || 'UNIDAD'}
+                            onChange={(e) => {
+                              const p = e.target.value as PresentacionCompra;
+                              updateLine(idx, {
+                                presentacion_compra: p,
+                                unidades_por_presentacion: p === 'UNIDAD' ? 1 : Math.max(1, line.unidades_por_presentacion || 1),
+                              });
+                            }}
+                            className="h-6 px-1.5 border border-neutral-200 bg-neutral-50 text-[11px] text-neutral-800"
+                          >
+                            {PRESENTACION_COMPRA_OPTIONS.map((p) => (
+                              <option key={p.value} value={p.value}>
+                                {p.label}
+                              </option>
+                            ))}
+                          </select>
+                          {line.presentacion_compra !== 'UNIDAD' && (
+                            <label className="inline-flex items-center gap-1">
+                              <span>×</span>
+                              <input
+                                type="number"
+                                min={1}
+                                step="any"
+                                value={line.unidades_por_presentacion || 1}
+                                onChange={(e) =>
+                                  updateLine(idx, {
+                                    unidades_por_presentacion: Math.max(0.01, Number(e.target.value) || 1),
+                                  })
+                                }
+                                className="w-14 h-6 px-1.5 text-right font-mono border border-neutral-200 bg-white text-[11px]"
+                              />
+                              <span>{line.unidad}</span>
+                            </label>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 font-mono">
+                          {hasConversion && (
+                            <span className="text-sky-700 font-semibold">
+                              → Ingresa +{convPreview.cantidadBase} {line.unidad} a ${formatMoney(convPreview.costoUnitarioBase)}/{line.unidad}
+                            </span>
+                          )}
+                          {line.tipo_control_inventario && line.tipo_control_inventario !== 'SOLO_COSTO' && (
+                            <span className="px-1.5 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-sans font-semibold">
+                              Suma a Kardex ({line.tipo_control_inventario === 'KARDEX_POS' ? 'POS 1:1' : 'Bodega'})
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );

@@ -2,8 +2,10 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   CategoriaPrincipal,
   GrupoPosSalida,
+  MedidaSistema,
   NaturalezaGerencial,
   Subcategoria,
+  TipoControlInventario,
 } from '@/types/categorias';
 
 export function normalizeTextKey(raw: string): string {
@@ -54,6 +56,8 @@ export interface HierarchyFlatOption {
   subcategoria_id: string;
   subcategoria_nombre: string;
   subcategoria_norm: string;
+  display_label: string;
+  activa: boolean;
   categoria_principal_id: string;
   categoria_principal_nombre: string;
   categoria_principal_slug: string;
@@ -63,6 +67,8 @@ export interface HierarchyFlatOption {
   visible_en_pos: boolean;
   grupo_pos: GrupoPosSalida | null;
   categoria_par_caja_id: string | null;
+  tipo_control_inventario_sugerido: TipoControlInventario;
+  medida_sistema_sugerida: MedidaSistema;
 }
 
 export async function fetchHierarchyTree(
@@ -110,7 +116,8 @@ export async function fetchHierarchyTree(
   for (const rawS of sRows || []) {
     const s = rawS as Subcategoria;
     const parent = pMap.get(s.categoria_principal_id);
-    const grupoEfectivo = (s.grupo_pos_override || parent?.grupo_pos || null) as GrupoPosSalida | null;
+    const grupoEfectivo = (s.grupo_pos || s.grupo_pos_override || parent?.grupo_pos || null) as GrupoPosSalida | null;
+    const isRowActive = Boolean(s.activa && parent?.activa !== false);
     const enriched: Subcategoria = {
       ...s,
       categoria_principal_nombre: parent?.nombre,
@@ -126,6 +133,8 @@ export async function fetchHierarchyTree(
         subcategoria_id: s.id,
         subcategoria_nombre: s.nombre,
         subcategoria_norm: s.nombre_normalizado,
+        display_label: isRowActive ? s.nombre : `${s.nombre} (Inactiva)`,
+        activa: isRowActive,
         categoria_principal_id: parent.id,
         categoria_principal_nombre: parent.nombre,
         categoria_principal_slug: parent.codigo_slug,
@@ -135,6 +144,8 @@ export async function fetchHierarchyTree(
         visible_en_pos: Boolean(parent.visible_en_pos && s.visible_en_pos),
         grupo_pos: grupoEfectivo,
         categoria_par_caja_id: parent.categoria_par_caja_id,
+        tipo_control_inventario_sugerido: (s.tipo_control_inventario_sugerido || 'SOLO_COSTO') as TipoControlInventario,
+        medida_sistema_sugerida: (s.medida_sistema_sugerida || 'UNIDADES') as MedidaSistema,
       });
     }
   }

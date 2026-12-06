@@ -31,29 +31,18 @@ export async function GET(req: NextRequest) {
   try {
     const supabase = getSupabase();
     const { searchParams } = new URL(req.url);
-    const includeInactive = searchParams.get('all') === '1';
+    const mode = searchParams.get('mode');
+    const includeInactive = searchParams.get('all') === '1' || mode === 'WITH_HISTORICAL';
 
-    const [hierarchy, { data: legacyCategorias }, { data: pucCuentas }] = await Promise.all([
-      fetchHierarchyTree(supabase, { includeInactive }),
-      supabase
-        .from('contabilidad_categorias')
-        .select('*')
-        .eq('activa', true)
-        .order('orden_visual', { ascending: true }),
-      supabase
-        .from('puc_cuentas_4d')
-        .select('codigo, nombre, clase, naturaleza')
-        .eq('activa', true)
-        .order('codigo', { ascending: true }),
-    ]);
+    const hierarchy = await fetchHierarchyTree(supabase, { includeInactive });
 
     return NextResponse.json({
       success: true,
       principales: hierarchy.principales,
       subcategorias: hierarchy.subcategorias,
       flatOptions: hierarchy.flatOptions,
-      categorias: legacyCategorias || [],
-      pucCuentas: pucCuentas || [],
+      categorias: [],
+      pucCuentas: [],
     });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -82,9 +71,14 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: 'Debe seleccionar una Categoría Principal.' }, { status: 400 });
       }
       const norm = normalizeTextKey(nombre);
-      const grupoOverride = body.grupo_pos_override && VALID_GRUPOS_POS.includes(body.grupo_pos_override)
-        ? body.grupo_pos_override
-        : null;
+      const rawGrupo = body.grupo_pos ?? body.grupo_pos_override;
+      const grupoVal = rawGrupo && VALID_GRUPOS_POS.includes(rawGrupo) ? rawGrupo : null;
+      const tipoCtrlSug = ['KARDEX_POS', 'CONTROL_BODEGA', 'SOLO_COSTO'].includes(String(body.tipo_control_inventario_sugerido || ''))
+        ? String(body.tipo_control_inventario_sugerido)
+        : 'SOLO_COSTO';
+      const medidaSug = ['KGS', 'KGS_Y_UNIDADES', 'UNIDADES', 'PAQUETES'].includes(String(body.medida_sistema_sugerida || ''))
+        ? String(body.medida_sistema_sugerida)
+        : 'UNIDADES';
 
       const { data, error } = await supabase
         .from('subcategorias')
@@ -94,7 +88,10 @@ export async function POST(req: NextRequest) {
           nombre_normalizado: norm,
           codigo_puc: codigoPuc,
           visible_en_pos: body.visible_en_pos !== undefined ? Boolean(body.visible_en_pos) : true,
-          grupo_pos_override: grupoOverride,
+          grupo_pos: grupoVal,
+          grupo_pos_override: grupoVal,
+          tipo_control_inventario_sugerido: tipoCtrlSug,
+          medida_sistema_sugerida: medidaSug,
           orden_visual: Number(body.orden_visual || 100),
           descripcion: body.descripcion ? String(body.descripcion).trim() : null,
           activa: true,
@@ -181,13 +178,17 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ success: false, error: 'El nombre no puede quedar vacío.' }, { status: 400 });
       }
 
+      const rawGrupoUpdate = body.grupo_pos !== undefined ? body.grupo_pos : body.grupo_pos_override;
       const updates = {
         categoria_principal_id: body.categoria_principal_id ?? existing.categoria_principal_id,
         nombre: nuevoNombre,
         nombre_normalizado: normalizeTextKey(nuevoNombre),
         codigo_puc: body.codigo_puc !== undefined ? (body.codigo_puc ? String(body.codigo_puc).trim() : null) : existing.codigo_puc,
         visible_en_pos: body.visible_en_pos !== undefined ? Boolean(body.visible_en_pos) : existing.visible_en_pos,
-        grupo_pos_override: body.grupo_pos_override !== undefined ? (body.grupo_pos_override || null) : existing.grupo_pos_override,
+        grupo_pos: rawGrupoUpdate !== undefined ? (rawGrupoUpdate || null) : (existing.grupo_pos ?? existing.grupo_pos_override),
+        grupo_pos_override: rawGrupoUpdate !== undefined ? (rawGrupoUpdate || null) : existing.grupo_pos_override,
+        tipo_control_inventario_sugerido: body.tipo_control_inventario_sugerido !== undefined ? body.tipo_control_inventario_sugerido : existing.tipo_control_inventario_sugerido,
+        medida_sistema_sugerida: body.medida_sistema_sugerida !== undefined ? body.medida_sistema_sugerida : existing.medida_sistema_sugerida,
         orden_visual: body.orden_visual !== undefined ? Number(body.orden_visual) : existing.orden_visual,
         activa: body.activa !== undefined ? Boolean(body.activa) : existing.activa,
         descripcion: body.descripcion !== undefined ? (body.descripcion ? String(body.descripcion).trim() : null) : existing.descripcion,

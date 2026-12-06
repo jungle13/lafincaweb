@@ -63,7 +63,12 @@ export async function POST(request: Request) {
       tarifa_impoconsumo = 8.0,
       tarifa_iva = 0.0,
       es_receta = true,
-      activo = true
+      activo = true,
+      insumo_id = null,
+      controla_inventario = false,
+      existencia = 0,
+      inv_minimo = 0,
+      costo_unitario = 0,
     } = body;
 
     if (!nombre || !nombre.trim()) {
@@ -90,6 +95,11 @@ export async function POST(request: Request) {
       precio_total: totalVal,
       es_receta: Boolean(es_receta),
       activo: Boolean(activo),
+      insumo_id: insumo_id || null,
+      controla_inventario: Boolean(controla_inventario),
+      existencia: Number(existencia || 0),
+      inv_minimo: Number(inv_minimo || 0),
+      costo_unitario: Number(costo_unitario || 0),
       updated_at: new Date().toISOString()
     };
 
@@ -121,7 +131,12 @@ export async function PUT(request: Request) {
       precio_total,
       tarifa_impoconsumo,
       es_receta,
-      activo
+      activo,
+      insumo_id,
+      controla_inventario,
+      existencia,
+      inv_minimo,
+      costo_unitario,
     } = body;
 
     if (!id) {
@@ -149,6 +164,30 @@ export async function PUT(request: Request) {
     if (tarifa_impoconsumo !== undefined) updates.tarifa_impoconsumo = parseFloat(tarifa_impoconsumo);
     if (es_receta !== undefined) updates.es_receta = Boolean(es_receta);
     if (activo !== undefined) updates.activo = Boolean(activo);
+    if (insumo_id !== undefined) {
+      updates.insumo_id = insumo_id || null;
+      if (insumo_id) {
+        const { data: insRow } = await supabase
+          .from('catalogo_insumos')
+          .select('tipo_control_inventario, stock_actual_base, stock_minimo_base, costo_unitario_base, costo_unitario_kg')
+          .eq('id', insumo_id)
+          .maybeSingle();
+        if (insRow) {
+          updates.controla_inventario = insRow.tipo_control_inventario === 'KARDEX_POS';
+          updates.existencia = Number(insRow.stock_actual_base || 0);
+          updates.inv_minimo = Number(insRow.stock_minimo_base || 0);
+          if (Number(insRow.costo_unitario_base || insRow.costo_unitario_kg || 0) > 0) {
+            updates.costo_unitario = Number(insRow.costo_unitario_base || insRow.costo_unitario_kg);
+          }
+        }
+      }
+    }
+    if (controla_inventario !== undefined && updates.controla_inventario === undefined) {
+      updates.controla_inventario = Boolean(controla_inventario);
+    }
+    if (existencia !== undefined && updates.existencia === undefined) updates.existencia = Number(existencia || 0);
+    if (inv_minimo !== undefined && updates.inv_minimo === undefined) updates.inv_minimo = Number(inv_minimo || 0);
+    if (costo_unitario !== undefined && updates.costo_unitario === undefined) updates.costo_unitario = Number(costo_unitario || 0);
 
     const { data: updated, error } = await supabase
       .from('productos_venta')

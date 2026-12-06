@@ -770,11 +770,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'La fecha es requerida' }, { status: 400 });
     }
 
-    // Catalog for insumo linking
-    const { data: catInsumos } = await supabase
-      .from('catalogo_insumos')
-      .select('id, nombre, categoria, unidad_medida, costo_unitario_kg, ultima_factura_numero, ultima_factura_fecha, ultima_factura_proveedor');
-    const catalog = catInsumos || [];
+    // Catalog for insumo linking (60s memory cache)
+    const catalog = await getCachedCatalog();
 
     // 0. Manejo de Creación de Hoja de Costeo e Importación Condicional de Existencias (Cocina y Bodega)
     if (action === 'CREATE_SHEET') {
@@ -1116,7 +1113,7 @@ export async function POST(request: Request) {
           .eq('nombre_insumo', itemName);
       }
 
-      await syncCosteoDiarioSummary(targetDate);
+      void syncCosteoDiarioSummary(targetDate);
       return NextResponse.json({ success: true });
     }
 
@@ -1246,6 +1243,7 @@ export async function POST(request: Request) {
           costo_unitario: unitPrice,
           valor_total: total,
           observaciones: m.observaciones || '',
+          ...(m.idempotency_key ? { idempotency_key: String(m.idempotency_key) } : {}),
           ...(targetTipo !== 'CONSUMO' && catItem?.ultima_factura_numero
             ? {
                 factura_origen_numero: catItem.ultima_factura_numero,
@@ -1258,12 +1256,12 @@ export async function POST(request: Request) {
 
       const { data: insertedRows, error: batchErr } = await supabase
         .from('registros_costeo_cocina')
-        .insert(rows)
+        .upsert(rows, { onConflict: 'idempotency_key', ignoreDuplicates: true })
         .select();
 
       if (batchErr) throw batchErr;
 
-      await syncCosteoDiarioSummary(targetDate, pos_sales, titulo);
+      void syncCosteoDiarioSummary(targetDate, pos_sales, titulo);
 
       return NextResponse.json({ success: true, movimientos: insertedRows || [] });
     }
@@ -1354,7 +1352,7 @@ export async function POST(request: Request) {
         rowResult = newRow;
       }
 
-      await syncCosteoDiarioSummary(targetDate, pos_sales, titulo);
+      void syncCosteoDiarioSummary(targetDate, pos_sales, titulo);
 
       return NextResponse.json({ success: true, movimiento: rowResult });
     }

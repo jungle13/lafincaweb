@@ -1,6 +1,6 @@
 import type { CargoPermissions, PosCargoRecord } from '@/lib/rbacPermissions';
 
-export type PosTab = 'VENTAS' | 'MESAS' | 'DOMICILIOS' | 'COCINA' | 'PRODUCTOS' | 'INVENTARIO' | 'VENTAS_DIA' | 'CORTE';
+export type PosTab = 'VENTAS' | 'MESAS' | 'DOMICILIOS' | 'CRM_PEDIDOS' | 'COCINA' | 'PRODUCTOS' | 'INVENTARIO' | 'VENTAS_DIA' | 'CORTE';
 
 export type EstadoCocinaKds = 'PENDIENTE' | 'NUEVO' | 'PREPARANDO' | 'LISTO' | 'ENTREGADO';
 
@@ -169,6 +169,10 @@ export interface PosOrden {
   precuenta_impresa_veces: number;
   bloqueada_cobro_por?: string | null;
   bloqueada_cobro_hasta?: string | null;
+  origen_pedido?: 'POS_DIRECTO' | 'CRM' | string | null;
+  crm_pedido_id?: string | null;
+  crm_usuario_nombre?: string | null;
+  fecha_entrega_programada?: string | null;
   created_at?: string;
   pagado_at?: string | null;
   closed_at?: string | null;
@@ -212,6 +216,7 @@ export interface ProductoVenta {
   inv_minimo?: number;
   inv_maximo?: number;
   controla_inventario?: boolean;
+  insumo_id?: string | null;
   es_compuesto?: boolean;
   precio_editable_pos?: boolean;
   grupos_compuesto?: PosProductoGrupo[];
@@ -335,6 +340,8 @@ export interface SalidaCajaItemDetalle {
   unidad_medida: string;
   valor_unitario: number;
   subtotal: number;
+  presentacion_compra?: string | null;
+  unidades_por_presentacion?: number;
 }
 
 export interface CorteDepartamento {

@@ -38,13 +38,14 @@ export default function SubcategoriaQuickPicker({
   }, []);
 
   const scopedOptions = useMemo(() => {
+    const activeOnly = options.filter((o) => o.activa !== false);
     if (contextFilter === 'FACTURA_PROVEEDOR') {
-      return options.filter((o) => o.aplica_factura_proveedor);
+      return activeOnly.filter((o) => o.aplica_factura_proveedor);
     }
     if (contextFilter === 'POS') {
-      return options.filter((o) => o.visible_en_pos);
+      return activeOnly.filter((o) => o.visible_en_pos);
     }
-    return options;
+    return activeOnly;
   }, [options, contextFilter]);
 
   const filtered = useMemo(() => {

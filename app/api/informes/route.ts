@@ -175,7 +175,7 @@ export async function GET(req: NextRequest) {
       supabase.from('periodos').select('id, codigo, nombre, fecha_inicio, fecha_fin, estado').order('fecha_inicio', { ascending: false }),
       supabase.from('contabilidad_categorias').select('*').eq('activa', true).order('orden_visual', { ascending: true }),
       supabase.from('compras_detalle').select('*').gte('fecha', desde).lte('fecha', hasta),
-      supabase.from('categorias_principales').select('*').eq('activa', true).order('orden_visual', { ascending: true }),
+      supabase.from('categorias_principales').select('*').order('orden_visual', { ascending: true }),
     ]);
 
     if (errOrd) throw errOrd;
@@ -446,9 +446,14 @@ export async function GET(req: NextRequest) {
       const cpMeta = prinId ? catPrincipalById.get(prinId) : null;
       const pKey = prinId || prinNombre;
       if (!jerarquiaMap.has(pKey)) {
+        const displayPrin = cpMeta
+          ? cpMeta.activa === false
+            ? `${cpMeta.nombre} (Inactiva)`
+            : cpMeta.nombre
+          : prinNombre;
         jerarquiaMap.set(pKey, {
           id: pKey,
-          nombre: cpMeta?.nombre || prinNombre,
+          nombre: displayPrin,
           naturaleza_gerencial: cpMeta?.naturaleza_gerencial || 'GASTO_OPERATIVO',
           orden_visual: Number(cpMeta?.orden_visual || 999),
           totalFacturas: 0,

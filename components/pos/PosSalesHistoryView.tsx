@@ -49,7 +49,7 @@ interface PosSalesHistoryViewProps {
 }
 
 type SubTab = 'FACTURAS' | 'TOTALIZADOS' | 'CONSUMOS';
-type QuickFilter = 'TODOS' | 'CONSUMO' | 'DEVOLUCIONES' | 'CREDITO';
+type QuickFilter = 'TODOS' | 'CRM' | 'CONSUMO' | 'DEVOLUCIONES' | 'CREDITO';
 
 function formatElapsedDuration(startIso?: string | null, endIso?: string | null): string | null {
   if (!startIso || !endIso) return null;
@@ -201,6 +201,7 @@ export default function PosSalesHistoryView({
   const ticketsFiltrados = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allTickets.filter((o) => {
+      if (quickFilter === 'CRM' && o.origen_pedido !== 'CRM') return false;
       if (quickFilter === 'CONSUMO' && o.metodo_pago !== 'CONSUMO_INTERNO') return false;
       if (quickFilter === 'CREDITO' && Number(o.pago_credito || 0) <= 0 && o.metodo_pago !== 'CREDITO') return false;
       if (quickFilter === 'DEVOLUCIONES' && !devolucionesPorOrden.has(o.id)) return false;
@@ -455,6 +456,7 @@ export default function PosSalesHistoryView({
             {(
               [
                 { id: 'TODOS', label: 'Todos' },
+                { id: 'CRM', label: 'Pedidos CRM' },
                 { id: 'CONSUMO', label: 'Solo Consumo' },
                 { id: 'DEVOLUCIONES', label: `Con Devolución (${devolucionesDia.length})` },
                 { id: 'CREDITO', label: 'Créditos' },
@@ -564,6 +566,11 @@ export default function PosSalesHistoryView({
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${badge.cls}`}>
                             {badge.label}
                           </span>
+                          {o.origen_pedido === 'CRM' && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-indigo-100 text-indigo-800 border border-indigo-300">
+                              CRM{o.crm_usuario_nombre ? ` · ${o.crm_usuario_nombre}` : ''}
+                            </span>
+                          )}
                           {isConsumo && (
                             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
                               CONSUMO
@@ -627,6 +634,11 @@ export default function PosSalesHistoryView({
                       <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-zinc-900 text-white">
                         {ordenActiva.metodo_pago}
                       </span>
+                      {ordenActiva.origen_pedido === 'CRM' && (
+                        <span className="px-2.5 py-0.5 rounded-md text-xs font-extrabold bg-indigo-100 text-indigo-900 border border-indigo-300">
+                          CRM{ordenActiva.crm_usuario_nombre ? ` · Gestor: ${ordenActiva.crm_usuario_nombre}` : ''}
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-600">
                       <span className="inline-flex items-center gap-1">

@@ -9,6 +9,8 @@ import {
   resolveClassificationForContext,
 } from '@/lib/categoryHierarchyEngine';
 import type { FacturaIAExtraida } from '@/types/categorias';
+import { computePurchaseConversion } from '@/lib/inventoryConversionEngine';
+import { applyPurchaseToCatalogAndKardex } from '@/services/kardexService';
 
 export const dynamic = 'force-dynamic';
 
@@ -88,9 +90,16 @@ export async function POST(req: NextRequest) {
       const lineasToInsert: Record<string, unknown>[] = [];
 
       for (const it of items) {
-        const cant = Number(it.cantidad || 1) || 1;
-        const costo = Number(it.costo_unitario || 0) || 0;
-        const total = Number(it.valor_compra ?? cant * costo) || 0;
+        const cantPres = Number(it.cantidad || 1) || 1;
+        const costoRaw = Number(it.costo_unitario || 0) || 0;
+        const total = Number(it.valor_compra ?? cantPres * costoRaw) || 0;
+        const conv = computePurchaseConversion({
+          cantidadPresentacion: cantPres,
+          unidadesPorPresentacion: 1,
+          valorTotalLinea: total,
+        });
+        const cant = conv.cantidadBase;
+        const costo = conv.costoUnitarioBase;
         subtotalItems += total;
 
         const resolvedClass = resolveClassificationForContext(flatOptions, {
@@ -149,6 +158,11 @@ export async function POST(req: NextRequest) {
           costo_unitario_kg: costo,
           valor_compra: total,
           costo_total: total,
+          presentacion_compra: 'UNIDAD',
+          unidades_por_presentacion: 1,
+          cantidad_presentacion: cant,
+          cantidad_base: cant,
+          costo_unitario_base: costo,
           origen: 'Importador IA',
           observaciones: fac.observaciones || null,
           periodo_id: targetPeriodo,
@@ -198,6 +212,31 @@ export async function POST(req: NextRequest) {
         await supabase.from('compras').delete().eq('id', compraId);
         errores.push(`${provRes.nombre}: ${errDet.message}`);
         continue;
+      }
+
+      for (const ln of lineasToInsert) {
+        if (ln.insumo_id) {
+          await applyPurchaseToCatalogAndKardex(supabase, {
+            insumoId: String(ln.insumo_id),
+            cantidadBase: Number(ln.cantidad_base || ln.cantidad || 0),
+            costoUnitarioBase: Number(ln.costo_unitario_base || ln.costo_unitario || 0),
+            fecha,
+            origenModulo: 'FACTURA_PROVEEDOR',
+            presentacionCompra: 'UNIDAD',
+            cantidadPresentacion: Number(ln.cantidad_presentacion || ln.cantidad || 0),
+            unidadesPorPresentacion: 1,
+            referenciaDocumento: finalNumeroFactura,
+            referenciaId: String(ln.id),
+            idempotencyKey: `compra_detalle:${ln.id}`,
+            observacion: `Importador IA · ${finalNumeroFactura} · ${provRes.nombre}`,
+            usuarioId: 'Importador IA',
+            numeroFacturaMeta: {
+              numero: finalNumeroFactura,
+              fecha,
+              proveedor: provRes.nombre,
+            },
+          });
+        }
       }
 
       existingSet.add(`${fecha}__${normalizeTextKey(provRes.nombre)}__${normalizeTextKey(finalNumeroFactura)}`);

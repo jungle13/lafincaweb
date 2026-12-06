@@ -5,6 +5,7 @@ import {
   ArrowDownCircle,
   ArrowRightLeft,
   ArrowUpCircle,
+  Bell,
   Bike,
   Boxes,
   ChefHat,
@@ -136,6 +137,8 @@ import PosCancelCommandedItemModal from '@/components/pos/PosCancelCommandedItem
 import PosManualDrawerModal from '@/components/pos/PosManualDrawerModal';
 import PosUncommandedKitchenModal from '@/components/pos/PosUncommandedKitchenModal';
 import PosLiveDuration from '@/components/pos/PosLiveDuration';
+import PosCrmOrdersModule from '@/components/pos/PosCrmOrdersModule';
+import type { CrmPedidoRecord } from '@/components/crm/CrmClientBitacoraView';
 import { discoverPrimaryServerOnSubnet } from '@/lib/comanderoLanClient';
 import { getTableWaiters } from '@/lib/staffFilters';
 import KitchenKanbanBoard from '@/components/cocina/KitchenKanbanBoard';
@@ -381,6 +384,8 @@ export default function PosAppShell({
     }
   });
   const [cajasAbiertasHoy, setCajasAbiertasHoy] = useState<string[]>([]);
+  const [pedidosCrm, setPedidosCrm] = useState<CrmPedidoRecord[]>([]);
+  const prevCrmPendientesRef = useRef<number>(0);
 
   const [showAsignarClienteModal, setShowAsignarClienteModal] = useState(false);
   const [asignarNombre, setAsignarNombre] = useState('');
@@ -720,6 +725,15 @@ export default function PosAppShell({
     if (Array.isArray(data.zonas)) setZonasReales(data.zonas as Array<{ id: string; nombre: string }>);
     if (Array.isArray(data.dispositivos)) setDispositivos(data.dispositivos as PosDispositivo[]);
     if (Array.isArray(data.cajasAbiertasHoy)) setCajasAbiertasHoy(data.cajasAbiertasHoy as string[]);
+    if (Array.isArray(data.pedidosCrm)) {
+      const list = data.pedidosCrm as CrmPedidoRecord[];
+      setPedidosCrm(list);
+      const pend = list.filter((p) => p.estado_operativo === 'PENDIENTE_CAJA').length;
+      if (pend > prevCrmPendientesRef.current && prevCrmPendientesRef.current >= 0) {
+        // Nuevo pedido CRM detectado
+      }
+      prevCrmPendientesRef.current = pend;
+    }
     setJornadaCerradaTotal(Boolean(data.jornadaCerradaTotal));
   }, []);
 
@@ -1004,7 +1018,7 @@ export default function PosAppShell({
   }, [fetchPosState]);
 
   useEffect(() => {
-    if (activeTab !== 'MESAS' && activeTab !== 'DOMICILIOS' && activeTab !== 'VENTAS_DIA') return;
+    if (activeTab !== 'MESAS' && activeTab !== 'DOMICILIOS' && activeTab !== 'CRM_PEDIDOS' && activeTab !== 'VENTAS_DIA') return;
     const timer = setInterval(() => {
       if (navigator.onLine) {
         void fetchPosState('live');
@@ -3760,11 +3774,18 @@ export default function PosAppShell({
       });
     }
     if (!isComanderoMode) {
+      const crmPend = pedidosCrm.filter((p) => p.estado_operativo === 'PENDIENTE_CAJA').length;
+      const crmTotal = pedidosCrm.filter((p) => p.estado_operativo !== 'COBRADO' && p.estado_operativo !== 'ANULADO').length;
+      mods.push({
+        key: 'CRM_PEDIDOS',
+        label: crmPend > 0 ? `Pedidos CRM (${crmPend} nuevo)` : `Pedidos CRM (${crmTotal})`,
+        icon: Bell,
+      });
       mods.push({ key: 'VENTAS_DIA', fKey: 'F5', label: 'Ventas / Dev.', icon: Receipt });
       mods.push({ key: 'CORTE', fKey: 'Shift+F4', label: 'Corte de Caja', icon: Lock });
     }
     return mods;
-  }, [isComanderoMode, posConfig.habilitaMesas, posConfig.habilitaDomicilios, mesas, ordenesDomicilio]);
+  }, [isComanderoMode, posConfig.habilitaMesas, posConfig.habilitaDomicilios, mesas, ordenesDomicilio, pedidosCrm]);
 
   const secondaryNavModules = useMemo(() => {
     const mods: Array<{ key: PosTab; fKey?: string; label: string; icon: typeof ScanBarcode }> = [];
@@ -5531,6 +5552,32 @@ export default function PosAppShell({
             ))}
           </div>
         </div>
+      )}
+
+      {activeTab === 'CRM_PEDIDOS' && !isComanderoMode && (
+        <PosCrmOrdersModule
+          pedidos={pedidosCrm}
+          currentCajaNombre={cajaNombre}
+          busyAction={busyAction}
+          onTomarPedidoEnCaja={async (ped) => {
+            setBusyAction(true);
+            try {
+              const res = await executePosAction('TOMAR_PEDIDO_CRM_EN_CAJA', {
+                pedido_id: ped.id,
+              });
+              if (res?.orden?.id) {
+                await fetchPosState('live');
+                setOrdenActivaId(res.orden.id);
+                setActiveTab('VENTAS');
+                notify('ok', `Pedido ${ped.codigo_pedido} abierto en caja.`);
+              }
+            } catch (e: unknown) {
+              notify('err', e instanceof Error ? e.message : 'No se pudo abrir el pedido CRM');
+            } finally {
+              setBusyAction(false);
+            }
+          }}
+        />
       )}
 
       {/* ==================== F3: PRODUCTOS ==================== */}
