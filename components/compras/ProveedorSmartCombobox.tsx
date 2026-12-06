@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Plus, Search, X } from 'lucide-react';
 import { posFetch } from '@/lib/posApiClient';
+import { normalizeInsumoKey, normalizeProveedorKey } from '@/lib/categoryHierarchyEngine';
 
 export interface ProveedorOption {
   id: string;
@@ -77,22 +78,27 @@ export default function ProveedorSmartCombobox({
   const list = externalProveedores ?? internalProvs;
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = normalizeInsumoKey(query);
     if (!q) return list.slice(0, 30);
     return list
       .filter(
         (p) =>
-          p.nombre.toLowerCase().includes(q) ||
+          normalizeInsumoKey(p.nombre).includes(q) ||
           (p.nit_cc && p.nit_cc.toLowerCase().includes(q)) ||
           (p.codigo && p.codigo.toLowerCase().includes(q))
       )
       .slice(0, 30);
   }, [list, query]);
 
-  const exactMatch = useMemo(
-    () => list.some((p) => p.nombre.trim().toLowerCase() === query.trim().toLowerCase()),
-    [list, query]
-  );
+  const exactMatch = useMemo(() => {
+    const qExact = normalizeInsumoKey(query);
+    const qCanon = normalizeProveedorKey(query);
+    return list.some(
+      (p) =>
+        normalizeInsumoKey(p.nombre) === qExact ||
+        (qCanon && normalizeProveedorKey(p.nombre) === qCanon)
+    );
+  }, [list, query]);
 
   const handleSelect = (prov: ProveedorOption) => {
     setQuery(prov.nombre);

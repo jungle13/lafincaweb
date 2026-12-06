@@ -9,6 +9,7 @@ export type ComprasViewMode =
   | 'FACTURAS'
   | 'PROVEEDOR'
   | 'INSUMO'
+  | 'INSUMO_DETALLE'
   | 'EGRESOS'
   | 'CARTERA';
 

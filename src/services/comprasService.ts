@@ -6,6 +6,8 @@ export interface CompraDetalleItem {
   insumo_id: string | null;
   fecha: string;
   numero_factura: string;
+  consecutivo_causacion?: string | null;
+  estado_pago_factura?: 'PENDIENTE' | 'PARCIAL' | 'PAGADO';
   proveedor: string;
   categoria: string;
   categoria_principal_id?: string | null;
@@ -159,27 +161,46 @@ export async function fetchComprasData(periodoId: string = 'per-2026-10'): Promi
       ordenMap.set(p.id, Number(p.orden_visual || 100));
     }
 
-    const lineas: CompraDetalleItem[] = (detallesData || []).map((d) => ({
-      id: d.id,
-      compra_id: d.compra_id,
-      insumo_id: d.insumo_id,
-      fecha: d.fecha,
-      numero_factura: d.numero_factura || 'S/N',
-      proveedor: d.proveedor || 'Proveedor General',
-      categoria: d.subcategoria_nombre || d.categoria || 'Sin Clasificar',
-      categoria_principal_id: d.categoria_principal_id || null,
-      categoria_principal_nombre: d.categoria_principal_nombre || 'SIN CATEGORÍA PRINCIPAL',
-      subcategoria_id: d.subcategoria_id || null,
-      subcategoria_nombre: d.subcategoria_nombre || d.categoria || 'Sin Subcategoría',
-      nombre_insumo: d.nombre_insumo || 'Insumo',
-      detalle: d.detalle || d.nombre_insumo,
-      cantidad: Number(d.cantidad || 0),
-      unidad: d.unidad || 'Und',
-      costo_unitario: Number(d.costo_unitario || 0),
-      valor_compra: Number(d.valor_compra || 0),
-      origen: d.origen || '',
-      observaciones: d.observaciones || '',
-    }));
+    const facturaMetaMap = new Map<
+      string,
+      { consecutivo_causacion: string | null; estado_pago: 'PENDIENTE' | 'PARCIAL' | 'PAGADO' }
+    >();
+    for (const f of facturasData || []) {
+      facturaMetaMap.set(f.id, {
+        consecutivo_causacion: f.consecutivo_causacion || null,
+        estado_pago: (String(f.estado_pago || 'PENDIENTE').toUpperCase() as
+          | 'PENDIENTE'
+          | 'PARCIAL'
+          | 'PAGADO'),
+      });
+    }
+
+    const lineas: CompraDetalleItem[] = (detallesData || []).map((d) => {
+      const fMeta = facturaMetaMap.get(d.compra_id);
+      return {
+        id: d.id,
+        compra_id: d.compra_id,
+        insumo_id: d.insumo_id,
+        fecha: d.fecha,
+        numero_factura: d.numero_factura || 'S/N',
+        consecutivo_causacion: fMeta?.consecutivo_causacion ?? null,
+        estado_pago_factura: fMeta?.estado_pago ?? 'PENDIENTE',
+        proveedor: d.proveedor || 'Proveedor General',
+        categoria: d.subcategoria_nombre || d.categoria || 'Sin Clasificar',
+        categoria_principal_id: d.categoria_principal_id || null,
+        categoria_principal_nombre: d.categoria_principal_nombre || 'SIN CATEGORÍA PRINCIPAL',
+        subcategoria_id: d.subcategoria_id || null,
+        subcategoria_nombre: d.subcategoria_nombre || d.categoria || 'Sin Subcategoría',
+        nombre_insumo: d.nombre_insumo || 'Insumo',
+        detalle: d.detalle || d.nombre_insumo,
+        cantidad: Number(d.cantidad || 0),
+        unidad: d.unidad || 'Und',
+        costo_unitario: Number(d.costo_unitario || 0),
+        valor_compra: Number(d.valor_compra || 0),
+        origen: d.origen || '',
+        observaciones: d.observaciones || '',
+      };
+    });
 
     const itemsByCompraId = new Map<string, CompraDetalleItem[]>();
     lineas.forEach((item) => {

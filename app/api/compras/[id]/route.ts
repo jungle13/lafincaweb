@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { assertPeriodOpen, resolvePeriodoIdFromFecha } from '@/lib/accountingPeriodGuard';
 import {
   ensureNormalizedCatalogItem,
+  ensureNormalizedProveedor,
   fetchHierarchyTree,
   resolveClassificationForContext,
 } from '@/lib/categoryHierarchyEngine';
@@ -116,14 +117,16 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     }
 
     const numeroFactura = String(body?.numero_factura || existing.numero_factura || existing.consecutivo_causacion || '').trim();
-    const proveedor = String(body?.proveedor || existing.proveedor || '').trim();
+    const rawProveedor = String(body?.proveedor || existing.proveedor || '').trim();
     const itemsInput = Array.isArray(body?.items) ? body.items : [];
-    if (!proveedor || itemsInput.length === 0) {
+    if (!rawProveedor || itemsInput.length === 0) {
       return NextResponse.json(
         { success: false, error: 'Proveedor y al menos un ítem son obligatorios.' },
         { status: 400 }
       );
     }
+    const provRes = await ensureNormalizedProveedor(supabase, { nombre: rawProveedor });
+    const proveedor = provRes.nombre;
 
     const subtotalItems = itemsInput.reduce(
       (acc: number, it: Record<string, unknown>) =>

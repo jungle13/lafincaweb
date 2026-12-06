@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   Edit2,
+  Eye,
   Trash2,
 } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
@@ -27,6 +28,9 @@ import {
 } from '@/lib/comprasExportEngine';
 import ComprasMonthSelectorView from '@/components/compras/ComprasMonthSelectorView';
 import ComprasRibbonToolbar from '@/components/compras/ComprasRibbonToolbar';
+import ComprasFilterSummaryBar from '@/components/compras/ComprasFilterSummaryBar';
+import FacturaQuickViewModal from '@/components/compras/FacturaQuickViewModal';
+import InsumoComprasMesView from '@/components/compras/InsumoComprasMesView';
 import ImportadorMasivoFacturasIAModal from '@/components/compras/ImportadorMasivoFacturasIAModal';
 import EmitirEgresoMasivoModal from '@/components/compras/EmitirEgresoMasivoModal';
 
@@ -63,16 +67,39 @@ function ComprasInner() {
   const [filterCategoria, setFilterCategoria] = useState('TODAS');
   const [filterProveedor, setFilterProveedor] = useState('TODOS');
   const [filterEstadoPago, setFilterEstadoPago] = useState<'TODOS' | 'PENDIENTE' | 'PARCIAL' | 'PAGADO'>('TODOS');
+  const [selectedInsumo, setSelectedInsumo] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<string>('fecha');
   const [sortAsc, setSortAsc] = useState(false);
 
-  // Expansión en vista categorías / proveedor y selección múltiple
+  // Expansión en vista categorías / selección múltiple
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
 
   // Modales
   const [iaOpen, setIaOpen] = useState(false);
   const [pagoMasivoOpen, setPagoMasivoOpen] = useState(false);
+  const [quickViewFactura, setQuickViewFactura] = useState<CompraFacturaGroup | null>(null);
+
+  // Sincronización inicial desde query params (deep links)
+  useEffect(() => {
+    const viewP = searchParams.get('view');
+    const provP = searchParams.get('proveedor');
+    const catP = searchParams.get('categoria');
+    const estP = searchParams.get('estado');
+    const insP = searchParams.get('insumo');
+    if (viewP && ['CATEGORIAS', 'FACTURAS', 'PROVEEDOR', 'INSUMO', 'EGRESOS', 'CARTERA'].includes(viewP)) {
+      setViewMode(viewP as ComprasViewMode);
+    }
+    if (provP) setFilterProveedor(provP);
+    if (catP) setFilterCategoria(catP);
+    if (estP && ['TODOS', 'PENDIENTE', 'PARCIAL', 'PAGADO'].includes(estP)) {
+      setFilterEstadoPago(estP as 'TODOS' | 'PENDIENTE' | 'PARCIAL' | 'PAGADO');
+    }
+    if (insP) {
+      setSelectedInsumo(insP);
+      setViewMode('INSUMO_DETALLE');
+    }
+  }, [searchParams]);
 
   const loadMeses = useCallback(async () => {
     setLoadingMeses(true);
@@ -195,38 +222,389 @@ function ComprasInner() {
   const filteredInsumos = useMemo(() => {
     const base = data?.insumos || [];
     const q = searchQuery.trim().toLowerCase();
-    return base.filter((i) => {
-      if (filterCategoria !== 'TODAS' && i.subcategoria_nombre !== filterCategoria) return false;
-      if (filterProveedor !== 'TODOS' && !i.proveedores.includes(filterProveedor)) return false;
-      if (q && !i.nombre_insumo.toLowerCase().includes(q) && !i.subcategoria_nombre.toLowerCase().includes(q)) {
-        return false;
+    const hasLineFilter =
+      filterProveedor !== 'TODOS' ||
+      filterEstadoPago !== 'TODOS' ||
+      Boolean(q) ||
+      filterCategoria !== 'TODAS';
+
+    if (!hasLineFilter) return base;
+
+    // Recalcular totales por insumo desde las líneas que cumplen los filtros activos
+    const insMap = new Map<
+      string,
+      {
+        nombre_insumo: string;
+        categoria: string;
+        categoria_principal_nombre: string;
+        subcategoria_nombre: string;
+        unidad: string;
+        cantidad_total: number;
+        total_dinero: number;
+        ultimo_costo: number;
+        ultima_fecha: string;
+        num_compras: number;
+        proveedores: Set<string>;
       }
-      return true;
-    });
-  }, [data, searchQuery, filterCategoria, filterProveedor]);
+    >();
+
+    for (const l of data?.lineas || []) {
+      if (filterProveedor !== 'TODOS' && l.proveedor !== filterProveedor) continue;
+      if (filterEstadoPago !== 'TODOS' && (l.estado_pago_factura || 'PENDIENTE') !== filterEstadoPago) {
+        continue;
+      }
+      if (
+        filterCategoria !== 'TODAS' &&
+        l.subcategoria_nombre !== filterCategoria &&
+        l.categoria_principal_nombre !== filterCategoria
+      ) {
+        continue;
+      }
+      if (q) {
+        const hit =
+          l.nombre_insumo.toLowerCase().includes(q) ||
+          (l.subcategoria_nombre || '').toLowerCase().includes(q) ||
+          l.proveedor.toLowerCase().includes(q) ||
+          l.numero_factura.toLowerCase().includes(q);
+        if (!hit) continue;
+      }
+
+      const key = `${l.nombre_insumo.toLowerCase()}__${(l.unidad || 'Und').toLowerCase()}`;
+      if (!insMap.has(key)) {
+        insMap.set(key, {
+          nombre_insumo: l.nombre_insumo,
+          categoria: l.subcategoria_nombre || l.categoria,
+          categoria_principal_nombre: l.categoria_principal_nombre || 'SIN CATEGORÍA PRINCIPAL',
+          subcategoria_nombre: l.subcategoria_nombre || l.categoria,
+          unidad: l.unidad || 'Und',
+          cantidad_total: 0,
+          total_dinero: 0,
+          ultimo_costo: l.costo_unitario,
+          ultima_fecha: l.fecha,
+          num_compras: 0,
+          proveedores: new Set(),
+        });
+      }
+      const entry = insMap.get(key)!;
+      entry.cantidad_total += Number(l.cantidad || 0);
+      entry.total_dinero += Number(l.valor_compra || 0);
+      entry.num_compras += 1;
+      entry.proveedores.add(l.proveedor);
+      if (l.fecha >= entry.ultima_fecha) {
+        entry.ultima_fecha = l.fecha;
+        entry.ultimo_costo = l.costo_unitario;
+      }
+    }
+
+    return Array.from(insMap.values())
+      .map((e) => ({
+        nombre_insumo: e.nombre_insumo,
+        categoria: e.categoria,
+        categoria_principal_nombre: e.categoria_principal_nombre,
+        subcategoria_nombre: e.subcategoria_nombre,
+        unidad: e.unidad,
+        cantidad_total: e.cantidad_total,
+        costo_promedio: e.cantidad_total > 0 ? Math.round(e.total_dinero / e.cantidad_total) : e.ultimo_costo,
+        ultimo_costo: e.ultimo_costo,
+        total_dinero: e.total_dinero,
+        num_compras: e.num_compras,
+        proveedores: Array.from(e.proveedores),
+        ultima_fecha: e.ultima_fecha,
+      }))
+      .sort((a, b) => b.total_dinero - a.total_dinero);
+  }, [data, searchQuery, filterCategoria, filterProveedor, filterEstadoPago]);
 
   const filteredCategorias = useMemo(() => {
     const base = data?.porCategoriaPrincipal || [];
     const q = searchQuery.trim().toLowerCase();
-    return base
-      .map((cp) => ({
-        ...cp,
-        subcategorias: cp.subcategorias.filter((s) => {
-          if (filterCategoria !== 'TODAS' && s.subcategoria_nombre !== filterCategoria && cp.categoria_principal_nombre !== filterCategoria) {
-            return false;
+    const facturaRatioMap = new Map<string, number>();
+    for (const f of data?.facturas || []) {
+      const ratio = f.valor_total > 0 ? f.valor_pagado / f.valor_total : f.estado_pago === 'PAGADO' ? 1 : 0;
+      facturaRatioMap.set(f.id, ratio);
+    }
+
+    // Si no hay filtros de proveedor, estado o búsqueda, usar resumen pre-calculado filtrando categoría
+    if (filterProveedor === 'TODOS' && filterEstadoPago === 'TODOS' && !q) {
+      if (filterCategoria === 'TODAS') return base;
+      return base
+        .map((cp) => {
+          if (cp.categoria_principal_nombre === filterCategoria) return cp;
+          const subs = cp.subcategorias.filter((s) => s.subcategoria_nombre === filterCategoria);
+          const total_causado = subs.reduce((a, s) => a + s.total_causado, 0);
+          const total_pagado = subs.reduce((a, s) => a + s.total_pagado, 0);
+          return {
+            ...cp,
+            num_items: subs.reduce((a, s) => a + s.num_items, 0),
+            total_causado,
+            total_pagado,
+            saldo_pendiente: Math.max(0, total_causado - total_pagado),
+            subcategorias: subs,
+          };
+        })
+        .filter((cp) => cp.subcategorias.length > 0);
+    }
+
+    // Recalcular categorías en vivo según proveedor / estado / búsqueda
+    const prinMap = new Map<
+      string,
+      {
+        categoria_principal_id: string | null;
+        categoria_principal_nombre: string;
+        orden_visual: number;
+        total_causado: number;
+        total_pagado: number;
+        num_items: number;
+        subs: Map<
+          string,
+          {
+            subcategoria_id: string | null;
+            subcategoria_nombre: string;
+            num_items: number;
+            total_causado: number;
+            total_pagado: number;
+            saldo_pendiente: number;
+            items: NonNullable<ComprasResponse['lineas']>;
           }
-          if (q) {
-            return (
-              s.subcategoria_nombre.toLowerCase().includes(q) ||
-              cp.categoria_principal_nombre.toLowerCase().includes(q) ||
-              s.items.some((it) => it.nombre_insumo.toLowerCase().includes(q) || it.proveedor.toLowerCase().includes(q))
-            );
-          }
-          return true;
-        }),
+        >;
+      }
+    >();
+
+    for (const l of data?.lineas || []) {
+      if (filterProveedor !== 'TODOS' && l.proveedor !== filterProveedor) continue;
+      if (filterEstadoPago !== 'TODOS' && (l.estado_pago_factura || 'PENDIENTE') !== filterEstadoPago) {
+        continue;
+      }
+      const pNombre = l.categoria_principal_nombre || 'SIN CATEGORÍA PRINCIPAL';
+      const sNombre = l.subcategoria_nombre || l.categoria || 'Sin Subcategoría';
+      if (filterCategoria !== 'TODAS' && sNombre !== filterCategoria && pNombre !== filterCategoria) {
+        continue;
+      }
+      if (q) {
+        const hit =
+          sNombre.toLowerCase().includes(q) ||
+          pNombre.toLowerCase().includes(q) ||
+          l.nombre_insumo.toLowerCase().includes(q) ||
+          l.proveedor.toLowerCase().includes(q);
+        if (!hit) continue;
+      }
+
+      if (!prinMap.has(pNombre)) {
+        const meta = base.find((b) => b.categoria_principal_nombre === pNombre);
+        prinMap.set(pNombre, {
+          categoria_principal_id: l.categoria_principal_id || null,
+          categoria_principal_nombre: pNombre,
+          orden_visual: meta?.orden_visual ?? 500,
+          total_causado: 0,
+          total_pagado: 0,
+          num_items: 0,
+          subs: new Map(),
+        });
+      }
+      const pEntry = prinMap.get(pNombre)!;
+      const pagadoItem = Math.round(l.valor_compra * (facturaRatioMap.get(l.compra_id) ?? 0));
+      pEntry.total_causado += l.valor_compra;
+      pEntry.total_pagado += pagadoItem;
+      pEntry.num_items += 1;
+
+      if (!pEntry.subs.has(sNombre)) {
+        pEntry.subs.set(sNombre, {
+          subcategoria_id: l.subcategoria_id || null,
+          subcategoria_nombre: sNombre,
+          num_items: 0,
+          total_causado: 0,
+          total_pagado: 0,
+          saldo_pendiente: 0,
+          items: [],
+        });
+      }
+      const sEntry = pEntry.subs.get(sNombre)!;
+      sEntry.num_items += 1;
+      sEntry.total_causado += l.valor_compra;
+      sEntry.total_pagado += pagadoItem;
+      sEntry.saldo_pendiente = Math.max(0, sEntry.total_causado - sEntry.total_pagado);
+      sEntry.items.push(l);
+    }
+
+    return Array.from(prinMap.values())
+      .map((p) => ({
+        categoria_principal_id: p.categoria_principal_id,
+        categoria_principal_nombre: p.categoria_principal_nombre,
+        orden_visual: p.orden_visual,
+        total_causado: p.total_causado,
+        total_pagado: p.total_pagado,
+        saldo_pendiente: Math.max(0, p.total_causado - p.total_pagado),
+        num_items: p.num_items,
+        subcategorias: Array.from(p.subs.values()).sort((a, b) => b.total_causado - a.total_causado),
       }))
-      .filter((cp) => cp.subcategorias.length > 0);
-  }, [data, searchQuery, filterCategoria]);
+      .sort((a, b) => a.orden_visual - b.orden_visual);
+  }, [data, searchQuery, filterCategoria, filterProveedor, filterEstadoPago]);
+
+  const filteredProveedores = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (data?.porProveedor || []).filter(
+      (p) =>
+        (filterProveedor === 'TODOS' || p.proveedor === filterProveedor) &&
+        (!q || p.proveedor.toLowerCase().includes(q))
+    );
+  }, [data, filterProveedor, searchQuery]);
+
+  const filteredEgresos = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return egresos.filter((e) => {
+      if (filterProveedor !== 'TODOS' && e.proveedor_nombre !== filterProveedor) return false;
+      if (q) {
+        const hit =
+          e.consecutivo.toLowerCase().includes(q) ||
+          e.proveedor_nombre.toLowerCase().includes(q) ||
+          e.facturas_texto.toLowerCase().includes(q) ||
+          e.medio_pago.toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [egresos, filterProveedor, searchQuery]);
+
+  const filteredInsumoDetalleLineas = useMemo(() => {
+    if (!selectedInsumo) return [];
+    const target = selectedInsumo.toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
+    return (data?.lineas || []).filter((l) => {
+      if (l.nombre_insumo.toLowerCase() !== target) return false;
+      if (filterProveedor !== 'TODOS' && l.proveedor !== filterProveedor) return false;
+      if (filterEstadoPago !== 'TODOS' && (l.estado_pago_factura || 'PENDIENTE') !== filterEstadoPago) {
+        return false;
+      }
+      if (
+        filterCategoria !== 'TODAS' &&
+        l.subcategoria_nombre !== filterCategoria &&
+        l.categoria_principal_nombre !== filterCategoria
+      ) {
+        return false;
+      }
+      if (q) {
+        const hit =
+          l.numero_factura.toLowerCase().includes(q) ||
+          l.proveedor.toLowerCase().includes(q) ||
+          (l.detalle || '').toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [data, selectedInsumo, filterProveedor, filterEstadoPago, filterCategoria, searchQuery]);
+
+  const hasActiveFilter =
+    Boolean(searchQuery.trim()) ||
+    filterCategoria !== 'TODAS' ||
+    filterProveedor !== 'TODOS' ||
+    filterEstadoPago !== 'TODOS' ||
+    viewMode === 'CARTERA' ||
+    viewMode === 'INSUMO_DETALLE';
+
+  // Totales dinámicos según la vista y los filtros aplicados
+  const activeTotals = useMemo(() => {
+    if (viewMode === 'FACTURAS' || viewMode === 'CARTERA') {
+      const causado = filteredFacturas.reduce((a, f) => a + f.valor_total, 0);
+      const pagado = filteredFacturas.reduce((a, f) => a + f.valor_pagado, 0);
+      const pendiente = filteredFacturas.reduce((a, f) => a + f.saldo_pendiente, 0);
+      return {
+        countLabel: `${filteredFacturas.length} factura(s)`,
+        causado,
+        pagado,
+        pendiente,
+        showPago: true,
+      };
+    }
+    if (viewMode === 'PROVEEDOR') {
+      const causado = filteredProveedores.reduce((a, p) => a + p.total_causado, 0);
+      const pagado = filteredProveedores.reduce((a, p) => a + p.total_pagado, 0);
+      const pendiente = filteredProveedores.reduce((a, p) => a + p.saldo_pendiente, 0);
+      return {
+        countLabel: `${filteredProveedores.length} proveedor(es)`,
+        causado,
+        pagado,
+        pendiente,
+        showPago: true,
+      };
+    }
+    if (viewMode === 'INSUMO') {
+      const causado = filteredInsumos.reduce((a, i) => a + i.total_dinero, 0);
+      return {
+        countLabel: `${filteredInsumos.length} insumo(s)`,
+        causado,
+        pagado: null,
+        pendiente: null,
+        showPago: false,
+      };
+    }
+    if (viewMode === 'INSUMO_DETALLE') {
+      const causado = filteredInsumoDetalleLineas.reduce((a, l) => a + Number(l.valor_compra || 0), 0);
+      return {
+        countLabel: `${filteredInsumoDetalleLineas.length} compra(s)`,
+        causado,
+        pagado: null,
+        pendiente: null,
+        showPago: false,
+      };
+    }
+    if (viewMode === 'EGRESOS') {
+      const causado = filteredEgresos.reduce((a, e) => a + e.valor_total, 0);
+      return {
+        countLabel: `${filteredEgresos.length} comprobante(s)`,
+        causado,
+        pagado: null,
+        pendiente: null,
+        showPago: false,
+      };
+    }
+    // CATEGORIAS
+    const causado = filteredCategorias.reduce((a, c) => a + c.total_causado, 0);
+    const pagado = filteredCategorias.reduce((a, c) => a + c.total_pagado, 0);
+    const pendiente = filteredCategorias.reduce((a, c) => a + c.saldo_pendiente, 0);
+    const totalSubs = filteredCategorias.reduce((a, c) => a + c.subcategorias.length, 0);
+    return {
+      countLabel: `${totalSubs} subcategoría(s)`,
+      causado,
+      pagado,
+      pendiente,
+      showPago: true,
+    };
+  }, [
+    viewMode,
+    filteredFacturas,
+    filteredProveedores,
+    filteredInsumos,
+    filteredInsumoDetalleLineas,
+    filteredEgresos,
+    filteredCategorias,
+  ]);
+
+  const handleDrillProveedor = useCallback((proveedor: string) => {
+    setFilterProveedor(proveedor);
+    setSelectedInsumo(null);
+    setViewMode('FACTURAS');
+  }, []);
+
+  const handleDrillCategoria = useCallback((catOrSub: string) => {
+    setFilterCategoria(catOrSub);
+    setSelectedInsumo(null);
+    setViewMode('INSUMO');
+  }, []);
+
+  const handleDrillInsumo = useCallback((insumoNombre: string) => {
+    setSelectedInsumo(insumoNombre);
+    setViewMode('INSUMO_DETALLE');
+  }, []);
+
+  const handleClearAllFilters = useCallback(() => {
+    setSearchQuery('');
+    setFilterCategoria('TODAS');
+    setFilterProveedor('TODOS');
+    setFilterEstadoPago('TODOS');
+    if (viewMode === 'INSUMO_DETALLE') {
+      setSelectedInsumo(null);
+      setViewMode('INSUMO');
+    }
+  }, [viewMode]);
 
   const selectedFacturasList = useMemo(
     () => (data?.facturas || []).filter((f) => selectedIds[f.id] && f.saldo_pendiente > 0),
@@ -290,20 +668,38 @@ function ComprasInner() {
             </div>
           </div>
 
-          {/* KPIs compactos */}
+          {/* KPIs compactos (reactivos al filtro activo) */}
           {data && (
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
               <div className="px-3 py-1.5 bg-white border border-neutral-200">
-                <span className="text-neutral-500">Causado: </span>
-                <b className="font-mono text-neutral-900">${formatMoney(data.kpis.totalDinero)}</b>
+                <span className="text-neutral-500">
+                  {hasActiveFilter ? 'Filtrado: ' : 'Causado: '}
+                </span>
+                <b className="font-mono text-neutral-900">
+                  ${formatMoney(hasActiveFilter ? activeTotals.causado : data.kpis.totalDinero)}
+                </b>
               </div>
               <div className="px-3 py-1.5 bg-white border border-neutral-200">
                 <span className="text-neutral-500">Pagado: </span>
-                <b className="font-mono text-emerald-700">${formatMoney(data.kpis.totalPagado)}</b>
+                <b className="font-mono text-emerald-700">
+                  $
+                  {formatMoney(
+                    hasActiveFilter && activeTotals.pagado !== null
+                      ? activeTotals.pagado
+                      : data.kpis.totalPagado
+                  )}
+                </b>
               </div>
               <div className="px-3 py-1.5 bg-white border border-neutral-200">
                 <span className="text-neutral-500">Por Pagar: </span>
-                <b className="font-mono text-amber-700">${formatMoney(data.kpis.saldoPendiente)}</b>
+                <b className="font-mono text-amber-700">
+                  $
+                  {formatMoney(
+                    hasActiveFilter && activeTotals.pendiente !== null
+                      ? activeTotals.pendiente
+                      : data.kpis.saldoPendiente
+                  )}
+                </b>
               </div>
             </div>
           )}
@@ -311,8 +707,11 @@ function ComprasInner() {
 
         {/* Cinta Ribbon Colapsable */}
         <ComprasRibbonToolbar
-          viewMode={viewMode}
-          onChangeViewMode={setViewMode}
+          viewMode={viewMode === 'INSUMO_DETALLE' ? 'INSUMO' : viewMode}
+          onChangeViewMode={(nextView) => {
+            setSelectedInsumo(null);
+            setViewMode(nextView);
+          }}
           columns={viewMode === 'FACTURAS' || viewMode === 'CARTERA' ? columns : []}
           onToggleColumn={(id) =>
             setColumns((prev) => prev.map((c) => (c.id === id ? { ...c, visible: !c.visible } : c)))
@@ -359,6 +758,28 @@ function ComprasInner() {
           </div>
         ) : !data ? null : (
           <>
+            <ComprasFilterSummaryBar
+              searchQuery={searchQuery}
+              filterCategoria={filterCategoria}
+              filterProveedor={filterProveedor}
+              filterEstadoPago={filterEstadoPago}
+              selectedInsumo={viewMode === 'INSUMO_DETALLE' ? selectedInsumo : null}
+              onlyCartera={viewMode === 'CARTERA'}
+              countLabel={activeTotals.countLabel}
+              totalCausado={activeTotals.causado}
+              totalPagado={activeTotals.pagado}
+              saldoPendiente={activeTotals.pendiente}
+              onClearSearch={() => setSearchQuery('')}
+              onClearCategoria={() => setFilterCategoria('TODAS')}
+              onClearProveedor={() => setFilterProveedor('TODOS')}
+              onClearEstadoPago={() => setFilterEstadoPago('TODOS')}
+              onClearInsumo={() => {
+                setSelectedInsumo(null);
+                setViewMode('INSUMO');
+              }}
+              onClearAll={handleClearAllFilters}
+            />
+
             {/* VISTA 1: POR CATEGORÍAS Y SUBCATEGORÍAS */}
             {viewMode === 'CATEGORIAS' && (
               <div className="space-y-3">
@@ -367,83 +788,109 @@ function ComprasInner() {
                     No hay registros para los filtros seleccionados.
                   </div>
                 ) : (
-                  filteredCategorias.map((cp) => {
-                    const isOpen = expandedKeys[cp.categoria_principal_nombre] ?? true;
-                    return (
-                      <div key={cp.categoria_principal_nombre} className="bg-white border border-neutral-200">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedKeys((p) => ({
-                              ...p,
-                              [cp.categoria_principal_nombre]: !isOpen,
-                            }))
-                          }
-                          className="w-full px-4 py-2.5 bg-neutral-50 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-neutral-100"
-                        >
-                          <div className="flex items-center gap-2">
-                            {isOpen ? (
-                              <ChevronDown className="w-4 h-4 text-neutral-500" />
-                            ) : (
-                              <ChevronRight className="w-4 h-4 text-neutral-500" />
-                            )}
-                            <span className="text-[13px] font-bold text-neutral-900">
-                              {cp.categoria_principal_nombre}
-                            </span>
-                            <span className="text-[11px] text-neutral-500">({cp.num_items} ítems)</span>
+                  <>
+                    {filteredCategorias.map((cp) => {
+                      const isOpen = expandedKeys[cp.categoria_principal_nombre] ?? true;
+                      return (
+                        <div key={cp.categoria_principal_nombre} className="bg-white border border-neutral-200">
+                          <div className="w-full px-4 py-2.5 bg-neutral-50 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedKeys((p) => ({
+                                    ...p,
+                                    [cp.categoria_principal_nombre]: !isOpen,
+                                  }))
+                                }
+                                className="p-0.5 text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                                title={isOpen ? 'Contraer' : 'Expandir'}
+                              >
+                                {isOpen ? (
+                                  <ChevronDown className="w-4 h-4" />
+                                ) : (
+                                  <ChevronRight className="w-4 h-4" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDrillCategoria(cp.categoria_principal_nombre)}
+                                className="text-[13px] font-bold text-neutral-900 hover:text-sky-700 hover:underline cursor-pointer text-left"
+                                title="Ver todos los insumos de esta categoría"
+                              >
+                                {cp.categoria_principal_nombre}
+                              </button>
+                              <span className="text-[11px] text-neutral-500">({cp.num_items} ítems)</span>
+                            </div>
+                            <div className="flex items-center gap-4 text-[12px] font-mono">
+                              <span>
+                                Causado: <b>${formatMoney(cp.total_causado)}</b>
+                              </span>
+                              <span className="text-emerald-700">
+                                Pagado: <b>${formatMoney(cp.total_pagado)}</b>
+                              </span>
+                              <span className="text-amber-700">
+                                Por pagar: <b>${formatMoney(cp.saldo_pendiente)}</b>
+                              </span>
+                            </div>
                           </div>
-                          <div className="flex items-center gap-4 text-[12px] font-mono">
-                            <span>
-                              Causado: <b>${formatMoney(cp.total_causado)}</b>
-                            </span>
-                            <span className="text-emerald-700">
-                              Pagado: <b>${formatMoney(cp.total_pagado)}</b>
-                            </span>
-                            <span className="text-amber-700">
-                              Por pagar: <b>${formatMoney(cp.saldo_pendiente)}</b>
-                            </span>
-                          </div>
-                        </button>
 
-                        {isOpen && (
-                          <div className="overflow-x-auto">
-                            <table className="w-full text-[12.5px]">
-                              <thead>
-                                <tr className="border-b border-neutral-200 text-neutral-500 text-[11px] uppercase bg-white">
-                                  <th className="py-2 px-4 text-left font-semibold">Subcategoría</th>
-                                  <th className="py-2 px-3 text-right font-semibold">Ítems</th>
-                                  <th className="py-2 px-3 text-right font-semibold">Total Causado</th>
-                                  <th className="py-2 px-3 text-right font-semibold">Total Pagado</th>
-                                  <th className="py-2 px-4 text-right font-semibold">Saldo Pendiente</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-neutral-100">
-                                {cp.subcategorias.map((sub) => (
-                                  <tr key={sub.subcategoria_nombre} className="hover:bg-neutral-50">
-                                    <td className="py-2 px-4 font-medium text-neutral-800">
-                                      {sub.subcategoria_nombre}
-                                    </td>
-                                    <td className="py-2 px-3 text-right font-mono text-neutral-600">
-                                      {sub.num_items}
-                                    </td>
-                                    <td className="py-2 px-3 text-right font-mono font-semibold">
-                                      ${formatMoney(sub.total_causado)}
-                                    </td>
-                                    <td className="py-2 px-3 text-right font-mono text-emerald-700">
-                                      ${formatMoney(sub.total_pagado)}
-                                    </td>
-                                    <td className="py-2 px-4 text-right font-mono text-amber-700">
-                                      ${formatMoney(sub.saldo_pendiente)}
-                                    </td>
+                          {isOpen && (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-[12.5px]">
+                                <thead>
+                                  <tr className="border-b border-neutral-200 text-neutral-500 text-[11px] uppercase bg-white">
+                                    <th className="py-2 px-4 text-left font-semibold">Subcategoría</th>
+                                    <th className="py-2 px-3 text-right font-semibold">Ítems</th>
+                                    <th className="py-2 px-3 text-right font-semibold">Total Causado</th>
+                                    <th className="py-2 px-3 text-right font-semibold">Total Pagado</th>
+                                    <th className="py-2 px-4 text-right font-semibold">Saldo Pendiente</th>
                                   </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
+                                </thead>
+                                <tbody className="divide-y divide-neutral-100">
+                                  {cp.subcategorias.map((sub) => (
+                                    <tr key={sub.subcategoria_nombre} className="hover:bg-neutral-50">
+                                      <td className="py-2 px-4 font-medium">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDrillCategoria(sub.subcategoria_nombre)}
+                                          className="text-neutral-800 hover:text-sky-700 hover:underline font-semibold cursor-pointer text-left"
+                                          title="Ver insumos comprados de esta categoría"
+                                        >
+                                          {sub.subcategoria_nombre}
+                                        </button>
+                                      </td>
+                                      <td className="py-2 px-3 text-right font-mono text-neutral-600">
+                                        {sub.num_items}
+                                      </td>
+                                      <td className="py-2 px-3 text-right font-mono font-semibold">
+                                        ${formatMoney(sub.total_causado)}
+                                      </td>
+                                      <td className="py-2 px-3 text-right font-mono text-emerald-700">
+                                        ${formatMoney(sub.total_pagado)}
+                                      </td>
+                                      <td className="py-2 px-4 text-right font-mono text-amber-700">
+                                        ${formatMoney(sub.saldo_pendiente)}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    <div className="bg-white border border-neutral-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12.5px] font-bold">
+                      <span className="text-neutral-700">Total Categorías Mostradas:</span>
+                      <div className="flex items-center gap-4 font-mono">
+                        <span className="text-neutral-950">Causado: ${formatMoney(activeTotals.causado)}</span>
+                        <span className="text-emerald-700">Pagado: ${formatMoney(activeTotals.pagado ?? 0)}</span>
+                        <span className="text-amber-700">Por Pagar: ${formatMoney(activeTotals.pendiente ?? 0)}</span>
                       </div>
-                    );
-                  })
+                    </div>
+                  </>
                 )}
               </div>
             )}
@@ -545,9 +992,29 @@ function ComprasInner() {
                           </td>
                         )}
                         {isColVisible('numero_factura') && (
-                          <td className="py-2 px-3 font-semibold text-neutral-900">{f.numero_factura}</td>
+                          <td className="py-2 px-3 font-semibold text-neutral-900">
+                            <button
+                              type="button"
+                              onClick={() => setQuickViewFactura(f)}
+                              className="text-left text-neutral-900 underline decoration-neutral-300 hover:text-sky-700 hover:decoration-sky-600 cursor-pointer"
+                              title="Vista rápida de factura e insumos"
+                            >
+                              {f.numero_factura}
+                            </button>
+                          </td>
                         )}
-                        {isColVisible('proveedor') && <td className="py-2 px-3">{f.proveedor}</td>}
+                        {isColVisible('proveedor') && (
+                          <td className="py-2 px-3">
+                            <button
+                              type="button"
+                              onClick={() => handleDrillProveedor(f.proveedor)}
+                              className="text-left hover:text-sky-700 hover:underline cursor-pointer"
+                              title="Filtrar todas las facturas de este proveedor"
+                            >
+                              {f.proveedor}
+                            </button>
+                          </td>
+                        )}
                         {isColVisible('clasificacion') && (
                           <td className="py-2 px-3 text-neutral-600">{f.categoria}</td>
                         )}
@@ -585,7 +1052,14 @@ function ComprasInner() {
                         <td className="py-2 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             <Link
-                              href={`/compras/${f.id}/editar`}
+                              href={`/compras/${f.id}?periodo=${encodeURIComponent(periodoParam)}`}
+                              className="p-1 text-neutral-500 hover:text-sky-700"
+                              title="Ver factura"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </Link>
+                            <Link
+                              href={`/compras/${f.id}/editar?periodo=${encodeURIComponent(periodoParam)}`}
                               className="p-1 text-neutral-500 hover:text-neutral-900"
                               title="Editar"
                             >
@@ -594,7 +1068,7 @@ function ComprasInner() {
                             <button
                               type="button"
                               onClick={() => handleDeleteFactura(f)}
-                              className="p-1 text-neutral-400 hover:text-rose-600"
+                              className="p-1 text-neutral-400 hover:text-rose-600 cursor-pointer"
                               title="Eliminar"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -604,6 +1078,42 @@ function ComprasInner() {
                       </tr>
                     ))}
                   </tbody>
+                  {filteredFacturas.length > 0 && (
+                    <tfoot>
+                      <tr className="bg-neutral-50 border-t border-neutral-200 font-bold text-[12.5px]">
+                        <td
+                          colSpan={
+                            1 +
+                            (isColVisible('fecha') ? 1 : 0) +
+                            (isColVisible('doc_soporte') ? 1 : 0) +
+                            (isColVisible('numero_factura') ? 1 : 0) +
+                            (isColVisible('proveedor') ? 1 : 0) +
+                            (isColVisible('clasificacion') ? 1 : 0)
+                          }
+                          className="py-2.5 px-3 text-right text-neutral-700"
+                        >
+                          Totales ({filteredFacturas.length} facturas):
+                        </td>
+                        {isColVisible('valor_total') && (
+                          <td className="py-2.5 px-3 text-right font-mono text-neutral-950">
+                            ${formatMoney(activeTotals.causado)}
+                          </td>
+                        )}
+                        {isColVisible('valor_pagado') && (
+                          <td className="py-2.5 px-3 text-right font-mono text-emerald-700">
+                            ${formatMoney(activeTotals.pagado ?? 0)}
+                          </td>
+                        )}
+                        {isColVisible('saldo_pendiente') && (
+                          <td className="py-2.5 px-3 text-right font-mono text-amber-700">
+                            ${formatMoney(activeTotals.pendiente ?? 0)}
+                          </td>
+                        )}
+                        {isColVisible('estado_pago') && <td />}
+                        <td />
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
             )}
@@ -622,29 +1132,52 @@ function ComprasInner() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
-                    {data.porProveedor
-                      .filter(
-                        (p) =>
-                          (filterProveedor === 'TODOS' || p.proveedor === filterProveedor) &&
-                          (!searchQuery.trim() ||
-                            p.proveedor.toLowerCase().includes(searchQuery.trim().toLowerCase()))
-                      )
-                      .map((p) => (
-                        <tr key={p.proveedor} className="hover:bg-neutral-50">
-                          <td className="py-2.5 px-4 font-semibold text-neutral-900">{p.proveedor}</td>
-                          <td className="py-2.5 px-3 text-right font-mono">{p.num_facturas}</td>
-                          <td className="py-2.5 px-3 text-right font-mono font-semibold">
-                            ${formatMoney(p.total_causado)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono text-emerald-700">
-                            ${formatMoney(p.total_pagado)}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono text-amber-700">
-                            ${formatMoney(p.saldo_pendiente)}
-                          </td>
-                        </tr>
-                      ))}
+                    {filteredProveedores.map((p) => (
+                      <tr key={p.proveedor} className="hover:bg-neutral-50">
+                        <td className="py-2.5 px-4 font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => handleDrillProveedor(p.proveedor)}
+                            className="text-left text-neutral-900 hover:text-sky-700 hover:underline cursor-pointer"
+                            title="Ver facturas de este proveedor"
+                          >
+                            {p.proveedor}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono">{p.num_facturas}</td>
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold">
+                          ${formatMoney(p.total_causado)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-emerald-700">
+                          ${formatMoney(p.total_pagado)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono text-amber-700">
+                          ${formatMoney(p.saldo_pendiente)}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
+                  {filteredProveedores.length > 0 && (
+                    <tfoot>
+                      <tr className="bg-neutral-50 border-t border-neutral-200 font-bold text-[12.5px]">
+                        <td className="py-2.5 px-4 text-right text-neutral-700">
+                          Totales ({filteredProveedores.length} proveedores):
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono">
+                          {filteredProveedores.reduce((a, p) => a + p.num_facturas, 0)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-neutral-950">
+                          ${formatMoney(activeTotals.causado)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-emerald-700">
+                          ${formatMoney(activeTotals.pagado ?? 0)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono text-amber-700">
+                          ${formatMoney(activeTotals.pendiente ?? 0)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
             )}
@@ -667,8 +1200,25 @@ function ComprasInner() {
                   <tbody className="divide-y divide-neutral-100">
                     {filteredInsumos.map((i, idx) => (
                       <tr key={`${i.nombre_insumo}-${idx}`} className="hover:bg-neutral-50">
-                        <td className="py-2.5 px-4 font-semibold text-neutral-900">{i.nombre_insumo}</td>
-                        <td className="py-2.5 px-3 text-neutral-600">{i.subcategoria_nombre}</td>
+                        <td className="py-2.5 px-4 font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => handleDrillInsumo(i.nombre_insumo)}
+                            className="text-left text-neutral-900 hover:text-sky-700 hover:underline cursor-pointer"
+                            title="Ver todas las compras de este insumo en el mes"
+                          >
+                            {i.nombre_insumo}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-3 text-neutral-600">
+                          <button
+                            type="button"
+                            onClick={() => handleDrillCategoria(i.subcategoria_nombre)}
+                            className="hover:text-sky-700 hover:underline cursor-pointer"
+                          >
+                            {i.subcategoria_nombre}
+                          </button>
+                        </td>
                         <td className="py-2.5 px-3 text-right font-mono">
                           {Number(i.cantidad_total.toFixed(2))}
                         </td>
@@ -681,8 +1231,35 @@ function ComprasInner() {
                       </tr>
                     ))}
                   </tbody>
+                  {filteredInsumos.length > 0 && (
+                    <tfoot>
+                      <tr className="bg-neutral-50 border-t border-neutral-200 font-bold text-[12.5px]">
+                        <td colSpan={6} className="py-2.5 px-4 text-right text-neutral-700">
+                          Total Insumos Filtrados ({filteredInsumos.length}):
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono text-neutral-950">
+                          ${formatMoney(activeTotals.causado)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
+            )}
+
+            {/* VISTA 4B: HISTORIAL DE COMPRAS DEL INSUMO EN EL MES */}
+            {viewMode === 'INSUMO_DETALLE' && selectedInsumo && (
+              <InsumoComprasMesView
+                insumoNombre={selectedInsumo}
+                mesNombre={activeMesNombre}
+                periodoId={periodoParam}
+                lineas={filteredInsumoDetalleLineas}
+                onBack={() => {
+                  setSelectedInsumo(null);
+                  setViewMode('INSUMO');
+                }}
+                onSelectProveedor={handleDrillProveedor}
+              />
             )}
 
             {/* VISTA 5: COMPROBANTES DE EGRESO */}
@@ -700,20 +1277,28 @@ function ComprasInner() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
-                    {egresos.length === 0 ? (
+                    {filteredEgresos.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="py-8 text-center text-neutral-500">
-                          No hay comprobantes de egreso en {activeMesNombre}.
+                          No hay comprobantes de egreso en {activeMesNombre} con los filtros actuales.
                         </td>
                       </tr>
                     ) : (
-                      egresos.map((e, idx) => (
+                      filteredEgresos.map((e, idx) => (
                         <tr key={`${e.consecutivo}-${idx}`} className="hover:bg-neutral-50">
                           <td className="py-2.5 px-4 font-mono font-bold text-neutral-900">
                             {e.consecutivo}
                           </td>
                           <td className="py-2.5 px-3">{e.fecha_pago}</td>
-                          <td className="py-2.5 px-3 font-medium">{e.proveedor_nombre}</td>
+                          <td className="py-2.5 px-3 font-medium">
+                            <button
+                              type="button"
+                              onClick={() => handleDrillProveedor(e.proveedor_nombre)}
+                              className="text-left hover:text-sky-700 hover:underline cursor-pointer"
+                            >
+                              {e.proveedor_nombre}
+                            </button>
+                          </td>
                           <td className="py-2.5 px-3 text-neutral-600">
                             {e.medio_pago} {e.banco_cuenta ? `· ${e.banco_cuenta}` : ''}
                           </td>
@@ -725,6 +1310,18 @@ function ComprasInner() {
                       ))
                     )}
                   </tbody>
+                  {filteredEgresos.length > 0 && (
+                    <tfoot>
+                      <tr className="bg-neutral-50 border-t border-neutral-200 font-bold text-[12.5px]">
+                        <td colSpan={5} className="py-2.5 px-4 text-right text-neutral-700">
+                          Total Egresos ({filteredEgresos.length}):
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono text-emerald-700">
+                          ${formatMoney(activeTotals.causado)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
             )}
@@ -749,6 +1346,13 @@ function ComprasInner() {
           if (periodoParam) loadMesData(periodoParam);
           loadMeses();
         }}
+      />
+
+      <FacturaQuickViewModal
+        factura={quickViewFactura}
+        periodoId={periodoParam}
+        onClose={() => setQuickViewFactura(null)}
+        onSelectProveedor={handleDrillProveedor}
       />
     </div>
   );

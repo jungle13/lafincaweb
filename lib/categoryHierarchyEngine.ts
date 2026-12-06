@@ -25,6 +25,20 @@ export function normalizeInsumoKey(raw: string): string {
     .trim();
 }
 
+export function normalizeProveedorKey(raw: string): string {
+  const tokens = String(raw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\b(s\s*a\s*s|sas|s\s*a|sa|ltda|bic|e\s*s\s*p|esp|e\s*i\s*c\s*e|eice|ips|est|de|del|la|las|los|y)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+  return Array.from(new Set(tokens)).sort().join(' ');
+}
+
 export function makeSlugUpper(nombre: string, prefix = 'CAT_'): string {
   const clean = String(nombre || '')
     .normalize('NFD')
@@ -315,16 +329,27 @@ export async function ensureNormalizedProveedor(
     const { data: byNit } = await supabase
       .from('proveedores')
       .select('id, nombre')
-      .eq('nit_cc', cleanNit)
+      .or(`numero_documento.eq.${cleanNit},rut_nit.eq.${cleanNit}`)
+      .eq('activo', true)
+      .limit(1)
       .maybeSingle();
     if (byNit) {
       return { id: byNit.id, nombre: byNit.nombre, created: false };
     }
   }
 
-  const { data: allProvs } = await supabase.from('proveedores').select('id, nombre');
-  const targetNorm = normalizeTextKey(cleanName);
-  const byName = (allProvs || []).find((p) => normalizeTextKey(p.nombre) === targetNorm);
+  const { data: allProvs } = await supabase
+    .from('proveedores')
+    .select('id, nombre')
+    .eq('activo', true);
+
+  const exactNorm = normalizeInsumoKey(cleanName);
+  const canonicalKey = normalizeProveedorKey(cleanName);
+
+  const byName =
+    (allProvs || []).find((p) => normalizeInsumoKey(p.nombre) === exactNorm) ||
+    (allProvs || []).find((p) => canonicalKey && normalizeProveedorKey(p.nombre) === canonicalKey);
+
   if (byName) {
     return { id: byName.id, nombre: byName.nombre, created: false };
   }
@@ -333,7 +358,9 @@ export async function ensureNormalizedProveedor(
     .from('proveedores')
     .insert({
       nombre: cleanName,
-      nit_cc: cleanNit,
+      nombre_normalizado: exactNorm,
+      numero_documento: cleanNit,
+      rut_nit: cleanNit,
       activo: true,
     })
     .select('id, nombre')

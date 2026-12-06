@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { computeNitCheckDigit } from '@/lib/colombianTaxEngine';
+import { normalizeInsumoKey, normalizeProveedorKey } from '@/lib/categoryHierarchyEngine';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -24,7 +25,7 @@ export async function GET() {
   try {
     const supabase = getSupabase();
     const [{ data: provRows, error: errP }, { data: comprasRows, error: errC }] = await Promise.all([
-      supabase.from('proveedores').select('*').order('codigo', { ascending: true }),
+      supabase.from('proveedores').select('*').eq('activo', true).order('nombre', { ascending: true }),
       supabase
         .from('compras')
         .select('id, fecha, numero_factura, proveedor, categoria, valor_total, estado_pago, valor_pagado, fecha_pago, comprobante_egreso, puc_pasivo')
@@ -139,6 +140,7 @@ export async function POST(request: Request) {
     const recordPayload = {
       ...(finalCodigo ? { codigo: finalCodigo } : {}),
       nombre: cleanName,
+      nombre_normalizado: normalizeInsumoKey(cleanName),
       tipo_documento: tipoDoc,
       numero_documento: numDoc || null,
       digito_verificacion: dv || null,
@@ -173,6 +175,21 @@ export async function POST(request: Request) {
         .single();
       if (error) throw error;
       return NextResponse.json({ success: true, proveedor: data });
+    }
+
+    if (!body?.id) {
+      const { data: existingProvs } = await supabase
+        .from('proveedores')
+        .select('*')
+        .eq('activo', true);
+      const exactKey = normalizeInsumoKey(cleanName);
+      const canonKey = normalizeProveedorKey(cleanName);
+      const dup =
+        (existingProvs || []).find((p: any) => normalizeInsumoKey(p.nombre) === exactKey) ||
+        (existingProvs || []).find((p: any) => canonKey && normalizeProveedorKey(p.nombre) === canonKey);
+      if (dup) {
+        return NextResponse.json({ success: true, proveedor: dup, deduplicated: true });
+      }
     }
 
     const { data, error } = await supabase

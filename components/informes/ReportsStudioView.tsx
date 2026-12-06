@@ -20,7 +20,6 @@ import {
   Printer,
   Receipt,
   RefreshCw,
-  Scale,
   Settings2,
   ShieldAlert,
   SlidersHorizontal,
@@ -74,22 +73,6 @@ const HUB_CARDS: HubCard[] = [
     badge: '1105 / 1110',
     group: 'CONTABLE',
     icon: Landmark,
-  },
-  {
-    id: 'BALANCE_GENERAL',
-    label: 'Balance General',
-    desc: 'Activos, pasivos por pagar e impuestos, y patrimonio del período.',
-    badge: '1 - 2 - 3',
-    group: 'CONTABLE',
-    icon: Scale,
-  },
-  {
-    id: 'AUXILIAR_PUC',
-    label: 'Balance de Prueba y Auxiliar PUC',
-    desc: 'Movimientos Débito/Crédito por cuenta de 4 dígitos y asientos.',
-    badge: 'PARTIDA DOBLE',
-    group: 'CONTABLE',
-    icon: Layers,
   },
   {
     id: 'ANEXO_TRIBUTARIO',
@@ -300,7 +283,6 @@ export default function ReportsStudioView() {
   const isPosReport = activeCard?.group === 'OPERATIVO';
   const er = reportData?.contabilidad?.estadoResultados as any;
   const fc = reportData?.contabilidad?.flujoCaja;
-  const bg = reportData?.contabilidad?.balanceGeneral;
   const at = reportData?.contabilidad?.anexoTributario;
   const [expandedCatKey, setExpandedCatKey] = useState<string | null>(null);
   const activePeriodoId = useMemo(() => {
@@ -312,7 +294,7 @@ export default function ReportsStudioView() {
     if (cat.grupoContable === 'CUENTA_POR_COBRAR' || (cat.totalFacturas === 0 && cat.totalCajaPos > 0)) {
       return '/libros-apoyo';
     }
-    return `/compras?categoria=${encodeURIComponent(cat.nombre)}&periodo=${encodeURIComponent(activePeriodoId)}&tab=INSUMOS`;
+    return `/compras?periodo=${encodeURIComponent(activePeriodoId)}&view=INSUMO&categoria=${encodeURIComponent(cat.nombre)}`;
   };
 
   // ==================== NIVEL 1: MINI HUB MINIMALISTA ====================
@@ -361,7 +343,9 @@ export default function ReportsStudioView() {
         {plantillas.length > 0 && (
           <div className="bg-white border border-zinc-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">Plantillas Guardadas:</span>
-            {plantillas.map((tpl: any) => (
+            {plantillas
+              .filter((tpl: any) => tpl.tipo_base !== 'BALANCE_GENERAL' && tpl.tipo_base !== 'AUXILIAR_PUC')
+              .map((tpl: any) => (
               <div key={tpl.id} className="inline-flex items-center gap-1 bg-zinc-100 border border-zinc-200 rounded-lg px-2.5 py-1 text-xs font-bold text-zinc-800">
                 <button
                   type="button"
@@ -916,57 +900,6 @@ export default function ReportsStudioView() {
               <tr><td className="px-4 py-2.5">(-) Desembolsos por Préstamos Empleados / Socios (1365 / 1325)</td><td className="px-4 py-2.5 text-right font-bold text-amber-700">-${formatMoney(fc.salidasPrestamos)}</td></tr>
               <tr><td className="px-4 py-2.5">(-) Devoluciones en Efectivo POS</td><td className="px-4 py-2.5 text-right font-bold text-rose-700">-${formatMoney(fc.devolucionesEfectivo)}</td></tr>
               <tr className="bg-zinc-100 font-extrabold text-sm"><td className="px-4 py-3">FLUJO NETO DE EFECTIVO DEL PERÍODO</td><td className="px-4 py-3 text-right">${formatMoney(fc.flujoNetoPeriodo)}</td></tr>
-            </tbody>
-          </table>
-        )}
-
-        {selectedReport === 'BALANCE_GENERAL' && bg && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-zinc-200">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-zinc-900 text-white font-bold">
-                <tr><th className="px-4 py-2.5">PUC</th><th className="px-4 py-2.5">Activos</th><th className="px-4 py-2.5 text-right">Saldo</th></tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-100">
-                {bg.activos.map((a) => (
-                  <tr key={a.codigo}><td className="px-4 py-2 font-mono">{a.codigo}</td><td className="px-4 py-2">{a.nombre}</td><td className="px-4 py-2 text-right font-bold">${formatMoney(a.valor)}</td></tr>
-                ))}
-                <tr className="bg-zinc-100 font-extrabold"><td className="px-4 py-2.5"></td><td className="px-4 py-2.5">TOTAL ACTIVOS</td><td className="px-4 py-2.5 text-right">${formatMoney(bg.totalActivos)}</td></tr>
-              </tbody>
-            </table>
-            <table className="w-full text-xs text-left">
-              <thead className="bg-zinc-800 text-white font-bold">
-                <tr><th className="px-4 py-2.5">PUC</th><th className="px-4 py-2.5">Pasivos y Patrimonio</th><th className="px-4 py-2.5 text-right">Saldo</th></tr>
-              </thead>
-              <tbody className="divide-y divide-zinc-100">
-                {bg.pasivos.map((p) => (
-                  <tr key={p.codigo}><td className="px-4 py-2 font-mono">{p.codigo}</td><td className="px-4 py-2">{p.nombre}</td><td className="px-4 py-2 text-right font-bold">${formatMoney(p.valor)}</td></tr>
-                ))}
-                <tr className="bg-zinc-50 font-extrabold"><td className="px-4 py-2"></td><td className="px-4 py-2">TOTAL PASIVOS</td><td className="px-4 py-2 text-right">${formatMoney(bg.totalPasivos)}</td></tr>
-                {bg.patrimonio.map((pt) => (
-                  <tr key={pt.codigo}><td className="px-4 py-2 font-mono">{pt.codigo}</td><td className="px-4 py-2">{pt.nombre}</td><td className="px-4 py-2 text-right font-bold">${formatMoney(pt.valor)}</td></tr>
-                ))}
-                <tr className="bg-zinc-100 font-extrabold"><td className="px-4 py-2.5"></td><td className="px-4 py-2.5">TOTAL PASIVO + PATRIMONIO</td><td className="px-4 py-2.5 text-right">${formatMoney(bg.totalPasivos + bg.totalPatrimonio)}</td></tr>
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {selectedReport === 'AUXILIAR_PUC' && reportData?.contabilidad?.balancePrueba && (
-          <table className="w-full text-xs text-left">
-            <thead className="bg-zinc-900 text-white font-bold">
-              <tr><th className="px-4 py-2.5">PUC</th><th className="px-4 py-2.5">Cuenta</th><th className="px-4 py-2.5">Clase</th><th className="px-4 py-2.5 text-right">Débitos</th><th className="px-4 py-2.5 text-right">Créditos</th><th className="px-4 py-2.5 text-right">Saldo</th></tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-100">
-              {reportData.contabilidad.balancePrueba.map((b) => (
-                <tr key={b.codigo} className="hover:bg-zinc-50">
-                  <td className="px-4 py-2 font-mono font-bold">{b.codigo}</td>
-                  <td className="px-4 py-2 font-semibold">{b.nombre}</td>
-                  <td className="px-4 py-2 text-zinc-500">{b.clase}</td>
-                  <td className="px-4 py-2 text-right">${formatMoney(b.debito)}</td>
-                  <td className="px-4 py-2 text-right">${formatMoney(b.credito)}</td>
-                  <td className="px-4 py-2 text-right font-extrabold">${formatMoney(b.saldo)}</td>
-                </tr>
-              ))}
             </tbody>
           </table>
         )}

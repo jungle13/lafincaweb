@@ -1,23 +1,26 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
   Building2,
   CheckCircle2,
   CreditCard,
   Edit2,
+  Eye,
   FileText,
   Trash2,
 } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 
-export default function FacturaDetallePage() {
+function FacturaDetalleInner() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const periodoParam = searchParams.get('periodo');
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -118,22 +121,30 @@ export default function FacturaDetallePage() {
   const f = data.factura;
   const items = data.items || [];
   const comprobantes = data.comprobantes || [];
+  const activePeriodo = periodoParam || f.periodo_id || `per-${String(f.fecha || '').slice(0, 7)}`;
+  const backHref = `/compras?periodo=${encodeURIComponent(activePeriodo)}&view=FACTURAS`;
 
   return (
     <main className="p-4 sm:p-6 max-w-6xl mx-auto space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Link
-          href="/compras"
-          className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-600 hover:text-zinc-950"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Volver a Facturas Proveedores
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            href={backHref}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-bold text-zinc-700"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Volver a Facturas
+          </Link>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-sky-50 border border-sky-200 text-sky-900 text-[11px] font-bold uppercase tracking-wider">
+            <Eye className="w-3.5 h-3.5" />
+            Modo Visualización · Solo Lectura
+          </span>
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Link
-            href={`/compras/${f.id}/editar`}
-            className="px-3.5 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-bold text-zinc-800 inline-flex items-center gap-1.5"
+            href={`/compras/${f.id}/editar?periodo=${encodeURIComponent(activePeriodo)}`}
+            className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold inline-flex items-center gap-1.5"
           >
             <Edit2 className="w-3.5 h-3.5" />
             Editar Factura
@@ -143,18 +154,18 @@ export default function FacturaDetallePage() {
             <button
               type="button"
               onClick={() => setConfirmDelete(true)}
-              className="px-3.5 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-2 border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Eliminar
             </button>
           ) : (
-            <div className="flex items-center gap-2 bg-rose-50 border border-rose-300 px-3 py-1.5 rounded-lg">
+            <div className="flex items-center gap-2 bg-rose-50 border border-rose-300 px-3 py-1.5">
               <span className="text-xs font-bold text-rose-800">¿Eliminar factura?</span>
               <button
                 type="button"
                 onClick={handleDelete}
-                className="px-2.5 py-1 rounded bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                className="px-2.5 py-1 bg-rose-600 text-white text-xs font-bold cursor-pointer"
               >
                 Sí, eliminar
               </button>
@@ -171,115 +182,96 @@ export default function FacturaDetallePage() {
       </div>
 
       {errorMsg && (
-        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-800">{errorMsg}</div>
+        <div className="p-3 bg-rose-50 border border-rose-200 text-xs font-bold text-rose-800">{errorMsg}</div>
       )}
       {statusMsg && (
-        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">{statusMsg}</div>
+        <div className="p-3 bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">{statusMsg}</div>
       )}
 
-      {/* Cabecera Fiscal y Contable */}
-      <div className="bg-white border border-zinc-200 rounded-xl p-5 space-y-4">
+      {/* Cabecera Documento */}
+      <div className="bg-white border border-zinc-200 p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-zinc-200 pb-4">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <FileText className="w-5 h-5 text-sky-700" />
-              <h1 className="text-xl font-semibold text-zinc-900">Factura {f.numero_factura}</h1>
+              <h1 className="text-xl font-bold text-zinc-900">Factura {f.numero_factura}</h1>
               {f.consecutivo_causacion && (
                 <span className="px-2.5 py-0.5 border border-sky-200 bg-sky-50 text-sky-800 font-mono text-xs font-medium">
                   {f.consecutivo_causacion}
                 </span>
               )}
               <span
-                className={`px-2.5 py-0.5 rounded text-xs font-bold ${
+                className={`px-2.5 py-0.5 text-xs font-bold border ${
                   f.estado_pago === 'PAGADO'
-                    ? 'bg-emerald-100 text-emerald-800'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                     : f.estado_pago === 'PARCIAL'
-                      ? 'bg-amber-100 text-amber-800'
-                      : 'bg-rose-100 text-rose-800'
+                      ? 'bg-sky-50 text-sky-800 border-sky-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
                 }`}
               >
                 {f.estado_pago}
               </span>
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-zinc-600">
-              <span>Fecha: <strong>{f.fecha}</strong></span>
-              <span>Tipo Doc: <strong>{f.tipo_documento || 'FACTURA_ELECTRONICA'}</strong></span>
-              <span>PUC Causación: <strong>{f.puc_causacion || '6140'}</strong></span>
-              <span>PUC Pasivo: <strong>{f.puc_pasivo || '2205'}</strong></span>
+            <div className="mt-1.5 flex flex-wrap items-center gap-4 text-xs text-zinc-600">
+              <span>Fecha: <strong className="text-zinc-900">{f.fecha}</strong></span>
+              <span>Clasificación: <strong className="text-zinc-900">{f.categoria}</strong></span>
+              <span>Origen: <strong className="text-zinc-900">{f.origen || 'Manual'}</strong></span>
             </div>
           </div>
 
           <div className="text-right">
-            {data.proveedor ? (
-              <Link
-                href={`/proveedores/${data.proveedor.id}`}
-                className="inline-flex items-center gap-1.5 text-sm font-extrabold text-indigo-700 hover:underline"
-              >
-                <Building2 className="w-4 h-4" />
-                {f.proveedor}
-              </Link>
-            ) : (
-              <div className="text-sm font-extrabold text-zinc-900">{f.proveedor}</div>
-            )}
-            <div className="text-xs text-zinc-500">
-              {f.categoria} · Origen: {f.origen || 'Manual'}
-            </div>
+            <div className="text-[10px] font-bold uppercase text-zinc-400 mb-0.5">Proveedor</div>
+            <Link
+              href={`/compras?periodo=${encodeURIComponent(activePeriodo)}&view=FACTURAS&proveedor=${encodeURIComponent(f.proveedor)}`}
+              className="inline-flex items-center gap-1.5 text-sm font-extrabold text-sky-700 hover:underline"
+              title="Ver todas las facturas de este proveedor"
+            >
+              <Building2 className="w-4 h-4" />
+              {f.proveedor}
+            </Link>
           </div>
         </div>
 
-        {/* Resumen Tributario y Financiero */}
-        <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
-          <div className="bg-zinc-50 border border-zinc-200 rounded-lg p-2.5">
-            <div className="text-[10px] font-bold text-zinc-500 uppercase">Subtotal Base</div>
-            <div className="text-sm font-extrabold text-zinc-900">${formatMoney(f.subtotal_base ?? f.valor_total)}</div>
+        {/* Resumen Financiero */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="bg-zinc-50 border border-zinc-200 p-3">
+            <div className="text-[10px] font-bold text-zinc-500 uppercase">Total Causado</div>
+            <div className="text-lg font-extrabold font-mono text-zinc-950">${formatMoney(f.valor_total)}</div>
           </div>
-          <div className="bg-zinc-50 border border-zinc-200 rounded-lg p-2.5">
-            <div className="text-[10px] font-bold text-zinc-500 uppercase">IVA / INC</div>
-            <div className="text-sm font-extrabold text-zinc-900">${formatMoney(Number(f.valor_iva || 0) + Number(f.valor_inc || 0))}</div>
-          </div>
-          <div className="bg-zinc-50 border border-zinc-200 rounded-lg p-2.5">
-            <div className="text-[10px] font-bold text-zinc-500 uppercase">Retenciones (2365/68)</div>
-            <div className="text-sm font-extrabold text-zinc-900">-${formatMoney(Number(f.valor_retefuente || 0) + Number(f.valor_reteica || 0))}</div>
-          </div>
-          <div className="bg-zinc-50 border border-zinc-200 rounded-lg p-2.5">
-            <div className="text-[10px] font-bold text-zinc-500 uppercase">Neto a Pagar</div>
-            <div className="text-sm font-extrabold text-zinc-950">${formatMoney(f.valor_total)}</div>
-          </div>
-          <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5">
+          <div className="bg-emerald-50 border border-emerald-200 p-3">
             <div className="text-[10px] font-bold text-emerald-700 uppercase">Pagado (CE)</div>
-            <div className="text-sm font-extrabold text-emerald-800">${formatMoney(f.valor_pagado)}</div>
+            <div className="text-lg font-extrabold font-mono text-emerald-800">${formatMoney(f.valor_pagado)}</div>
           </div>
-          <div className={`${f.saldo_pendiente > 0 ? 'bg-rose-50 border-rose-200' : 'bg-emerald-50 border-emerald-200'} border rounded-lg p-2.5`}>
-            <div className="text-[10px] font-bold text-zinc-600 uppercase">Saldo CxP</div>
-            <div className={`text-sm font-extrabold ${f.saldo_pendiente > 0 ? 'text-rose-800' : 'text-emerald-800'}`}>
+          <div className={`${f.saldo_pendiente > 0 ? 'bg-amber-50 border-amber-200' : 'bg-zinc-50 border-zinc-200'} border p-3`}>
+            <div className="text-[10px] font-bold text-zinc-600 uppercase">Saldo Por Pagar</div>
+            <div className={`text-lg font-extrabold font-mono ${f.saldo_pendiente > 0 ? 'text-amber-800' : 'text-zinc-700'}`}>
               ${formatMoney(f.saldo_pendiente)}
             </div>
           </div>
         </div>
 
         {f.observaciones && (
-          <div className="text-xs text-zinc-600 bg-zinc-50 border border-zinc-200 rounded-lg px-3 py-2">
+          <div className="text-xs text-zinc-600 bg-zinc-50 border border-zinc-200 px-3 py-2">
             <strong>Observaciones:</strong> {f.observaciones}
           </div>
         )}
       </div>
 
-      {/* Tabla Enriquecida de Insumos */}
-      <div className="bg-white border border-zinc-200 rounded-xl overflow-hidden">
+      {/* Tabla de Insumos (Solo Lectura) */}
+      <div className="bg-white border border-zinc-200 overflow-hidden">
         <div className="px-4 py-3 bg-zinc-50 border-b border-zinc-200 text-xs font-extrabold text-zinc-800">
-          Insumos / Conceptos Causados en la Factura ({items.length})
+          Insumos Ingresados en la Factura ({items.length})
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-600 font-bold uppercase text-[10px]">
               <tr>
-                <th className="px-4 py-2.5">Insumo (BD)</th>
-                <th className="px-3 py-2.5">Detalle Original</th>
-                <th className="px-3 py-2.5">Categoría / PUC</th>
+                <th className="px-4 py-2.5">Insumo</th>
+                <th className="px-3 py-2.5">Detalle en Factura</th>
+                <th className="px-3 py-2.5">Categoría / Subcategoría</th>
                 <th className="px-3 py-2.5 text-right">Cantidad</th>
                 <th className="px-3 py-2.5 text-center">Unidad</th>
                 <th className="px-3 py-2.5 text-right">Costo Unit.</th>
-                <th className="px-3 py-2.5 text-right">Ref. Catálogo</th>
                 <th className="px-4 py-2.5 text-right">Subtotal</th>
               </tr>
             </thead>
@@ -289,23 +281,28 @@ export default function FacturaDetallePage() {
                   <td className="px-4 py-2.5 font-bold text-zinc-900">{it.nombre_insumo}</td>
                   <td className="px-3 py-2.5 text-zinc-600">{it.detalle || '—'}</td>
                   <td className="px-3 py-2.5 text-zinc-600">
-                    {it.categoria} <span className="text-[10px] text-zinc-400">(PUC {it.puc_costo_gasto || '6140'})</span>
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-semibold">{Number(it.cantidad || 0)}</td>
-                  <td className="px-3 py-2.5 text-center">{it.unidad}</td>
-                  <td className="px-3 py-2.5 text-right">${formatMoney(it.costo_unitario)}</td>
-                  <td className="px-3 py-2.5 text-right text-zinc-500">
-                    {it.costo_catalogo_ref ? `$${formatMoney(it.costo_catalogo_ref)}` : '—'}
-                    {it.variacion_pct !== null && (
-                      <span className={`ml-1 font-bold ${it.variacion_pct > 5 ? 'text-rose-600' : 'text-emerald-600'}`}>
-                        ({it.variacion_pct > 0 ? '+' : ''}{it.variacion_pct}%)
-                      </span>
+                    <span className="font-medium text-zinc-800">{it.subcategoria_nombre || it.categoria}</span>
+                    {it.categoria_principal_nombre && (
+                      <div className="text-[10px] text-zinc-400">{it.categoria_principal_nombre}</div>
                     )}
                   </td>
-                  <td className="px-4 py-2.5 text-right font-extrabold text-zinc-950">${formatMoney(it.valor_compra)}</td>
+                  <td className="px-3 py-2.5 text-right font-mono font-semibold">{Number(it.cantidad || 0)}</td>
+                  <td className="px-3 py-2.5 text-center">{it.unidad}</td>
+                  <td className="px-3 py-2.5 text-right font-mono">${formatMoney(it.costo_unitario)}</td>
+                  <td className="px-4 py-2.5 text-right font-mono font-extrabold text-zinc-950">${formatMoney(it.valor_compra)}</td>
                 </tr>
               ))}
             </tbody>
+            <tfoot>
+              <tr className="bg-zinc-50 border-t border-zinc-200 font-bold text-xs">
+                <td colSpan={6} className="px-4 py-2.5 text-right text-zinc-700">
+                  Total Ítems ({items.length}):
+                </td>
+                <td className="px-4 py-2.5 text-right font-mono text-zinc-950">
+                  ${formatMoney(items.reduce((acc: number, it: any) => acc + Number(it.valor_compra || 0), 0))}
+                </td>
+              </tr>
+            </tfoot>
           </table>
         </div>
       </div>
@@ -424,5 +421,13 @@ export default function FacturaDetallePage() {
         )}
       </div>
     </main>
+  );
+}
+
+export default function FacturaDetallePage() {
+  return (
+    <Suspense fallback={<main className="p-6 text-sm text-zinc-500">Cargando detalle de factura...</main>}>
+      <FacturaDetalleInner />
+    </Suspense>
   );
 }
