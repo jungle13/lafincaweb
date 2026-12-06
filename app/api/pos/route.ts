@@ -1,4 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
+import {
+  fetchHierarchyTree,
+  resolveClassificationForContext,
+} from '@/lib/categoryHierarchyEngine';
+import type { GrupoPosSalida } from '@/types/categorias';
 import { createHash } from 'crypto';
 import { supabase } from '@/lib/supabase';
 import { invalidateVentasCache } from '@/lib/ventasCache';
@@ -158,10 +163,10 @@ export async function GET(request: Request) {
     }
 
     if (rawScope === 'salidas_catalog') {
-      const [insumosRes, empleadosRes, recientesRes, catContabRes] = await Promise.all([
+      const [insumosRes, empleadosRes, recientesRes, catContabRes, hierarchyRes] = await Promise.all([
         supabase
           .from('catalogo_insumos')
-          .select('id, codigo, nombre, categoria, categoria_contable_id, unidad_medida, costo_unitario_kg')
+          .select('id, codigo, nombre, categoria, subcategoria_id, subcategoria_concepto, categoria_contable_id, unidad_medida, costo_unitario_kg')
           .eq('activo', true)
           .order('nombre', { ascending: true }),
         supabase
@@ -180,7 +185,10 @@ export async function GET(request: Request) {
           .select('id, codigo_slug, nombre, grupo_contable, cuenta_puc_codigo, es_gasto_fijo, aplica_pos_caja_menor')
           .eq('activa', true)
           .order('orden_visual', { ascending: true }),
+        fetchHierarchyTree(supabase),
       ]);
+
+      const subcategoriasPos = hierarchyRes.flatOptions.filter((o) => o.visible_en_pos);
 
       const conceptosSet = new Set<string>();
       const categoriasExtraSet = new Set<string>();
@@ -203,6 +211,7 @@ export async function GET(request: Request) {
         conceptosGastoRecientes: Array.from(conceptosSet).slice(0, 30),
         categoriasGastoRecientes: Array.from(categoriasExtraSet).slice(0, 15),
         categoriasContables: catContabRes.data || [],
+        subcategoriasPos,
       });
     }
 
@@ -1805,21 +1814,35 @@ export async function POST(request: NextRequest) {
         tipoMovContable = 'COMPRA_INSUMO_CONTADO';
       }
 
+      const { flatOptions: posFlatOptions } = await fetchHierarchyTree(supabase);
+      const fallbackGrupoPos: GrupoPosSalida =
+        clasificacionRaw === 'Costo / Insumo'
+          ? 'INSUMOS_COSTOS'
+          : clasificacionRaw === 'Préstamo / Anticipo'
+            ? 'PRESTAMOS_VALES'
+            : clasificacionRaw === 'Turno / Nómina'
+              ? 'PAGO_TURNO'
+              : 'GASTOS';
+
+      const resolvedHier = resolveClassificationForContext(posFlatOptions, {
+        subcategoriaId: body.subcategoria_id ? String(body.subcategoria_id) : null,
+        subcategoriaNombre: categoria,
+        context: 'CAJA_POS',
+        fallbackGrupoPos,
+      });
+
       const { data: catContabRow } = await supabase
         .from('contabilidad_categorias')
         .select('id, nombre, grupo_contable, cuenta_puc_codigo')
         .ilike('nombre', categoria)
         .maybeSingle();
 
-      if (catContabRow) {
+      if (resolvedHier) {
+        categoria = resolvedHier.subcategoria_nombre;
+        pucDebito = resolvedHier.codigo_puc || pucDebito;
+      } else if (catContabRow) {
         categoria = catContabRow.nombre;
         pucDebito = catContabRow.cuenta_puc_codigo || pucDebito;
-        if (catContabRow.grupo_contable === 'GASTO_ADMINISTRATIVO' && clasificacionRaw === 'Gasto Operativo') {
-          clasificacion = 'Gasto Administrativo';
-          tipoMovContable = 'GASTO_ADMIN_CAJA';
-        } else if (catContabRow.grupo_contable === 'GASTO_OPERATIVO') {
-          tipoMovContable = 'GASTO_OPERATIVO_CAJA';
-        }
       }
 
       const costoUnitario =
@@ -1913,6 +1936,10 @@ export async function POST(request: NextRequest) {
           concepto: conceptoTexto,
           categoria,
           categoria_contable_id: catContabRow?.id || null,
+          categoria_principal_id: resolvedHier?.categoria_principal_id || null,
+          categoria_principal_nombre: resolvedHier?.categoria_principal_nombre || null,
+          subcategoria_id: resolvedHier?.subcategoria_id || null,
+          subcategoria_nombre: resolvedHier?.subcategoria_nombre || categoria,
           puc_debito: pucDebito,
           puc_credito: '1105',
           tipo_movimiento_contable: tipoMovContable,

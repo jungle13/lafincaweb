@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { assertPeriodOpen, resolvePeriodoIdFromFecha } from '@/lib/accountingPeriodGuard';
-import { inferPucFromCategory } from '@/lib/colombianTaxEngine';
+import {
+  ensureNormalizedCatalogItem,
+  fetchHierarchyTree,
+  resolveClassificationForContext,
+} from '@/lib/categoryHierarchyEngine';
 
 export const dynamic = 'force-dynamic';
 
@@ -111,19 +115,19 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       return NextResponse.json({ success: false, error: newPeriodCheck.error }, { status: 409 });
     }
 
-    const numeroFactura = String(body?.numero_factura || existing.numero_factura || '').trim();
+    const numeroFactura = String(body?.numero_factura || existing.numero_factura || existing.consecutivo_causacion || '').trim();
     const proveedor = String(body?.proveedor || existing.proveedor || '').trim();
-    const categoria = String(body?.categoria || existing.categoria || 'Otros Insumos y Servicios').trim();
     const itemsInput = Array.isArray(body?.items) ? body.items : [];
-    if (!numeroFactura || !proveedor || itemsInput.length === 0) {
+    if (!proveedor || itemsInput.length === 0) {
       return NextResponse.json(
-        { success: false, error: 'Factura, proveedor y al menos un ítem son obligatorios.' },
+        { success: false, error: 'Proveedor y al menos un ítem son obligatorios.' },
         { status: 400 }
       );
     }
 
     const subtotalItems = itemsInput.reduce(
-      (acc: number, it: any) => acc + Number(it.valor_compra ?? Number(it.cantidad || 0) * Number(it.costo_unitario || 0)),
+      (acc: number, it: Record<string, unknown>) =>
+        acc + Number(it.valor_compra ?? Number(it.cantidad || 0) * Number(it.costo_unitario || 0)),
       0
     );
     const valorIva = Number(body?.valor_iva ?? 0);
@@ -138,8 +142,66 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       Number((subtotalItems + valorIva + valorInc - descuentoNc - valorRetefuente - valorReteica).toFixed(2))
     );
 
-    const { pucCausacion, pucPasivo } = inferPucFromCategory(categoria);
     const periodoId = resolvePeriodoIdFromFecha(fecha);
+    const { flatOptions } = await fetchHierarchyTree(supabase);
+
+    const detailRows: Record<string, unknown>[] = [];
+    for (const it of itemsInput) {
+      const cant = Number(it.cantidad || 1) || 1;
+      const unitCost = Number(it.costo_unitario || 0) || 0;
+      const totalLine = Number((it.valor_compra ?? cant * unitCost).toFixed(2));
+
+      const resolvedClass = resolveClassificationForContext(flatOptions, {
+        subcategoriaId: it.subcategoria_id || null,
+        subcategoriaNombre: it.subcategoria_nombre || it.categoria || null,
+        context: 'FACTURA_PROVEEDOR',
+      });
+      const subNombre = resolvedClass?.subcategoria_nombre || it.subcategoria_nombre || it.categoria || 'Otros Insumos';
+      const prinNombre = resolvedClass?.categoria_principal_nombre || 'COSTO DIRECTO FACTURA PROVEEDOR';
+
+      let insumoId = it.insumo_id || null;
+      let insumoNombre = String(it.nombre_insumo || '').trim();
+      if (!insumoId && insumoNombre) {
+        const catRes = await ensureNormalizedCatalogItem(supabase, {
+          nombre: insumoNombre,
+          unidad: it.unidad || 'Und',
+          costoUnitario: unitCost,
+          subcategoriaId: resolvedClass?.subcategoria_id || null,
+          subcategoriaNombre: subNombre,
+        });
+        insumoId = catRes.id;
+        insumoNombre = catRes.nombre;
+      }
+
+      detailRows.push({
+        compra_id: params.id,
+        insumo_id: insumoId,
+        periodo_id: periodoId,
+        fecha,
+        numero_factura: numeroFactura,
+        proveedor,
+        categoria: subNombre,
+        categoria_principal_id: resolvedClass?.categoria_principal_id || null,
+        categoria_principal_nombre: prinNombre,
+        subcategoria_id: resolvedClass?.subcategoria_id || null,
+        subcategoria_nombre: subNombre,
+        puc_costo_gasto: resolvedClass?.codigo_puc || null,
+        nombre_insumo: insumoNombre,
+        detalle: String(it.detalle || insumoNombre).trim() || null,
+        cantidad: cant,
+        cantidad_kg: cant,
+        unidad: String(it.unidad || 'Und'),
+        costo_unitario: unitCost,
+        costo_unitario_kg: unitCost,
+        valor_compra: totalLine,
+        costo_total: totalLine,
+        origen: String(body?.origen || existing.origen || 'Edición Manual'),
+        observaciones: String(it.observaciones || '').trim() || null,
+      });
+    }
+
+    const uniqueSubs = Array.from(new Set(detailRows.map((l) => String(l.subcategoria_nombre || ''))));
+    const catHeader = uniqueSubs.length === 1 ? uniqueSubs[0] : `Mixta (${uniqueSubs.length} subcategorías)`;
 
     const { error: errUpd } = await supabase
       .from('compras')
@@ -148,7 +210,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
         periodo_id: periodoId,
         numero_factura: numeroFactura,
         proveedor,
-        categoria,
+        categoria: catHeader,
         tipo_documento: String(body?.tipo_documento || existing.tipo_documento || 'FACTURA_ELECTRONICA'),
         subtotal_base: Number(subtotalItems.toFixed(2)),
         valor_iva: valorIva,
@@ -159,9 +221,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
         reteica_pct: reteicaPct,
         valor_reteica: valorReteica,
         valor_total: valorTotal,
-        total_items: itemsInput.length,
-        puc_causacion: String(body?.puc_causacion || pucCausacion),
-        puc_pasivo: String(body?.puc_pasivo || pucPasivo),
+        total_items: detailRows.length,
+        puc_causacion: null,
+        puc_pasivo: null,
         origen: String(body?.origen || existing.origen || 'Edición Manual'),
         observaciones: String(body?.observaciones ?? '').trim() || null,
       })
@@ -170,36 +232,6 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     if (errUpd) throw errUpd;
 
     await supabase.from('compras_detalle').delete().eq('compra_id', params.id);
-
-    const detailRows = itemsInput.map((it: any) => {
-      const catItem = String(it.categoria || categoria);
-      const pucItem = inferPucFromCategory(catItem).pucCausacion;
-      const cant = Number(it.cantidad || 0);
-      const unitCost = Number(it.costo_unitario || 0);
-      const totalLine = Number((it.valor_compra ?? cant * unitCost).toFixed(2));
-      return {
-        compra_id: params.id,
-        insumo_id: it.insumo_id || null,
-        periodo_id: periodoId,
-        fecha,
-        numero_factura: numeroFactura,
-        proveedor,
-        categoria: catItem,
-        puc_costo_gasto: String(it.puc_costo_gasto || pucItem),
-        nombre_insumo: String(it.nombre_insumo || '').trim(),
-        detalle: String(it.detalle || '').trim() || null,
-        cantidad: cant,
-        cantidad_kg: cant,
-        unidad: String(it.unidad || 'Und'),
-        costo_unitario: unitCost,
-        costo_unitario_kg: unitCost,
-        valor_compra: totalLine,
-        costo_total: totalLine,
-        origen: String(body?.origen || existing.origen || 'Edición Manual'),
-        observaciones: String(it.observaciones || '').trim() || null,
-      };
-    });
-
     const { error: errDet } = await supabase.from('compras_detalle').insert(detailRows);
     if (errDet) throw errDet;
 

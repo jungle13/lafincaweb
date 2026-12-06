@@ -18,6 +18,9 @@ import {
 } from 'lucide-react';
 import Modal from '@/components/ui/Modal';
 import ExportCatalogoPdfModal from '@/components/catalogo/ExportCatalogoPdfModal';
+import SubcategoriaQuickPicker from '@/components/contabilidad/SubcategoriaQuickPicker';
+import { posFetch } from '@/lib/posApiClient';
+import type { HierarchyFlatOption } from '@/lib/categoryHierarchyEngine';
 import { formatMoney, normalizeStr } from '@/lib/formatters';
 import { getCachedData, setCachedData, invalidateCache } from '@/lib/dataCache';
 import { usePersistedState } from '@/lib/usePersistedState';
@@ -31,6 +34,8 @@ export interface CatalogoInsumo {
   codigo: string;
   nombre: string;
   categoria: string;
+  subcategoria_id?: string | null;
+  subcategoria_concepto?: string | null;
   unidad_medida: string;
   tipo_medida: TipoMedida;
   peso_estandar_porcion_kg: number;
@@ -107,6 +112,9 @@ export default function CatalogoPage() {
   const [formCodigo, setFormCodigo] = useState('');
   const [formNombre, setFormNombre] = useState('');
   const [formCategoria, setFormCategoria] = useState('CARNE DE RES');
+  const [formSubcategoriaId, setFormSubcategoriaId] = useState<string | null>(null);
+  const [formSubcategoriaNombre, setFormSubcategoriaNombre] = useState<string | null>(null);
+  const [hierarchyOptions, setHierarchyOptions] = useState<HierarchyFlatOption[]>([]);
   const [formUnidad, setFormUnidad] = useState('Kg');
   const [formTipoMedida, setFormTipoMedida] = useState<TipoMedida>('KGS_Y_UNIDADES');
   const [formPesoGramos, setFormPesoGramos] = useState('333');
@@ -118,11 +126,18 @@ export default function CatalogoPage() {
   const loadCatalogo = async (silent = false) => {
     try {
       if (!silent) setLoading(true);
-      const res = await fetch(`/api/catalogo?t=${Date.now()}`, { cache: 'no-store' });
+      const [res, catRes] = await Promise.all([
+        posFetch(`/api/catalogo?fresh=1&t=${Date.now()}`, { cache: 'no-store' }),
+        posFetch('/api/contabilidad/categorias', { cache: 'no-store' }),
+      ]);
       const data = await res.json();
       if (data.data) {
         setInsumos(data.data);
         setCachedData(CACHE_KEY, data.data);
+      }
+      const catJson = await catRes.json();
+      if (catJson?.flatOptions) {
+        setHierarchyOptions(catJson.flatOptions);
       }
     } catch (e) {
       console.error('Error cargando catalogo:', e);
@@ -231,6 +246,8 @@ export default function CatalogoPage() {
     setFormCodigo(`CAR-${String(nextNum).padStart(3, '0')}`);
     setFormNombre('');
     setFormCategoria('CARNE DE RES');
+    setFormSubcategoriaId(null);
+    setFormSubcategoriaNombre(null);
     setFormTipoMedida('KGS_Y_UNIDADES');
     setFormUnidad('Kg');
     setFormPesoGramos('333');
@@ -246,6 +263,8 @@ export default function CatalogoPage() {
     setFormCodigo(item.codigo || '');
     setFormNombre(item.nombre);
     setFormCategoria(item.categoria || 'CARNE DE RES');
+    setFormSubcategoriaId(item.subcategoria_id || null);
+    setFormSubcategoriaNombre(item.subcategoria_concepto || null);
     setFormTipoMedida(item.tipo_medida || 'KGS_Y_UNIDADES');
     setFormUnidad(item.unidad_medida || 'Kg');
     const pesoKg = item.peso_estandar_porcion_kg || 0;
@@ -270,6 +289,8 @@ export default function CatalogoPage() {
         codigo: formCodigo.trim(),
         nombre: formNombre.trim(),
         categoria: formCategoria,
+        subcategoria_id: formSubcategoriaId,
+        subcategoria_concepto: formSubcategoriaNombre,
         unidad_medida: formUnidad,
         tipo_medida: formTipoMedida,
         peso_estandar_porcion_kg: Number(pesoKg.toFixed(3)),
@@ -281,7 +302,7 @@ export default function CatalogoPage() {
       };
 
       const method = modalMode === 'CREATE' ? 'POST' : 'PUT';
-      const res = await fetch('/api/catalogo', {
+      const res = await posFetch('/api/catalogo', {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -314,7 +335,7 @@ export default function CatalogoPage() {
     if (!confirm(`¿Estás seguro de eliminar "${item.nombre}" del catálogo?`)) return;
 
     try {
-      const res = await fetch(`/api/catalogo?id=${item.id}`, { method: 'DELETE' });
+      const res = await posFetch(`/api/catalogo?id=${item.id}`, { method: 'DELETE' });
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error || 'Error al eliminar');
 
@@ -810,6 +831,21 @@ export default function CatalogoPage() {
                   </option>
                 ))}
               </select>
+              <div className="mt-2">
+                <label className="block text-slate-500 font-semibold mb-1 text-[11px] uppercase tracking-wider">
+                  Subcategoría Contable / Compras
+                </label>
+                <SubcategoriaQuickPicker
+                  valueId={formSubcategoriaId}
+                  valueNombre={formSubcategoriaNombre}
+                  options={hierarchyOptions}
+                  contextFilter="FACTURA_PROVEEDOR"
+                  onChange={(opt) => {
+                    setFormSubcategoriaId(opt.subcategoria_id);
+                    setFormSubcategoriaNombre(opt.subcategoria_nombre);
+                  }}
+                />
+              </div>
             </div>
 
             <div>

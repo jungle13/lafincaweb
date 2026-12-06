@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Check, Plus, Settings2, X } from 'lucide-react';
+import { posFetch } from '@/lib/posApiClient';
 
 export interface CategoriaContableItem {
   id: string;
@@ -50,7 +51,7 @@ export default function CategoriaContableSelector({
 
   const loadCategorias = useCallback(async () => {
     try {
-      const res = await fetch('/api/contabilidad/categorias', { cache: 'no-store' });
+      const res = await posFetch('/api/contabilidad/categorias', { cache: 'no-store' });
       const json = await res.json();
       if (json.success && Array.isArray(json.categorias)) {
         setCategorias(json.categorias);
@@ -95,7 +96,7 @@ export default function CategoriaContableSelector({
     if (!clean) return;
     setSaving(true);
     try {
-      const res = await fetch('/api/contabilidad/categorias', {
+      const res = await posFetch('/api/contabilidad/categorias', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

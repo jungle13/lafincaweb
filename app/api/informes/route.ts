@@ -72,6 +72,8 @@ export async function GET(req: NextRequest) {
       { data: empresaCfgRaw },
       { data: periodosRaw },
       { data: categoriasMaestrasRaw },
+      { data: comprasDetalleRaw },
+      { data: catPrincipalesRaw },
     ] = await Promise.all([
       supabase
         .from('pos_ordenes')
@@ -172,6 +174,8 @@ export async function GET(req: NextRequest) {
       supabase.from('empresa_config').select('*').eq('id', 1).maybeSingle(),
       supabase.from('periodos').select('id, codigo, nombre, fecha_inicio, fecha_fin, estado').order('fecha_inicio', { ascending: false }),
       supabase.from('contabilidad_categorias').select('*').eq('activa', true).order('orden_visual', { ascending: true }),
+      supabase.from('compras_detalle').select('*').gte('fecha', desde).lte('fecha', hasta),
+      supabase.from('categorias_principales').select('*').eq('activa', true).order('orden_visual', { ascending: true }),
     ]);
 
     if (errOrd) throw errOrd;
@@ -403,30 +407,100 @@ export async function GET(req: NextRequest) {
       return catReportMap.get(key)!;
     };
 
+    const catPrincipalById = new Map<string, any>();
+    for (const cp of catPrincipalesRaw || []) {
+      catPrincipalById.set(cp.id, cp);
+    }
+
+    const compraHeaderById = new Map<string, any>();
     for (const c of comprasPeriodoRaw || []) {
-      const val = Number(c.valor_total || 0);
+      compraHeaderById.set(c.id, c);
+    }
+
+    const naturalezaToGrupo = (nat?: string | null): CategoriaResumenReporte['grupoContable'] => {
+      if (nat === 'COSTO_DIRECTO' || nat === 'MANO_DE_OBRA') return 'COSTO_DIRECTO';
+      if (nat === 'GASTO_ADMINISTRATIVO') return 'GASTO_ADMINISTRATIVO';
+      if (nat === 'CUENTA_POR_COBRAR') return 'CUENTA_POR_COBRAR';
+      return 'GASTO_OPERATIVO';
+    };
+
+    // Jerarquía gerencial de 2 niveles: Categoría Principal -> Subcategoría
+    const jerarquiaMap = new Map<string, {
+      id: string;
+      nombre: string;
+      naturaleza_gerencial: string;
+      orden_visual: number;
+      totalFacturas: number;
+      totalCajaPos: number;
+      total: number;
+      subcategorias: Map<string, { nombre: string; totalFacturas: number; totalCajaPos: number; total: number; numItems: number }>;
+    }>();
+
+    const addJerarquia = (
+      prinId: string | null | undefined,
+      prinNombre: string,
+      subNombre: string,
+      origen: 'FACTURA' | 'CAJA',
+      monto: number
+    ) => {
+      const cpMeta = prinId ? catPrincipalById.get(prinId) : null;
+      const pKey = prinId || prinNombre;
+      if (!jerarquiaMap.has(pKey)) {
+        jerarquiaMap.set(pKey, {
+          id: pKey,
+          nombre: cpMeta?.nombre || prinNombre,
+          naturaleza_gerencial: cpMeta?.naturaleza_gerencial || 'GASTO_OPERATIVO',
+          orden_visual: Number(cpMeta?.orden_visual || 999),
+          totalFacturas: 0,
+          totalCajaPos: 0,
+          total: 0,
+          subcategorias: new Map(),
+        });
+      }
+      const pEntry = jerarquiaMap.get(pKey)!;
+      if (origen === 'FACTURA') pEntry.totalFacturas += monto;
+      else pEntry.totalCajaPos += monto;
+      pEntry.total += monto;
+
+      if (!pEntry.subcategorias.has(subNombre)) {
+        pEntry.subcategorias.set(subNombre, { nombre: subNombre, totalFacturas: 0, totalCajaPos: 0, total: 0, numItems: 0 });
+      }
+      const sEntry = pEntry.subcategorias.get(subNombre)!;
+      if (origen === 'FACTURA') sEntry.totalFacturas += monto;
+      else sEntry.totalCajaPos += monto;
+      sEntry.total += monto;
+      sEntry.numItems += 1;
+    };
+
+    for (const det of comprasDetalleRaw || []) {
+      const val = Number(det.valor_compra || det.costo_total || 0);
       if (val <= 0) continue;
-      const puc = String(c.puc_causacion || '6140');
-      const fallbackGrp: CategoriaResumenReporte['grupoContable'] =
-        puc.startsWith('52') ? 'GASTO_OPERATIVO' : puc.startsWith('51') ? 'GASTO_ADMINISTRATIVO' : 'COSTO_DIRECTO';
-      const bucket = resolveBucket(c.categoria || 'Otros Insumos', fallbackGrp, puc);
+      const header = compraHeaderById.get(det.compra_id);
+      const cpMeta = det.categoria_principal_id ? catPrincipalById.get(det.categoria_principal_id) : null;
+      const subNombre = String(det.subcategoria_nombre || det.categoria || 'Otros Insumos').trim();
+      const prinNombre = String(cpMeta?.nombre || det.categoria_principal_nombre || 'COSTO DIRECTO FACTURA PROVEEDOR');
+      const fallbackGrp = naturalezaToGrupo(cpMeta?.naturaleza_gerencial);
+
+      addJerarquia(det.categoria_principal_id, prinNombre, subNombre, 'FACTURA', val);
+
+      const bucket = resolveBucket(subNombre, fallbackGrp, String(det.puc_costo_gasto || cpMeta?.codigo_puc || ''));
       bucket.totalFacturas += val;
       bucket.total += val;
       bucket.cantidadSoportes += 1;
       bucket.soportes.push({
-        id: c.id,
+        id: det.id,
         origen: 'FACTURA_PROVEEDOR',
         tipoSoporte: 'Documento Causación (DS)',
-        consecutivoSistema: c.consecutivo_causacion || c.numero_factura || 'S/N',
-        fecha: c.fecha,
-        proveedor: c.proveedor || 'Proveedor',
-        numeroFactura: c.numero_factura || 'S/N',
-        descripcion: c.observaciones || `Causación ${c.categoria || ''}`,
+        consecutivoSistema: header?.consecutivo_causacion || det.numero_factura || 'S/N',
+        fecha: det.fecha || header?.fecha || '',
+        proveedor: det.proveedor || header?.proveedor || 'Proveedor',
+        numeroFactura: det.numero_factura || header?.numero_factura || 'S/N',
+        descripcion: det.nombre_insumo || det.detalle || subNombre,
         valorTotal: val,
-        estadoPago: c.estado_pago || 'PENDIENTE',
-        comprobanteEgreso: c.comprobante_egreso || null,
-        compraId: c.id,
-        periodoId: c.periodo_id || null,
+        estadoPago: header?.estado_pago || 'PENDIENTE',
+        comprobanteEgreso: header?.comprobante_egreso || null,
+        compraId: det.compra_id,
+        periodoId: det.periodo_id || header?.periodo_id || null,
       });
     }
 
@@ -434,17 +508,23 @@ export async function GET(req: NextRequest) {
       if (r.compra_id) continue;
       const val = Number(r.valor_pagado || 0);
       if (val <= 0) continue;
+      const cpMeta = r.categoria_principal_id ? catPrincipalById.get(r.categoria_principal_id) : null;
+      const subNombre = String(r.subcategoria_nombre || r.categoria || 'Otros Gastos').trim();
+      const prinNombre = String(cpMeta?.nombre || r.categoria_principal_nombre || 'GASTOS OPERATIVOS DEL RESTAURANTE PAGADOS EN CAJA');
       const clasif = String(r.clasificacion || '');
-      const puc = String(r.puc_debito || '');
-      const fallbackGrp: CategoriaResumenReporte['grupoContable'] =
-        clasif.includes('Préstamo') || clasif.includes('Cobrar') || puc.startsWith('13')
+      const fallbackGrp: CategoriaResumenReporte['grupoContable'] = cpMeta
+        ? naturalezaToGrupo(cpMeta.naturaleza_gerencial)
+        : clasif.includes('Préstamo') || clasif.includes('Cobrar')
           ? 'CUENTA_POR_COBRAR'
-          : clasif === 'Costo / Insumo' || puc === '6140' || puc === '7205'
+          : clasif === 'Costo / Insumo'
             ? 'COSTO_DIRECTO'
-            : clasif === 'Gasto Administrativo' || puc.startsWith('51')
+            : clasif === 'Gasto Administrativo'
               ? 'GASTO_ADMINISTRATIVO'
               : 'GASTO_OPERATIVO';
-      const bucket = resolveBucket(r.categoria || 'Gastos Generales y Papelería', fallbackGrp, puc || '5195');
+
+      addJerarquia(r.categoria_principal_id, prinNombre, subNombre, 'CAJA', val);
+
+      const bucket = resolveBucket(subNombre, fallbackGrp, String(r.puc_debito || cpMeta?.codigo_puc || ''));
       bucket.totalCajaPos += val;
       bucket.total += val;
       bucket.cantidadSoportes += 1;
@@ -464,6 +544,13 @@ export async function GET(req: NextRequest) {
         periodoId: r.periodo_id || null,
       });
     }
+
+    const resumenJerarquico = Array.from(jerarquiaMap.values())
+      .map((p) => ({
+        ...p,
+        subcategorias: Array.from(p.subcategorias.values()).sort((a, b) => b.total - a.total),
+      }))
+      .sort((a, b) => a.orden_visual - b.orden_visual || b.total - a.total);
 
     const allCategoriasReporte = Array.from(catReportMap.values());
     const costosDirectosDetalle = allCategoriasReporte.filter((c) => c.grupoContable === 'COSTO_DIRECTO');
@@ -608,6 +695,7 @@ export async function GET(req: NextRequest) {
           gastosOperativosDetalle,
           gastosAdministrativosDetalle,
           cuentasPorCobrarDetalle,
+          resumenJerarquico,
         },
         flujoCaja: {
           entradasEfectivo,

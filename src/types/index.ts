@@ -69,3 +69,5 @@ export interface MovimientoItem {
   cocina_porc_nuevo_und?: number;
   observaciones?: string;
 }
+
+export * from '../../types/categorias';

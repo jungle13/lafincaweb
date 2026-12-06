@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { fetchHierarchyTree, makeSlugUpper, normalizeTextKey } from '@/lib/categoryHierarchyEngine';
+import type { GrupoPosSalida, NaturalezaGerencial } from '@/types/categorias';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,37 +11,21 @@ function getSupabase() {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
-export type GrupoContable =
-  | 'COSTO_DIRECTO'
-  | 'GASTO_OPERATIVO'
-  | 'GASTO_ADMINISTRATIVO'
-  | 'CUENTA_POR_COBRAR';
+const VALID_NATURALEZAS: NaturalezaGerencial[] = [
+  'COSTO_DIRECTO',
+  'MANO_DE_OBRA',
+  'GASTO_OPERATIVO',
+  'GASTO_FIJO',
+  'GASTO_ADMINISTRATIVO',
+  'CUENTA_POR_COBRAR',
+];
 
-const DEFAULT_PUC_BY_GRUPO: Record<GrupoContable, string> = {
-  COSTO_DIRECTO: '6140',
-  GASTO_OPERATIVO: '5295',
-  GASTO_ADMINISTRATIVO: '5195',
-  CUENTA_POR_COBRAR: '1365',
-};
-
-function makeSlug(nombre: string, grupo: GrupoContable): string {
-  const prefix =
-    grupo === 'COSTO_DIRECTO'
-      ? 'COSTO_'
-      : grupo === 'GASTO_OPERATIVO'
-        ? 'GASTO_OP_'
-        : grupo === 'GASTO_ADMINISTRATIVO'
-          ? 'GASTO_ADM_'
-          : 'CXC_';
-  const clean = nombre
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 36);
-  return `${prefix}${clean || Date.now()}`;
-}
+const VALID_GRUPOS_POS: GrupoPosSalida[] = [
+  'INSUMOS_COSTOS',
+  'GASTOS',
+  'PAGO_TURNO',
+  'PRESTAMOS_VALES',
+];
 
 export async function GET(req: NextRequest) {
   try {
@@ -47,18 +33,13 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const includeInactive = searchParams.get('all') === '1';
 
-    let query = supabase
-      .from('contabilidad_categorias')
-      .select('*')
-      .order('orden_visual', { ascending: true })
-      .order('nombre', { ascending: true });
-
-    if (!includeInactive) {
-      query = query.eq('activa', true);
-    }
-
-    const [{ data: categorias, error }, { data: pucCuentas }] = await Promise.all([
-      query,
+    const [hierarchy, { data: legacyCategorias }, { data: pucCuentas }] = await Promise.all([
+      fetchHierarchyTree(supabase, { includeInactive }),
+      supabase
+        .from('contabilidad_categorias')
+        .select('*')
+        .eq('activa', true)
+        .order('orden_visual', { ascending: true }),
       supabase
         .from('puc_cuentas_4d')
         .select('codigo, nombre, clase, naturaleza')
@@ -66,10 +47,12 @@ export async function GET(req: NextRequest) {
         .order('codigo', { ascending: true }),
     ]);
 
-    if (error) throw error;
     return NextResponse.json({
       success: true,
-      categorias: categorias || [],
+      principales: hierarchy.principales,
+      subcategorias: hierarchy.subcategorias,
+      flatOptions: hierarchy.flatOptions,
+      categorias: legacyCategorias || [],
       pucCuentas: pucCuentas || [],
     });
   } catch (err: unknown) {
@@ -84,43 +67,73 @@ export async function POST(req: NextRequest) {
   try {
     const supabase = getSupabase();
     const body = await req.json();
+    const level = String(body.level || (body.categoria_principal_id ? 'SUBCATEGORIA' : 'PRINCIPAL')).toUpperCase();
     const nombre = String(body.nombre || '').trim();
-    const grupo = String(body.grupo_contable || 'GASTO_OPERATIVO').trim() as GrupoContable;
 
     if (!nombre) {
-      return NextResponse.json({ success: false, error: 'El nombre de la categoría es obligatorio.' }, { status: 400 });
-    }
-    if (!['COSTO_DIRECTO', 'GASTO_OPERATIVO', 'GASTO_ADMINISTRATIVO', 'CUENTA_POR_COBRAR'].includes(grupo)) {
-      return NextResponse.json({ success: false, error: 'Grupo contable inválido.' }, { status: 400 });
+      return NextResponse.json({ success: false, error: 'El nombre es obligatorio.' }, { status: 400 });
     }
 
-    const cuentaPuc = String(body.cuenta_puc_codigo || DEFAULT_PUC_BY_GRUPO[grupo]).trim();
-    const slug = String(body.codigo_slug || makeSlug(nombre, grupo)).trim();
-    const esGastoFijo = Boolean(body.es_gasto_fijo);
-    const aplicaFacturas = body.aplica_facturas_proveedor !== undefined ? Boolean(body.aplica_facturas_proveedor) : grupo !== 'CUENTA_POR_COBRAR';
-    const aplicaPos = body.aplica_pos_caja_menor !== undefined ? Boolean(body.aplica_pos_caja_menor) : true;
-    const ordenVisual = Number(body.orden_visual || 999);
-    const descripcion = body.descripcion ? String(body.descripcion).trim() : null;
+    const codigoPuc = body.codigo_puc ? String(body.codigo_puc).trim() || null : null;
+
+    if (level === 'SUBCATEGORIA') {
+      const principalId = String(body.categoria_principal_id || '').trim();
+      if (!principalId) {
+        return NextResponse.json({ success: false, error: 'Debe seleccionar una Categoría Principal.' }, { status: 400 });
+      }
+      const norm = normalizeTextKey(nombre);
+      const grupoOverride = body.grupo_pos_override && VALID_GRUPOS_POS.includes(body.grupo_pos_override)
+        ? body.grupo_pos_override
+        : null;
+
+      const { data, error } = await supabase
+        .from('subcategorias')
+        .insert({
+          categoria_principal_id: principalId,
+          nombre,
+          nombre_normalizado: norm,
+          codigo_puc: codigoPuc,
+          visible_en_pos: body.visible_en_pos !== undefined ? Boolean(body.visible_en_pos) : true,
+          grupo_pos_override: grupoOverride,
+          orden_visual: Number(body.orden_visual || 100),
+          descripcion: body.descripcion ? String(body.descripcion).trim() : null,
+          activa: true,
+        })
+        .select('*')
+        .single();
+
+      if (error) throw error;
+      return NextResponse.json({ success: true, level: 'SUBCATEGORIA', subcategoria: data });
+    }
+
+    const naturaleza = String(body.naturaleza_gerencial || 'GASTO_OPERATIVO').trim() as NaturalezaGerencial;
+    if (!VALID_NATURALEZAS.includes(naturaleza)) {
+      return NextResponse.json({ success: false, error: 'Naturaleza gerencial inválida.' }, { status: 400 });
+    }
+    const grupoPos = body.grupo_pos && VALID_GRUPOS_POS.includes(body.grupo_pos)
+      ? (body.grupo_pos as GrupoPosSalida)
+      : null;
 
     const { data, error } = await supabase
-      .from('contabilidad_categorias')
+      .from('categorias_principales')
       .insert({
-        codigo_slug: slug,
+        codigo_slug: String(body.codigo_slug || makeSlugUpper(nombre)).trim(),
         nombre,
-        grupo_contable: grupo,
-        cuenta_puc_codigo: cuentaPuc,
-        es_gasto_fijo: esGastoFijo,
-        aplica_facturas_proveedor: aplicaFacturas,
-        aplica_pos_caja_menor: aplicaPos,
-        orden_visual: ordenVisual,
-        descripcion,
+        naturaleza_gerencial: naturaleza,
+        codigo_puc: codigoPuc,
+        aplica_factura_proveedor: body.aplica_factura_proveedor !== undefined ? Boolean(body.aplica_factura_proveedor) : true,
+        visible_en_pos: body.visible_en_pos !== undefined ? Boolean(body.visible_en_pos) : false,
+        grupo_pos: grupoPos,
+        categoria_par_caja_id: body.categoria_par_caja_id || null,
+        orden_visual: Number(body.orden_visual || 100),
+        descripcion: body.descripcion ? String(body.descripcion).trim() : null,
         activa: true,
       })
       .select('*')
       .single();
 
     if (error) throw error;
-    return NextResponse.json({ success: true, categoria: data });
+    return NextResponse.json({ success: true, level: 'PRINCIPAL', principal: data });
   } catch (err: unknown) {
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : 'Error creando categoría' },
@@ -133,18 +146,80 @@ export async function PATCH(req: NextRequest) {
   try {
     const supabase = getSupabase();
     const body = await req.json();
+    const level = String(body.level || 'PRINCIPAL').toUpperCase();
+
+    if (level === 'REORDER' && Array.isArray(body.items)) {
+      const targetTable = body.target === 'SUBCATEGORIA' ? 'subcategorias' : 'categorias_principales';
+      await Promise.all(
+        body.items.map((it: { id: string; orden_visual: number }) =>
+          supabase
+            .from(targetTable)
+            .update({ orden_visual: Number(it.orden_visual || 100), updated_at: new Date().toISOString() })
+            .eq('id', it.id)
+        )
+      );
+      return NextResponse.json({ success: true });
+    }
+
     const id = String(body.id || '').trim();
     if (!id) {
-      return NextResponse.json({ success: false, error: 'ID de categoría requerido.' }, { status: 400 });
+      return NextResponse.json({ success: false, error: 'ID requerido.' }, { status: 400 });
+    }
+
+    if (level === 'SUBCATEGORIA') {
+      const { data: existing, error: errEx } = await supabase
+        .from('subcategorias')
+        .select('*')
+        .eq('id', id)
+        .single();
+      if (errEx || !existing) {
+        return NextResponse.json({ success: false, error: 'Subcategoría no encontrada.' }, { status: 404 });
+      }
+
+      const nuevoNombre = body.nombre !== undefined ? String(body.nombre).trim() : existing.nombre;
+      if (!nuevoNombre) {
+        return NextResponse.json({ success: false, error: 'El nombre no puede quedar vacío.' }, { status: 400 });
+      }
+
+      const updates = {
+        categoria_principal_id: body.categoria_principal_id ?? existing.categoria_principal_id,
+        nombre: nuevoNombre,
+        nombre_normalizado: normalizeTextKey(nuevoNombre),
+        codigo_puc: body.codigo_puc !== undefined ? (body.codigo_puc ? String(body.codigo_puc).trim() : null) : existing.codigo_puc,
+        visible_en_pos: body.visible_en_pos !== undefined ? Boolean(body.visible_en_pos) : existing.visible_en_pos,
+        grupo_pos_override: body.grupo_pos_override !== undefined ? (body.grupo_pos_override || null) : existing.grupo_pos_override,
+        orden_visual: body.orden_visual !== undefined ? Number(body.orden_visual) : existing.orden_visual,
+        activa: body.activa !== undefined ? Boolean(body.activa) : existing.activa,
+        descripcion: body.descripcion !== undefined ? (body.descripcion ? String(body.descripcion).trim() : null) : existing.descripcion,
+        updated_at: new Date().toISOString(),
+      };
+
+      const { data, error } = await supabase
+        .from('subcategorias')
+        .update(updates)
+        .eq('id', id)
+        .select('*')
+        .single();
+      if (error) throw error;
+
+      if (nuevoNombre !== existing.nombre) {
+        await Promise.all([
+          supabase.from('compras_detalle').update({ subcategoria_nombre: nuevoNombre }).eq('subcategoria_id', id),
+          supabase.from('libro_caja_registros').update({ subcategoria_nombre: nuevoNombre }).eq('subcategoria_id', id),
+          supabase.from('catalogo_insumos').update({ subcategoria_concepto: nuevoNombre }).eq('subcategoria_id', id),
+        ]);
+      }
+
+      return NextResponse.json({ success: true, level: 'SUBCATEGORIA', subcategoria: data });
     }
 
     const { data: existing, error: errEx } = await supabase
-      .from('contabilidad_categorias')
+      .from('categorias_principales')
       .select('*')
       .eq('id', id)
       .single();
     if (errEx || !existing) {
-      return NextResponse.json({ success: false, error: 'Categoría no encontrada.' }, { status: 404 });
+      return NextResponse.json({ success: false, error: 'Categoría principal no encontrada.' }, { status: 404 });
     }
 
     const nuevoNombre = body.nombre !== undefined ? String(body.nombre).trim() : existing.nombre;
@@ -152,19 +227,14 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'El nombre no puede quedar vacío.' }, { status: 400 });
     }
 
-    const updates: Record<string, unknown> = {
+    const updates = {
       nombre: nuevoNombre,
-      grupo_contable: body.grupo_contable ?? existing.grupo_contable,
-      cuenta_puc_codigo: body.cuenta_puc_codigo ?? existing.cuenta_puc_codigo,
-      es_gasto_fijo: body.es_gasto_fijo !== undefined ? Boolean(body.es_gasto_fijo) : existing.es_gasto_fijo,
-      aplica_facturas_proveedor:
-        body.aplica_facturas_proveedor !== undefined
-          ? Boolean(body.aplica_facturas_proveedor)
-          : existing.aplica_facturas_proveedor,
-      aplica_pos_caja_menor:
-        body.aplica_pos_caja_menor !== undefined
-          ? Boolean(body.aplica_pos_caja_menor)
-          : existing.aplica_pos_caja_menor,
+      naturaleza_gerencial: body.naturaleza_gerencial ?? existing.naturaleza_gerencial,
+      codigo_puc: body.codigo_puc !== undefined ? (body.codigo_puc ? String(body.codigo_puc).trim() : null) : existing.codigo_puc,
+      aplica_factura_proveedor: body.aplica_factura_proveedor !== undefined ? Boolean(body.aplica_factura_proveedor) : existing.aplica_factura_proveedor,
+      visible_en_pos: body.visible_en_pos !== undefined ? Boolean(body.visible_en_pos) : existing.visible_en_pos,
+      grupo_pos: body.grupo_pos !== undefined ? (body.grupo_pos || null) : existing.grupo_pos,
+      categoria_par_caja_id: body.categoria_par_caja_id !== undefined ? (body.categoria_par_caja_id || null) : existing.categoria_par_caja_id,
       orden_visual: body.orden_visual !== undefined ? Number(body.orden_visual) : existing.orden_visual,
       activa: body.activa !== undefined ? Boolean(body.activa) : existing.activa,
       descripcion: body.descripcion !== undefined ? (body.descripcion ? String(body.descripcion).trim() : null) : existing.descripcion,
@@ -172,32 +242,21 @@ export async function PATCH(req: NextRequest) {
     };
 
     const { data, error } = await supabase
-      .from('contabilidad_categorias')
+      .from('categorias_principales')
       .update(updates)
       .eq('id', id)
       .select('*')
       .single();
     if (error) throw error;
 
-    // Si cambió el nombre o la cuenta PUC, propagar a documentos vinculados
-    if (nuevoNombre !== existing.nombre || updates.cuenta_puc_codigo !== existing.cuenta_puc_codigo) {
+    if (nuevoNombre !== existing.nombre) {
       await Promise.all([
-        supabase
-          .from('compras')
-          .update({ categoria: nuevoNombre, puc_causacion: String(updates.cuenta_puc_codigo) })
-          .eq('categoria_contable_id', id),
-        supabase
-          .from('compras_detalle')
-          .update({ categoria: nuevoNombre, puc_costo_gasto: String(updates.cuenta_puc_codigo) })
-          .eq('categoria_contable_id', id),
-        supabase
-          .from('libro_caja_registros')
-          .update({ categoria: nuevoNombre, puc_debito: String(updates.cuenta_puc_codigo) })
-          .eq('categoria_contable_id', id),
+        supabase.from('compras_detalle').update({ categoria_principal_nombre: nuevoNombre }).eq('categoria_principal_id', id),
+        supabase.from('libro_caja_registros').update({ categoria_principal_nombre: nuevoNombre }).eq('categoria_principal_id', id),
       ]);
     }
 
-    return NextResponse.json({ success: true, categoria: data });
+    return NextResponse.json({ success: true, level: 'PRINCIPAL', principal: data });
   } catch (err: unknown) {
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : 'Error actualizando categoría' },
@@ -211,30 +270,56 @@ export async function DELETE(req: NextRequest) {
     const supabase = getSupabase();
     const { searchParams } = new URL(req.url);
     const id = String(searchParams.get('id') || '').trim();
+    const level = String(searchParams.get('level') || 'PRINCIPAL').toUpperCase();
+
     if (!id) {
       return NextResponse.json({ success: false, error: 'ID requerido.' }, { status: 400 });
     }
 
-    const [{ count: cntCompras }, { count: cntCaja }] = await Promise.all([
-      supabase.from('compras').select('*', { count: 'exact', head: true }).eq('categoria_contable_id', id),
-      supabase.from('libro_caja_registros').select('*', { count: 'exact', head: true }).eq('categoria_contable_id', id),
+    if (level === 'SUBCATEGORIA') {
+      const [{ count: cntDet }, { count: cntCaja }, { count: cntCat }] = await Promise.all([
+        supabase.from('compras_detalle').select('*', { count: 'exact', head: true }).eq('subcategoria_id', id),
+        supabase.from('libro_caja_registros').select('*', { count: 'exact', head: true }).eq('subcategoria_id', id),
+        supabase.from('catalogo_insumos').select('*', { count: 'exact', head: true }).eq('subcategoria_id', id),
+      ]);
+
+      if ((cntDet || 0) > 0 || (cntCaja || 0) > 0 || (cntCat || 0) > 0) {
+        const { error } = await supabase
+          .from('subcategorias')
+          .update({ activa: false, updated_at: new Date().toISOString() })
+          .eq('id', id);
+        if (error) throw error;
+        return NextResponse.json({
+          success: true,
+          deactivatedOnly: true,
+          message: 'La subcategoría tiene movimientos o insumos vinculados; fue desactivada para conservar el historial.',
+        });
+      }
+
+      const { error } = await supabase.from('subcategorias').delete().eq('id', id);
+      if (error) throw error;
+      return NextResponse.json({ success: true, deleted: true });
+    }
+
+    const [{ count: cntDet }, { count: cntCaja }] = await Promise.all([
+      supabase.from('compras_detalle').select('*', { count: 'exact', head: true }).eq('categoria_principal_id', id),
+      supabase.from('libro_caja_registros').select('*', { count: 'exact', head: true }).eq('categoria_principal_id', id),
     ]);
 
-    if ((cntCompras || 0) > 0 || (cntCaja || 0) > 0) {
-      // Desactivar limpiamente para preservar integridad histórica
+    if ((cntDet || 0) > 0 || (cntCaja || 0) > 0) {
       const { error } = await supabase
-        .from('contabilidad_categorias')
+        .from('categorias_principales')
         .update({ activa: false, updated_at: new Date().toISOString() })
         .eq('id', id);
       if (error) throw error;
       return NextResponse.json({
         success: true,
         deactivatedOnly: true,
-        message: 'La categoría tiene documentos históricos; fue desactivada para conservar la integridad contable.',
+        message: 'La categoría principal tiene movimientos históricos; fue desactivada para conservar la integridad.',
       });
     }
 
-    const { error } = await supabase.from('contabilidad_categorias').delete().eq('id', id);
+    const { error } = await supabase.from('categorias_principales').delete().eq('id', id);
     if (error) throw error;
     return NextResponse.json({ success: true, deleted: true });
   } catch (err: unknown) {

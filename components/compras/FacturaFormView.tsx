@@ -1,26 +1,29 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Calculator, Plus, Save, Trash2 } from 'lucide-react';
+import { ArrowLeft, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import { getColombiaDateStr } from '@/lib/dateUtils';
-import {
-  inferPucFromCategory,
-  suggestPurchaseTaxesAndWithholdings,
-  type ConceptoRetencionCompra,
-} from '@/lib/colombianTaxEngine';
-import CategoriaContableSelector from '@/components/contabilidad/CategoriaContableSelector';
+import { posFetch } from '@/lib/posApiClient';
+import type { HierarchyFlatOption } from '@/lib/categoryHierarchyEngine';
+import type { InsumoCatalogoNormalizado } from '@/types/categorias';
+import ProveedorSmartCombobox from '@/components/compras/ProveedorSmartCombobox';
+import InsumoAutocompleteSelector from '@/components/catalogo/InsumoAutocompleteSelector';
+import SubcategoriaQuickPicker from '@/components/contabilidad/SubcategoriaQuickPicker';
+import ImportadorMasivoFacturasIAModal from '@/components/compras/ImportadorMasivoFacturasIAModal';
 
 interface LineDraft {
   insumo_id: string | null;
   nombre_insumo: string;
-  detalle: string;
-  categoria: string;
+  subcategoria_id: string | null;
+  subcategoria_nombre: string | null;
+  categoria_principal_nombre: string | null;
   cantidad: number;
   unidad: string;
   costo_unitario: number;
+  valor_compra: number;
 }
 
 interface FacturaFormViewProps {
@@ -28,429 +31,499 @@ interface FacturaFormViewProps {
   compraId?: string;
 }
 
-const CATEGORIAS_OFICIALES = [
-  'Carnes y Proteínas',
-  'Verduras y Frutas',
-  'Granos y Harinas',
-  'Bebidas y Licores',
-  'Desechables y Empaques',
-  'Otros Insumos y Servicios',
-  'Gastos Servicios Públicos',
-  'Gastos GIT Organizacional',
-  'Gastos Arrendamientos',
-  'Gastos Mantenimiento',
-  'Gastos Nómina',
-  'Gastos Generales',
-];
+const UNIDADES = ['Kg', 'Und', 'Lt', 'Caja', 'Paquete', 'Bulto', 'Servicio'];
+
+const emptyLine = (defaultSub?: HierarchyFlatOption | null): LineDraft => ({
+  insumo_id: null,
+  nombre_insumo: '',
+  subcategoria_id: defaultSub?.subcategoria_id || null,
+  subcategoria_nombre: defaultSub?.subcategoria_nombre || 'Otros Insumos',
+  categoria_principal_nombre: defaultSub?.categoria_principal_nombre || null,
+  cantidad: 1,
+  unidad: 'Und',
+  costo_unitario: 0,
+  valor_compra: 0,
+});
 
 export default function FacturaFormView({ mode, compraId }: FacturaFormViewProps) {
   const router = useRouter();
   const [loading, setLoading] = useState(mode === 'edit');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [iaModalOpen, setIaModalOpen] = useState(false);
 
-  const [proveedores, setProveedores] = useState<any[]>([]);
-  const [catalogo, setCatalogo] = useState<any[]>([]);
-  const [empresaTax, setEmpresaTax] = useState<any>(null);
+  const [catalogo, setCatalogo] = useState<InsumoCatalogoNormalizado[]>([]);
+  const [flatOptions, setFlatOptions] = useState<HierarchyFlatOption[]>([]);
+  const [nextDs, setNextDs] = useState<string>('Auto DS');
 
-  const [fecha, setFecha] = useState(getColombiaDateStr());
+  const [fecha, setFecha] = useState(() => getColombiaDateStr());
   const [numeroFactura, setNumeroFactura] = useState('');
-  const [proveedorNombre, setProveedorNombre] = useState('');
-  const [categoria, setCategoria] = useState('Carnes y Proteínas');
-  const [tipoDocumento, setTipoDocumento] = useState('FACTURA_ELECTRONICA');
-  const [conceptoRet, setConceptoRet] = useState<ConceptoRetencionCompra>('COMPRAS_GENERAL');
-  const [valorIva, setValorIva] = useState(0);
-  const [valorInc, setValorInc] = useState(0);
-  const [descuentoNc, setDescuentoNc] = useState(0);
-  const [retefuentePct, setRetefuentePct] = useState(0);
-  const [valorRetefuente, setValorRetefuente] = useState(0);
-  const [reteicaPct, setReteicaPct] = useState(0);
-  const [valorReteica, setValorReteica] = useState(0);
+  const [proveedor, setProveedor] = useState('');
   const [observaciones, setObservaciones] = useState('');
+  const [lines, setLines] = useState<LineDraft[]>([emptyLine()]);
 
-  const [items, setItems] = useState<LineDraft[]>([
-    { insumo_id: null, nombre_insumo: '', detalle: '', categoria: 'Carnes y Proteínas', cantidad: 1, unidad: 'Kg', costo_unitario: 0 },
-  ]);
+  const lastInsumoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     Promise.all([
-      fetch('/api/proveedores', { cache: 'no-store' }).then((r) => r.json()),
-      fetch('/api/catalogo', { cache: 'no-store' }).then((r) => r.json()),
-      fetch('/api/empresa', { cache: 'no-store' }).then((r) => r.json()),
+      posFetch('/api/catalogo', { cache: 'no-store' }).then((r) => r.json()),
+      posFetch('/api/contabilidad/categorias', { cache: 'no-store' }).then((r) => r.json()),
+      mode === 'create'
+        ? posFetch('/api/compras?view=NEXT_CONSECUTIVO', { cache: 'no-store' }).then((r) => r.json())
+        : Promise.resolve(null),
     ])
-      .then(([pJson, cJson, eJson]) => {
-        if (pJson?.proveedores) setProveedores(pJson.proveedores);
-        if (cJson?.insumos) setCatalogo(cJson.insumos);
-        if (eJson?.empresa) setEmpresaTax(eJson.empresa);
+      .then(([cJson, catJson, dsJson]) => {
+        if (Array.isArray(cJson?.data)) setCatalogo(cJson.data);
+        if (Array.isArray(catJson?.flatOptions)) setFlatOptions(catJson.flatOptions);
+        if (dsJson?.consecutivo) setNextDs(dsJson.consecutivo);
       })
       .catch(() => {});
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
     if (mode !== 'edit' || !compraId) return;
-    fetch(`/api/compras/${compraId}`, { cache: 'no-store' })
+    setLoading(true);
+    posFetch(`/api/compras/${compraId}`, { cache: 'no-store' })
       .then((r) => r.json())
       .then((json) => {
-        if (!json.success || !json.factura) throw new Error(json.error || 'No se encontró la factura');
-        const f = json.factura;
-        setFecha(f.fecha);
-        setNumeroFactura(f.numero_factura || '');
-        setProveedorNombre(f.proveedor || '');
-        setCategoria(f.categoria || 'Otros Insumos y Servicios');
-        setTipoDocumento(f.tipo_documento || 'FACTURA_ELECTRONICA');
-        setValorIva(Number(f.valor_iva || 0));
-        setValorInc(Number(f.valor_inc || 0));
-        setDescuentoNc(Number(f.descuento_nc || 0));
-        setRetefuentePct(Number(f.retefuente_pct || 0));
-        setValorRetefuente(Number(f.valor_retefuente || 0));
-        setReteicaPct(Number(f.reteica_pct || 0));
-        setValorReteica(Number(f.valor_reteica || 0));
-        setObservaciones(f.observaciones || '');
-        if (Array.isArray(json.items) && json.items.length > 0) {
-          setItems(
-            json.items.map((it: any) => ({
-              insumo_id: it.insumo_id || null,
-              nombre_insumo: it.nombre_insumo || '',
-              detalle: it.detalle || '',
-              categoria: it.categoria || f.categoria || 'Otros Insumos y Servicios',
-              cantidad: Number(it.cantidad || 1),
-              unidad: it.unidad || 'Und',
-              costo_unitario: Number(it.costo_unitario || 0),
-            }))
-          );
+        if (!json?.success || !json?.factura) {
+          setErrorMsg(json?.error || 'No se pudo cargar la factura');
+          return;
         }
+        const f = json.factura;
+        setFecha(String(f.fecha || '').slice(0, 10));
+        setNumeroFactura(f.numero_factura || '');
+        if (f.consecutivo_causacion) setNextDs(f.consecutivo_causacion);
+        setProveedor(f.proveedor || '');
+        setObservaciones(f.observaciones || '');
+        const loaded: LineDraft[] = (json.items || []).map((it: Record<string, unknown>) => ({
+          insumo_id: (it.insumo_id as string) || null,
+          nombre_insumo: String(it.nombre_insumo || ''),
+          subcategoria_id: (it.subcategoria_id as string) || null,
+          subcategoria_nombre: String(it.subcategoria_nombre || it.categoria || 'Otros Insumos'),
+          categoria_principal_nombre: (it.categoria_principal_nombre as string) || null,
+          cantidad: Number(it.cantidad || 1),
+          unidad: String(it.unidad || 'Und'),
+          costo_unitario: Number(it.costo_unitario || 0),
+          valor_compra: Number(it.valor_compra || 0),
+        }));
+        setLines(loaded.length > 0 ? loaded : [emptyLine()]);
       })
-      .catch((err) => setErrorMsg(err?.message || 'Error cargando factura'))
+      .catch(() => setErrorMsg('Error cargando factura'))
       .finally(() => setLoading(false));
   }, [mode, compraId]);
 
-  const subtotalItems = useMemo(
-    () => items.reduce((a, it) => a + Number(it.cantidad || 0) * Number(it.costo_unitario || 0), 0),
-    [items]
+  const totalFactura = useMemo(
+    () => lines.reduce((acc, l) => acc + Number(l.valor_compra || 0), 0),
+    [lines]
   );
 
-  const selectedProv = useMemo(
-    () => proveedores.find((p) => p.nombre.toLowerCase() === proveedorNombre.trim().toLowerCase()) || null,
-    [proveedores, proveedorNombre]
-  );
+  const desgloseCategorias = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const l of lines) {
+      if (!l.nombre_insumo.trim() && l.valor_compra <= 0) continue;
+      const label = l.subcategoria_nombre || 'Otros Insumos';
+      map.set(label, (map.get(label) || 0) + Number(l.valor_compra || 0));
+    }
+    return Array.from(map.entries());
+  }, [lines]);
 
-  const netoPagar = Math.max(
-    0,
-    subtotalItems + valorIva + valorInc - descuentoNc - valorRetefuente - valorReteica
-  );
-
-  const handleCalcularSugerenciaTributaria = () => {
-    const sug = suggestPurchaseTaxesAndWithholdings({
-      subtotalBase: subtotalItems,
-      valorIva,
-      valorInc,
-      descuentoNc,
-      concepto: conceptoRet,
-      empresa: empresaTax || undefined,
-      proveedor: selectedProv || undefined,
-    });
-    setTipoDocumento(sug.tipoDocumento);
-    setRetefuentePct(sug.retefuentePct);
-    setValorRetefuente(sug.valorRetefuente);
-    setReteicaPct(sug.reteicaPct);
-    setValorReteica(sug.valorReteica);
+  const updateLine = (idx: number, patch: Partial<LineDraft>) => {
+    setLines((prev) =>
+      prev.map((l, i) => {
+        if (i !== idx) return l;
+        const next = { ...l, ...patch };
+        if (patch.cantidad !== undefined || patch.costo_unitario !== undefined) {
+          next.valor_compra = Math.round(Number(next.cantidad || 0) * Number(next.costo_unitario || 0));
+        } else if (patch.valor_compra !== undefined) {
+          const cant = Number(next.cantidad || 0);
+          next.costo_unitario = cant > 0 ? Math.round(Number(patch.valor_compra || 0) / cant) : 0;
+        }
+        return next;
+      })
+    );
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const validItems = items.filter((it) => it.nombre_insumo.trim() && it.cantidad > 0);
-    if (!numeroFactura.trim() || !proveedorNombre.trim() || validItems.length === 0) {
-      setErrorMsg('Completa el número de factura, proveedor y al menos un insumo.');
+  const addLineAndFocus = () => {
+    const lastSub = lines[lines.length - 1];
+    const matchOpt = lastSub?.subcategoria_id
+      ? flatOptions.find((o) => o.subcategoria_id === lastSub.subcategoria_id)
+      : null;
+    setLines((prev) => [...prev, emptyLine(matchOpt)]);
+    setTimeout(() => lastInsumoInputRef.current?.focus(), 30);
+  };
+
+  const submitFactura = async (createAnother: boolean) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const validLines = lines.filter((l) => l.nombre_insumo.trim().length > 0);
+    if (!proveedor.trim()) {
+      setErrorMsg('Selecciona o escribe el proveedor.');
+      return;
+    }
+    if (validLines.length === 0) {
+      setErrorMsg('Agrega al menos un insumo o concepto.');
       return;
     }
 
     setSaving(true);
-    setErrorMsg(null);
     try {
-      const { pucCausacion, pucPasivo } = inferPucFromCategory(categoria);
-      const bodyPayload = {
+      const payload = {
         fecha,
-        numero_factura: numeroFactura.trim(),
-        proveedor: proveedorNombre.trim(),
-        categoria,
-        tipo_documento: tipoDocumento,
-        valor_iva: valorIva,
-        valor_inc: valorInc,
-        descuento_nc: descuentoNc,
-        retefuente_pct: retefuentePct,
-        valor_retefuente: valorRetefuente,
-        reteica_pct: reteicaPct,
-        valor_reteica: valorReteica,
-        puc_causacion: pucCausacion,
-        puc_pasivo: selectedProv?.puc_pasivo_default || pucPasivo,
-        observaciones: observaciones.trim(),
-        items: validItems.map((it) => ({
-          ...it,
-          valor_compra: Number((it.cantidad * it.costo_unitario).toFixed(2)),
+        numero_factura: numeroFactura.trim() || null,
+        proveedor: proveedor.trim(),
+        observaciones: observaciones.trim() || null,
+        items: validLines.map((l) => ({
+          insumo_id: l.insumo_id,
+          nombre_insumo: l.nombre_insumo.trim(),
+          subcategoria_id: l.subcategoria_id,
+          subcategoria_nombre: l.subcategoria_nombre,
+          cantidad: Number(l.cantidad || 1),
+          unidad: l.unidad || 'Und',
+          costo_unitario: Number(l.costo_unitario || 0),
+          valor_compra: Number(l.valor_compra || 0),
         })),
       };
 
-      const res = await fetch(mode === 'edit' ? `/api/compras/${compraId}` : '/api/compras', {
-        method: mode === 'edit' ? 'PUT' : 'POST',
+      const url = mode === 'edit' && compraId ? `/api/compras/${compraId}` : '/api/compras';
+      const method = mode === 'edit' ? 'PUT' : 'POST';
+
+      const res = await posFetch(url, {
+        method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bodyPayload),
+        body: JSON.stringify(payload),
       });
       const json = await res.json();
-      if (!res.ok || !json.success) throw new Error(json.error || 'Error guardando factura');
-      const targetId = mode === 'edit' ? compraId : json.compra?.id;
-      router.push(targetId ? `/compras/${targetId}` : '/compras');
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Error guardando factura');
+      if (!json.success) throw new Error(json.error || 'Error guardando factura');
+
+      const targetPeriodo = `per-${fecha.slice(0, 7)}`;
+      if (createAnother && mode === 'create') {
+        setNumeroFactura('');
+        setObservaciones('');
+        setLines([emptyLine()]);
+        setSuccessMsg('Factura guardada correctamente.');
+        posFetch('/api/compras?view=NEXT_CONSECUTIVO', { cache: 'no-store' })
+          .then((r) => r.json())
+          .then((d) => {
+            if (d?.consecutivo) setNextDs(d.consecutivo);
+          })
+          .catch(() => {});
+      } else {
+        router.push(`/compras?periodo=${targetPeriodo}`);
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error al guardar');
     } finally {
       setSaving(false);
     }
   };
 
-  if (loading) return <main className="p-6 text-sm text-zinc-500">Cargando factura...</main>;
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#fafafa] flex items-center justify-center text-[13px] text-neutral-500">
+        Cargando factura...
+      </div>
+    );
+  }
 
   return (
-    <main className="p-4 sm:p-6 max-w-5xl mx-auto space-y-4">
-      <Link
-        href={mode === 'edit' && compraId ? `/compras/${compraId}` : '/compras'}
-        className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-600 hover:text-zinc-950"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        Volver
-      </Link>
+    <div className="min-h-screen bg-[#fafafa] text-neutral-900 py-5 px-4 sm:px-6">
+      <div className="max-w-5xl mx-auto space-y-4">
+        {/* Barra superior */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Link
+              href={`/compras?periodo=per-${fecha.slice(0, 7)}`}
+              className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-neutral-600 hover:text-neutral-950"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Volver
+            </Link>
+            <h1 className="text-[18px] font-bold tracking-tight">
+              {mode === 'edit' ? 'Editar Factura Proveedor' : 'Causar Factura'}
+            </h1>
+            <span className="px-2 py-0.5 text-[11px] font-mono font-semibold bg-neutral-100 border border-neutral-300 text-neutral-700">
+              Doc. Soporte: {nextDs}
+            </span>
+          </div>
 
-      <form onSubmit={handleSubmit} className="bg-white border border-zinc-200 rounded-xl p-5 space-y-5">
-        <div className="border-b border-zinc-200 pb-3">
-          <h1 className="text-lg font-extrabold text-zinc-950">
-            {mode === 'edit' ? `Editar Factura ${numeroFactura}` : 'Causar Factura / Documento Soporte'}
-          </h1>
-          <p className="text-xs text-zinc-500">
-            Registra la factura del proveedor con sus insumos, impuestos y retenciones DIAN.
-          </p>
-        </div>
-
-        {errorMsg && (
-          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs font-bold text-rose-800">{errorMsg}</div>
-        )}
-
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-          <div>
-            <label className="block text-xs font-bold text-zinc-700 mb-1">Fecha *</label>
-            <input type="date" required value={fecha} onChange={(e) => setFecha(e.target.value)} className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm" />
-          </div>
-          <div>
-            <label className="block text-xs font-bold text-zinc-700 mb-1">N° Factura / DS *</label>
-            <input type="text" required value={numeroFactura} onChange={(e) => setNumeroFactura(e.target.value)} placeholder="FE-1234" className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm" />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-bold text-zinc-700 mb-1">Proveedor *</label>
-            <input
-              list="proveedores-list"
-              required
-              value={proveedorNombre}
-              onChange={(e) => setProveedorNombre(e.target.value)}
-              placeholder="Selecciona o escribe proveedor..."
-              className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm"
-            />
-            <datalist id="proveedores-list">
-              {proveedores.map((p) => (
-                <option key={p.id} value={p.nombre} />
-              ))}
-            </datalist>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-zinc-700 mb-1">Categoría Contable</label>
-            <CategoriaContableSelector
-              value={categoria}
-              filterContext="FACTURAS"
-              onChange={(nombre) => setCategoria(nombre)}
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-bold text-zinc-700 mb-1">Tipo Documento</label>
-            <select value={tipoDocumento} onChange={(e) => setTipoDocumento(e.target.value)} className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm bg-white">
-              <option value="FACTURA_ELECTRONICA">Factura Electrónica (FE)</option>
-              <option value="DOCUMENTO_SOPORTE">Documento Soporte (DS)</option>
-              <option value="CUENTA_COBRO">Cuenta de Cobro</option>
-            </select>
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-bold text-zinc-700 mb-1">Observaciones</label>
-            <input type="text" value={observaciones} onChange={(e) => setObservaciones(e.target.value)} className="w-full px-3 py-2 border border-zinc-300 rounded-lg text-sm" />
-          </div>
-        </div>
-
-        {/* Líneas de Insumos */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-extrabold uppercase tracking-wider text-zinc-600">Detalle de Insumos</h2>
+          {mode === 'create' && (
             <button
               type="button"
-              onClick={() =>
-                setItems((prev) => [
-                  ...prev,
-                  { insumo_id: null, nombre_insumo: '', detalle: '', categoria, cantidad: 1, unidad: 'Und', costo_unitario: 0 },
-                ])
-              }
-              className="px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-xs font-bold text-zinc-800 inline-flex items-center gap-1 cursor-pointer"
+              onClick={() => setIaModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-amber-50 border border-amber-300 text-amber-900 text-[12px] font-semibold hover:bg-amber-100"
             >
-              <Plus className="w-3.5 h-3.5" /> Agregar Línea
+              <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+              Importar con IA (PDFs / Lote)
             </button>
-          </div>
-
-          <datalist id="catalogo-insumos-list">
-            {catalogo.map((c) => (
-              <option key={c.id} value={c.nombre} />
-            ))}
-          </datalist>
-
-          <div className="space-y-2">
-            {items.map((it, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-zinc-50 border border-zinc-200 rounded-lg p-2">
-                <div className="col-span-12 sm:col-span-4">
-                  <input
-                    list="catalogo-insumos-list"
-                    value={it.nombre_insumo}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      const match = catalogo.find((c) => c.nombre.toLowerCase() === val.toLowerCase());
-                      setItems((prev) =>
-                        prev.map((row, i) =>
-                          i === idx
-                            ? {
-                                ...row,
-                                nombre_insumo: val,
-                                insumo_id: match?.id || row.insumo_id,
-                                costo_unitario: match && row.costo_unitario === 0 ? Number(match.costo_unitario_kg || 0) : row.costo_unitario,
-                              }
-                            : row
-                        )
-                      );
-                    }}
-                    placeholder="Insumo / Concepto *"
-                    className="w-full px-2.5 py-1.5 border border-zinc-300 rounded text-xs bg-white"
-                  />
-                </div>
-                <div className="col-span-4 sm:col-span-2">
-                  <input
-                    type="number"
-                    step="0.001"
-                    value={it.cantidad}
-                    onChange={(e) => setItems((prev) => prev.map((r, i) => (i === idx ? { ...r, cantidad: Number(e.target.value || 0) } : r)))}
-                    placeholder="Cant."
-                    className="w-full px-2.5 py-1.5 border border-zinc-300 rounded text-xs bg-white text-right"
-                  />
-                </div>
-                <div className="col-span-4 sm:col-span-1">
-                  <input
-                    type="text"
-                    value={it.unidad}
-                    onChange={(e) => setItems((prev) => prev.map((r, i) => (i === idx ? { ...r, unidad: e.target.value } : r)))}
-                    className="w-full px-2 py-1.5 border border-zinc-300 rounded text-xs bg-white text-center"
-                  />
-                </div>
-                <div className="col-span-4 sm:col-span-2">
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={it.costo_unitario}
-                    onChange={(e) => setItems((prev) => prev.map((r, i) => (i === idx ? { ...r, costo_unitario: Number(e.target.value || 0) } : r)))}
-                    placeholder="V. Unit."
-                    className="w-full px-2.5 py-1.5 border border-zinc-300 rounded text-xs bg-white text-right"
-                  />
-                </div>
-                <div className="col-span-10 sm:col-span-2 text-right font-extrabold text-xs text-zinc-900">
-                  ${formatMoney(it.cantidad * it.costo_unitario)}
-                </div>
-                <div className="col-span-2 sm:col-span-1 text-right">
-                  {items.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
-                      className="p-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
+          )}
         </div>
 
-        {/* Impuestos y Retenciones */}
-        <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-zinc-800">Impuestos y Retenciones (DIAN)</span>
-            <div className="flex items-center gap-2">
-              <select
-                value={conceptoRet}
-                onChange={(e) => setConceptoRet(e.target.value as ConceptoRetencionCompra)}
-                className="px-2.5 py-1.5 border border-zinc-300 rounded-lg text-xs bg-white"
-              >
-                <option value="COMPRAS_GENERAL">Compras Generales (≥27 UVT)</option>
-                <option value="SERVICIOS">Servicios (≥4 UVT)</option>
-                <option value="ARRENDAMIENTO">Arrendamiento (3.5%)</option>
-                <option value="HONORARIOS">Honorarios (10%/11%)</option>
-                <option value="NINGUNA">Sin Retención</option>
-              </select>
+        {/* Tarjeta Principal */}
+        <div className="bg-white border border-neutral-200 p-4 sm:p-5 space-y-5">
+          {/* Cabecera compacta */}
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-semibold text-neutral-600 mb-1">Fecha *</label>
+              <input
+                type="date"
+                value={fecha}
+                onChange={(e) => setFecha(e.target.value)}
+                className="w-full h-9 px-2.5 text-[13px] border border-neutral-300 focus:border-neutral-900 focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-4">
+              <label className="block text-[11px] font-semibold text-neutral-600 mb-1">Proveedor *</label>
+              <ProveedorSmartCombobox
+                value={proveedor}
+                onChange={(nombre) => setProveedor(nombre)}
+                autoFocus={mode === 'create'}
+              />
+            </div>
+
+            <div className="sm:col-span-3">
+              <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
+                N° Factura (Auto si vacío)
+              </label>
+              <input
+                type="text"
+                value={numeroFactura}
+                onChange={(e) => setNumeroFactura(e.target.value)}
+                placeholder={`Auto: ${nextDs}`}
+                className="w-full h-9 px-2.5 text-[13px] border border-neutral-300 focus:border-neutral-900 focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-3">
+              <label className="block text-[11px] font-semibold text-neutral-600 mb-1">Observaciones</label>
+              <input
+                type="text"
+                value={observaciones}
+                onChange={(e) => setObservaciones(e.target.value)}
+                placeholder="Opcional..."
+                className="w-full h-9 px-2.5 text-[13px] border border-neutral-300 focus:border-neutral-900 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Grilla de Insumos / Conceptos */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11.5px] font-bold uppercase tracking-wider text-neutral-600">
+                Detalle de Insumos / Conceptos
+              </span>
               <button
                 type="button"
-                onClick={handleCalcularSugerenciaTributaria}
-                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                onClick={addLineAndFocus}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-semibold border border-neutral-300 bg-white hover:bg-neutral-50"
               >
-                <Calculator className="w-3.5 h-3.5" />
-                Sugerir Retenciones
+                <Plus className="w-3.5 h-3.5" /> Agregar Línea
+              </button>
+            </div>
+
+            <div className="border border-neutral-200">
+              <div className="hidden md:grid grid-cols-12 gap-2 px-2.5 py-1.5 bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-600">
+                <div className="col-span-4">Insumo / Concepto *</div>
+                <div className="col-span-3">Subcategoría *</div>
+                <div className="col-span-1 text-right">Cant.</div>
+                <div className="col-span-1">Unidad</div>
+                <div className="col-span-1 text-right">V. Unitario</div>
+                <div className="col-span-2 text-right pr-7">Total Línea</div>
+              </div>
+
+              <div className="divide-y divide-neutral-100">
+                {lines.map((line, idx) => {
+                  const isLast = idx === lines.length - 1;
+                  return (
+                    <div
+                      key={idx}
+                      className="p-2 grid grid-cols-1 md:grid-cols-12 gap-2 items-center bg-white"
+                    >
+                      <div className="md:col-span-4">
+                        <InsumoAutocompleteSelector
+                          value={line.nombre_insumo}
+                          insumoId={line.insumo_id}
+                          catalogo={catalogo}
+                          defaultSubcategoriaId={line.subcategoria_id}
+                          defaultSubcategoriaNombre={line.subcategoria_nombre}
+                          inputRef={isLast ? lastInsumoInputRef : undefined}
+                          onCatalogUpdated={(newItem) => setCatalogo((prev) => [newItem, ...prev])}
+                          onSelect={(sel) => {
+                            const opt = sel.subcategoria_id
+                              ? flatOptions.find((o) => o.subcategoria_id === sel.subcategoria_id)
+                              : null;
+                            updateLine(idx, {
+                              insumo_id: sel.insumo_id,
+                              nombre_insumo: sel.nombre_insumo,
+                              unidad: sel.unidad || line.unidad,
+                              costo_unitario: sel.costo_unitario > 0 ? sel.costo_unitario : line.costo_unitario,
+                              subcategoria_id: sel.subcategoria_id || line.subcategoria_id,
+                              subcategoria_nombre: sel.subcategoria_nombre || line.subcategoria_nombre,
+                              categoria_principal_nombre:
+                                opt?.categoria_principal_nombre || line.categoria_principal_nombre,
+                            });
+                          }}
+                        />
+                      </div>
+
+                      <div className="md:col-span-3">
+                        <SubcategoriaQuickPicker
+                          valueId={line.subcategoria_id}
+                          valueNombre={line.subcategoria_nombre}
+                          options={flatOptions}
+                          contextFilter="FACTURA_PROVEEDOR"
+                          onChange={(opt) =>
+                            updateLine(idx, {
+                              subcategoria_id: opt.subcategoria_id,
+                              subcategoria_nombre: opt.subcategoria_nombre,
+                              categoria_principal_nombre: opt.categoria_principal_nombre,
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div className="md:col-span-1">
+                        <input
+                          type="number"
+                          min={0.01}
+                          step="any"
+                          value={line.cantidad}
+                          onChange={(e) => updateLine(idx, { cantidad: Number(e.target.value) || 0 })}
+                          className="w-full h-8 px-2 text-right font-mono text-[12.5px] border border-neutral-300 focus:border-neutral-900 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="md:col-span-1">
+                        <select
+                          value={line.unidad}
+                          onChange={(e) => updateLine(idx, { unidad: e.target.value })}
+                          className="w-full h-8 px-1 text-[12px] border border-neutral-300 bg-white focus:border-neutral-900 focus:outline-none"
+                        >
+                          {UNIDADES.map((u) => (
+                            <option key={u} value={u}>
+                              {u}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="md:col-span-1">
+                        <input
+                          type="number"
+                          min={0}
+                          value={line.costo_unitario || ''}
+                          placeholder="0"
+                          onChange={(e) => updateLine(idx, { costo_unitario: Number(e.target.value) || 0 })}
+                          className="w-full h-8 px-2 text-right font-mono text-[12.5px] border border-neutral-300 focus:border-neutral-900 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2 flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={0}
+                          value={line.valor_compra || ''}
+                          placeholder="0"
+                          onChange={(e) => updateLine(idx, { valor_compra: Number(e.target.value) || 0 })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && isLast) {
+                              e.preventDefault();
+                              addLineAndFocus();
+                            }
+                          }}
+                          className="w-full h-8 px-2 text-right font-mono font-semibold text-[12.5px] border border-neutral-300 focus:border-neutral-900 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          disabled={lines.length === 1}
+                          onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
+                          className="p-1 text-neutral-400 hover:text-rose-600 disabled:opacity-25"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {errorMsg && (
+            <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-800 text-[12px] font-medium">
+              {errorMsg}
+            </div>
+          )}
+          {successMsg && (
+            <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-[12px] font-medium">
+              {successMsg}
+            </div>
+          )}
+
+          {/* Pie con Desglose y Totales */}
+          <div className="pt-3 border-t border-neutral-200 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {desgloseCategorias.map(([sub, val]) => (
+                <span
+                  key={sub}
+                  className="px-2 py-0.5 text-[11px] bg-neutral-100 border border-neutral-200 text-neutral-700"
+                >
+                  {sub}: <b className="font-mono">${formatMoney(val)}</b>
+                </span>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 ml-auto">
+              <div className="text-right pr-2">
+                <div className="text-[11px] text-neutral-500 uppercase font-semibold">Total Factura</div>
+                <div className="text-[20px] font-bold font-mono text-neutral-950">
+                  ${formatMoney(totalFactura)}
+                </div>
+              </div>
+
+              <Link
+                href={`/compras?periodo=per-${fecha.slice(0, 7)}`}
+                className="px-3.5 py-2 text-[12.5px] font-semibold border border-neutral-300 bg-white hover:bg-neutral-50"
+              >
+                Cancelar
+              </Link>
+
+              {mode === 'create' && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => submitFactura(true)}
+                  className="px-3.5 py-2 text-[12.5px] font-semibold border border-neutral-800 bg-white text-neutral-900 hover:bg-neutral-100 disabled:opacity-50"
+                >
+                  Guardar y Crear Otra
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => submitFactura(false)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-[12.5px] font-semibold bg-neutral-900 text-white hover:bg-neutral-800 disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                {saving ? 'Guardando...' : mode === 'edit' ? 'Actualizar Factura' : 'Guardar Factura'}
               </button>
             </div>
           </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-            <div>
-              <label className="block text-[10px] font-bold text-zinc-500 uppercase mb-1">IVA ($)</label>
-              <input type="number" step="0.01" value={valorIva} onChange={(e) => setValorIva(Number(e.target.value || 0))} className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-lg text-xs bg-white" />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-zinc-500 uppercase mb-1">INC / Otros ($)</label>
-              <input type="number" step="0.01" value={valorInc} onChange={(e) => setValorInc(Number(e.target.value || 0))} className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-lg text-xs bg-white" />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-zinc-500 uppercase mb-1">Descuento / NC ($)</label>
-              <input type="number" step="0.01" value={descuentoNc} onChange={(e) => setDescuentoNc(Number(e.target.value || 0))} className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-lg text-xs bg-white" />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-zinc-500 uppercase mb-1">Retefuente ($)</label>
-              <input type="number" step="0.01" value={valorRetefuente} onChange={(e) => setValorRetefuente(Number(e.target.value || 0))} className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-lg text-xs bg-white" />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-zinc-500 uppercase mb-1">ReteICA ($)</label>
-              <input type="number" step="0.01" value={valorReteica} onChange={(e) => setValorReteica(Number(e.target.value || 0))} className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-lg text-xs bg-white" />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between pt-2 border-t border-zinc-200 text-xs">
-            <span className="text-zinc-600">
-              Subtotal Ítems: <strong>${formatMoney(subtotalItems)}</strong>
-            </span>
-            <span className="text-base font-extrabold text-zinc-950">
-              Neto a Pagar (CxP): ${formatMoney(netoPagar)}
-            </span>
-          </div>
         </div>
+      </div>
 
-        <div className="flex justify-end gap-2">
-          <Link href="/compras" className="px-4 py-2 rounded-lg border border-zinc-300 text-xs font-bold text-zinc-700">
-            Cancelar
-          </Link>
-          <button
-            type="submit"
-            disabled={saving}
-            className="px-5 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <Save className="w-4 h-4" />
-            {saving ? 'Guardando...' : mode === 'edit' ? 'Actualizar Factura' : 'Causar Factura'}
-          </button>
-        </div>
-      </form>
-    </main>
+      <ImportadorMasivoFacturasIAModal
+        isOpen={iaModalOpen}
+        onClose={() => setIaModalOpen(false)}
+        onSuccess={() => {
+          setIaModalOpen(false);
+          router.push(`/compras?periodo=per-${fecha.slice(0, 7)}`);
+        }}
+      />
+    </div>
   );
 }

@@ -76,6 +76,17 @@ const CATEGORIAS_INSUMO_RAPIDO = [
   'Otros Insumos',
 ];
 
+interface SubcategoriaPosOption {
+  subcategoria_id: string;
+  subcategoria_nombre: string;
+  categoria_principal_id: string;
+  categoria_principal_nombre: string;
+  visible_en_pos: boolean;
+  grupo_pos: 'INSUMOS_COSTOS' | 'GASTOS' | 'PAGO_TURNO' | 'PRESTAMOS_VALES' | null;
+}
+
+const SALIDAS_CACHE_KEY = 'pos_salidas_catalog_cache_v1';
+
 interface CategoriaContablePos {
   id: string;
   codigo_slug: string;
@@ -119,6 +130,7 @@ export default function PosCashFlowModal({
   const [conceptosRecientes, setConceptosRecientes] = useState<string[]>([]);
   const [categoriasExtra, setCategoriasExtra] = useState<string[]>([]);
   const [categoriasContables, setCategoriasContables] = useState<CategoriaContablePos[]>([]);
+  const [subcategoriasPos, setSubcategoriasPos] = useState<SubcategoriaPosOption[]>([]);
 
   // Gasto Operativo / Administrativo
   const [categoriaGasto, setCategoriaGasto] = useState('Gastos Generales y Papelería');
@@ -191,6 +203,17 @@ export default function PosCashFlowModal({
   useEffect(() => {
     if (mode !== 'SALIDA') return;
     let active = true;
+    try {
+      const cached = localStorage.getItem(SALIDAS_CACHE_KEY);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed.subcategoriasPos)) setSubcategoriasPos(parsed.subcategoriasPos);
+        if (Array.isArray(parsed.insumos)) setInsumos(parsed.insumos);
+        if (Array.isArray(parsed.empleados)) setEmpleados(parsed.empleados);
+      }
+    } catch {
+      // ignore
+    }
     posFetch('/api/pos?scope=salidas_catalog', { cache: 'no-store' })
       .then((r) => r.json())
       .then((d) => {
@@ -200,6 +223,21 @@ export default function PosCashFlowModal({
         setConceptosRecientes(d.conceptosGastoRecientes || []);
         setCategoriasExtra(d.categoriasGastoRecientes || []);
         setCategoriasContables(d.categoriasContables || []);
+        if (Array.isArray(d.subcategoriasPos)) {
+          setSubcategoriasPos(d.subcategoriasPos);
+        }
+        try {
+          localStorage.setItem(
+            SALIDAS_CACHE_KEY,
+            JSON.stringify({
+              insumos: d.insumos || [],
+              empleados: d.empleados || [],
+              subcategoriasPos: d.subcategoriasPos || [],
+            })
+          );
+        } catch {
+          // ignore
+        }
       })
       .catch(() => {});
     return () => {
@@ -208,6 +246,12 @@ export default function PosCashFlowModal({
   }, [mode]);
 
   const categoriasGasto = useMemo(() => {
+    const fromHier = subcategoriasPos
+      .filter((s) => s.visible_en_pos && s.grupo_pos === 'GASTOS')
+      .map((s) => s.subcategoria_nombre);
+    if (fromHier.length > 0) {
+      return Array.from(new Set([...fromHier, ...categoriasExtra]));
+    }
     const fromDb = categoriasContables
       .filter((c) => c.grupo_contable === 'GASTO_OPERATIVO' || c.grupo_contable === 'GASTO_ADMINISTRATIVO')
       .map((c) => c.nombre);
@@ -215,14 +259,18 @@ export default function PosCashFlowModal({
       fromDb.length > 0 ? [...fromDb, ...categoriasExtra] : [...CATEGORIAS_GASTO_DEFAULT, ...categoriasExtra]
     );
     return Array.from(set);
-  }, [categoriasContables, categoriasExtra]);
+  }, [subcategoriasPos, categoriasContables, categoriasExtra]);
 
   const categoriasCostoDirecto = useMemo(() => {
+    const fromHier = subcategoriasPos
+      .filter((s) => s.visible_en_pos && s.grupo_pos === 'INSUMOS_COSTOS')
+      .map((s) => s.subcategoria_nombre);
+    if (fromHier.length > 0) return Array.from(new Set(fromHier));
     const fromDb = categoriasContables
       .filter((c) => c.grupo_contable === 'COSTO_DIRECTO' && !c.codigo_slug.includes('MOD'))
       .map((c) => c.nombre);
     return fromDb.length > 0 ? fromDb : CATEGORIAS_INSUMO_RAPIDO;
-  }, [categoriasContables]);
+  }, [subcategoriasPos, categoriasContables]);
 
   const cargosDisponibles = useMemo(() => {
     return Array.from(
@@ -515,12 +563,16 @@ export default function PosCashFlowModal({
     submittingRef.current = true;
     setLocalSubmitting(true);
     try {
+      const matchedSubPos = subcategoriasPos.find(
+        (s) => s.subcategoria_nombre.toLowerCase() === categoriaFinal.toLowerCase()
+      );
       const res = await executePosAction('MOVIMIENTO_EFECTIVO_CAJA', {
         tipo: 'SALIDA',
         monto: valorTotal,
         concepto: conceptoFinal,
         clasificacion: clasif,
         categoria: categoriaFinal,
+        subcategoria_id: matchedSubPos?.subcategoria_id || null,
         descripcion_beneficiario: beneficiarioFinal,
         insumo_id:
           clasif === 'Costo / Insumo' && itemsParaEnviar.length === 1

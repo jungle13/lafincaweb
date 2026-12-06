@@ -14,6 +14,16 @@ export async function GET(req: NextRequest) {
   try {
     const supabase = getSupabase();
     const { searchParams } = new URL(req.url);
+    const action = searchParams.get('action');
+    if (action === 'NEXT_CONSECUTIVO') {
+      const { data: ceCode, error: ceErr } = await supabase.rpc('rpc_siguiente_consecutivo_egreso');
+      if (ceErr) throw ceErr;
+      return NextResponse.json({
+        success: true,
+        consecutivo: ceCode || 'CE-0001',
+      });
+    }
+
     const periodoId = searchParams.get('periodo_id');
     const estado = searchParams.get('estado');
 
