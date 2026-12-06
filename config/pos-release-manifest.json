@@ -1,10 +1,10 @@
 {
-  "appVersion": "2.0.0",
-  "publishedAt": "2026-12-04",
+  "appVersion": "2.1.0",
+  "publishedAt": "2026-12-06",
   "releaseNotes": [
-    "Motor nativo Win32 (winspool.drv) para detección e impresión USB instantánea sin PowerShell + pulso universal de cajón monedero RJ11 y caché local offline",
-    "Estados manuales de mesa sin ticket con motivo obligatorio (Ocupada ya pagó, Reservada, Fuera de servicio) en Caja, Checkout y Comanderos",
-    "Nombre del Mesero en todos los tickets impresos/PDF, botón secundario no invasivo para cancelar cobro (Esc), cero marcas en UI y Comandero Móvil resiliente ante AP Isolation"
+    "Módulo Pedidos CRM integrado en Cajas POS con campanita de alertas, lock multi-caja y Tag CRM en F5 Ventas",
+    "Salidas de Caja POS conectadas a las 9 Categorías Principales / Subcategorías activas y conversión por presentación de compra",
+    "Motor Kardex desacoplado en 3 modos (KARDEX_POS 1:1, CONTROL_BODEGA, SOLO_COSTO) y mermas automáticas al anular ítems comandados"
   ],
   "modules": {
     "POS": {
