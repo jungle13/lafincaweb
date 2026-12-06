@@ -43,7 +43,6 @@ const DEFAULT_FACTURA_COLUMNS: ComprasColumnConfig[] = [
   { id: 'valor_total', label: 'Total Causado', visible: true },
   { id: 'valor_pagado', label: 'Pagado', visible: true },
   { id: 'saldo_pendiente', label: 'Por Pagar', visible: true },
-  { id: 'estado_pago', label: 'Estado / CE', visible: true },
 ];
 
 function ComprasInner() {
@@ -967,7 +966,6 @@ function ComprasInner() {
                           Por Pagar
                         </th>
                       )}
-                      {isColVisible('estado_pago') && <th className="py-2.5 px-3 text-center">Estado / CE</th>}
                       <th className="py-2.5 px-3 text-right">Acciones</th>
                     </tr>
                   </thead>
@@ -1033,22 +1031,6 @@ function ComprasInner() {
                             ${formatMoney(f.saldo_pendiente)}
                           </td>
                         )}
-                        {isColVisible('estado_pago') && (
-                          <td className="py-2 px-3 text-center whitespace-nowrap">
-                            <span
-                              className={`px-2 py-0.5 text-[10.5px] font-semibold border ${
-                                f.estado_pago === 'PAGADO'
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : f.estado_pago === 'PARCIAL'
-                                    ? 'bg-sky-50 text-sky-700 border-sky-200'
-                                    : 'bg-amber-50 text-amber-800 border-amber-200'
-                              }`}
-                            >
-                              {f.estado_pago}
-                              {f.comprobante_egreso ? ` · ${f.comprobante_egreso}` : ''}
-                            </span>
-                          </td>
-                        )}
                         <td className="py-2 px-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             <Link
@@ -1109,7 +1091,6 @@ function ComprasInner() {
                             ${formatMoney(activeTotals.pendiente ?? 0)}
                           </td>
                         )}
-                        {isColVisible('estado_pago') && <td />}
                         <td />
                       </tr>
                     </tfoot>
