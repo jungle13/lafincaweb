@@ -9,7 +9,7 @@ import { supabase } from '@/lib/supabase';
 import { invalidateVentasCache } from '@/lib/ventasCache';
 import { recalcularHojaDiaria } from '@/services/libroCajaService';
 import { AUTH_COOKIE_NAME, getAuthEnforcementMode, normalizeSystemRole, validateAdminCredentials, verifyAuthToken } from '@/lib/authServer';
-import { verifySupervisorPin } from '@/lib/supervisorAuth';
+import { verifyStrictAnnulmentAuthorizerPin, verifySupervisorPin } from '@/lib/supervisorAuth';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import { createLogger } from '@/lib/logger';
 import { getContiguousTableAnalysis, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
@@ -2524,6 +2524,153 @@ export async function POST(request: NextRequest) {
       invalidateVentasCache();
       await recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
       return NextResponse.json({ success: true, totalDevuelto: Number(rpcRes?.totalDevuelto || 0) });
+    }
+
+    // 15D-bis. Anulación directa de ticket facturado (exclusivo Eliana/Arturo/Jackeline, sin merma, sin costeo, sin reembolso efectivo ni apertura de cajón)
+    if (action === 'ANULAR_TICKET_FACTURADO') {
+      const ordenId = String(body?.orden_id || '').trim();
+      const motivo = String(body?.motivo || '').trim();
+      const authorizerPin = String(body?.authorizer_pin || '').trim();
+
+      if (!ordenId || !motivo) {
+        return NextResponse.json(
+          { success: false, error: 'Debes indicar el ticket y la justificación de anulación.' },
+          { status: 400 }
+        );
+      }
+
+      const authStrict = await verifyStrictAnnulmentAuthorizerPin(authorizerPin);
+      if (!authStrict.ok) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Código de 4 dígitos inválido. Solo Eliana, Arturo o Jackeline pueden autorizar esta anulación.',
+          },
+          { status: 403 }
+        );
+      }
+
+      const { data: ordRow } = await supabase
+        .from('pos_ordenes')
+        .select('*')
+        .eq('id', ordenId)
+        .maybeSingle();
+
+      if (!ordRow) {
+        return NextResponse.json({ success: false, error: 'Ticket no encontrado.' }, { status: 404 });
+      }
+      if (ordRow.estado === 'ANULADA') {
+        return NextResponse.json({ success: false, error: 'Este ticket ya se encuentra anulado.' }, { status: 409 });
+      }
+
+      const fechaOrd = String(ordRow.fecha || todayStr);
+      const consec = String(ordRow.consecutivo || '');
+      const prevObs = String(ordRow.observaciones || '').trim();
+      const nextObs = prevObs
+        ? `${prevObs} · [ANULADO por ${authStrict.authorizerName}: ${motivo}]`
+        : `[ANULADO por ${authStrict.authorizerName}: ${motivo}]`;
+
+      await supabase
+        .from('pos_ordenes')
+        .update({
+          estado: 'ANULADA',
+          observaciones: nextObs,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', ordenId);
+
+      await supabase
+        .from('pos_orden_items')
+        .update({ estado_comanda: 'ANULADO' })
+        .eq('orden_id', ordenId);
+
+      if (Number(ordRow.pago_credito || 0) > 0) {
+        await supabase
+          .from('pos_creditos_movimientos')
+          .delete()
+          .eq('orden_id', ordenId);
+      }
+
+      // Revertir únicamente métricas de venta si no era consumo interno (cero mermas, cero costeo, cero devolución en efectivo)
+      if (ordRow.metodo_pago !== 'CONSUMO_INTERNO' && consec) {
+        const archivoOrigenExacto = `POS-${ordRow.caja_nombre || cajaNombre}-${consec}`;
+        const { data: vdRows } = await supabase
+          .from('ventas_detalle')
+          .select('id, cantidad, venta_bruta, venta_neta, impuesto, gran_total')
+          .eq('fecha', fechaOrd)
+          .or(`archivo_origen.eq.${archivoOrigenExacto},archivo_origen.ilike.%${consec}%`);
+
+        if (Array.isArray(vdRows) && vdRows.length > 0) {
+          const sumCant = vdRows.reduce((a, r) => a + Number(r.cantidad || 0), 0);
+          const sumBruta = vdRows.reduce((a, r) => a + Number(r.venta_bruta || 0), 0);
+          const sumNeta = vdRows.reduce((a, r) => a + Number(r.venta_neta || 0), 0);
+          const sumImp = vdRows.reduce((a, r) => a + Number(r.impuesto || 0), 0);
+          const sumGrand = vdRows.reduce((a, r) => a + Number(r.gran_total || 0), 0);
+          const vdIds = vdRows.map((r) => r.id);
+          await supabase.from('ventas_detalle').delete().in('id', vdIds);
+
+          const { data: vdDay } = await supabase
+            .from('ventas_diarias')
+            .select('id, total_articulos, venta_bruta, venta_neta, impuesto, gran_total')
+            .eq('fecha', fechaOrd)
+            .maybeSingle();
+
+          if (vdDay) {
+            await supabase
+              .from('ventas_diarias')
+              .update({
+                total_articulos: Math.max(0, Number(vdDay.total_articulos || 0) - sumCant),
+                venta_bruta: Math.max(0, Number(vdDay.venta_bruta || 0) - sumBruta),
+                venta_neta: Math.max(0, Number(vdDay.venta_neta || 0) - sumNeta),
+                impuesto: Math.max(0, Number(vdDay.impuesto || 0) - sumImp),
+                gran_total: Math.max(0, Number(vdDay.gran_total || 0) - sumGrand),
+              })
+              .eq('id', vdDay.id);
+          }
+        }
+      }
+
+      // Restaurar stock físico si el producto controla inventario
+      const { data: itemsOrd } = await supabase
+        .from('pos_orden_items')
+        .select('producto_id, cantidad')
+        .eq('orden_id', ordenId);
+      for (const it of itemsOrd || []) {
+        if (!it.producto_id) continue;
+        const { data: pv } = await supabase
+          .from('productos_venta')
+          .select('id, controla_inventario, existencia')
+          .eq('id', it.producto_id)
+          .maybeSingle();
+        if (pv?.controla_inventario) {
+          await supabase
+            .from('productos_venta')
+            .update({ existencia: Number(pv.existencia || 0) + Number(it.cantidad || 0) })
+            .eq('id', pv.id);
+        }
+      }
+
+      await supabase.from('pos_auditoria_eventos').insert({
+        fecha: fechaOrd,
+        caja_nombre: ordRow.caja_nombre || cajaNombre,
+        caja_id: ordRow.caja_id || body.caja_id || null,
+        sesion_caja_id: ordRow.sesion_caja_id || body.sesion_caja_id || null,
+        usuario_cajero: cajeroNombre,
+        autorizado_por: authStrict.authorizerName,
+        tipo_alerta: 'ANULACION_DIRECTA_TICKET_FACTURADO',
+        nivel_riesgo: 'ALTO',
+        orden_consecutivo: consec,
+        mesa_numero: ordRow.mesa_numero,
+        valor_afectado: Number(ordRow.gran_total || 0),
+        descripcion: `Ticket facturado ${consec} anulado directamente (sin merma ni devolución) por ${authStrict.authorizerName}. Justificación: ${motivo}`,
+      });
+
+      invalidateVentasCache();
+      await recalcularHojaDiaria(fechaOrd, 'CAJA_MENOR').catch(() => {});
+      return NextResponse.json({
+        success: true,
+        authorizerName: authStrict.authorizerName,
+      });
     }
 
     // 15E. Cambiar canal de una orden abierta (RPC 1-roundtrip con fallback)

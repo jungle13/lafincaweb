@@ -131,46 +131,63 @@ export default function PosTerminalSettingsModal({
     <ElianaModalScope
       open
       onClose={onClose}
-      className="fixed inset-0 z-50 bg-zinc-200 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-white flex flex-col w-screen h-screen overflow-hidden"
     >
-      <div className="bg-white rounded-xl border border-zinc-300 max-w-2xl w-full p-5 space-y-4 shadow-xl max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between border-b border-zinc-200 pb-3 shrink-0">
-          <div className="flex items-center gap-2">
-            <Settings className="w-5 h-5 text-zinc-700" />
-            <h3 className="font-bold text-base text-zinc-950">
-              Configuración de Eliana POS (Negocio, Red Local y Periféricos)
-            </h3>
+      <div className="bg-white w-full h-full flex flex-col overflow-hidden">
+        <div className="px-6 py-3.5 border-b border-zinc-200 flex items-center justify-between gap-4 shrink-0 bg-white">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 border border-zinc-300 bg-zinc-50 flex items-center justify-center text-zinc-800">
+              <Settings className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="font-bold text-base text-zinc-950 leading-tight">
+                Configuración de Eliana POS
+              </h3>
+              <p className="text-[11px] text-zinc-500">
+                Identidad comercial, conexión en red local y configuración paso a paso de impresoras, cajones y gramera
+              </p>
+            </div>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-md hover:bg-zinc-100 text-zinc-500 cursor-pointer">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 border border-zinc-300 hover:bg-zinc-100 text-xs font-semibold text-zinc-700 flex items-center gap-1.5 cursor-pointer"
+          >
             <X className="w-4 h-4" />
+            <span>Cerrar (Esc)</span>
           </button>
         </div>
 
         {/* Pestañas internas */}
-        <div className="flex gap-1.5 bg-zinc-100 p-1 rounded-lg border border-zinc-200 shrink-0">
-          {[
-            { id: 'NEGOCIO' as const, label: '1. Giro e Identidad', icon: Store },
-            { id: 'RED_LAN' as const, label: '2. Esta Terminal y Red', icon: Network },
-            { id: 'HARDWARE' as const, label: '3. Gramera, Cajón e Impresora', icon: Cpu },
-          ].map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                onClick={() => setTab(t.id)}
-                className={`flex-1 py-2 px-3 rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
-                  active ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-950'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                {t.label}
-              </button>
-            );
-          })}
+        <div className="px-6 py-2.5 bg-zinc-50 border-b border-zinc-200 shrink-0">
+          <div className="flex gap-2 max-w-4xl">
+            {[
+              { id: 'NEGOCIO' as const, label: '1. Giro e Identidad', icon: Store },
+              { id: 'RED_LAN' as const, label: '2. Esta Terminal y Red', icon: Network },
+              { id: 'HARDWARE' as const, label: '3. Impresoras, Cajones y Gramera', icon: Cpu },
+            ].map((t) => {
+              const Icon = t.icon;
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  onClick={() => setTab(t.id)}
+                  className={`flex-1 py-2.5 px-4 border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-zinc-900 text-white border-zinc-900'
+                      : 'bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-100'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto space-y-4 text-xs pr-1">
+        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5 text-xs">
+          <div className="max-w-7xl mx-auto space-y-5">
           {tab === 'NEGOCIO' && (
             <>
               <div>
@@ -570,25 +587,31 @@ export default function PosTerminalSettingsModal({
               </div>
             </div>
           )}
+          </div>
         </div>
 
-        <div className="flex justify-end gap-2 pt-3 border-t border-zinc-200 shrink-0">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 rounded-md border border-zinc-300 text-xs font-semibold text-zinc-700 cursor-pointer"
-          >
-            Cancelar
-          </button>
-          <button
-            onClick={() => {
-              void syncLanNodeConfigToRust(draft);
-              onSave(draft);
-              onClose();
-            }}
-            className="px-5 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
-          >
-            Guardar Configuración
-          </button>
+        <div className="px-6 py-3.5 bg-zinc-50 flex justify-between items-center gap-3 border-t border-zinc-200 shrink-0">
+          <span className="text-[11px] text-zinc-500">
+            Los cambios de impresoras y cajones por terminal se aplican en caliente; pulsa Guardar para confirmar ajustes locales.
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onClose}
+              className="px-4 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-semibold text-zinc-700 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              onClick={() => {
+                void syncLanNodeConfigToRust(draft);
+                onSave(draft);
+                onClose();
+              }}
+              className="px-5 py-2 bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold uppercase font-mono tracking-wider cursor-pointer"
+            >
+              Guardar Configuración
+            </button>
+          </div>
         </div>
       </div>
     </ElianaModalScope>

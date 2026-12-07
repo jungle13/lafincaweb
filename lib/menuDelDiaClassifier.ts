@@ -92,6 +92,19 @@ const PRINCIPIO_KW = [
   'verdura',
 ];
 
+export const SIN_PRINCIPIO_VIRTUAL_ID = '__SIN_PRINCIPIO__';
+
+export const SIN_PRINCIPIO_VIRTUAL_PRODUCT: ProductoVenta = {
+  id: SIN_PRINCIPIO_VIRTUAL_ID,
+  codigo: '00',
+  nombre: 'Sin Principio',
+  categoria: 'ENTRADAS',
+  precio_total: 0,
+  precio_neto: 0,
+  paso_menu_dia: 'PRINCIPIO',
+  orden_menu_dia: 1,
+};
+
 export const SIN_SOPA_VIRTUAL_ID = '__SIN_SOPA__';
 
 export const SIN_SOPA_VIRTUAL_PRODUCT: ProductoVenta = {
@@ -162,7 +175,7 @@ export function getMenuDelDiaItems(
       (p) => normText(p.nombre).includes('porc principio') || String(p.codigo || '').trim() === '62'
     );
     const basePrincipio = porcPrincipio.length > 0 ? porcPrincipio.slice(0, 1) : baseSuggestions.slice(0, 1);
-    const combined = [...basePrincipio, ...PRINCIPIO_VIRTUAL_PRODUCTS];
+    const combined = [...basePrincipio, SIN_PRINCIPIO_VIRTUAL_PRODUCT, ...PRINCIPIO_VIRTUAL_PRODUCTS];
     if (!q) {
       return { suggestions: combined, extraMatches: [] };
     }

@@ -7,6 +7,7 @@ import {
   getMenuDelDiaItems,
   MENU_DEL_DIA_STEPS,
   PRINCIPIO_TAG_PREFIX,
+  SIN_PRINCIPIO_VIRTUAL_ID,
   SIN_SOPA_VIRTUAL_ID,
   type MenuDelDiaStep,
 } from '@/lib/menuDelDiaClassifier';
@@ -79,6 +80,21 @@ export default function PosMenuDelDiaInline({
   );
 
   const handlePick = (prod: ProductoVenta) => {
+    if (prod.id === SIN_PRINCIPIO_VIRTUAL_ID) {
+      if (onSelectPrincipioTag) {
+        onSelectPrincipioTag('Sin Principio');
+      } else {
+        onSelectProduct(prod);
+      }
+      if (externalQuery === undefined) setInternalQuery('');
+      if (!controlledStep && !onStepChange) {
+        setInternalCompleted((prev) => ({ ...prev, PRINCIPIO: 'Sin Principio' }));
+        setInternalBanner(null);
+        setInternalStep('SOPA');
+      }
+      return;
+    }
+
     if (prod.id.startsWith(PRINCIPIO_TAG_PREFIX)) {
       if (onSelectPrincipioTag) {
         onSelectPrincipioTag(prod.nombre);
@@ -103,8 +119,9 @@ export default function PosMenuDelDiaInline({
         setInternalBanner(null);
         setInternalStep('PRINCIPIO');
       } else if (step === 'PRINCIPIO') {
+        // Al seleccionar Porc principio ($7.500), permanecer en 2. PRINCIPIO para elegir la opción amarilla (Frijoles, Garbanzos, etc.)
         setInternalBanner(null);
-        setInternalStep('SOPA');
+        onItemFocusChange?.(2);
       } else {
         setInternalBanner(
           `Menú del Día agregado (${internalCompleted.PROTEINA || 'Proteína'} · ${internalCompleted.PRINCIPIO || 'Principio'} · ${prod.nombre})`
@@ -248,7 +265,7 @@ export default function PosMenuDelDiaInline({
             <div className={`border-t border-l ${borderCls} grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3`}>
               {suggestions.map((p, idx) => {
                 const isFocused = isGridFocused && focusedItemIndex === idx;
-                const isSinSopa = p.id === SIN_SOPA_VIRTUAL_ID;
+                const isSinSopa = p.id === SIN_SOPA_VIRTUAL_ID || p.id === SIN_PRINCIPIO_VIRTUAL_ID;
                 const isPrincipioTag = p.id.startsWith(PRINCIPIO_TAG_PREFIX);
                 const isPrincipioPicked = isPrincipioTag && completedSteps.PRINCIPIO === p.nombre;
                 return (

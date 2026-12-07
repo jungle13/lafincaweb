@@ -472,15 +472,18 @@ export default function AdminDispositivosCocinaTab({
         </div>
       </div>
 
-      {/* Listado de dispositivos hardware */}
+      {/* Listado de dispositivos hardware (PASO 1) */}
       <div className="bg-white border border-zinc-200 overflow-hidden">
-        <div className="px-5 py-4 border-b border-zinc-200 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-zinc-200 bg-zinc-50 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-zinc-950">
-              Impresoras Térmicas, Cajones Monederos y Periféricos
+            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-blue-700">
+              PASO 1 · DETECTAR Y PROBAR IMPRESORAS Y CAJONES
+            </div>
+            <h2 className="text-sm font-bold text-zinc-950 mt-0.5">
+              Equipos Conectados ({dispositivos.length})
             </h2>
-            <p className="text-[11px] text-zinc-500">
-              El cajón monedero va conectado por cable RJ11 detrás de la impresora térmica de su Caja (activa &quot;Tiene Cajón Monedero RJ11&quot;).
+            <p className="text-[11px] text-zinc-600">
+              Primero detecta las impresoras USB/Red, marca cuál tiene el cable RJ11 del cajón monedero y prueba que impriman o abran el cajón.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -522,112 +525,87 @@ export default function AdminDispositivosCocinaTab({
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-zinc-200">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 p-4">
             {dispositivos.map((d) => (
               <div
                 key={d.id}
-                className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-zinc-50/70"
+                className="p-4 border border-zinc-200 bg-zinc-50/40 flex flex-col justify-between gap-3 hover:border-zinc-400 transition-colors"
               >
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {d.conexion === 'USB_WINDOWS' ? (
-                      <Usb className="w-4 h-4 text-blue-600 shrink-0" />
-                    ) : (
-                      <Wifi className="w-4 h-4 text-emerald-600 shrink-0" />
-                    )}
-                    <input
-                      type="text"
-                      defaultValue={d.nombre}
-                      onBlur={(e) => {
-                        const val = e.target.value.trim();
-                        if (val && val !== d.nombre) {
-                          void handleUpdateDispositivo(d, { nombre: val });
-                        }
-                      }}
-                      className="font-semibold text-sm text-zinc-950 bg-transparent border-b border-transparent hover:border-zinc-300 focus:border-[#111111] outline-none px-0.5"
-                    />
-                    <span className="px-2 py-0.5 bg-zinc-100 border border-zinc-200 font-mono text-[10px] font-medium text-zinc-700">
-                      {d.direccion || d.conexion}
-                    </span>
-                    <span className="px-2 py-0.5 bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono text-[10px] font-semibold flex items-center gap-1">
+                <div className="space-y-2.5 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      {d.conexion === 'USB_WINDOWS' ? (
+                        <Usb className="w-4 h-4 text-blue-600 shrink-0" />
+                      ) : (
+                        <Wifi className="w-4 h-4 text-emerald-600 shrink-0" />
+                      )}
+                      <input
+                        type="text"
+                        defaultValue={d.nombre}
+                        onBlur={(e) => {
+                          const val = e.target.value.trim();
+                          if (val && val !== d.nombre) {
+                            void handleUpdateDispositivo(d, { nombre: val });
+                          }
+                        }}
+                        className="font-bold text-sm text-zinc-950 bg-transparent border-b border-transparent hover:border-zinc-300 focus:border-[#111111] outline-none px-0.5 w-full min-w-0"
+                      />
+                    </div>
+                    <span className="px-2 py-0.5 bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono text-[10px] font-semibold flex items-center gap-1 shrink-0">
                       <CheckCircle2 className="w-3 h-3" /> {d.estado_conexion || 'ONLINE'}
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-zinc-500 font-medium">Función:</span>
-                      <select
-                        value={d.rol_uso}
-                        disabled={savingId === d.id}
-                        onChange={(e) =>
-                          void handleUpdateDispositivo(d, {
-                            rol_uso: e.target.value as PosDispositivo['rol_uso'],
-                          })
-                        }
-                        className="px-2 py-1 border border-zinc-300 bg-white font-medium text-xs"
-                      >
-                        {Object.entries(ROL_USO_LABELS).map(([k, lbl]) => (
-                          <option key={k} value={k}>
-                            {lbl}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-zinc-500 font-medium">Caja:</span>
-                      <select
-                        value={d.caja_asignada_id || ''}
-                        disabled={savingId === d.id}
-                        onChange={(e) =>
-                          void handleUpdateDispositivo(d, {
-                            caja_asignada_id: e.target.value || null,
-                          })
-                        }
-                        className="px-2 py-1 border border-zinc-300 bg-white font-medium text-xs"
-                      >
-                        <option value="">Compartida / Cocina</option>
-                        {cajas.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.nombre}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <label className="flex items-center gap-1.5 cursor-pointer font-medium text-zinc-800">
-                      <input
-                        type="checkbox"
-                        checked={d.tiene_monedero_rj11}
-                        onChange={(e) =>
-                          void handleUpdateDispositivo(d, { tiene_monedero_rj11: e.target.checked })
-                        }
-                      />
-                      <span>Tiene Cajón Monedero (RJ11)</span>
-                    </label>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="px-2 py-0.5 bg-zinc-100 border border-zinc-200 font-mono text-[10px] text-zinc-700 truncate">
+                      {d.direccion || d.conexion}
+                    </span>
+                    <select
+                      value={d.ancho_papel || 58}
+                      disabled={savingId === d.id}
+                      onChange={(e) =>
+                        void handleUpdateDispositivo(d, { ancho_papel: Number(e.target.value) === 80 ? 80 : 58 })
+                      }
+                      className="px-2 py-0.5 border border-zinc-300 bg-white font-mono text-[10px] font-bold"
+                    >
+                      <option value={58}>58 mm</option>
+                      <option value={80}>80 mm</option>
+                    </select>
                   </div>
+
+                  <label className="flex items-center gap-2 p-2 border border-zinc-200 bg-white cursor-pointer text-xs font-semibold text-zinc-800">
+                    <input
+                      type="checkbox"
+                      checked={d.tiene_monedero_rj11}
+                      onChange={(e) =>
+                        void handleUpdateDispositivo(d, { tiene_monedero_rj11: e.target.checked })
+                      }
+                    />
+                    <span>Tiene Cajón Monedero conectado (RJ11)</span>
+                  </label>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {d.tipo === 'IMPRESORA_TERMICA' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleTestPrint(d)}
-                      className="px-3 py-1.5 border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-semibold text-zinc-800 cursor-pointer"
-                    >
-                      Imprimir Prueba
-                    </button>
-                  )}
-                  {d.tiene_monedero_rj11 && (
-                    <button
-                      type="button"
-                      onClick={() => void handleTestDrawer(d)}
-                      className="px-3 py-1.5 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-900 cursor-pointer"
-                    >
-                      Probar Cajón
-                    </button>
-                  )}
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-200">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {d.tipo === 'IMPRESORA_TERMICA' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleTestPrint(d)}
+                        className="px-2.5 py-1.5 border border-zinc-300 bg-white hover:bg-zinc-100 text-[11px] font-semibold text-zinc-800 cursor-pointer"
+                      >
+                        Imprimir Prueba
+                      </button>
+                    )}
+                    {d.tiene_monedero_rj11 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleTestDrawer(d)}
+                        className="px-2.5 py-1.5 border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-900 cursor-pointer"
+                      >
+                        Probar Cajón
+                      </button>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={async () => {
@@ -659,14 +637,17 @@ export default function AdminDispositivosCocinaTab({
         )}
       </div>
 
-      {/* Matriz de Asignación de Periféricos por Terminal (Cambio en Caliente) */}
+      {/* Matriz de Asignación de Periféricos por Terminal (PASO 2) */}
       <div className="bg-white border border-zinc-200 overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-zinc-200 bg-[#FAFAFA]">
-          <h3 className="text-sm font-semibold text-zinc-900">
-            Asignación de Impresoras y Cajones Monederos por Terminal
+        <div className="px-5 py-3.5 border-b border-zinc-200 bg-zinc-50">
+          <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-blue-700">
+            PASO 2 · ¿DÓNDE SALE CADA DOCUMENTO? (POR TERMINAL)
+          </div>
+          <h3 className="text-sm font-bold text-zinc-900 mt-0.5">
+            Asignación de Facturas, Comandas y Cajón Monedero
           </h3>
-          <p className="text-xs text-zinc-500 mt-0.5">
-            Asigna en vivo qué impresora y cajón monedero usa cada Caja. Las Comanderas solo envían comandas (no tienen caja ni monedero).
+          <p className="text-xs text-zinc-600 mt-0.5">
+            Elige en cada columna qué impresora usa cada Caja y qué impresora recibe las comandas de cocina. Las Comanderas no manejan cajón ni facturas.
           </p>
         </div>
 

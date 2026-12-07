@@ -534,12 +534,17 @@ export default function ComanderoMobileApp() {
     });
   };
 
-  const handleAddProduct = (prod: ProductoVenta) => {
-    if ((prod.grupos_compuesto?.length || 0) > 0) {
+  const handleAddProduct = (
+    prod: ProductoVenta,
+    componentes?: ComponenteCompuestoElegido[],
+    extraUnitPrice = 0,
+    notas?: string
+  ) => {
+    if ((prod.grupos_compuesto?.length || 0) > 0 && !componentes) {
       setCompoundTarget(prod);
       return;
     }
-    addProductDirect(prod);
+    addProductDirect(prod, componentes, extraUnitPrice, notas);
   };
 
   const handleChangeQty = (item: PosOrdenItem, delta: number) => {

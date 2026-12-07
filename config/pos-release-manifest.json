@@ -1,10 +1,10 @@
 {
-  "appVersion": "2.1.3",
+  "appVersion": "2.1.4",
   "publishedAt": "2026-12-07",
   "releaseNotes": [
-    "Corrección de conexión inicial Desktop (CORS/Middleware en /api/pos/cajas, /api/pos/comandero-bridge y soporte device_token)",
-    "Fallback HTTP nativo en Rust (reqwest) para evitar bloqueos WebView2 y botón directo Actualizar v2.1.3 en barra superior del POS",
-    "Encabezado fiscal CHOCLOS Y ASADOS LA FINCA, discriminación DIAN 8% Impoconsumo, Menú del Día unificado y Comanderas mejoradas"
+    "Menú del Día corregido: Porc principio conserva las opciones amarillas en comentarios y persiste la etiqueta Menú del Día en POS, CRM y Móvil",
+    "F1 minimalista con buscador inteligente autocompletable, header anti-solapamiento, Modo Oscuro de alto contraste y Configuración a pantalla completa",
+    "F5 Ventas con filtros colapsables, detalle bajo demanda, navegación 2D y Anular Ticket autorizado (Eliana/Arturo/Jackeline); botón único de cajón en Corte"
   ],
   "modules": {
     "POS": {
@@ -17,10 +17,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.0.0",
-      "updatedAt": "2026-12-04",
+      "version": "2.1.4",
+      "updatedAt": "2026-12-07",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
-      "changelog": "Soporte nativo LAN (:4545) para el aplicativo Android instalable ELIANA Comandero (.apk) y diseño Responsive Editorial 1px."
+      "changelog": "Buscador inteligente en F1, Modo Oscuro de alto contraste, Configuración pantalla completa y Anulación directa en F5."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",
@@ -233,19 +233,19 @@
       "changelog": "Selector de Tipo de Terminal (Caja de Cobro vs Comandero de Salón)."
     },
     "CRM": {
-      "title": "CRM Clientes B2B",
-      "brandPrefix": "CRM",
-      "brandAccent": "Clientes",
+      "title": "Módulo CRM",
+      "brandPrefix": "Módulo",
+      "brandAccent": "CRM",
       "subtitle": "Clientes corporativos, cotizaciones y cartera",
       "categoryGroup": "COMPRAS Y COMERCIAL",
       "areaBadge": "B2B",
       "href": "/crm",
       "executionMode": "WEB_SUITE",
       "cashierAllowed": false,
-      "version": "1.0.0",
-      "updatedAt": "2026-11-29",
-      "description": "Gestión comercial de clientes corporativos, cotizaciones y seguimiento de cartera.",
-      "changelog": "Control de cartera y cotizaciones B2B."
+      "version": "2.1.4",
+      "updatedAt": "2026-12-07",
+      "description": "Gestión comercial de clientes corporativos, pedidos programados a caja POS y seguimiento de cartera.",
+      "changelog": "Generador de pedidos unificado con Menú del Día y sincronización directa con Caja POS."
     },
     "NOTIFICACIONES": {
       "title": "Notificaciones",
@@ -261,21 +261,6 @@
       "updatedAt": "2026-11-29",
       "description": "Bitácora de eventos críticos, anulaciones autorizadas y trazabilidad operativa.",
       "changelog": "Registro centralizado de eventos de auditoría."
-    },
-    "INFORMES": {
-      "title": "Centro de Informes",
-      "brandPrefix": "Centro",
-      "brandAccent": "Informes",
-      "subtitle": "Informes gerenciales, bitácora y exportación PDF/Excel",
-      "categoryGroup": "ADMINISTRACIÓN",
-      "areaBadge": "GERENCIA",
-      "href": "/informes",
-      "executionMode": "WEB_SUITE",
-      "cashierAllowed": false,
-      "version": "1.6.0",
-      "updatedAt": "2026-12-03",
-      "description": "Generación de informes personalizados de ventas, cortes X/Z, mermas, costeo y auditoría con exportación a PDF Carta, Excel y Térmica 80mm.",
-      "changelog": "Nuevo módulo exclusivo de Administración con plantillas guardadas."
     }
   }
 }

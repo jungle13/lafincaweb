@@ -503,20 +503,6 @@ export default function PosCashCutView({
                     <label className="text-xs font-semibold text-zinc-700">
                       Efectivo físico contado en cajón ($ COP) *
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (onOpenDrawerForCount) {
-                          void onOpenDrawerForCount();
-                        } else {
-                          void openCashDrawer(config.ipImpresora || undefined, 'UNIVERSAL_RJ11');
-                        }
-                      }}
-                      className="px-2 py-1 rounded bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-950 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Unlock className="w-3 h-3" />
-                      <span>Abrir Cajón para Conteo</span>
-                    </button>
                   </div>
                   <CurrencyInput
                     value={efectivoTouched ? efectivoContado : ''}

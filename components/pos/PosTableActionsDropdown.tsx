@@ -7,11 +7,21 @@ import {
   ChevronDown,
   Merge,
   Unlink,
+  UserPlus,
+  Users,
   Utensils,
 } from 'lucide-react';
 
 export interface TableActionOption {
-  id: 'CAMBIAR_MESA' | 'MOVER_MESA' | 'UNIR_MESA' | 'DESASIGNAR_MESA' | 'PASAR_DOMICILIO' | 'ASIGNAR_DOMICILIARIO';
+  id:
+    | 'CAMBIAR_MESA'
+    | 'MOVER_MESA'
+    | 'UNIR_MESA'
+    | 'DESASIGNAR_MESA'
+    | 'PASAR_DOMICILIO'
+    | 'ASIGNAR_DOMICILIARIO'
+    | 'ASIGNAR_CLIENTE'
+    | 'ASIGNAR_PERSONAL';
   label: string;
   shortcut?: string;
   danger?: boolean;
@@ -39,6 +49,10 @@ function getOptionIcon(id: TableActionOption['id']) {
     case 'PASAR_DOMICILIO':
     case 'ASIGNAR_DOMICILIARIO':
       return <Bike className="w-3.5 h-3.5 text-emerald-700 shrink-0" />;
+    case 'ASIGNAR_CLIENTE':
+      return <UserPlus className="w-3.5 h-3.5 text-blue-700 shrink-0" />;
+    case 'ASIGNAR_PERSONAL':
+      return <Users className="w-3.5 h-3.5 text-sky-700 shrink-0" />;
   }
 }
 
@@ -124,12 +138,12 @@ export default function PosTableActionsDropdown({
         className={`px-2.5 py-1.5 border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
           isOpen
             ? 'bg-zinc-900 text-white border-zinc-900'
-            : 'bg-white/95 hover:bg-white border-black/15 text-zinc-900'
+            : 'bg-white hover:bg-zinc-50 border-zinc-300 text-zinc-900'
         }`}
       >
         <Utensils className="w-3.5 h-3.5 shrink-0" />
         <span>Acciones de Mesa</span>
-        <span className={`eliana-kbd text-[9.5px] font-mono ${isOpen ? 'text-zinc-300' : 'text-zinc-500'}`}>
+        <span className={`eliana-kbd text-[9.5px] font-mono ${isOpen ? 'opacity-80' : 'text-zinc-500'}`}>
           ALT+A
         </span>
         <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isOpen ? 'rotate-180' : ''}`} />

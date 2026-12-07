@@ -37,3 +37,47 @@ export async function verifySupervisorPin(
 
   return { ok: false };
 }
+
+const STRICT_ANNULMENT_USERS = ['eliana', 'arturo', 'jackeline'] as const;
+
+export async function verifyStrictAnnulmentAuthorizerPin(
+  pin: string | undefined | null
+): Promise<{ ok: true; authorizerName: string } | { ok: false }> {
+  const cleanPin = String(pin || '').trim();
+  if (!/^\d{4}$/.test(cleanPin)) return { ok: false };
+
+  try {
+    const { data: rows } = await supabase
+      .from('libro_caja_usuarios')
+      .select('username, nombre_cajero, password_pin, password_sistema, activo')
+      .eq('activo', true);
+
+    for (const u of rows || []) {
+      const uname = String(u.username || '').trim().toLowerCase();
+      const cname = String(u.nombre_cajero || '').trim().toLowerCase();
+      const isAllowed = STRICT_ANNULMENT_USERS.some(
+        (allowed) => uname === allowed || cname.includes(allowed)
+      );
+      if (!isAllowed) continue;
+      const expectedPin = String(u.password_pin || '').trim();
+      const expectedPass = String(u.password_sistema || '').trim();
+      if ((expectedPin && expectedPin === cleanPin) || (expectedPass && expectedPass === cleanPin)) {
+        return {
+          ok: true,
+          authorizerName: String(u.nombre_cajero || u.username).trim(),
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[verifyStrictAnnulmentAuthorizerPin] Error consultando usuarios:', err);
+  }
+
+  for (const allowedUser of STRICT_ANNULMENT_USERS) {
+    const okCred = validateAdminCredentials(allowedUser, cleanPin);
+    if (okCred) {
+      return { ok: true, authorizerName: okCred.name };
+    }
+  }
+
+  return { ok: false };
+}

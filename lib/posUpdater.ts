@@ -182,11 +182,12 @@ export function computeHubUpdateState(
   const modules: ComputedModuleCardState[] = SUITE_MODULE_ORDER.map((key) => {
     const localMod = localManifest.modules[key];
     const remoteMod = remoteManifest?.modules?.[key];
-    const baseLocalVer = localMod.version;
+    const isLocalPos = localMod.executionMode === 'LOCAL_POS';
+    const baseLocalVer = isLocalPos ? localAppVersion : localMod.version;
     const syncedVer = localMod.executionMode === 'WEB_SUITE' ? syncedMap[key] : undefined;
     const localVer =
       syncedVer && isRemoteNewer(baseLocalVer, syncedVer) ? syncedVer : baseLocalVer;
-    const remoteVer = remoteMod?.version || localVer;
+    const remoteVer = isLocalPos ? effectiveRemoteApp : remoteMod?.version || localVer;
     const hasModuleUpdate = isRemoteNewer(localVer, remoteVer);
 
     return {
@@ -202,7 +203,12 @@ export function computeHubUpdateState(
       cashierAllowed: Boolean(remoteMod?.cashierAllowed ?? localMod.cashierAllowed),
       localVersion: localVer,
       remoteVersion: hasModuleUpdate ? remoteVer : localVer,
-      updatedAt: (hasModuleUpdate ? remoteMod?.updatedAt : localMod.updatedAt) || localMod.updatedAt,
+      updatedAt:
+        (isLocalPos
+          ? (hasModuleUpdate ? remoteManifest?.publishedAt : localManifest.publishedAt)
+          : hasModuleUpdate
+            ? remoteMod?.updatedAt
+            : localMod.updatedAt) || localMod.updatedAt,
       description: remoteMod?.description || localMod.description,
       changelog: (hasModuleUpdate ? remoteMod?.changelog : localMod.changelog) || localMod.changelog,
       hasModuleUpdate,

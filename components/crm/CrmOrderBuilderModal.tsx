@@ -17,6 +17,9 @@ import { getColombiaDateStr } from '@/lib/dateUtils';
 import {
   getMenuDelDiaItems,
   MENU_DEL_DIA_STEPS,
+  PRINCIPIO_TAG_PREFIX,
+  SIN_PRINCIPIO_VIRTUAL_ID,
+  SIN_PRINCIPIO_VIRTUAL_PRODUCT,
   SIN_SOPA_VIRTUAL_ID,
   type MenuDelDiaStep,
 } from '@/lib/menuDelDiaClassifier';
@@ -246,24 +249,48 @@ export default function CrmOrderBuilderModal({
 
   const handlePickMenuDiaProduct = useCallback(
     (prod: ProductoVenta) => {
-      if (prod.id === SIN_SOPA_VIRTUAL_ID) {
+      if (prod.id === SIN_SOPA_VIRTUAL_ID || prod.id === SIN_PRINCIPIO_VIRTUAL_ID) {
+        const label = prod.id === SIN_PRINCIPIO_VIRTUAL_ID ? 'Sin Principio' : 'SIN SOPA';
         setCart((prev) => {
           if (prev.length === 0) return prev;
           const lastIdx = prev.length - 1;
           return prev.map((it, idx) => {
             if (idx !== lastIdx) return it;
             const prevN = (it.notas_item || '').trim();
-            if (prevN.toUpperCase().includes('SIN SOPA')) return it;
-            return { ...it, notas_item: prevN ? `${prevN} · SIN SOPA` : 'SIN SOPA' };
+            if (prevN.toUpperCase().includes(label.toUpperCase())) return it;
+            return { ...it, notas_item: prevN ? `${prevN} · ${label}` : label };
           });
         });
         setSearch('');
         setFocusedLeftIdx(0);
+        if (prod.id === SIN_PRINCIPIO_VIRTUAL_ID) {
+          setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: 'Sin Principio' }));
+          setMenuDiaStep('SOPA');
+          return;
+        }
         setMenuDiaBanner('Menú del Día armado (SIN SOPA · $0). Listo para otro menú.');
         if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
         bannerTimerRef.current = setTimeout(() => setMenuDiaBanner(null), 3000);
         setMenuDiaStep('PROTEINA');
         setMenuDiaCompleted({});
+        return;
+      }
+
+      if (prod.id.startsWith(PRINCIPIO_TAG_PREFIX)) {
+        setCart((prev) => {
+          if (prev.length === 0) return prev;
+          const lastIdx = prev.length - 1;
+          return prev.map((it, idx) => {
+            if (idx !== lastIdx) return it;
+            const prevN = (it.notas_item || '').trim();
+            const nextN = prevN ? `${prevN} · Principio: ${prod.nombre}` : `Principio: ${prod.nombre}`;
+            return { ...it, notas_item: nextN };
+          });
+        });
+        setSearch('');
+        setFocusedLeftIdx(0);
+        setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: prod.nombre }));
+        setMenuDiaStep('SOPA');
         return;
       }
 
@@ -280,13 +307,14 @@ export default function CrmOrderBuilderModal({
       });
 
       setSearch('');
-      setFocusedLeftIdx(0);
       setMenuDiaCompleted((prev) => ({ ...prev, [menuDiaStep]: prod.nombre }));
       if (menuDiaStep === 'PROTEINA') {
+        setFocusedLeftIdx(0);
         setMenuDiaStep('PRINCIPIO');
       } else if (menuDiaStep === 'PRINCIPIO') {
-        setMenuDiaStep('SOPA');
+        setFocusedLeftIdx(2);
       } else {
+        setFocusedLeftIdx(0);
         setMenuDiaBanner(`Menú del Día armado (+ ${prod.nombre}). Listo para otro menú.`);
         if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
         bannerTimerRef.current = setTimeout(() => setMenuDiaBanner(null), 3000);
@@ -298,11 +326,16 @@ export default function CrmOrderBuilderModal({
   );
 
   const handlePickPrincipioTag = useCallback((tag: string) => {
+    if (tag === 'Sin Principio') {
+      handlePickMenuDiaProduct(SIN_PRINCIPIO_VIRTUAL_PRODUCT);
+      return;
+    }
     setCart((prev) => {
       if (prev.length === 0) return prev;
-      const lastIdx = prev.length - 1;
+      const idxTarget = [...prev].reverse().findIndex((it) => it.nombre_producto.toLowerCase().includes('principio'));
+      const realIdx = idxTarget >= 0 ? prev.length - 1 - idxTarget : prev.length - 1;
       return prev.map((it, idx) => {
-        if (idx !== lastIdx) return it;
+        if (idx !== realIdx) return it;
         const prevN = (it.notas_item || '').trim();
         const nextN = prevN ? `${prevN} · Principio: ${tag}` : `Principio: ${tag}`;
         return { ...it, notas_item: nextN };
@@ -312,7 +345,7 @@ export default function CrmOrderBuilderModal({
     setFocusedLeftIdx(0);
     setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: tag }));
     setMenuDiaStep('SOPA');
-  }, []);
+  }, [handlePickMenuDiaProduct]);
 
   const handleResetMenuDia = useCallback(() => {
     setMenuDiaStep('PROTEINA');

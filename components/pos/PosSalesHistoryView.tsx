@@ -1,10 +1,14 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
+  ChevronDown,
+  ChevronUp,
   Printer,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   User,
   Utensils,
   CreditCard,
@@ -45,6 +49,11 @@ interface PosSalesHistoryViewProps {
     valor_devuelto_manual?: number;
     metodo_reembolso: 'EFECTIVO';
     motivo: string;
+  }) => Promise<void>;
+  onAnularTicketFacturado?: (payload: {
+    orden_id: string;
+    motivo: string;
+    authorizer_pin: string;
   }) => Promise<void>;
 }
 
@@ -96,6 +105,7 @@ export default function PosSalesHistoryView({
   onReimprimirOrden,
   onDevolverItem,
   onDevolverTicketCompleto,
+  onAnularTicketFacturado,
 }: PosSalesHistoryViewProps) {
   const [subTab, setSubTab] = useState<SubTab>('FACTURAS');
   const [cajaFilter, setCajaFilter] = useState<string>(currentCajaNombre || 'TODAS');
@@ -104,14 +114,23 @@ export default function PosSalesHistoryView({
   const [metodoFilter, setMetodoFilter] = useState<string>('TODOS');
   const [meseroFilter, setMeseroFilter] = useState<string>('TODOS');
   const [mesaFilter, setMesaFilter] = useState<string>('TODOS');
-  const [selectedOrdenId, setSelectedOrdenId] = useState<string>(ordenesFacturadas[0]?.id || '');
+  const [selectedOrdenId, setSelectedOrdenId] = useState<string>('');
+  const [showFilters, setShowFilters] = useState(false);
+  const [salesNavZone, setSalesNavZone] = useState<'LIST' | 'DETAIL'>('LIST');
+  const [focusedListIdx, setFocusedListIdx] = useState(0);
+  const ticketBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const detailReprintBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  // Modales internos de devolución
+  // Modales internos de devolución y anulación directa
   const [devItem, setDevItem] = useState<PosOrdenItem | null>(null);
   const [devFullTicket, setDevFullTicket] = useState(false);
   const [devCantidad, setDevCantidad] = useState(1);
   const [devValorManual, setDevValorManual] = useState(0);
   const [devMotivo, setDevMotivo] = useState('Devolución en caja');
+  const [showAnularModal, setShowAnularModal] = useState(false);
+  const [anularMotivo, setAnularMotivo] = useState('');
+  const [anularPin, setAnularPin] = useState('');
+  const [anularError, setAnularError] = useState<string | null>(null);
   const [printScope, setPrintScope] = useState<'DIA_POR_TURNOS' | 'TURNO_ACTUAL' | 'FILTRADOS'>('DIA_POR_TURNOS');
   const [printingStrip, setPrintingStrip] = useState(false);
   const [stripMessage, setStripMessage] = useState<string | null>(null);
@@ -223,9 +242,80 @@ export default function PosSalesHistoryView({
   }, [allTickets, quickFilter, metodoFilter, meseroFilter, mesaFilter, search, devolucionesPorOrden]);
 
   const ordenActiva = useMemo(
-    () => allTickets.find((o) => o.id === selectedOrdenId) || ticketsFiltrados[0] || null,
-    [allTickets, ticketsFiltrados, selectedOrdenId]
+    () => (selectedOrdenId ? allTickets.find((o) => o.id === selectedOrdenId) || null : null),
+    [allTickets, selectedOrdenId]
   );
+
+  const activeFiltersCount = useMemo(() => {
+    let count = 0;
+    if (quickFilter !== 'TODOS') count += 1;
+    if (cajaFilter !== (currentCajaNombre || 'TODAS')) count += 1;
+    if (metodoFilter !== 'TODOS') count += 1;
+    if (meseroFilter !== 'TODOS') count += 1;
+    if (mesaFilter !== 'TODOS') count += 1;
+    return count;
+  }, [quickFilter, cajaFilter, currentCajaNombre, metodoFilter, meseroFilter, mesaFilter]);
+
+  useEffect(() => {
+    if (subTab !== 'FACTURAS' || devItem || devFullTicket || showAnularModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+      if (isInput) return;
+
+      if (e.key === 'Escape' && ordenActiva) {
+        e.preventDefault();
+        setSelectedOrdenId('');
+        setSalesNavZone('LIST');
+        return;
+      }
+      if (ticketsFiltrados.length === 0) return;
+
+      if (e.key === 'ArrowDown' && salesNavZone === 'LIST') {
+        e.preventDefault();
+        const nextIdx = Math.min(ticketsFiltrados.length - 1, focusedListIdx + 1);
+        setFocusedListIdx(nextIdx);
+        ticketBtnRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
+        if (ordenActiva) setSelectedOrdenId(ticketsFiltrados[nextIdx].id);
+        return;
+      }
+      if (e.key === 'ArrowUp' && salesNavZone === 'LIST') {
+        e.preventDefault();
+        const prevIdx = Math.max(0, focusedListIdx - 1);
+        setFocusedListIdx(prevIdx);
+        ticketBtnRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
+        if (ordenActiva) setSelectedOrdenId(ticketsFiltrados[prevIdx].id);
+        return;
+      }
+      if (e.key === 'Enter' && salesNavZone === 'LIST') {
+        e.preventDefault();
+        const picked = ticketsFiltrados[focusedListIdx];
+        if (picked) {
+          setSelectedOrdenId(picked.id);
+          setSalesNavZone('DETAIL');
+          setTimeout(() => detailReprintBtnRef.current?.focus(), 20);
+        }
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (!ordenActiva) {
+          const picked = ticketsFiltrados[focusedListIdx];
+          if (picked) setSelectedOrdenId(picked.id);
+        }
+        setSalesNavZone('DETAIL');
+        setTimeout(() => detailReprintBtnRef.current?.focus(), 20);
+        return;
+      }
+      if (e.key === 'ArrowRight' && salesNavZone === 'DETAIL') {
+        e.preventDefault();
+        setSalesNavZone('LIST');
+        ticketBtnRefs.current[focusedListIdx]?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [subTab, devItem, devFullTicket, showAnularModal, ordenActiva, ticketsFiltrados, focusedListIdx, salesNavZone]);
 
   const isReadOnlyOtherCaja =
     cajaFilter !== currentCajaNombre ||
@@ -440,6 +530,22 @@ export default function PosSalesHistoryView({
                 className="w-full pl-9 pr-3 py-2 border border-zinc-300 rounded-lg text-xs font-medium outline-none focus:border-blue-500"
               />
             </div>
+
+            {subTab === 'FACTURAS' && (
+              <button
+                type="button"
+                onClick={() => setShowFilters((v) => !v)}
+                className={`px-3 py-2 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                  showFilters || activeFiltersCount > 0
+                    ? 'bg-zinc-900 text-white border-zinc-900'
+                    : 'bg-zinc-50 hover:bg-zinc-100 text-zinc-800 border-zinc-300'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Filtros{activeFiltersCount > 0 ? ` (${activeFiltersCount})` : ''}</span>
+                {showFilters ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+            )}
           </div>
         </div>
         {stripMessage && (
@@ -451,7 +557,7 @@ export default function PosSalesHistoryView({
           </div>
         )}
 
-        {subTab === 'FACTURAS' && (
+        {subTab === 'FACTURAS' && showFilters && (
           <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-100">
             {(
               [
@@ -534,87 +640,9 @@ export default function PosSalesHistoryView({
       {/* 3. Contenido Principal */}
       {subTab === 'FACTURAS' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 lg:min-h-0 lg:overflow-hidden">
-          {/* Lista Izquierda de Facturas */}
-          <div className="lg:col-span-5 bg-white border border-zinc-200 flex flex-col max-h-[45dvh] lg:max-h-none lg:min-h-0 overflow-hidden">
-            <div className="px-3 py-2 border-b border-zinc-200 bg-zinc-50 text-xs font-bold text-zinc-700 flex items-center justify-between">
-              <span>Tickets Filtrados ({ticketsFiltrados.length})</span>
-              <span className="text-[11px] font-normal text-zinc-500">Toca un ticket para ver detalle</span>
-            </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-zinc-100">
-              {ticketsFiltrados.length === 0 ? (
-                <div className="p-8 text-center text-xs text-zinc-400">
-                  No hay tickets que coincidan con los filtros seleccionados.
-                </div>
-              ) : (
-                ticketsFiltrados.map((o) => {
-                  const badge = getChannelBadge(o);
-                  const devs = devolucionesPorOrden.get(o.id) || [];
-                  const active = ordenActiva?.id === o.id;
-                  const isConsumo = o.metodo_pago === 'CONSUMO_INTERNO';
-                  return (
-                    <button
-                      key={o.id}
-                      type="button"
-                      onClick={() => setSelectedOrdenId(o.id)}
-                      className={`w-full px-3.5 py-3 text-left flex items-center justify-between gap-2 cursor-pointer transition ${
-                        active ? 'bg-blue-50 border-l-4 border-l-blue-600' : 'hover:bg-zinc-50'
-                      }`}
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-sm text-zinc-950">{o.consecutivo}</span>
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${badge.cls}`}>
-                            {badge.label}
-                          </span>
-                          {o.origen_pedido === 'CRM' && (
-                            <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-indigo-100 text-indigo-800 border border-indigo-300">
-                              CRM{o.crm_usuario_nombre ? ` · ${o.crm_usuario_nombre}` : ''}
-                            </span>
-                          )}
-                          {isConsumo && (
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
-                              CONSUMO
-                            </span>
-                          )}
-                          {devs.length > 0 && (
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
-                              DEV. ({devs.length})
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs text-zinc-600 truncate">
-                          Mesero: <b>{o.mesero_nombre || o.cajero_nombre}</b>
-                          {o.cliente_nombre ? ` · Cliente: ${o.cliente_nombre}` : ''}
-                        </div>
-                        <div className="text-[11px] text-zinc-400">
-                          {o.metodo_pago} · Pagado: {formatColombiaTime(o.pagado_at || o.closed_at || o.created_at)}
-                          {(() => {
-                            const dur = formatElapsedDuration(o.created_at, o.pagado_at || o.closed_at);
-                            return dur ? (
-                              <span className="ml-1.5 text-amber-700 font-semibold">· ⏱ {dur}</span>
-                            ) : null;
-                          })()}
-                        </div>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <div className="font-extrabold text-sm tabular-nums text-zinc-950">
-                          {isConsumo ? '$0 (Ref ' + formatMoney(o.subtotal_bruto || o.gran_total) + ')' : formatMoney(o.gran_total)}
-                        </div>
-                        {Number(o.propina || 0) > 0 && (
-                          <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
-                            +{formatMoney(o.propina)} prop.
-                          </div>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          {/* Detalle Derecho Completo del Ticket */}
-          <div className="lg:col-span-7 bg-white border border-zinc-200 rounded-xl flex flex-col min-h-0 overflow-hidden">
+          {/* Detalle Izquierdo Completo del Ticket (se despliega solo al seleccionar un ticket) */}
+          {ordenActiva && (
+            <div className="lg:col-span-7 bg-white border border-zinc-200 flex flex-col min-h-0 overflow-hidden">
             {isReadOnlyOtherCaja && (
               <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs font-semibold text-amber-900 flex items-center justify-between shrink-0">
                 <span>
@@ -622,7 +650,6 @@ export default function PosSalesHistoryView({
                 </span>
               </div>
             )}
-            {ordenActiva ? (
               <>
                 <div className="p-4 border-b border-zinc-200 bg-zinc-50 flex flex-wrap items-center justify-between gap-3 shrink-0">
                   <div className="space-y-1">
@@ -666,13 +693,30 @@ export default function PosSalesHistoryView({
 
                   <div className="flex items-center gap-2 flex-wrap">
                     <button
+                      ref={detailReprintBtnRef}
                       type="button"
                       onClick={() => void onReimprimirOrden(ordenActiva)}
-                      className="px-3.5 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-bold text-zinc-800 flex items-center gap-1.5 cursor-pointer"
+                      className="px-3 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-bold text-zinc-800 flex items-center gap-1.5 cursor-pointer"
                     >
                       <Printer className="w-4 h-4" />
                       Reimprimir
                     </button>
+                    {onAnularTicketFacturado && !isReadOnlyOtherCaja && (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => {
+                          setAnularMotivo('');
+                          setAnularPin('');
+                          setAnularError(null);
+                          setShowAnularModal(true);
+                        }}
+                        className="px-3 py-2 border border-red-300 bg-red-50 hover:bg-red-100 text-xs font-bold text-red-800 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Ban className="w-4 h-4" />
+                        Anular Ticket
+                      </button>
+                    )}
                     {ordenActiva.metodo_pago !== 'CONSUMO_INTERNO' && !isReadOnlyOtherCaja && (
                       <button
                         type="button"
@@ -690,12 +734,24 @@ export default function PosSalesHistoryView({
                           setDevValorManual(saldoDev);
                           setDevMotivo('Devolución completa de ticket');
                         }}
-                        className="px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-800 flex items-center gap-1.5 cursor-pointer"
+                        className="px-3 py-2 border border-rose-300 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-800 flex items-center gap-1.5 cursor-pointer"
                       >
                         <RotateCcw className="w-4 h-4" />
                         Devolver Ticket Completo
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedOrdenId('');
+                        setSalesNavZone('LIST');
+                      }}
+                      title="Cerrar detalle (Esc)"
+                      className="px-2.5 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-bold text-zinc-700 flex items-center gap-1 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Cerrar</span>
+                    </button>
                   </div>
                 </div>
 
@@ -920,11 +976,100 @@ export default function PosSalesHistoryView({
                   )}
                 </div>
               </>
-            ) : (
-              <div className="flex-1 flex items-center justify-center text-sm text-zinc-400">
-                Selecciona una factura de la izquierda para ver su detalle completo.
-              </div>
-            )}
+            </div>
+          )}
+
+          {/* Lista de Facturas (ocupa 100% por defecto; al seleccionar un ticket pasa a la derecha) */}
+          <div className={`${ordenActiva ? 'lg:col-span-5 max-h-[45dvh] lg:max-h-none' : 'lg:col-span-12'} bg-white border border-zinc-200 flex flex-col lg:min-h-0 overflow-hidden`}>
+            <div className="px-3 py-2 border-b border-zinc-200 bg-zinc-50 text-xs font-bold text-zinc-700 flex items-center justify-between">
+              <span>Tickets Filtrados ({ticketsFiltrados.length})</span>
+              <span className="text-[11px] font-normal text-zinc-500">
+                ↑↓ navegar · Enter ver detalle · ← detalle · → lista
+              </span>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-zinc-100">
+              {ticketsFiltrados.length === 0 ? (
+                <div className="p-8 text-center text-xs text-zinc-400">
+                  No hay tickets que coincidan con los filtros seleccionados.
+                </div>
+              ) : (
+                ticketsFiltrados.map((o, idx) => {
+                  const badge = getChannelBadge(o);
+                  const devs = devolucionesPorOrden.get(o.id) || [];
+                  const active = ordenActiva?.id === o.id;
+                  const isFocusedRow = salesNavZone === 'LIST' && focusedListIdx === idx;
+                  const isConsumo = o.metodo_pago === 'CONSUMO_INTERNO';
+                  return (
+                    <button
+                      key={o.id}
+                      ref={(el) => {
+                        ticketBtnRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      onClick={() => {
+                        setFocusedListIdx(idx);
+                        setSelectedOrdenId(o.id);
+                        setSalesNavZone('DETAIL');
+                      }}
+                      className={`w-full px-3.5 py-3 text-left flex items-center justify-between gap-2 cursor-pointer transition ${
+                        active
+                          ? 'bg-blue-50 border-l-4 border-l-blue-600'
+                          : isFocusedRow
+                            ? 'bg-zinc-100 border-l-4 border-l-zinc-900'
+                            : 'hover:bg-zinc-50'
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-sm text-zinc-950">{o.consecutivo}</span>
+                          <span className={`px-2 py-0.5 text-[10px] font-bold border ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                          {o.origen_pedido === 'CRM' && (
+                            <span className="px-2 py-0.5 text-[10px] font-extrabold bg-indigo-100 text-indigo-800 border border-indigo-300">
+                              CRM{o.crm_usuario_nombre ? ` · ${o.crm_usuario_nombre}` : ''}
+                            </span>
+                          )}
+                          {isConsumo && (
+                            <span className="px-2 py-0.5 text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                              CONSUMO
+                            </span>
+                          )}
+                          {devs.length > 0 && (
+                            <span className="px-2 py-0.5 text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                              DEV. ({devs.length})
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-zinc-600 truncate">
+                          Mesero: <b>{o.mesero_nombre || o.cajero_nombre}</b>
+                          {o.cliente_nombre ? ` · Cliente: ${o.cliente_nombre}` : ''}
+                        </div>
+                        <div className="text-[11px] text-zinc-400">
+                          {o.metodo_pago} · Pagado: {formatColombiaTime(o.pagado_at || o.closed_at || o.created_at)}
+                          {(() => {
+                            const dur = formatElapsedDuration(o.created_at, o.pagado_at || o.closed_at);
+                            return dur ? (
+                              <span className="ml-1.5 text-amber-700 font-semibold">· ⏱ {dur}</span>
+                            ) : null;
+                          })()}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="font-extrabold text-sm tabular-nums text-zinc-950">
+                          {isConsumo ? '$0 (Ref ' + formatMoney(o.subtotal_bruto || o.gran_total) + ')' : formatMoney(o.gran_total)}
+                        </div>
+                        {Number(o.propina || 0) > 0 && (
+                          <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                            +{formatMoney(o.propina)} prop.
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1009,6 +1154,116 @@ export default function PosSalesHistoryView({
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* Modal Anulación Directa de Ticket (Sin merma, sin costeo, sin reembolso efectivo; PIN Eliana/Arturo/Jackeline) */}
+      {showAnularModal && ordenActiva && onAnularTicketFacturado && (
+        <div
+          data-pos-modal="true"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[10000] bg-zinc-950/60 flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!anularMotivo.trim()) {
+                setAnularError('Ingresa la justificación de la anulación.');
+                return;
+              }
+              if (!/^\d{4}$/.test(anularPin.trim())) {
+                setAnularError('Ingresa el código de 4 dígitos de Eliana, Arturo o Jackeline.');
+                return;
+              }
+              setAnularError(null);
+              try {
+                await onAnularTicketFacturado({
+                  orden_id: ordenActiva.id,
+                  motivo: anularMotivo.trim(),
+                  authorizer_pin: anularPin.trim(),
+                });
+                setShowAnularModal(false);
+                setSelectedOrdenId('');
+              } catch (err: unknown) {
+                setAnularError(err instanceof Error ? err.message : 'No se pudo anular el ticket.');
+              }
+            }}
+            className="bg-white border border-zinc-300 max-w-md w-full p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
+              <div>
+                <h4 className="font-bold text-base text-zinc-950">
+                  Anular Ticket {ordenActiva.consecutivo}
+                </h4>
+                <p className="text-[11px] text-zinc-500">
+                  No afecta mermas ni costeo, no registra salida ni devolución de efectivo y no abre cajón.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAnularModal(false)}
+                className="p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {anularError && (
+              <div className="p-2.5 bg-red-50 border border-red-200 text-xs font-semibold text-red-800">
+                {anularError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold text-zinc-700 mb-1">
+                Justificación de Anulación *
+              </label>
+              <textarea
+                autoFocus
+                rows={2}
+                required
+                value={anularMotivo}
+                onChange={(e) => setAnularMotivo(e.target.value)}
+                placeholder="Ej: Ticket duplicado por error de digitación..."
+                className="w-full px-3 py-2 border border-zinc-300 text-xs outline-none focus:border-zinc-900"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-zinc-700 mb-1">
+                Código de 4 dígitos (Solo Eliana, Arturo o Jackeline) *
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                required
+                value={anularPin}
+                onChange={(e) => setAnularPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="••••"
+                className="w-full px-3 py-2 border border-zinc-300 text-sm font-mono tracking-[0.4em] outline-none focus:border-zinc-900"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-zinc-200">
+              <button
+                type="button"
+                onClick={() => setShowAnularModal(false)}
+                className="px-4 py-2 border border-zinc-300 text-xs font-bold text-zinc-700 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={busyAction}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Ban className="w-4 h-4" />
+                Confirmar Anulación
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

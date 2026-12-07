@@ -19,6 +19,12 @@ import {
 } from 'lucide-react';
 import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
 import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
+import {
+  SIN_PRINCIPIO_VIRTUAL_ID,
+  SIN_PRINCIPIO_VIRTUAL_PRODUCT,
+  SIN_SOPA_VIRTUAL_ID,
+  type MenuDelDiaStep,
+} from '@/lib/menuDelDiaClassifier';
 import { formatMoney } from '@/lib/formatters';
 import type { PosMesa, PosOrden, PosOrdenItem, ProductoVenta } from '@/components/pos/types';
 
@@ -30,7 +36,12 @@ interface ComanderoOrderScreenProps {
   busy: boolean;
   themeMode: 'LIGHT' | 'DARK';
   onBackToTables: () => void;
-  onAddProduct: (producto: ProductoVenta) => void;
+  onAddProduct: (
+    producto: ProductoVenta,
+    componentes?: import('@/components/pos/types').ComponenteCompuestoElegido[],
+    extraUnitPrice?: number,
+    notas?: string
+  ) => void;
   onChangeQty: (item: PosOrdenItem, delta: number) => void;
   onUpdateNote: (item: PosOrdenItem, note: string) => void;
   onRemoveItem: (item: PosOrdenItem) => void;
@@ -83,6 +94,66 @@ export default function ComanderoOrderScreen({
   const [tableActionMode, setTableActionMode] = useState<'MOVER' | 'UNIR' | null>(null);
   const [noteTarget, setNoteTarget] = useState<PosOrdenItem | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
+  const [menuDiaStep, setMenuDiaStep] = useState<MenuDelDiaStep>('PROTEINA');
+  const [menuDiaCompleted, setMenuDiaCompleted] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
+  const [menuDiaBanner, setMenuDiaBanner] = useState<string | null>(null);
+
+  const handleMobileMenuDiaProduct = (p: ProductoVenta) => {
+    if (p.id === SIN_SOPA_VIRTUAL_ID || p.id === SIN_PRINCIPIO_VIRTUAL_ID) {
+      const label = p.id === SIN_PRINCIPIO_VIRTUAL_ID ? 'Sin Principio' : 'SIN SOPA';
+      const ultimo = itemsActivos[itemsActivos.length - 1];
+      if (ultimo) {
+        const prevN = (ultimo.notas_comanda || '').trim();
+        const nextN = prevN.toUpperCase().includes(label.toUpperCase())
+          ? prevN
+          : prevN
+            ? `${prevN} · ${label}`
+            : label;
+        onUpdateNote(ultimo, nextN);
+      }
+      if (p.id === SIN_PRINCIPIO_VIRTUAL_ID) {
+        setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: 'Sin Principio' }));
+        setMenuDiaStep('SOPA');
+      } else {
+        setMenuDiaBanner('Menú del Día armado (SIN SOPA · $0).');
+        setTimeout(() => setMenuDiaBanner(null), 2800);
+        setMenuDiaStep('PROTEINA');
+        setMenuDiaCompleted({});
+      }
+      return;
+    }
+    onAddProduct(p, [{ grupo: 'ORIGEN', opcion: 'MENU_DIA' }]);
+    setMenuDiaCompleted((prev) => ({ ...prev, [menuDiaStep]: p.nombre }));
+    if (menuDiaStep === 'PROTEINA') {
+      setMenuDiaStep('PRINCIPIO');
+    } else if (menuDiaStep === 'PRINCIPIO') {
+      // Permanece en 2. PRINCIPIO para seleccionar el principio amarillo como nota
+    } else {
+      setMenuDiaBanner(`Menú del Día armado (+ ${p.nombre}).`);
+      setTimeout(() => setMenuDiaBanner(null), 2800);
+      setMenuDiaStep('PROTEINA');
+      setMenuDiaCompleted({});
+    }
+  };
+
+  const handleMobilePrincipioTag = (tag: string) => {
+    if (tag === 'Sin Principio') {
+      handleMobileMenuDiaProduct(SIN_PRINCIPIO_VIRTUAL_PRODUCT);
+      return;
+    }
+    const ultimo =
+      [...itemsActivos]
+        .reverse()
+        .find((it) => it.estado_comanda === 'PENDIENTE' && it.nombre_producto.toLowerCase().includes('principio')) ||
+      itemsActivos[itemsActivos.length - 1];
+    if (ultimo) {
+      const prevN = (ultimo.notas_comanda || '').trim();
+      const nextN = prevN ? `${prevN} · Principio: ${tag}` : `Principio: ${tag}`;
+      onUpdateNote(ultimo, nextN);
+    }
+    setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: tag }));
+    setMenuDiaStep('SOPA');
+  };
 
   const itemsActivos = useMemo(
     () => (orden.items || []).filter((it) => it.estado_comanda !== 'ANULADO'),
@@ -102,7 +173,9 @@ export default function ComanderoOrderScreen({
   const categorias = useMemo(() => {
     const set = new Set<string>(['TODAS', 'MENÚ DEL DÍA']);
     for (const p of productos) {
-      if (p.categoria) set.add(p.categoria.toUpperCase());
+      const catUp = String(p.categoria || '').toUpperCase().trim();
+      if (!catUp || catUp === 'DESECHABLES' || catUp === 'INSUMOS') continue;
+      set.add(catUp);
     }
     return Array.from(set);
   }, [productos]);
@@ -315,7 +388,17 @@ export default function ComanderoOrderScreen({
           <PosMenuDelDiaInline
             productos={productos}
             isDark={t.isDark}
-            onSelectProduct={onAddProduct}
+            step={menuDiaStep}
+            onStepChange={setMenuDiaStep}
+            completedSteps={menuDiaCompleted}
+            completedBanner={menuDiaBanner}
+            onReset={() => {
+              setMenuDiaStep('PROTEINA');
+              setMenuDiaCompleted({});
+              setMenuDiaBanner(null);
+            }}
+            onSelectProduct={handleMobileMenuDiaProduct}
+            onSelectPrincipioTag={handleMobilePrincipioTag}
           />
         </div>
       ) : (
