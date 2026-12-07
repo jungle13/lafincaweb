@@ -2412,6 +2412,75 @@ fn open_local_folder(path: String) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+struct DesktopHttpProxyRequest {
+    url: String,
+    method: Option<String>,
+    headers: Option<std::collections::HashMap<String, String>>,
+    body: Option<String>,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(serde::Serialize)]
+struct DesktopHttpProxyResponse {
+    status: u16,
+    body: String,
+    content_type: String,
+}
+
+#[tauri::command]
+async fn desktop_http_proxy(req: DesktopHttpProxyRequest) -> Result<DesktopHttpProxyResponse, String> {
+    let parsed = reqwest::Url::parse(&req.url).map_err(|e| format!("URL inválida: {}", e))?;
+    let scheme = parsed.scheme();
+    if scheme != "https" && scheme != "http" {
+        return Err("Esquema HTTP no permitido".to_string());
+    }
+    let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(8000).clamp(1000, 30000));
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("Error creando cliente HTTP: {}", e))?;
+    let method = req
+        .method
+        .as_deref()
+        .unwrap_or("GET")
+        .trim()
+        .to_uppercase();
+    let req_method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|e| format!("Método HTTP inválido: {}", e))?;
+    let mut builder = client.request(req_method, parsed);
+    if let Some(hdrs) = req.headers {
+        for (k, v) in hdrs {
+            if !k.trim().is_empty() {
+                builder = builder.header(k.trim(), v);
+            }
+        }
+    }
+    if let Some(b) = req.body {
+        builder = builder.body(b);
+    }
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| format!("Error de red: {}", e))?;
+    let status = resp.status().as_u16();
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json")
+        .to_string();
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("Error leyendo respuesta HTTP: {}", e))?;
+    Ok(DesktopHttpProxyResponse {
+        status,
+        body,
+        content_type,
+    })
+}
+
 #[tauri::command]
 fn get_app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
@@ -2929,6 +2998,7 @@ fn main() {
             open_suite_module_window,
             open_external_browser,
             get_app_version,
+            desktop_http_proxy,
             check_app_update,
             install_and_restart_update,
             scan_lan_printers,

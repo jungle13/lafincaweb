@@ -15,6 +15,9 @@ const PUBLIC_API_PREFIXES = [
   '/api/auth/me',
   '/api/auth/sso',
   '/api/pos/version',
+  '/api/pos/cajas',
+  '/api/pos/comandero-bridge',
+  '/api/pos/distancia-domicilio',
   '/api/empresa',
   '/api/health',
   '/api/telemetry/client-error',
@@ -68,8 +71,38 @@ function applyCorsHeaders(res: NextResponse, origin: string | null): NextRespons
   res.headers.set('Access-Control-Allow-Origin', origin);
   res.headers.set('Access-Control-Allow-Credentials', 'true');
   res.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Eliana-Lan-Key');
+  res.headers.set(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-Eliana-Token, X-Eliana-Lan-Key, X-Eliana-Device-Id, X-Eliana-Device-Token, Cache-Control, Pragma'
+  );
   return res;
+}
+
+async function verifyDeviceTokenInMiddleware(token: string, deviceId: string): Promise<boolean> {
+  if (!token.startsWith('eliana_dt_') || !deviceId) return false;
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+  if (!supabaseUrl || !serviceKey) return false;
+  try {
+    const data = new TextEncoder().encode(`eliana:device-token:${token.trim()}`);
+    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+    const hashHex = Array.from(new Uint8Array(hashBuffer))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const url = `${supabaseUrl.replace(/\/+$/, '')}/rest/v1/pos_cajas?select=id&device_id=eq.${encodeURIComponent(deviceId)}&device_token_hash=eq.${hashHex}&activa=eq.true&limit=1`;
+    const res = await fetch(url, {
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+      },
+      cache: 'no-store',
+    });
+    if (!res.ok) return false;
+    const rows = await res.json();
+    return Array.isArray(rows) && rows.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function extractBearerOrCookie(req: NextRequest, cookieName: string): string | undefined {
@@ -152,41 +185,58 @@ export async function middleware(req: NextRequest) {
     const cajeroSession = await verifyAuthToken(cajeroToken);
 
     if (cajeroSession && cajeroSession.role === 'cajero') {
-      return NextResponse.next();
+      return applyCorsHeaders(NextResponse.next(), corsOrigin);
     }
 
     // Permitir que POST /api/libros-apoyo llegue al handler para LOGIN_CAJERO;
     // el handler valida la sesión para las demás acciones.
     if (req.method === 'POST') {
-      return NextResponse.next();
+      return applyCorsHeaders(NextResponse.next(), corsOrigin);
     }
 
     logSecurityAudit(pathname, req.method, 'MISSING_CAJERO_OR_ADMIN_SESSION');
     if (mode === 'enforce') {
-      return unauthorizedResponse(
-        pathname,
-        'Falta sesión válida de cajero o administrador (la_finca_cajero_token / la_finca_token).'
+      return applyCorsHeaders(
+        unauthorizedResponse(
+          pathname,
+          'Falta sesión válida de cajero o administrador (la_finca_cajero_token / la_finca_token).'
+        ),
+        corsOrigin
       );
     }
 
     const res = NextResponse.next();
     res.headers.set('x-security-audit', 'missing-cajero-or-admin-session');
-    return res;
+    return applyCorsHeaders(res, corsOrigin);
+  }
+
+  // Comanderos de Escritorio vinculados con device_token (eliana_dt_...) sin usuario personal
+  if (
+    (pathname === '/api/pos' || pathname.startsWith('/api/pos/kds')) &&
+    adminToken?.startsWith('eliana_dt_')
+  ) {
+    const deviceId = (req.headers.get('x-eliana-device-id') || '').trim();
+    if (await verifyDeviceTokenInMiddleware(adminToken, deviceId)) {
+      return applyCorsHeaders(NextResponse.next(), corsOrigin);
+    }
   }
 
   // Resto de rutas /api/* requieren sesión admin
   logSecurityAudit(pathname, req.method, 'MISSING_ADMIN_SESSION');
 
   if (mode === 'enforce') {
-    return unauthorizedResponse(
-      pathname,
-      'Falta cookie HttpOnly la_finca_token o expiró la sesión. Inicia sesión nuevamente.'
+    return applyCorsHeaders(
+      unauthorizedResponse(
+        pathname,
+        'Falta cookie HttpOnly la_finca_token o expiró la sesión. Inicia sesión nuevamente.'
+      ),
+      corsOrigin
     );
   }
 
   const res = NextResponse.next();
   res.headers.set('x-security-audit', 'missing-admin-session');
-  return res;
+  return applyCorsHeaders(res, corsOrigin);
 }
 
 export const config = {

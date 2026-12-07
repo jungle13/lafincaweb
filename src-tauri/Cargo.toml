@@ -1,6 +1,6 @@
 [package]
 name = "la-finca-pos"
-version = "2.1.2"
+version = "2.1.3"
 description = "Punto de Venta Restaurante La Finca (Offline-First + Periféricos ESC/POS y Serial)"
 authors = ["La Finca Choclos y Asados"]
 edition = "2021"
@@ -11,6 +11,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serialport = "4"

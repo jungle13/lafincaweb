@@ -59,6 +59,11 @@ export async function GET(req: NextRequest) {
         if (ipLocal && ipLocal !== 'WEB' && ipLocal !== boundCaja.ip_local) {
           updateIp.ip_local = ipLocal;
         }
+        let issuedDeviceToken: string | undefined;
+        if (searchParams.get('issue_token') === '1') {
+          issuedDeviceToken = generateDeviceToken();
+          updateIp.device_token_hash = hashDeviceToken(issuedDeviceToken);
+        }
         await supabase.from('pos_cajas').update(updateIp).eq('id', boundCaja.id);
         const { password_caja, ...safeBound } = boundCaja as Record<string, unknown>;
         const resolvedCaja = {
@@ -73,6 +78,7 @@ export async function GET(req: NextRequest) {
           bound: true,
           caja: resolvedCaja,
           boundCaja: resolvedCaja,
+          ...(issuedDeviceToken ? { device_token: issuedDeviceToken } : {}),
           principalInfo,
         });
       }

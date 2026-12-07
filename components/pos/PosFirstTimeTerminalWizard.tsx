@@ -77,7 +77,7 @@ export default function PosFirstTimeTerminalWizard({
       const ip = await getLocalIpAddress();
       if (ip) setLocalIp(ip);
       const res = await posFetch(
-        `/api/pos/cajas?device_id=${encodeURIComponent(deviceId)}&ip=${encodeURIComponent(ip)}&include_comanderos=1`,
+        `/api/pos/cajas?device_id=${encodeURIComponent(deviceId)}&ip=${encodeURIComponent(ip)}&include_comanderos=1&issue_token=1`,
         { timeoutMs: 8000 }
       );
       const data = await res.json();
@@ -124,6 +124,7 @@ export default function PosFirstTimeTerminalWizard({
           rolTerminal: derivedRole,
           esPrincipal: Boolean(b.es_principal),
           ipCajaPrincipal: nextCfg.ipCajaPrincipal,
+          deviceToken: data.device_token ? String(data.device_token) : undefined,
           pairedAt: new Date().toISOString(),
         };
         await saveTerminalBinding(restoredBinding);
@@ -359,9 +360,9 @@ export default function PosFirstTimeTerminalWizard({
               <button
                 type="button"
                 onClick={() => setShowServerCfg((v) => !v)}
-                className="text-xs font-mono text-zinc-500 hover:text-zinc-900 cursor-pointer"
+                className="text-xs font-mono text-zinc-600 hover:text-zinc-950 underline underline-offset-2 cursor-pointer"
               >
-                Servidor: {serverUrl}
+                Servidor: {serverUrl} (Cambiar)
               </button>
               <button
                 type="button"

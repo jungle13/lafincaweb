@@ -199,14 +199,13 @@ function DesktopAuthGate() {
   }, []);
 
   useEffect(() => {
-    if (!session) return;
     if (posConfig.autoCheckUpdates === false) return;
     void checkUpdates();
     const timer = setInterval(() => {
       void checkUpdates();
     }, 30 * 60 * 1000);
     return () => clearInterval(timer);
-  }, [checkUpdates, posConfig.autoCheckUpdates, session]);
+  }, [checkUpdates, posConfig.autoCheckUpdates]);
 
   const hubState = useMemo(
     () =>
@@ -368,6 +367,11 @@ function DesktopAuthGate() {
       <PosAppShell
         user={null}
         initialTab="MESAS"
+        hasPendingUpdate={binaryUpdateAvailable}
+        targetUpdateVersion={binaryUpdateVersion || hubState.targetVersion}
+        installingUpdate={installingUpdate}
+        updateProgress={updateProgress}
+        onInstallAndRestart={handleInstallAndRestart}
         isStandaloneDesktop={true}
         onDesktopLogout={() => {
           void clearTerminalBinding().then(() => {
@@ -442,7 +446,11 @@ function DesktopAuthGate() {
       <PosAppShell
         user={session}
         initialTab="VENTAS"
-        hasPendingUpdate={hubState.hasAppUpdate || binaryUpdateAvailable}
+        hasPendingUpdate={binaryUpdateAvailable || hubState.hasAppUpdate}
+        targetUpdateVersion={binaryUpdateVersion || hubState.targetVersion}
+        installingUpdate={installingUpdate}
+        updateProgress={updateProgress}
+        onInstallAndRestart={handleInstallAndRestart}
         isStandaloneDesktop={true}
         onOpenAdminPanel={() => setViewMode('HUB')}
         onDesktopLogout={() => {
@@ -460,6 +468,18 @@ function DesktopAuthGate() {
         <span className="px-2.5 py-1.5 bg-zinc-50 border border-zinc-200 font-mono text-[10px] font-bold uppercase tracking-wider text-zinc-800">
           {terminalBinding.cajaNombre} ({terminalBinding.esPrincipal ? 'Principal' : 'Auxiliar'})
         </span>
+        {binaryUpdateAvailable && (
+          <button
+            type="button"
+            disabled={installingUpdate}
+            onClick={() => void handleInstallAndRestart()}
+            className="px-2.5 py-1.5 bg-[#1D4ED8] hover:bg-blue-700 disabled:opacity-70 text-white font-mono text-[10px] font-bold uppercase tracking-wider cursor-pointer"
+          >
+            {installingUpdate
+              ? 'Actualizando...'
+              : `Actualizar a v${binaryUpdateVersion || hubState.targetVersion}`}
+          </button>
+        )}
       </div>
       <div className="fixed top-3 right-3 flex items-center gap-1.5">
         <button

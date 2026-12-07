@@ -171,6 +171,73 @@ export async function verifySupervisorPinOffline(
   }
 }
 
+function getDeviceTokenFromBinding(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('eliana_pos_terminal_binding_v1');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { deviceToken?: string };
+    return parsed?.deviceToken ? String(parsed.deviceToken).trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function getUnifiedDeviceId(): string | null {
+  if (typeof window === 'undefined') return null;
+  return (
+    localStorage.getItem('eliana_pos_device_id') ||
+    localStorage.getItem('eliana_pos_device_id_v1') ||
+    null
+  );
+}
+
+async function invokeDesktopHttpProxy(
+  url: string,
+  method: string,
+  headers: Headers,
+  body: BodyInit | null | undefined,
+  timeoutMs: number
+): Promise<Response | null> {
+  if (!isTauriDesktop() || typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    __TAURI__?: { core?: { invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T> } };
+    __TAURI_INTERNALS__?: { invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
+  };
+  const invokeFn = w.__TAURI__?.core?.invoke || w.__TAURI_INTERNALS__?.invoke;
+  if (!invokeFn) return null;
+
+  const headerMap: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    headerMap[key] = value;
+  });
+
+  let bodyStr: string | undefined;
+  if (typeof body === 'string') {
+    bodyStr = body;
+  } else if (body instanceof URLSearchParams) {
+    bodyStr = body.toString();
+  }
+
+  try {
+    const res = await invokeFn<{ status: number; body: string; content_type: string }>('desktop_http_proxy', {
+      req: {
+        url,
+        method,
+        headers: headerMap,
+        body: bodyStr,
+        timeout_ms: timeoutMs,
+      },
+    });
+    return new Response(res.body, {
+      status: res.status,
+      headers: { 'Content-Type': res.content_type || 'application/json' },
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function posFetch(
   path: string,
   init: RequestInit & { timeoutMs?: number } = {}
@@ -180,20 +247,35 @@ export async function posFetch(
   const fullUrl = path.startsWith('http') ? path : `${baseUrl}${path}`;
 
   const mergedHeaders = new Headers(headers || {});
-  const token = getStoredDesktopToken();
+  const token = getStoredDesktopToken() || getDeviceTokenFromBinding();
   if (token && !mergedHeaders.has('Authorization')) {
     mergedHeaders.set('Authorization', `Bearer ${token}`);
   }
-  if (typeof window !== 'undefined' && !mergedHeaders.has('X-Eliana-Device-Id')) {
-    const devId = localStorage.getItem('eliana_pos_device_id_v1');
+  if (!mergedHeaders.has('X-Eliana-Device-Id')) {
+    const devId = getUnifiedDeviceId();
     if (devId && devId.trim()) {
       mergedHeaders.set('X-Eliana-Device-Id', devId.trim());
     }
   }
 
-  return fetch(fullUrl, {
-    ...rest,
-    headers: mergedHeaders,
-    signal: rest.signal || AbortSignal.timeout(timeoutMs),
-  });
+  try {
+    return await fetch(fullUrl, {
+      ...rest,
+      headers: mergedHeaders,
+      signal: rest.signal || AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    // Fallback nativo Rust: si WebView2 falla por CORS/red en Desktop, intentar vía reqwest
+    if (isTauriDesktop() && fullUrl.startsWith('http')) {
+      const proxyRes = await invokeDesktopHttpProxy(
+        fullUrl,
+        String(rest.method || 'GET').toUpperCase(),
+        mergedHeaders,
+        rest.body,
+        timeoutMs
+      );
+      if (proxyRes) return proxyRes;
+    }
+    throw err;
+  }
 }

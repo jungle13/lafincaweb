@@ -1,10 +1,10 @@
 {
-  "appVersion": "2.1.2",
+  "appVersion": "2.1.3",
   "publishedAt": "2026-12-07",
   "releaseNotes": [
-    "Encabezado fiscal CHOCLOS Y ASADOS LA FINCA (NIT 901.364.338-4) y discriminación DIAN 8% Impoconsumo vs 0% Excluidos y Propina en tirillas y cierres",
-    "Menú del Día unificado (Porc principio + 13 cuadros amarillo suave en POS y CRM), navegación 2D en Domicilios (Enter/Flechas) y Sidebar Módulo CRM",
-    "Cajón con F10 sin apertura automática en Shift+F4, Comanderas Desktop con Zoom/Fullscreen/F4 y Puente Híbrido para Comandero Móvil (.apk)"
+    "Corrección de conexión inicial Desktop (CORS/Middleware en /api/pos/cajas, /api/pos/comandero-bridge y soporte device_token)",
+    "Fallback HTTP nativo en Rust (reqwest) para evitar bloqueos WebView2 y botón directo Actualizar v2.1.3 en barra superior del POS",
+    "Encabezado fiscal CHOCLOS Y ASADOS LA FINCA, discriminación DIAN 8% Impoconsumo, Menú del Día unificado y Comanderas mejoradas"
   ],
   "modules": {
     "POS": {

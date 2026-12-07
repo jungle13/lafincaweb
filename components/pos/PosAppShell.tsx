@@ -219,6 +219,10 @@ export interface PosAppShellProps {
   user?: { username: string; name: string; role: string } | null;
   initialTab?: PosTab;
   hasPendingUpdate?: boolean;
+  targetUpdateVersion?: string | null;
+  installingUpdate?: boolean;
+  updateProgress?: { downloaded: number; total: number | null; phase: string } | null;
+  onInstallAndRestart?: () => Promise<void> | void;
   onNavigateDashboard?: () => void;
   onOpenAdminPanel?: () => void;
   isStandaloneDesktop?: boolean;
@@ -229,6 +233,10 @@ export default function PosAppShell({
   user: propUser = null,
   initialTab = 'VENTAS',
   hasPendingUpdate = false,
+  targetUpdateVersion = null,
+  installingUpdate = false,
+  updateProgress = null,
+  onInstallAndRestart,
   onNavigateDashboard,
   onOpenAdminPanel,
   isStandaloneDesktop = false,
@@ -4471,6 +4479,31 @@ export default function PosAppShell({
               </span>
               <Unlock className="w-3.5 h-3.5 text-zinc-950" />
               <span className="hidden lg:inline">Cajón</span>
+            </button>
+          )}
+
+          {isStandaloneDesktop && hasPendingUpdate && onInstallAndRestart && (
+            <button
+              type="button"
+              disabled={installingUpdate}
+              onClick={() => void onInstallAndRestart()}
+              title={
+                targetUpdateVersion
+                  ? `Descargar e instalar ELIANA POS v${targetUpdateVersion}`
+                  : 'Descargar e instalar nueva versión de ELIANA POS'
+              }
+              className="px-2.5 h-8 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 disabled:opacity-70 text-white font-mono text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0 shadow-sm"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${installingUpdate ? 'animate-spin' : ''}`} />
+              <span>
+                {installingUpdate
+                  ? updateProgress?.total && updateProgress.total > 0
+                    ? `Actualizando ${Math.min(100, Math.round((updateProgress.downloaded / updateProgress.total) * 100))}%`
+                    : 'Actualizando...'
+                  : targetUpdateVersion
+                    ? `Actualizar v${targetUpdateVersion}`
+                    : 'Actualizar POS'}
+              </span>
             </button>
           )}
 
