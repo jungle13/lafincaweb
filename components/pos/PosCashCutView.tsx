@@ -8,6 +8,7 @@ import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import type { ElianaPosConfig } from '@/lib/posConfig';
 import { openCashDrawer, printThermalTicket } from '@/lib/posHardwareBridge';
+import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import type {
   CierreResumen,
@@ -39,6 +40,7 @@ interface PosCashCutViewProps {
   flujoEfectivoDetallado: FlujoEfectivoRow[];
   consumosInternosHoy: PosOrden[];
   eventosTurno: EventoTurno[];
+  ordenesTurno?: PosOrden[];
   busyAction: boolean;
   onOpenDrawerForCount?: () => Promise<void> | void;
   onExecuteCierre: (
@@ -68,6 +70,7 @@ export default function PosCashCutView({
   flujoEfectivoDetallado,
   consumosInternosHoy,
   eventosTurno,
+  ordenesTurno = [],
   busyAction,
   onOpenDrawerForCount,
   onExecuteCierre,
@@ -80,18 +83,14 @@ export default function PosCashCutView({
   const [transfContadas, setTransfContadas] = useState<number | null>(null);
   const [obsCierre, setObsCierre] = useState('');
   const [ultimoCierreResumen, setUltimoCierreResumen] = useState<CierreResumen | null>(null);
-  const autoOpenedForCutRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    if (!sesionActiva || sesionActiva.estado !== 'ABIERTA') return;
-    if (autoOpenedForCutRef.current === sesionActiva.id) return;
-    autoOpenedForCutRef.current = sesionActiva.id;
+  const handleManualOpenDrawer = async () => {
     if (onOpenDrawerForCount) {
-      void onOpenDrawerForCount();
+      await onOpenDrawerForCount();
     } else {
-      void openCashDrawer(config.ipImpresora || undefined, 'UNIVERSAL_RJ11');
+      await openCashDrawer(config.ipImpresora || undefined, 'UNIVERSAL_RJ11');
     }
-  }, [sesionActiva, onOpenDrawerForCount, config.ipImpresora]);
+  };
 
   const baseInicial = Number(sesionActiva?.base_inicial ?? sesionActiva?.efectivo_inicial ?? 0);
   const efectivoEsperadoRaw = Math.round(
@@ -111,10 +110,45 @@ export default function PosCashCutView({
     Number(resumenDia.totalTransferencia || 0) +
     totalCreditoTurno;
 
-  const ventaBrutaDeptos = corteDepartamentos.reduce((a, b) => a + Number(b.total || 0), 0);
-  const tasaImp = Number(config.porcentajeImpuesto || 0) / 100;
-  const baseNetaSinImpuesto = tasaImp > 0 ? Math.round(totalVendidoTurno / (1 + tasaImp)) : totalVendidoTurno;
-  const impuestoCalculado = Math.max(0, totalVendidoTurno - baseNetaSinImpuesto);
+  const fiscalCorte = useMemo(() => {
+    const scoped = ordenesTurno.filter((o) => {
+      if (o.metodo_pago === 'CONSUMO_INTERNO') return false;
+      if (sesionActiva?.id && (o as unknown as { sesion_caja_id?: string | null }).sesion_caja_id) {
+        return (o as unknown as { sesion_caja_id?: string | null }).sesion_caja_id === sesionActiva.id;
+      }
+      return String(o.caja_nombre || '').toLowerCase() === cajaNombre.toLowerCase();
+    });
+    if (scoped.length === 0) {
+      const base = Math.round(totalVendidoTurno / 1.08);
+      return {
+        baseGravable8: base,
+        impoconsumo8: Math.max(0, totalVendidoTurno - base),
+        excluido0: 0,
+        propina0: Math.round(resumenDia.totalPropinas || 0),
+      };
+    }
+    let baseGravable8 = 0;
+    let impoconsumo8 = 0;
+    let excluido0 = 0;
+    let propina0 = 0;
+    for (const o of scoped) {
+      const itemsAct = (o.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
+      const brk = calcularDiscriminacionImpoconsumo({
+        items: itemsAct.map((it) => ({
+          subtotal: Number(it.subtotal || 0),
+          tarifaImpoconsumo: it.tarifa_impuesto ?? 8,
+        })),
+        descuento: Number(o.descuento || 0),
+        costoDomicilio: Number(o.costo_domicilio || 0),
+        propina: Number(o.propina || 0),
+      });
+      baseGravable8 += brk.baseGravable8;
+      impoconsumo8 += brk.impoconsumo8;
+      excluido0 += brk.excluido0;
+      propina0 += brk.propina0;
+    }
+    return { baseGravable8, impoconsumo8, excluido0, propina0 };
+  }, [ordenesTurno, sesionActiva?.id, cajaNombre, totalVendidoTurno, resumenDia.totalPropinas]);
   const totalConsumosValorizados = consumosInternosHoy.reduce((a, b) => a + Number(b.gran_total || 0), 0);
 
   const sesionesOrdenadas = useMemo(() => {
@@ -208,11 +242,15 @@ export default function PosCashCutView({
       subtotal: totalVendidoTurno,
       propina: resumenDia.totalPropinas,
       total: efectivoEsperado,
+      isCorteCaja: true,
+      resumenImpoconsumo: fiscalCorte,
       footer: `Total Vendido Turno: $${Math.round(totalVendidoTurno).toLocaleString('es-CO')} | Consumos: $${Math.round(totalConsumosValorizados).toLocaleString('es-CO')}`,
     });
   };
 
   const handleImprimirSesionRemota = async (s: SesionCajaResumenHoy) => {
+    const tv = Number(s.total_vendido || 0);
+    const b8 = Math.round(tv / 1.08);
     await printThermalTicket({
       titulo: `COPIA CIERRE ${s.tipo_cierre || 'X'} — ${s.caja_nombre}`,
       subtitulo: `Turno #${s.numero_turno} • ${s.estado}`,
@@ -229,9 +267,16 @@ export default function PosCashCutView({
         { nombre: 'Salidas Caja (F8)', cantidad: 1, precioUnitario: -Number(s.total_salidas_calc ?? s.total_salidas ?? 0), subtotal: -Number(s.total_salidas_calc ?? s.total_salidas ?? 0) },
         { nombre: 'Efectivo Contado', cantidad: 1, precioUnitario: Number(s.efectivo_cierre || 0), subtotal: Number(s.efectivo_cierre || 0) },
       ],
-      subtotal: Number(s.total_vendido || 0),
+      subtotal: tv,
       propina: Number(s.total_propinas || 0),
       total: Number(s.efectivo_esperado || 0),
+      isCorteCaja: true,
+      resumenImpoconsumo: {
+        baseGravable8: b8,
+        impoconsumo8: Math.max(0, tv - b8),
+        excluido0: 0,
+        propina0: Number(s.total_propinas || 0),
+      },
       footer: `Diferencia: $${Math.round(Number(s.diferencia_cuadre || 0)).toLocaleString('es-CO')}`,
     });
   };
@@ -284,7 +329,18 @@ export default function PosCashCutView({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => void handleManualOpenDrawer()}
+            className="px-3.5 py-2 rounded-md bg-amber-500 hover:bg-amber-400 border border-amber-600 text-zinc-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Unlock className="w-3.5 h-3.5 text-zinc-950" />
+            <span>Abrir Caja Registradora</span>
+            <span className="eliana-kbd px-1 py-0.5 bg-white/70 border border-amber-700/30 text-[10px] font-mono">
+              F10
+            </span>
+          </button>
           <button
             type="button"
             onClick={handleImprimirCorte}
@@ -364,6 +420,31 @@ export default function PosCashCutView({
                 <div className="flex justify-between pt-2 text-sm font-bold text-zinc-950">
                   <span>Efectivo Esperado en Cajón</span>
                   <span>{formatMoney(efectivoEsperado)}</span>
+                </div>
+                <div className="mt-2 p-2.5 rounded-md bg-zinc-50 border border-zinc-200 space-y-1 text-[11px]">
+                  <div className="font-bold text-zinc-800 uppercase tracking-wide text-[10px]">
+                    Discriminación DIAN · Impoconsumo (8% — Form. 310)
+                  </div>
+                  <div className="flex justify-between text-zinc-600">
+                    <span>Base Gravable Consumo (8%):</span>
+                    <span className="font-semibold text-zinc-900">{formatMoney(fiscalCorte.baseGravable8)}</span>
+                  </div>
+                  <div className="flex justify-between text-zinc-600">
+                    <span>Impoconsumo Recaudado (8%):</span>
+                    <span className="font-bold text-amber-800">{formatMoney(fiscalCorte.impoconsumo8)}</span>
+                  </div>
+                  {fiscalCorte.excluido0 > 0 && (
+                    <div className="flex justify-between text-zinc-600">
+                      <span>Excluidos Art. 512-9 (0%):</span>
+                      <span className="font-semibold text-zinc-900">{formatMoney(fiscalCorte.excluido0)}</span>
+                    </div>
+                  )}
+                  {fiscalCorte.propina0 > 0 && (
+                    <div className="flex justify-between text-zinc-600">
+                      <span>Propina Voluntaria (0%):</span>
+                      <span className="font-semibold text-emerald-700">{formatMoney(fiscalCorte.propina0)}</span>
+                    </div>
+                  )}
                 </div>
                 {efectivoEsperadoRaw < 0 && (
                   <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded">
@@ -579,21 +660,31 @@ export default function PosCashCutView({
 
               <div className="p-3 rounded-md bg-zinc-50 border border-zinc-200 space-y-1.5 text-xs tabular-nums">
                 <div className="font-bold text-zinc-900">
-                  Desglose Fiscal ({config.nombreImpuesto} {config.porcentajeImpuesto}%)
+                  Desglose Fiscal DIAN (Impoconsumo 8% · Form. 310)
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-zinc-600">Base Neta Gravable:</span>
-                  <span className="font-semibold text-zinc-900">{formatMoney(baseNetaSinImpuesto)}</span>
+                  <span className="text-zinc-600">Base Neta Gravable (8%):</span>
+                  <span className="font-semibold text-zinc-900">{formatMoney(fiscalCorte.baseGravable8)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-zinc-600">
-                    {config.nombreImpuesto} ({config.porcentajeImpuesto}%):
-                  </span>
-                  <span className="font-semibold text-zinc-900">{formatMoney(impuestoCalculado)}</span>
+                  <span className="text-zinc-600">Impoconsumo (8%):</span>
+                  <span className="font-bold text-amber-800">{formatMoney(fiscalCorte.impoconsumo8)}</span>
                 </div>
+                {fiscalCorte.excluido0 > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-zinc-600">Excluidos Art. 512-9 (0%):</span>
+                    <span className="font-semibold text-zinc-900">{formatMoney(fiscalCorte.excluido0)}</span>
+                  </div>
+                )}
+                {fiscalCorte.propina0 > 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-zinc-600">Propina Voluntaria (0%):</span>
+                    <span className="font-semibold text-emerald-700">{formatMoney(fiscalCorte.propina0)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between pt-1 border-t border-zinc-200 font-bold text-zinc-950">
-                  <span>Total Facturado (Productos):</span>
-                  <span>{formatMoney(ventaBrutaDeptos)}</span>
+                  <span>Total Ventas Gravadas + Excluidas:</span>
+                  <span>{formatMoney(fiscalCorte.baseGravable8 + fiscalCorte.impoconsumo8 + fiscalCorte.excluido0)}</span>
                 </div>
               </div>
 

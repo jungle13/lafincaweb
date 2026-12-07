@@ -77,10 +77,10 @@ export interface ElianaPosConfig {
 export const POS_CONFIG_STORAGE_KEY = 'eliana_pos_terminal_config_v1';
 
 export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
-  nombreComercial: 'Eliana POS',
-  subtituloComercial: 'Punto de Venta',
-  nit: '',
-  direccion: '',
+  nombreComercial: 'CHOCLOS Y ASADOS LA FINCA',
+  subtituloComercial: 'RESPONSABLE IMPUESTO AL CONSUMO',
+  nit: '901.364.338-4',
+  direccion: 'CARRERA 72 No. 13-04',
   telefono: '',
   mensajePieTicket: '¡Gracias por su compra!',
 

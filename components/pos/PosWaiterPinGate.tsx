@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Lock, Minimize2, Moon, Power, Settings, Sun, UserCheck, UtensilsCrossed, X } from 'lucide-react';
+import { Lock, Maximize2, Minimize2, Moon, Power, Settings, Sun, UserCheck, UtensilsCrossed, X } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { hashWaiterPin } from '@/lib/posMultiTerminal';
 import type { OperarioPos } from './types';
@@ -14,6 +14,10 @@ interface PosWaiterPinGateProps {
   lanConnected: boolean;
   isStandaloneDesktop?: boolean;
   themeMode?: 'LIGHT' | 'DARK';
+  scalePct?: number;
+  isAutoScale?: boolean;
+  onAdjustScale?: (deltaSteps: number | 'AUTO') => void;
+  onToggleFullscreen?: () => void;
   onToggleTheme?: () => void;
   onMinimizeDesktop?: () => void;
   onCloseDesktop?: () => void;
@@ -29,6 +33,10 @@ export default function PosWaiterPinGate({
   lanConnected,
   isStandaloneDesktop = false,
   themeMode = 'LIGHT',
+  scalePct = 100,
+  isAutoScale = true,
+  onAdjustScale,
+  onToggleFullscreen,
   onToggleTheme,
   onMinimizeDesktop,
   onCloseDesktop,
@@ -162,7 +170,45 @@ export default function PosWaiterPinGate({
               </span>
             </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {onAdjustScale && (
+              <div className="flex items-center border border-zinc-300 bg-white divide-x divide-zinc-300">
+                <button
+                  type="button"
+                  onClick={() => onAdjustScale(-1)}
+                  title="Reducir tamaño (Ctrl + -)"
+                  className="w-7 h-7 flex items-center justify-center text-xs font-bold text-zinc-800 hover:bg-zinc-100 cursor-pointer"
+                >
+                  -
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAdjustScale('AUTO')}
+                  title="Tamaño automático (Ctrl + 0)"
+                  className="px-2 h-7 flex items-center justify-center font-mono text-[10px] font-bold text-zinc-700 hover:bg-zinc-100 cursor-pointer"
+                >
+                  {isAutoScale ? `Auto ${scalePct}%` : `${scalePct}%`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAdjustScale(1)}
+                  title="Aumentar tamaño (Ctrl + +)"
+                  className="w-7 h-7 flex items-center justify-center text-xs font-bold text-zinc-800 hover:bg-zinc-100 cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+            )}
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                title="Pantalla Completa"
+                className="p-1.5 border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-700 cursor-pointer"
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenSettingsAdmin}

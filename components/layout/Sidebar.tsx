@@ -55,7 +55,7 @@ const NAV_SECTIONS: NavSection[] = [
       { label: 'Facturación POS', href: '/pos', icon: Store },
       { label: 'Libro de Caja', href: '/libros-apoyo', icon: Wallet },
       { label: 'Ingresos por Ventas', href: '/ventas', icon: TrendingUp },
-      { label: 'Clientes y Cartera (CxC)', href: '/crm', icon: Briefcase },
+      { label: 'Módulo CRM', href: '/crm', icon: Briefcase },
     ],
   },
   {

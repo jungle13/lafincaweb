@@ -2791,6 +2791,45 @@ fn set_webview_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), Stri
 }
 
 #[tauri::command]
+fn set_window_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<(), String> {
+    window
+        .set_fullscreen(fullscreen)
+        .map_err(|e| format!("No se pudo ajustar pantalla completa: {}", e))
+}
+
+#[tauri::command]
+fn toggle_window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let next = !window.is_fullscreen().unwrap_or(false);
+    window
+        .set_fullscreen(next)
+        .map_err(|e| format!("No se pudo cambiar pantalla completa: {}", e))?;
+    Ok(next)
+}
+
+#[tauri::command]
+fn authorize_lan_firewall_port() -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let ps_cmd = "Start-Process netsh -Verb RunAs -Wait -ArgumentList 'advfirewall firewall delete rule name=\"ELIANA POS LAN 4545\"'; Start-Process netsh -Verb RunAs -Wait -ArgumentList 'advfirewall firewall add rule name=\"ELIANA POS LAN 4545\" dir=in action=allow protocol=TCP localport=4545 profile=any'";
+        let status = Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| format!("No se pudo lanzar elevación de Firewall: {}", e))?;
+        if status.success() {
+            return Ok("Regla de Firewall ELIANA POS LAN 4545 autorizada.".to_string());
+        }
+        return Err("El usuario canceló la autorización o falló netsh.".to_string());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok("Solo aplica en Windows.".to_string())
+    }
+}
+
+#[tauri::command]
 fn get_local_db_status(state: State<'_, LanHealthState>) -> Result<local_db::LocalDbStatus, String> {
     match state.store.local_db {
         Some(ref db) => Ok(db.get_status()),
@@ -2898,6 +2937,9 @@ fn main() {
             test_printer_connection,
             get_desktop_diagnostics,
             set_webview_zoom,
+            set_window_fullscreen,
+            toggle_window_fullscreen,
+            authorize_lan_firewall_port,
             get_local_db_status,
             export_local_backup_now
         ])

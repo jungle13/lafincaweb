@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   CheckCircle2,
@@ -10,12 +10,18 @@ import {
   Search,
   ShoppingBag,
   Trash2,
-  Utensils,
   X,
 } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import { getColombiaDateStr } from '@/lib/dateUtils';
-import { PRINCIPIO_QUICK_TAGS, SIN_SOPA_VIRTUAL_ID } from '@/lib/menuDelDiaClassifier';
+import {
+  getMenuDelDiaItems,
+  MENU_DEL_DIA_STEPS,
+  SIN_SOPA_VIRTUAL_ID,
+  type MenuDelDiaStep,
+} from '@/lib/menuDelDiaClassifier';
+import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
+import type { ProductoVenta } from '@/components/pos/types';
 import type { CrmPedidoRecord } from '@/components/crm/CrmClientBitacoraView';
 
 export interface CrmCatalogProduct {
@@ -57,7 +63,7 @@ interface CartLine {
 }
 
 type CatTabId = 'TODOS' | 'MENU_DIA' | 'ENTRADAS' | 'PLATOS' | 'BEBIDAS';
-type ModalZone = 'SEARCH' | 'CATEGORIES' | 'LEFT_GRID' | 'RIGHT_PANEL';
+type ModalZone = 'SEARCH' | 'CATEGORIES' | 'MENU_STEPS' | 'LEFT_GRID' | 'RIGHT_PANEL';
 
 interface CrmOrderBuilderModalProps {
   clienteId: string;
@@ -111,20 +117,21 @@ export default function CrmOrderBuilderModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Armador Menú del Día
-  const [menuSopaProd, setMenuSopaProd] = useState<CrmCatalogProduct | null>(null);
-  const [menuSinSopa, setMenuSinSopa] = useState(false);
-  const [menuPrincipioTag, setMenuPrincipioTag] = useState<string>('');
-  const [menuPrincipioProd, setMenuPrincipioProd] = useState<CrmCatalogProduct | null>(null);
-  const [menuProteina, setMenuProteina] = useState<CrmCatalogProduct | null>(null);
+  // Estado paso-a-paso de Menú del Día idéntico al POS
+  const [menuDiaStep, setMenuDiaStep] = useState<MenuDelDiaStep>('PROTEINA');
+  const [menuDiaCompleted, setMenuDiaCompleted] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
+  const [menuDiaBanner, setMenuDiaBanner] = useState<string | null>(null);
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Navegación espacial por teclado
+  // Navegación espacial 2D por teclado
   const [zone, setZone] = useState<ModalZone>('SEARCH');
   const [focusedLeftIdx, setFocusedLeftIdx] = useState(0);
   const [focusedRightIdx, setFocusedRightIdx] = useState(0);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const catBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const menuStepBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const menuDiaCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const leftBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const fechaRef = useRef<HTMLInputElement | null>(null);
   const horaRef = useRef<HTMLInputElement | null>(null);
@@ -133,18 +140,21 @@ export default function CrmOrderBuilderModal({
   const itemNoteRefs = useRef<Array<HTMLInputElement | null>>([]);
   const submitBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const menuDiaOpciones = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const byOrder = (a: CrmCatalogProduct, b: CrmCatalogProduct) =>
-      Number(a.orden_menu_dia ?? 100) - Number(b.orden_menu_dia ?? 100) || a.nombre.localeCompare(b.nombre, 'es');
-    const matchQ = (p: CrmCatalogProduct) =>
-      !q || p.nombre.toLowerCase().includes(q) || (p.codigo || '').toLowerCase().includes(q);
-    return {
-      sopas: productosPos.filter((p) => p.paso_menu_dia === 'SOPA' && matchQ(p)).sort(byOrder),
-      principios: productosPos.filter((p) => p.paso_menu_dia === 'PRINCIPIO' && matchQ(p)).sort(byOrder),
-      proteinas: productosPos.filter((p) => p.paso_menu_dia === 'PROTEINA' && matchQ(p)).sort(byOrder),
-    };
-  }, [productosPos, search]);
+  const productosAsPosVenta = useMemo<ProductoVenta[]>(
+    () =>
+      productosPos.map((p) => ({
+        id: p.id,
+        codigo: p.codigo || '',
+        nombre: p.nombre,
+        categoria: p.categoria || 'GENERAL',
+        subcategoria: p.subcategoria || undefined,
+        precio_total: Number(p.precio_total || 0),
+        precio_neto: Math.round(Number(p.precio_total || 0) / 1.08),
+        paso_menu_dia: p.paso_menu_dia ?? null,
+        orden_menu_dia: p.orden_menu_dia ?? 100,
+      })),
+    [productosPos]
+  );
 
   const availableTabs = useMemo(() => {
     const hasEntradas = productosPos.some((p) => String(p.categoria || '').toUpperCase().includes('ENTRAD'));
@@ -192,18 +202,12 @@ export default function CrmOrderBuilderModal({
       }));
   }, [catTab, search, productosPos]);
 
-  // Lista plana de botones en izquierda para navegación 100% determinista con flechas
-  const leftItemCount = useMemo(() => {
-    if (catTab !== 'MENU_DIA') return filteredPool.length;
-    return (
-      1 + // Sin Sopa
-      menuDiaOpciones.sopas.length +
-      PRINCIPIO_QUICK_TAGS.length +
-      menuDiaOpciones.principios.length +
-      menuDiaOpciones.proteinas.length +
-      1 // Botón Agregar Menú del Día
-    );
-  }, [catTab, filteredPool.length, menuDiaOpciones]);
+  const menuDiaFlatItems = useMemo(() => {
+    const { suggestions, extraMatches } = getMenuDelDiaItems(productosAsPosVenta, menuDiaStep, search);
+    return [...suggestions, ...extraMatches];
+  }, [productosAsPosVenta, menuDiaStep, search]);
+
+  const leftItemCount = catTab === 'MENU_DIA' ? menuDiaFlatItems.length : filteredPool.length;
 
   useEffect(() => {
     setFocusedLeftIdx((i) => Math.min(Math.max(0, leftItemCount - 1), i));
@@ -213,116 +217,135 @@ export default function CrmOrderBuilderModal({
     setTimeout(() => searchInputRef.current?.focus(), 20);
   }, []);
 
-  const addToCart = (item: {
-    producto_id: string | null;
-    insumo_id: string | null;
-    codigo_producto: string | null;
-    nombre_producto: string;
-    categoria: string;
-    unidad: string;
-    precio_unitario: number;
-    notas_item?: string;
-    es_menu_dia?: boolean;
-    detalle_compuesto?: Array<{ grupo: string; opcion: string; producto_ref_id?: string | null }> | null;
-  }) => {
-    const noteKey = (item.notas_item || '').trim();
-    const menuKey = item.es_menu_dia ? 'MD' : '';
-    const key = `${item.producto_id || item.insumo_id || item.nombre_producto}__${menuKey}__${noteKey}`;
-    setCart((prev) => {
-      const idx = prev.findIndex((c) => c.key === key);
-      if (idx >= 0) {
-        return prev.map((c, i) => (i === idx ? { ...c, cantidad: c.cantidad + 1 } : c));
+  const addToCart = useCallback(
+    (item: {
+      producto_id: string | null;
+      insumo_id: string | null;
+      codigo_producto: string | null;
+      nombre_producto: string;
+      categoria: string;
+      unidad: string;
+      precio_unitario: number;
+      notas_item?: string;
+      es_menu_dia?: boolean;
+      detalle_compuesto?: Array<{ grupo: string; opcion: string; producto_ref_id?: string | null }> | null;
+    }) => {
+      const noteKey = (item.notas_item || '').trim();
+      const menuKey = item.es_menu_dia ? 'MD' : '';
+      const key = `${item.producto_id || item.insumo_id || item.nombre_producto}__${menuKey}__${noteKey}`;
+      setCart((prev) => {
+        const idx = prev.findIndex((c) => c.key === key);
+        if (idx >= 0) {
+          return prev.map((c, i) => (i === idx ? { ...c, cantidad: c.cantidad + 1 } : c));
+        }
+        return [...prev, { ...item, key, cantidad: 1 }];
+      });
+    },
+    []
+  );
+
+  const handlePickMenuDiaProduct = useCallback(
+    (prod: ProductoVenta) => {
+      if (prod.id === SIN_SOPA_VIRTUAL_ID) {
+        setCart((prev) => {
+          if (prev.length === 0) return prev;
+          const lastIdx = prev.length - 1;
+          return prev.map((it, idx) => {
+            if (idx !== lastIdx) return it;
+            const prevN = (it.notas_item || '').trim();
+            if (prevN.toUpperCase().includes('SIN SOPA')) return it;
+            return { ...it, notas_item: prevN ? `${prevN} · SIN SOPA` : 'SIN SOPA' };
+          });
+        });
+        setSearch('');
+        setFocusedLeftIdx(0);
+        setMenuDiaBanner('Menú del Día armado (SIN SOPA · $0). Listo para otro menú.');
+        if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+        bannerTimerRef.current = setTimeout(() => setMenuDiaBanner(null), 3000);
+        setMenuDiaStep('PROTEINA');
+        setMenuDiaCompleted({});
+        return;
       }
-      return [...prev, { ...item, key, cantidad: 1 }];
-    });
-  };
 
-  const handleAgregarMenuDia = () => {
-    if (!menuProteina) {
-      setError('Selecciona al menos la Proteína para armar el Menú del Día.');
-      return;
-    }
-    setError(null);
-
-    const notasProteina: string[] = [];
-    if (menuPrincipioTag) notasProteina.push(`Principio: ${menuPrincipioTag}`);
-    if (menuSinSopa) notasProteina.push('SIN SOPA');
-
-    const compBase = [{ grupo: 'ORIGEN', opcion: 'MENU_DIA' }];
-
-    // 1. Proteína con su precio real de BD
-    addToCart({
-      producto_id: menuProteina.id,
-      insumo_id: null,
-      codigo_producto: menuProteina.codigo || null,
-      nombre_producto: menuProteina.nombre,
-      categoria: menuProteina.categoria || 'PLATOS',
-      unidad: menuProteina.unidad || 'Und',
-      precio_unitario: Math.round(Number(menuProteina.precio_total || 0)),
-      notas_item: notasProteina.join(' · ') || undefined,
-      es_menu_dia: true,
-      detalle_compuesto: compBase,
-    });
-
-    // 2. Porción de Principio con precio real de BD (si eligió una)
-    if (menuPrincipioProd) {
       addToCart({
-        producto_id: menuPrincipioProd.id,
+        producto_id: prod.id,
         insumo_id: null,
-        codigo_producto: menuPrincipioProd.codigo || null,
-        nombre_producto: menuPrincipioProd.nombre,
-        categoria: menuPrincipioProd.categoria || 'ENTRADAS',
-        unidad: menuPrincipioProd.unidad || 'Und',
-        precio_unitario: Math.round(Number(menuPrincipioProd.precio_total || 0)),
-        notas_item: menuPrincipioTag ? `Principio: ${menuPrincipioTag}` : undefined,
+        codigo_producto: prod.codigo || null,
+        nombre_producto: prod.nombre,
+        categoria: prod.categoria || 'PLATOS',
+        unidad: 'Und',
+        precio_unitario: Math.round(Number(prod.precio_total || 0)),
         es_menu_dia: true,
-        detalle_compuesto: compBase,
+        detalle_compuesto: [{ grupo: 'ORIGEN', opcion: 'MENU_DIA' }],
       });
-    }
 
-    // 3. Sopa con precio real de BD (si eligió sopa y no marcó Sin Sopa)
-    if (menuSopaProd && !menuSinSopa) {
-      addToCart({
-        producto_id: menuSopaProd.id,
-        insumo_id: null,
-        codigo_producto: menuSopaProd.codigo || null,
-        nombre_producto: menuSopaProd.nombre,
-        categoria: menuSopaProd.categoria || 'ENTRADAS',
-        unidad: menuSopaProd.unidad || 'Und',
-        precio_unitario: Math.round(Number(menuSopaProd.precio_total || 0)),
-        es_menu_dia: true,
-        detalle_compuesto: compBase,
+      setSearch('');
+      setFocusedLeftIdx(0);
+      setMenuDiaCompleted((prev) => ({ ...prev, [menuDiaStep]: prod.nombre }));
+      if (menuDiaStep === 'PROTEINA') {
+        setMenuDiaStep('PRINCIPIO');
+      } else if (menuDiaStep === 'PRINCIPIO') {
+        setMenuDiaStep('SOPA');
+      } else {
+        setMenuDiaBanner(`Menú del Día armado (+ ${prod.nombre}). Listo para otro menú.`);
+        if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+        bannerTimerRef.current = setTimeout(() => setMenuDiaBanner(null), 3000);
+        setMenuDiaStep('PROTEINA');
+        setMenuDiaCompleted({});
+      }
+    },
+    [addToCart, menuDiaStep]
+  );
+
+  const handlePickPrincipioTag = useCallback((tag: string) => {
+    setCart((prev) => {
+      if (prev.length === 0) return prev;
+      const lastIdx = prev.length - 1;
+      return prev.map((it, idx) => {
+        if (idx !== lastIdx) return it;
+        const prevN = (it.notas_item || '').trim();
+        const nextN = prevN ? `${prevN} · Principio: ${tag}` : `Principio: ${tag}`;
+        return { ...it, notas_item: nextN };
       });
-    }
+    });
+    setSearch('');
+    setFocusedLeftIdx(0);
+    setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: tag }));
+    setMenuDiaStep('SOPA');
+  }, []);
 
-    setMenuSopaProd(null);
-    setMenuSinSopa(false);
-    setMenuPrincipioTag('');
-    setMenuPrincipioProd(null);
-    setMenuProteina(null);
-  };
+  const handleResetMenuDia = useCallback(() => {
+    setMenuDiaStep('PROTEINA');
+    setMenuDiaCompleted({});
+    setMenuDiaBanner(null);
+    setSearch('');
+    setFocusedLeftIdx(0);
+  }, []);
 
-  const focusRightControl = (idx: number) => {
-    const rightControls: Array<HTMLElement | null> = [
-      fechaRef.current,
-      horaRef.current,
-      modalidadRef.current,
-      anotacionesRef.current,
-      ...cart.map((_, i) => itemNoteRefs.current[i] || null),
-      submitBtnRef.current,
-    ];
-    const clamped = Math.max(0, Math.min(rightControls.length - 1, idx));
-    setFocusedRightIdx(clamped);
-    setZone('RIGHT_PANEL');
-    rightControls[clamped]?.focus();
-  };
+  const focusRightControl = useCallback(
+    (idx: number) => {
+      const rightControls: Array<HTMLElement | null> = [
+        fechaRef.current,
+        horaRef.current,
+        modalidadRef.current,
+        anotacionesRef.current,
+        ...cart.map((_, i) => itemNoteRefs.current[i] || null),
+        submitBtnRef.current,
+      ];
+      const clamped = Math.max(0, Math.min(rightControls.length - 1, idx));
+      setFocusedRightIdx(clamped);
+      setZone('RIGHT_PANEL');
+      rightControls[clamped]?.focus();
+    },
+    [cart]
+  );
 
   const totalCuenta = useMemo(
     () => cart.reduce((acc, it) => acc + Math.round(it.cantidad * it.precio_unitario), 0),
     [cart]
   );
 
-  const handleConfirmOrder = async () => {
+  const handleConfirmOrder = useCallback(async () => {
     if (!fechaEntrega) {
       setError('La fecha de entrega es obligatoria.');
       return;
@@ -371,15 +394,24 @@ export default function CrmOrderBuilderModal({
     } finally {
       setSaving(false);
     }
-  };
+  }, [anotaciones, cart, clienteId, editingOrder, fechaEntrega, horaSugerida, modalidad, onClose, onCreated, usuarioNombre]);
 
-  // Manejador maestro de teclado espacial dentro del modal
+  // Navegación espacial completa 2D + Shift+Enter envía + Esc cierra
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         onClose();
+        return;
+      }
+
+      if (e.key === 'Enter' && e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!saving && cart.length > 0) {
+          void handleConfirmOrder();
+        }
         return;
       }
 
@@ -397,19 +429,23 @@ export default function CrmOrderBuilderModal({
             e.preventDefault();
             focusRightControl(0);
           }
-        } else if (e.key === 'Enter' && catTab !== 'MENU_DIA' && filteredPool[0]) {
+        } else if (e.key === 'Enter') {
           e.preventDefault();
-          const it = filteredPool[0];
-          addToCart({
-            producto_id: it.id,
-            insumo_id: null,
-            codigo_producto: it.codigo,
-            nombre_producto: it.nombre,
-            categoria: it.categoria,
-            unidad: it.unidad,
-            precio_unitario: it.precio,
-          });
-          setSearch('');
+          if (catTab === 'MENU_DIA' && menuDiaFlatItems[0]) {
+            handlePickMenuDiaProduct(menuDiaFlatItems[0]);
+          } else if (catTab !== 'MENU_DIA' && filteredPool[0]) {
+            const it = filteredPool[0];
+            addToCart({
+              producto_id: it.id,
+              insumo_id: null,
+              codigo_producto: it.codigo,
+              nombre_producto: it.nombre,
+              categoria: it.categoria,
+              unidad: it.unidad,
+              precio_unitario: it.precio,
+            });
+            setSearch('');
+          }
         }
         return;
       }
@@ -438,7 +474,11 @@ export default function CrmOrderBuilderModal({
           searchInputRef.current?.focus();
         } else if (e.key === 'ArrowDown') {
           e.preventDefault();
-          if (leftItemCount > 0) {
+          if (catTab === 'MENU_DIA') {
+            setZone('MENU_STEPS');
+            const sIdx = Math.max(0, MENU_DEL_DIA_STEPS.findIndex((s) => s.id === menuDiaStep));
+            menuStepBtnRefs.current[sIdx]?.focus();
+          } else if (leftItemCount > 0) {
             setZone('LEFT_GRID');
             setFocusedLeftIdx(0);
             leftBtnRefs.current[0]?.focus();
@@ -448,49 +488,88 @@ export default function CrmOrderBuilderModal({
         return;
       }
 
-      if (zone === 'LEFT_GRID') {
-        const cols = catTab === 'MENU_DIA' ? 3 : typeof window !== 'undefined' && window.innerWidth >= 640 ? 3 : 2;
+      if (zone === 'MENU_STEPS') {
+        const sIdx = Math.max(0, MENU_DEL_DIA_STEPS.findIndex((s) => s.id === menuDiaStep));
         if (e.key === 'ArrowRight') {
           e.preventDefault();
-          if (catTab !== 'MENU_DIA' && ((focusedLeftIdx + 1) % cols === 0 || focusedLeftIdx >= leftItemCount - 1)) {
+          if (sIdx >= MENU_DEL_DIA_STEPS.length - 1) {
             focusRightControl(0);
-          } else if (focusedLeftIdx >= leftItemCount - 1) {
+          } else {
+            const nextS = MENU_DEL_DIA_STEPS[sIdx + 1].id;
+            setMenuDiaStep(nextS);
+            setFocusedLeftIdx(0);
+            menuStepBtnRefs.current[sIdx + 1]?.focus();
+          }
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          const prevIdx = Math.max(0, sIdx - 1);
+          setMenuDiaStep(MENU_DEL_DIA_STEPS[prevIdx].id);
+          setFocusedLeftIdx(0);
+          menuStepBtnRefs.current[prevIdx]?.focus();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setZone('CATEGORIES');
+          const catIdx = Math.max(0, availableTabs.findIndex((t) => t.id === catTab));
+          catBtnRefs.current[catIdx]?.focus();
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          if (leftItemCount > 0) {
+            setZone('LEFT_GRID');
+            setFocusedLeftIdx(0);
+            menuDiaCardRefs.current[0]?.focus();
+            menuDiaCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
+          }
+        }
+        return;
+      }
+
+      if (zone === 'LEFT_GRID') {
+        const refsArr = catTab === 'MENU_DIA' ? menuDiaCardRefs : leftBtnRefs;
+        const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const cols = w >= 640 ? 3 : 2;
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          if ((focusedLeftIdx + 1) % cols === 0 || focusedLeftIdx >= leftItemCount - 1) {
             focusRightControl(0);
           } else {
             const next = focusedLeftIdx + 1;
             setFocusedLeftIdx(next);
-            leftBtnRefs.current[next]?.focus();
-            leftBtnRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+            refsArr.current[next]?.focus();
+            refsArr.current[next]?.scrollIntoView({ block: 'nearest' });
           }
         } else if (e.key === 'ArrowLeft') {
           e.preventDefault();
           const prev = Math.max(0, focusedLeftIdx - 1);
           setFocusedLeftIdx(prev);
-          leftBtnRefs.current[prev]?.focus();
-          leftBtnRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
+          refsArr.current[prev]?.focus();
+          refsArr.current[prev]?.scrollIntoView({ block: 'nearest' });
         } else if (e.key === 'ArrowDown') {
           e.preventDefault();
-          const step = catTab === 'MENU_DIA' ? 1 : cols;
-          const next = Math.min(leftItemCount - 1, focusedLeftIdx + step);
+          const next = Math.min(leftItemCount - 1, focusedLeftIdx + cols);
           setFocusedLeftIdx(next);
-          leftBtnRefs.current[next]?.focus();
-          leftBtnRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+          refsArr.current[next]?.focus();
+          refsArr.current[next]?.scrollIntoView({ block: 'nearest' });
         } else if (e.key === 'ArrowUp') {
           e.preventDefault();
-          const step = catTab === 'MENU_DIA' ? 1 : cols;
-          if (focusedLeftIdx - step < 0) {
-            setZone('CATEGORIES');
-            const catIdx = Math.max(0, availableTabs.findIndex((t) => t.id === catTab));
-            catBtnRefs.current[catIdx]?.focus();
+          if (focusedLeftIdx - cols < 0) {
+            if (catTab === 'MENU_DIA') {
+              setZone('MENU_STEPS');
+              const sIdx = Math.max(0, MENU_DEL_DIA_STEPS.findIndex((s) => s.id === menuDiaStep));
+              menuStepBtnRefs.current[sIdx]?.focus();
+            } else {
+              setZone('CATEGORIES');
+              const catIdx = Math.max(0, availableTabs.findIndex((t) => t.id === catTab));
+              catBtnRefs.current[catIdx]?.focus();
+            }
           } else {
-            const prev = focusedLeftIdx - step;
+            const prev = focusedLeftIdx - cols;
             setFocusedLeftIdx(prev);
-            leftBtnRefs.current[prev]?.focus();
-            leftBtnRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
+            refsArr.current[prev]?.focus();
+            refsArr.current[prev]?.scrollIntoView({ block: 'nearest' });
           }
         } else if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          leftBtnRefs.current[focusedLeftIdx]?.click();
+          refsArr.current[focusedLeftIdx]?.click();
         }
         return;
       }
@@ -512,7 +591,8 @@ export default function CrmOrderBuilderModal({
           if (caretAtStart && activeEl?.getAttribute('type') !== 'date') {
             e.preventDefault();
             setZone('LEFT_GRID');
-            leftBtnRefs.current[focusedLeftIdx]?.focus();
+            const refsArr = catTab === 'MENU_DIA' ? menuDiaCardRefs : leftBtnRefs;
+            refsArr.current[focusedLeftIdx]?.focus();
           }
         }
       }
@@ -520,10 +600,24 @@ export default function CrmOrderBuilderModal({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
-
-  // Render helpers para asignar refs secuenciales en Menú del Día
-  let menuRefCursor = 0;
+  }, [
+    addToCart,
+    availableTabs,
+    cart.length,
+    catTab,
+    filteredPool,
+    focusRightControl,
+    focusedLeftIdx,
+    focusedRightIdx,
+    handleConfirmOrder,
+    handlePickMenuDiaProduct,
+    leftItemCount,
+    menuDiaFlatItems,
+    menuDiaStep,
+    onClose,
+    saving,
+    zone,
+  ]);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-3">
@@ -537,7 +631,7 @@ export default function CrmOrderBuilderModal({
               {clienteEmpresa ? ` (${clienteEmpresa})` : ''}
             </h3>
             <p className="text-[11px] text-neutral-300">
-              Flechas ↑↓←→ navegan categorías, productos y panel derecho · Enter agrega · Esc cierra.
+              Flechas ↑↓←→ navegan categorías y productos · Enter agrega al pedido · Shift+Enter envía · Esc cierra.
             </p>
           </div>
           <button type="button" onClick={onClose} className="p-1 text-neutral-300 hover:text-white cursor-pointer">
@@ -547,9 +641,9 @@ export default function CrmOrderBuilderModal({
 
         {/* Body 2 columnas */}
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
-          {/* Izquierda: Catálogo / Menú del Día */}
+          {/* Izquierda: Catálogo / Menú del Día idéntico al POS */}
           <div className="lg:col-span-7 flex flex-col border-r border-neutral-200 min-h-0 overflow-hidden">
-            <div className="p-3 border-b border-neutral-200 bg-neutral-50 space-y-2">
+            <div className="p-3 border-b border-neutral-200 bg-neutral-50 space-y-2 shrink-0">
               <div className="relative">
                 <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
@@ -591,204 +685,42 @@ export default function CrmOrderBuilderModal({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-3">
-              {catTab === 'MENU_DIA' ? (
-                <div className="space-y-4">
-                  <div className="p-2.5 bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold flex items-center gap-2">
-                    <Utensils className="w-4 h-4" />
-                    Armador Rápido de Menú del Día (Precios reales de BD + Tags de Principio sin costo)
-                  </div>
-
-                  {/* 1. Sopa */}
-                  <div>
-                    <div className="text-[11px] font-bold uppercase text-neutral-500 mb-1.5">1. Sopa (Opcional)</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {(() => {
-                        const idx = menuRefCursor++;
-                        return (
-                          <button
-                            key={SIN_SOPA_VIRTUAL_ID}
-                            ref={(el) => {
-                              leftBtnRefs.current[idx] = el;
-                            }}
-                            type="button"
-                            onFocus={() => {
-                              setZone('LEFT_GRID');
-                              setFocusedLeftIdx(idx);
-                            }}
-                            onClick={() => {
-                              setMenuSinSopa((v) => !v);
-                              setMenuSopaProd(null);
-                            }}
-                            className={`px-2.5 py-1.5 text-xs font-semibold border cursor-pointer flex items-center gap-1.5 ${
-                              menuSinSopa
-                                ? 'bg-amber-600 text-white border-amber-700'
-                                : 'bg-amber-50/70 text-amber-950 border-amber-300 hover:bg-amber-100'
-                            } ${zone === 'LEFT_GRID' && focusedLeftIdx === idx ? 'ring-2 ring-blue-600' : ''}`}
-                          >
-                            <span>Sin Sopa</span>
-                            <span className="font-mono text-[10.5px] opacity-80">$0</span>
-                          </button>
-                        );
-                      })()}
-                      {menuDiaOpciones.sopas.map((s) => {
-                        const idx = menuRefCursor++;
-                        const isSel = menuSopaProd?.id === s.id && !menuSinSopa;
-                        return (
-                          <button
-                            key={s.id}
-                            ref={(el) => {
-                              leftBtnRefs.current[idx] = el;
-                            }}
-                            type="button"
-                            onFocus={() => {
-                              setZone('LEFT_GRID');
-                              setFocusedLeftIdx(idx);
-                            }}
-                            onClick={() => {
-                              setMenuSinSopa(false);
-                              setMenuSopaProd(isSel ? null : s);
-                            }}
-                            className={`px-2.5 py-1.5 text-xs font-semibold border cursor-pointer flex items-center gap-1.5 ${
-                              isSel ? 'bg-neutral-900 text-white border-neutral-900' : 'bg-white border-neutral-300 hover:bg-neutral-50'
-                            } ${zone === 'LEFT_GRID' && focusedLeftIdx === idx ? 'ring-2 ring-blue-600' : ''}`}
-                          >
-                            <span>{s.nombre}</span>
-                            <span className="font-mono text-[10.5px] opacity-80">{formatMoney(s.precio_total)}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* 2. Principio: Tags Rápidos ($0) + Porciones con precio real */}
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-bold uppercase text-neutral-500">
-                      2. Principio — Tags Rápidos (Sin costo extra · Nota cocina)
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {PRINCIPIO_QUICK_TAGS.map((tag) => {
-                        const idx = menuRefCursor++;
-                        const isSel = menuPrincipioTag === tag;
-                        return (
-                          <button
-                            key={tag}
-                            ref={(el) => {
-                              leftBtnRefs.current[idx] = el;
-                            }}
-                            type="button"
-                            onFocus={() => {
-                              setZone('LEFT_GRID');
-                              setFocusedLeftIdx(idx);
-                            }}
-                            onClick={() => setMenuPrincipioTag(isSel ? '' : tag)}
-                            className={`px-2.5 py-1 text-xs font-semibold border cursor-pointer ${
-                              isSel
-                                ? 'bg-amber-600 text-white border-amber-700'
-                                : 'bg-white border-neutral-300 text-neutral-800 hover:bg-amber-50'
-                            } ${zone === 'LEFT_GRID' && focusedLeftIdx === idx ? 'ring-2 ring-blue-600' : ''}`}
-                          >
-                            {tag}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {menuDiaOpciones.principios.length > 0 && (
-                      <>
-                        <div className="text-[10.5px] font-bold uppercase text-neutral-400 pt-1">
-                          Porción de Principio Adicional (Precio BD)
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {menuDiaOpciones.principios.map((p) => {
-                            const idx = menuRefCursor++;
-                            const isSel = menuPrincipioProd?.id === p.id;
-                            return (
-                              <button
-                                key={p.id}
-                                ref={(el) => {
-                                  leftBtnRefs.current[idx] = el;
-                                }}
-                                type="button"
-                                onFocus={() => {
-                                  setZone('LEFT_GRID');
-                                  setFocusedLeftIdx(idx);
-                                }}
-                                onClick={() => setMenuPrincipioProd(isSel ? null : p)}
-                                className={`px-2.5 py-1.5 text-xs font-semibold border cursor-pointer flex items-center gap-1.5 ${
-                                  isSel
-                                    ? 'bg-neutral-900 text-white border-neutral-900'
-                                    : 'bg-white border-neutral-300 hover:bg-neutral-50'
-                                } ${zone === 'LEFT_GRID' && focusedLeftIdx === idx ? 'ring-2 ring-blue-600' : ''}`}
-                              >
-                                <span>{p.nombre}</span>
-                                <span className="font-mono text-[10.5px] opacity-80">{formatMoney(p.precio_total)}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </>
-                    )}
-                  </div>
-
-                  {/* 3. Proteína */}
-                  <div>
-                    <div className="text-[11px] font-bold uppercase text-neutral-500 mb-1.5">3. Proteína *</div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {menuDiaOpciones.proteinas.map((pr) => {
-                        const idx = menuRefCursor++;
-                        const isSel = menuProteina?.id === pr.id;
-                        return (
-                          <button
-                            key={pr.id}
-                            ref={(el) => {
-                              leftBtnRefs.current[idx] = el;
-                            }}
-                            type="button"
-                            onFocus={() => {
-                              setZone('LEFT_GRID');
-                              setFocusedLeftIdx(idx);
-                            }}
-                            onClick={() => setMenuProteina(pr)}
-                            className={`p-2.5 text-left border cursor-pointer ${
-                              isSel ? 'bg-neutral-900 text-white border-neutral-900' : 'bg-white border-neutral-300 hover:bg-neutral-50'
-                            } ${zone === 'LEFT_GRID' && focusedLeftIdx === idx ? 'ring-2 ring-blue-600' : ''}`}
-                          >
-                            <div className="text-xs font-bold">{pr.nombre}</div>
-                            <div className="text-[11px] font-mono opacity-80">{formatMoney(pr.precio_total)}</div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {(() => {
-                    const idx = menuRefCursor++;
-                    const sumaMenu =
-                      Math.round(Number(menuProteina?.precio_total || 0)) +
-                      Math.round(Number(menuPrincipioProd?.precio_total || 0)) +
-                      (!menuSinSopa ? Math.round(Number(menuSopaProd?.precio_total || 0)) : 0);
-                    return (
-                      <button
-                        ref={(el) => {
-                          leftBtnRefs.current[idx] = el;
-                        }}
-                        type="button"
-                        onFocus={() => {
-                          setZone('LEFT_GRID');
-                          setFocusedLeftIdx(idx);
-                        }}
-                        onClick={handleAgregarMenuDia}
-                        className={`w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer ${
-                          zone === 'LEFT_GRID' && focusedLeftIdx === idx ? 'ring-2 ring-blue-600' : ''
-                        }`}
-                      >
-                        + Agregar Menú del Día al Pedido ({formatMoney(sumaMenu)})
-                      </button>
-                    );
-                  })()}
-                </div>
-              ) : (
+            {catTab === 'MENU_DIA' ? (
+              <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                <PosMenuDelDiaInline
+                  productos={productosAsPosVenta}
+                  showSearchInput={false}
+                  externalQuery={search}
+                  step={menuDiaStep}
+                  onStepChange={(nextStep) => {
+                    setMenuDiaStep(nextStep);
+                    setFocusedLeftIdx(0);
+                    setZone('MENU_STEPS');
+                  }}
+                  completedSteps={menuDiaCompleted}
+                  completedBanner={menuDiaBanner}
+                  onReset={handleResetMenuDia}
+                  isStepBarFocused={zone === 'MENU_STEPS'}
+                  isGridFocused={zone === 'LEFT_GRID'}
+                  focusedItemIndex={focusedLeftIdx}
+                  stepBtnRefs={menuStepBtnRefs}
+                  itemBtnRefs={menuDiaCardRefs}
+                  onItemFocusChange={(idx) => {
+                    setFocusedLeftIdx(idx);
+                    setZone('LEFT_GRID');
+                  }}
+                  onSelectProduct={(p) => {
+                    setZone('LEFT_GRID');
+                    handlePickMenuDiaProduct(p);
+                  }}
+                  onSelectPrincipioTag={(tag) => {
+                    setZone('LEFT_GRID');
+                    handlePickPrincipioTag(tag);
+                  }}
+                />
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto p-3">
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {filteredPool.map((it, idx) => (
                     <button
@@ -826,8 +758,8 @@ export default function CrmOrderBuilderModal({
                     </button>
                   ))}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
           {/* Derecha: Resumen de Cuenta + Fecha Entrega + Anotaciones + Notas por plato */}
@@ -902,7 +834,7 @@ export default function CrmOrderBuilderModal({
             <div className="flex-1 overflow-y-auto divide-y divide-neutral-200 p-2 space-y-1.5">
               {cart.length === 0 ? (
                 <div className="p-8 text-center text-xs text-neutral-400">
-                  Selecciona productos de la izquierda para armar la cuenta.
+                  Selecciona productos de la izquierda (Enter agrega directo).
                 </div>
               ) : (
                 cart.map((c, idx) => (
@@ -956,7 +888,6 @@ export default function CrmOrderBuilderModal({
                       </div>
                     </div>
 
-                    {/* Nota individual de comanda por plato */}
                     <input
                       ref={(el) => {
                         itemNoteRefs.current[idx] = el;
@@ -1002,7 +933,12 @@ export default function CrmOrderBuilderModal({
                 className="w-full py-2.5 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer focus:ring-2 focus:ring-blue-600 outline-none"
               >
                 {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
-                {editingOrder ? 'Guardar Cambios del Pedido' : 'Enviar Pedido a Pedidos CRM (Cajas POS)'}
+                <span>
+                  {editingOrder ? 'Guardar Cambios del Pedido' : 'Enviar Pedido a Pedidos CRM (Cajas POS)'}
+                </span>
+                <span className="px-1.5 py-0.5 bg-white/15 border border-white/25 text-[10px] font-mono">
+                  SHIFT+ENTER
+                </span>
               </button>
             </div>
           </div>

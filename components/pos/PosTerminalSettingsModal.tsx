@@ -10,6 +10,7 @@ import {
   type ModeloCajon,
 } from '@/lib/posConfig';
 import {
+  authorizeWindowsFirewallLan4545,
   checkLanHealth,
   exportLocalBackupNow,
   getLocalDbStatus,
@@ -323,14 +324,28 @@ export default function PosTerminalSettingsModal({
                       Instala el APK en los teléfonos de los meseros: funciona con datos móviles (4G/5G) o Wi-Fi eligiendo su comandera y contraseña, sin configurar IPs.
                     </div>
                   </div>
-                  <a
-                    href="https://github.com/jungle13/lafincaweb/releases/download/comandero-apk-latest/ELIANA-Comandero.apk"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold whitespace-nowrap text-center"
-                  >
-                    Descargar APK Android
-                  </a>
+                  <div className="flex flex-col sm:flex-row gap-2 shrink-0">
+                    {isTauriDesktop() && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await authorizeWindowsFirewallLan4545();
+                          setLanTestStatus(r.message);
+                        }}
+                        className="px-3 py-1.5 bg-white hover:bg-emerald-100 border border-emerald-400 text-emerald-900 text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                      >
+                        Autorizar Firewall 4545
+                      </button>
+                    )}
+                    <a
+                      href="https://github.com/jungle13/lafincaweb/releases/download/comandero-apk-latest/ELIANA-Comandero.apk"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold whitespace-nowrap text-center"
+                    >
+                      Descargar APK Android
+                    </a>
+                  </div>
                 </div>
               )}
 

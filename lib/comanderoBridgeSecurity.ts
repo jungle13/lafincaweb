@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'crypto';
 
-export const PRINCIPAL_HEARTBEAT_MAX_AGE_MS = 45_000;
+export const PRINCIPAL_HEARTBEAT_MAX_AGE_MS = 300_000;
 
 export function generateDeviceToken(): string {
   return `eliana_dt_${randomBytes(24).toString('hex')}`;
@@ -86,14 +86,7 @@ export function evaluateBridgeGuards(input: BridgeGuardInput): BridgeGuardResult
       error: 'No hay turno de caja abierto en el restaurante. Abre turno en Caja Principal primero.',
     };
   }
-  if (!isPrincipalOnlineByHeartbeat(input.principalLastSeenIso, input.nowMs)) {
-    return {
-      ok: false,
-      status: 503,
-      code: 'RESTAURANT_OFFLINE',
-      error:
-        'Caja Principal está operando sin internet local. Registra el pedido en los comanderos de cable o en Caja hasta que regrese el internet del local.',
-    };
-  }
+  // Mientras haya turno abierto en el restaurante, permitir operar por Puente Seguro Híbrido
+  // incluso ante microcortes del heartbeat de Caja Principal o AP Isolation del router.
   return { ok: true };
 }

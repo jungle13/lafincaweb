@@ -17,6 +17,35 @@ import {
   sepLine,
   wrapWords,
 } from '@/lib/thermal58Layout';
+import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
+
+export function buildOfficialThermalHeader(cfg: ElianaPosConfig, cols: number): string[] {
+  const rawName = String(cfg.nombreComercial || '').trim();
+  const nombreEmpresa =
+    !rawName || rawName.toUpperCase() === 'ELIANA POS'
+      ? 'CHOCLOS Y ASADOS LA FINCA'
+      : rawName;
+  const nit = String(cfg.nit || '').trim() || '901.364.338-4';
+  const direccion = String(cfg.direccion || '').trim() || 'CARRERA 72 No. 13-04';
+  const telefono = String(cfg.telefono || '').trim();
+  const rawSub = String(cfg.subtituloComercial || '').trim();
+  const regimen =
+    !rawSub || rawSub.toUpperCase() === 'PUNTO DE VENTA'
+      ? 'RESPONSABLE IMPUESTO AL CONSUMO'
+      : rawSub;
+
+  return [
+    ...centerWrapped('ELIANA POS', cols),
+    ...centerWrapped(nombreEmpresa, cols),
+    ...centerWrapped(`NIT: ${nit}`, cols),
+    ...centerWrapped(direccion, cols),
+    ...(telefono ? centerWrapped(`Tel: ${telefono}`, cols) : []),
+    ...centerWrapped(regimen, cols),
+    ...(!regimen.toUpperCase().includes('IMPUESTO AL CONSUMO')
+      ? centerWrapped('RESPONSABLE IMPUESTO AL CONSUMO', cols)
+      : []),
+  ];
+}
 
 export interface ThermalTicketData {
   titulo: string;
@@ -37,6 +66,7 @@ export interface ThermalTicketData {
     cantidad: number;
     precioUnitario: number;
     subtotal: number;
+    tarifaImpoconsumo?: number;
     notas?: string | null;
     devuelto?: boolean;
   }>;
@@ -45,6 +75,13 @@ export interface ThermalTicketData {
   propina?: number;
   costoDomicilio?: number;
   total: number;
+  isCorteCaja?: boolean;
+  resumenImpoconsumo?: {
+    baseGravable8: number;
+    impoconsumo8: number;
+    excluido0: number;
+    propina0?: number;
+  };
   metodoPago?: string;
   efectivoRecibido?: number;
   cambio?: number;
@@ -108,11 +145,7 @@ export function formatThermalTicket(
     upTitle.includes('PARRILLA');
 
   const lines: string[] = [
-    ...centerWrapped(cfg.nombreComercial || 'Eliana POS', cols),
-    ...(cfg.subtituloComercial ? centerWrapped(cfg.subtituloComercial, cols) : []),
-    ...(cfg.nit ? centerWrapped(`NIT: ${cfg.nit}`, cols) : []),
-    ...(cfg.direccion ? centerWrapped(cfg.direccion, cols) : []),
-    ...(cfg.telefono ? centerWrapped(`Tel: ${cfg.telefono}`, cols) : []),
+    ...buildOfficialThermalHeader(cfg, cols),
     line,
     ...centerWrapped(upTitle, cols),
     ...(ticket.subtitulo ? centerWrapped(ticket.subtitulo, cols) : []),
@@ -171,18 +204,78 @@ export function formatThermalTicket(
   }
 
   if (!isComanda || ticket.total > 0) {
+    const isCorte =
+      Boolean(ticket.isCorteCaja) ||
+      upTitle.includes('CORTE') ||
+      upTitle.includes('CIERRE');
+    const isConsumoInt = upTitle.includes('CONSUMO INTERNO');
+
     lines.push(line);
-    lines.push(...kvRow('SUBTOTAL:', `$${Math.round(ticket.subtotal).toLocaleString('es-CO')}`, cols));
-    if (ticket.descuento && ticket.descuento > 0) {
-      lines.push(...kvRow('DESCUENTO:', `-$${Math.round(ticket.descuento).toLocaleString('es-CO')}`, cols));
+    if (isCorte) {
+      lines.push(...kvRow('VENTA TURNO:', `$${Math.round(ticket.subtotal).toLocaleString('es-CO')}`, cols));
+      if (ticket.resumenImpoconsumo) {
+        lines.push(
+          ...kvRow(
+            'BASE CONSUMO (8%):',
+            `$${Math.round(ticket.resumenImpoconsumo.baseGravable8).toLocaleString('es-CO')}`,
+            cols
+          )
+        );
+        lines.push(
+          ...kvRow(
+            'IMPOCONSUMO (8%):',
+            `$${Math.round(ticket.resumenImpoconsumo.impoconsumo8).toLocaleString('es-CO')}`,
+            cols
+          )
+        );
+        if (ticket.resumenImpoconsumo.excluido0 > 0) {
+          lines.push(
+            ...kvRow(
+              'EXCLUIDO (0%):',
+              `$${Math.round(ticket.resumenImpoconsumo.excluido0).toLocaleString('es-CO')}`,
+              cols
+            )
+          );
+        }
+      }
+      if (ticket.propina && ticket.propina > 0) {
+        lines.push(...kvRow('PROPINAS (0%):', `$${Math.round(ticket.propina).toLocaleString('es-CO')}`, cols));
+      }
+      lines.push(...kvRow('EFECTIVO ESP.:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
+    } else {
+      const fiscal = ticket.resumenImpoconsumo
+        ? {
+            baseGravable8: ticket.resumenImpoconsumo.baseGravable8,
+            impoconsumo8: ticket.resumenImpoconsumo.impoconsumo8,
+            excluido0: ticket.resumenImpoconsumo.excluido0,
+            propina0: ticket.resumenImpoconsumo.propina0 ?? (ticket.propina || 0),
+          }
+        : calcularDiscriminacionImpoconsumo({
+            items: ticket.items,
+            descuento: ticket.descuento,
+            costoDomicilio: ticket.costoDomicilio,
+            propina: ticket.propina,
+          });
+
+      lines.push(...kvRow('SUBTOTAL:', `$${Math.round(ticket.subtotal).toLocaleString('es-CO')}`, cols));
+      if (ticket.descuento && ticket.descuento > 0) {
+        lines.push(...kvRow('DESCUENTO:', `-$${Math.round(ticket.descuento).toLocaleString('es-CO')}`, cols));
+      }
+      if (ticket.costoDomicilio && ticket.costoDomicilio > 0) {
+        lines.push(...kvRow('DOMICILIO:', `$${Math.round(ticket.costoDomicilio).toLocaleString('es-CO')}`, cols));
+      }
+      if (!isConsumoInt) {
+        lines.push(...kvRow('BASE CONSUMO 8%:', `$${Math.round(fiscal.baseGravable8).toLocaleString('es-CO')}`, cols));
+        lines.push(...kvRow('IMPOCONSUMO 8%:', `$${Math.round(fiscal.impoconsumo8).toLocaleString('es-CO')}`, cols));
+        if (fiscal.excluido0 > 0) {
+          lines.push(...kvRow('EXCLUIDO 0%:', `$${Math.round(fiscal.excluido0).toLocaleString('es-CO')}`, cols));
+        }
+      }
+      if (ticket.propina && ticket.propina > 0) {
+        lines.push(...kvRow('PROPINA VOL (0%):', `$${Math.round(ticket.propina).toLocaleString('es-CO')}`, cols));
+      }
+      lines.push(...kvRow('TOTAL:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
     }
-    if (ticket.costoDomicilio && ticket.costoDomicilio > 0) {
-      lines.push(...kvRow('DOMICILIO:', `$${Math.round(ticket.costoDomicilio).toLocaleString('es-CO')}`, cols));
-    }
-    if (ticket.propina && ticket.propina > 0) {
-      lines.push(...kvRow('PROPINA:', `$${Math.round(ticket.propina).toLocaleString('es-CO')}`, cols));
-    }
-    lines.push(...kvRow('TOTAL:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
 
     if (ticket.metodoPago) {
       lines.push(...wrapWords(`PAGO: ${ticket.metodoPago}`, cols));
@@ -264,9 +357,7 @@ export function formatReciboCajaTicket(
   const line = sepLine(cols, '-');
 
   const lines: string[] = [
-    ...centerWrapped(cfg.nombreComercial || 'Eliana POS', cols),
-    ...(cfg.nit ? centerWrapped(`NIT: ${cfg.nit}`, cols) : []),
-    ...(cfg.direccion ? centerWrapped(cfg.direccion, cols) : []),
+    ...buildOfficialThermalHeader(cfg, cols),
     line,
     ...centerWrapped('RECIBO DE CAJA', cols),
     ...centerWrapped(`No. ${recibo.consecutivo}`, cols),
@@ -325,7 +416,8 @@ export function formatSalidaEfectivoThermalTicket(
   const line = sepLine(cols, '-');
 
   const lines: string[] = [
-    ...centerWrapped(cfg.nombreComercial || 'Eliana POS', cols),
+    ...buildOfficialThermalHeader(cfg, cols),
+    line,
     ...centerWrapped('SALIDA DE EFECTIVO', cols),
     ...centerWrapped(`Soporte: ${recibo.consecutivo}`, cols),
     line,
@@ -1328,8 +1420,9 @@ export function formatDetailedSalesStripTicket(
   const sep = sepLine(cols, '-');
   const dsep = sepLine(cols, '=');
 
-  lines.push(...centerWrapped(cfg.nombreComercial || 'CARNES & ASADOS LA FINCA', cols));
-  lines.push(...centerWrapped('TIRA DETALLADA DE VENTAS (F5)', cols));
+  lines.push(...buildOfficialThermalHeader(cfg, cols));
+  lines.push(sep);
+  lines.push(...centerWrapped('INFORME DETALLADO DE VENTAS (F5)', cols));
   lines.push(dsep);
   lines.push(...wrapWords(`Fecha: ${input.fecha}`, cols));
   lines.push(...wrapWords(`Alcance: ${input.scopeLabel}`, cols));
@@ -1490,6 +1583,26 @@ export function formatDetailedSalesStripTicket(
   }
 
   const totalDevoluciones = input.devoluciones.reduce((acc, d) => acc + Number(d.valor_devuelto || 0), 0);
+  let stripBase8 = 0;
+  let stripImp8 = 0;
+  let stripExc0 = 0;
+  for (const o of input.ordenes) {
+    if (o.metodo_pago === 'CONSUMO_INTERNO') continue;
+    const itemsOrd = (o.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
+    const brk = calcularDiscriminacionImpoconsumo({
+      items: itemsOrd.map((it) => ({
+        subtotal: Number(it.subtotal || 0),
+        tarifaImpoconsumo: (it as { tarifa_impuesto?: number | null }).tarifa_impuesto ?? 8,
+      })),
+      descuento: Number(o.descuento || 0),
+      costoDomicilio: Number((o as { costo_domicilio?: number }).costo_domicilio || 0),
+      propina: Number(o.propina || 0),
+    });
+    stripBase8 += brk.baseGravable8;
+    stripImp8 += brk.impoconsumo8;
+    stripExc0 += brk.excluido0;
+  }
+
   lines.push('');
   lines.push(dsep);
   lines.push('RESUMEN GENERAL DE VENTAS');
@@ -1498,10 +1611,17 @@ export function formatDetailedSalesStripTicket(
   lines.push(...kvRow('Datafono:', fmtStripMoney(granDat), cols));
   lines.push(...kvRow('Transferencias:', fmtStripMoney(granTrf), cols));
   lines.push(...kvRow('Creditos:', fmtStripMoney(granCred), cols));
-  lines.push(...kvRow('Propinas:', fmtStripMoney(granPropina), cols));
+  lines.push(...kvRow('Propinas (0%):', fmtStripMoney(granPropina), cols));
   lines.push(...kvRow('Descuentos:', `-${fmtStripMoney(granDesc)}`, cols));
   lines.push(...kvRow('Consumos Int.:', fmtStripMoney(granConsumo), cols));
   lines.push(...kvRow('Devoluciones:', `-${fmtStripMoney(totalDevoluciones)}`, cols));
+  lines.push(sep);
+  lines.push('DISCRIMINACION IMPOCONSUMO (8%)');
+  lines.push(...kvRow('Base Gravable 8%:', fmtStripMoney(stripBase8), cols));
+  lines.push(...kvRow('Impoconsumo 8%:', fmtStripMoney(stripImp8), cols));
+  if (stripExc0 > 0) {
+    lines.push(...kvRow('Excluidos 0%:', fmtStripMoney(stripExc0), cols));
+  }
   lines.push(sep);
   lines.push(...kvRow('TOTAL BRUTO:', fmtStripMoney(granTotalDia), cols));
   lines.push(...kvRow('TOTAL NETO:', fmtStripMoney(Math.max(0, granTotalDia - totalDevoluciones)), cols));
@@ -1549,6 +1669,28 @@ export async function setDesktopUiZoom(scale: number): Promise<boolean> {
   const clamped = Math.max(0.7, Math.min(1.4, Number(scale) || 1));
   const res = await invokeTauri('set_webview_zoom', { scale: clamped });
   return res.ok;
+}
+
+export async function setDesktopFullscreen(fullscreen: boolean): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  const res = await invokeTauri('set_window_fullscreen', { fullscreen });
+  return res.ok;
+}
+
+export async function toggleDesktopFullscreen(): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  const res = await invokeTauri<boolean>('toggle_window_fullscreen');
+  return res.ok ? Boolean(res.data) : false;
+}
+
+export async function authorizeWindowsFirewallLan4545(): Promise<{ ok: boolean; message: string }> {
+  if (!isTauriDesktop()) {
+    return { ok: false, message: 'Disponible únicamente en la aplicación de escritorio Windows.' };
+  }
+  const res = await invokeTauri<string>('authorize_lan_firewall_port');
+  return res.ok
+    ? { ok: true, message: res.data || 'Puerto 4545 autorizado en Firewall.' }
+    : { ok: false, message: res.error };
 }
 
 export async function getLocalDbStatus(): Promise<

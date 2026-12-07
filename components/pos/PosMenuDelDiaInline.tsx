@@ -6,7 +6,7 @@ import { formatMoney } from '@/lib/formatters';
 import {
   getMenuDelDiaItems,
   MENU_DEL_DIA_STEPS,
-  PRINCIPIO_QUICK_TAGS,
+  PRINCIPIO_TAG_PREFIX,
   SIN_SOPA_VIRTUAL_ID,
   type MenuDelDiaStep,
 } from '@/lib/menuDelDiaClassifier';
@@ -25,7 +25,9 @@ interface PosMenuDelDiaInlineProps {
   isStepBarFocused?: boolean;
   isGridFocused?: boolean;
   focusedItemIndex?: number;
+  focusedStepIndex?: number;
   itemBtnRefs?: React.MutableRefObject<Array<HTMLButtonElement | null>>;
+  stepBtnRefs?: React.MutableRefObject<Array<HTMLButtonElement | null>>;
   onItemFocusChange?: (idx: number) => void;
   onSelectProduct: (producto: ProductoVenta) => void;
   onSelectPrincipioTag?: (tag: string) => void;
@@ -44,7 +46,9 @@ export default function PosMenuDelDiaInline({
   isStepBarFocused = false,
   isGridFocused = false,
   focusedItemIndex = 0,
+  focusedStepIndex,
   itemBtnRefs,
+  stepBtnRefs,
   onItemFocusChange,
   onSelectProduct,
   onSelectPrincipioTag,
@@ -75,6 +79,21 @@ export default function PosMenuDelDiaInline({
   );
 
   const handlePick = (prod: ProductoVenta) => {
+    if (prod.id.startsWith(PRINCIPIO_TAG_PREFIX)) {
+      if (onSelectPrincipioTag) {
+        onSelectPrincipioTag(prod.nombre);
+      } else {
+        onSelectProduct(prod);
+      }
+      if (externalQuery === undefined) setInternalQuery('');
+      if (!controlledStep && !onStepChange) {
+        setInternalCompleted((prev) => ({ ...prev, PRINCIPIO: prod.nombre }));
+        setInternalBanner(null);
+        setInternalStep('SOPA');
+      }
+      return;
+    }
+
     onSelectProduct(prod);
     if (externalQuery === undefined) setInternalQuery('');
 
@@ -125,17 +144,21 @@ export default function PosMenuDelDiaInline({
               isStepBarFocused ? 'border-blue-600 shadow-[0_0_0_2px_rgba(37,99,235,0.25)]' : borderCls
             } divide-x ${isDark ? 'divide-[#2E2E38]' : 'divide-zinc-300'}`}
           >
-            {MENU_DEL_DIA_STEPS.map((s) => {
+            {MENU_DEL_DIA_STEPS.map((s, sIdx) => {
               const active = step === s.id;
               const pickedName = completedSteps[s.id];
+              const isStepBtnFocused = isStepBarFocused && (focusedStepIndex !== undefined ? focusedStepIndex === sIdx : active);
               return (
                 <button
                   key={s.id}
+                  ref={(el) => {
+                    if (stepBtnRefs) stepBtnRefs.current[sIdx] = el;
+                  }}
                   type="button"
                   onClick={() => setStep(s.id)}
                   className={`px-2 py-1.5 text-left transition-colors cursor-pointer min-w-0 ${
                     active
-                      ? isStepBarFocused
+                      ? isStepBtnFocused
                         ? 'bg-blue-600 text-white shadow-[inset_0_0_0_2px_#1E40AF]'
                         : 'bg-[#1D4ED8] text-white'
                       : pickedName
@@ -210,49 +233,6 @@ export default function PosMenuDelDiaInline({
 
       {/* Cuadrícula de sugerencias + resultados libres */}
       <div className="flex-1 overflow-y-auto p-2">
-        {step === 'PRINCIPIO' && (
-          <div className={`mb-2.5 p-2 border ${borderCls} ${panelCls}`}>
-            <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.08em] text-amber-700 mb-1.5 flex items-center justify-between">
-              <span>Tags rápidos de Principio (sin costo · nota cocina)</span>
-              <span className="text-[9px] font-normal text-zinc-400">$0</span>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {PRINCIPIO_QUICK_TAGS.map((tag) => {
-                const isSelected = completedSteps.PRINCIPIO === tag;
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    onClick={() => {
-                      if (onSelectPrincipioTag) {
-                        onSelectPrincipioTag(tag);
-                      } else {
-                        onSelectProduct({
-                          id: `__PRINCIPIO_TAG_${tag}`,
-                          codigo: 'TAG',
-                          nombre: tag,
-                          categoria: 'ENTRADAS',
-                          precio_total: 0,
-                          precio_neto: 0,
-                          paso_menu_dia: 'PRINCIPIO',
-                        });
-                      }
-                    }}
-                    className={`px-2 py-1 text-[11px] font-semibold border cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-amber-600 text-white border-amber-700'
-                        : isDark
-                          ? 'bg-[#141419] border-[#2E2E38] text-zinc-200 hover:bg-zinc-800'
-                          : 'bg-white border-zinc-300 text-zinc-800 hover:bg-amber-50 hover:border-amber-400'
-                    }`}
-                  >
-                    {tag}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
         {suggestions.length > 0 && (
           <>
             <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-zinc-400 px-1 pb-1 flex items-center justify-between">
@@ -269,6 +249,8 @@ export default function PosMenuDelDiaInline({
               {suggestions.map((p, idx) => {
                 const isFocused = isGridFocused && focusedItemIndex === idx;
                 const isSinSopa = p.id === SIN_SOPA_VIRTUAL_ID;
+                const isPrincipioTag = p.id.startsWith(PRINCIPIO_TAG_PREFIX);
+                const isPrincipioPicked = isPrincipioTag && completedSteps.PRINCIPIO === p.nombre;
                 return (
                   <button
                     key={p.id}
@@ -282,29 +264,39 @@ export default function PosMenuDelDiaInline({
                     }}
                     className={`p-2.5 border-r border-b ${borderCls} text-left flex flex-col justify-between min-h-[78px] cursor-pointer transition ${
                       isFocused
-                        ? isDark
-                          ? 'bg-blue-950/60 shadow-[inset_0_0_0_2px_#3B82F6] text-white'
-                          : 'bg-blue-50/80 shadow-[inset_0_0_0_2px_#2563EB] text-zinc-900'
-                        : isSinSopa
-                          ? isDark
-                            ? 'bg-amber-950/30 text-amber-200 hover:bg-amber-950/50'
-                            : 'bg-amber-50/70 text-amber-950 hover:bg-amber-100/70'
-                          : `${surfaceCls} hover:opacity-90 active:scale-[0.99]`
+                        ? isPrincipioTag
+                          ? 'bg-amber-100 shadow-[inset_0_0_0_2px_#2563EB] text-amber-950'
+                          : isDark
+                            ? 'bg-blue-950/60 shadow-[inset_0_0_0_2px_#3B82F6] text-white'
+                            : 'bg-blue-50/80 shadow-[inset_0_0_0_2px_#2563EB] text-zinc-900'
+                        : isPrincipioTag
+                          ? isPrincipioPicked
+                            ? 'bg-amber-200/80 text-amber-950 border-amber-400'
+                            : isDark
+                              ? 'bg-amber-950/35 text-amber-100 hover:bg-amber-950/55'
+                              : 'bg-amber-50/90 text-amber-950 hover:bg-amber-100/80'
+                          : isSinSopa
+                            ? isDark
+                              ? 'bg-amber-950/30 text-amber-200 hover:bg-amber-950/50'
+                              : 'bg-amber-50/70 text-amber-950 hover:bg-amber-100/70'
+                            : `${surfaceCls} hover:opacity-90 active:scale-[0.99]`
                     }`}
                   >
                     <span className="font-semibold text-xs leading-snug line-clamp-2">{p.nombre}</span>
-                    <div className="flex items-center justify-between mt-2 gap-1">
-                      <span className="text-[10px] font-mono text-zinc-400 truncate">
-                        {isSinSopa ? 'Nota cocina' : p.codigo}
-                      </span>
-                      <span
-                        className={`text-xs font-mono font-bold tabular-nums px-1.5 py-0.5 border ${
-                          isDark ? 'border-[#2E2E38] bg-[#1B1B22]' : 'border-zinc-200 bg-zinc-100'
-                        }`}
-                      >
-                        {formatMoney(p.precio_total)}
-                      </span>
-                    </div>
+                    {!isPrincipioTag && (
+                      <div className="flex items-center justify-between mt-2 gap-1">
+                        <span className="text-[10px] font-mono text-zinc-400 truncate">
+                          {isSinSopa ? 'Nota cocina' : p.codigo}
+                        </span>
+                        <span
+                          className={`text-xs font-mono font-bold tabular-nums px-1.5 py-0.5 border ${
+                            isDark ? 'border-[#2E2E38] bg-[#1B1B22]' : 'border-zinc-200 bg-zinc-100'
+                          }`}
+                        >
+                          {formatMoney(p.precio_total)}
+                        </span>
+                      </div>
+                    )}
                   </button>
                 );
               })}

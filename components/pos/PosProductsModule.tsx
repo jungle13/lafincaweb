@@ -216,6 +216,7 @@ export default function PosProductsModule({
       categoria: defaultCat,
       costo_unitario: 0,
       precio_total: 0,
+      tarifa_impoconsumo: 8,
       precio_mayoreo: 0,
       existencia: 0,
       inv_minimo: 5,
@@ -499,6 +500,24 @@ export default function PosProductsModule({
                   onChange={(e) => setEditingProd({ ...editingProd, precio_total: Number(e.target.value || 0) })}
                   className="w-full px-3 py-2 border border-zinc-300 rounded-xl font-bold tabular-nums"
                 />
+              </div>
+              <div className="col-span-2">
+                <label className="font-semibold text-zinc-700 block mb-1">
+                  Régimen Impuesto Nacional al Consumo (DIAN)
+                </label>
+                <select
+                  value={editingProd.tarifa_impoconsumo === 0 ? '0' : '8'}
+                  onChange={(e) =>
+                    setEditingProd({
+                      ...editingProd,
+                      tarifa_impoconsumo: Number(e.target.value) === 0 ? 0 : 8,
+                    })
+                  }
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-xl font-semibold bg-white"
+                >
+                  <option value="8">Gravado 8% Impoconsumo (Platos, bebidas, adicionales y empaques)</option>
+                  <option value="0">Excluido 0% Art. 512-9 E.T. (Agua embotellada o fruta entera sin preparar)</option>
+                </select>
               </div>
 
               <div className="col-span-2 pt-1 space-y-2">

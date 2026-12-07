@@ -66,6 +66,18 @@ export const PRINCIPIO_QUICK_TAGS: readonly string[] = [
   'Brócoli al vapor',
 ];
 
+export const PRINCIPIO_TAG_PREFIX = '__PRINCIPIO_TAG__';
+
+export const PRINCIPIO_VIRTUAL_PRODUCTS: ProductoVenta[] = PRINCIPIO_QUICK_TAGS.map((tag, idx) => ({
+  id: `${PRINCIPIO_TAG_PREFIX}${tag}`,
+  codigo: '',
+  nombre: tag,
+  categoria: 'ENTRADAS',
+  precio_total: 0,
+  precio_neto: 0,
+  paso_menu_dia: 'PRINCIPIO',
+  orden_menu_dia: 100 + idx,
+}));
 const PRINCIPIO_KW = [
   'principio',
   'frijol',
@@ -144,6 +156,26 @@ export function getMenuDelDiaItems(
       if (ordDiff !== 0) return ordDiff;
       return a.nombre.localeCompare(b.nombre, 'es');
     });
+
+  if (step === 'PRINCIPIO') {
+    const porcPrincipio = productos.filter(
+      (p) => normText(p.nombre).includes('porc principio') || String(p.codigo || '').trim() === '62'
+    );
+    const basePrincipio = porcPrincipio.length > 0 ? porcPrincipio.slice(0, 1) : baseSuggestions.slice(0, 1);
+    const combined = [...basePrincipio, ...PRINCIPIO_VIRTUAL_PRODUCTS];
+    if (!q) {
+      return { suggestions: combined, extraMatches: [] };
+    }
+    const filtered = combined.filter(
+      (p) => normText(p.nombre).includes(q) || normText(p.codigo).includes(q)
+    );
+    const extras = productos.filter(
+      (p) =>
+        !filtered.some((s) => s.id === p.id) &&
+        (normText(p.nombre).includes(q) || normText(p.codigo).includes(q))
+    );
+    return { suggestions: filtered, extraMatches: extras.slice(0, 24) };
+  }
 
   // En 3. SOPA incluir siempre la opción integrada "Sin Sopa ($0)" de primero
   const allSuggestions =

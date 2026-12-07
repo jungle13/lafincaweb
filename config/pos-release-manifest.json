@@ -1,10 +1,10 @@
 {
-  "appVersion": "2.1.1",
-  "publishedAt": "2026-12-06",
+  "appVersion": "2.1.2",
+  "publishedAt": "2026-12-07",
   "releaseNotes": [
-    "Fix Pedidos CRM -> Ticket POS (estado_domicilio y notas de comanda), atajo F9 y parpadeo de alerta pendiente",
-    "Fix toggle Mostrar atajos en botones, Acciones de Mesa en barra superior y buscador inteligente Teléfono/Nombre en Asignar Cliente",
-    "Menú del Día con precios reales de BD, 13 tags rápidos de Principio sin costo, Sin Sopa ($0) y F8 Gasto Operativo depurado a 6 subcategorías"
+    "Encabezado fiscal CHOCLOS Y ASADOS LA FINCA (NIT 901.364.338-4) y discriminación DIAN 8% Impoconsumo vs 0% Excluidos y Propina en tirillas y cierres",
+    "Menú del Día unificado (Porc principio + 13 cuadros amarillo suave en POS y CRM), navegación 2D en Domicilios (Enter/Flechas) y Sidebar Módulo CRM",
+    "Cajón con F10 sin apertura automática en Shift+F4, Comanderas Desktop con Zoom/Fullscreen/F4 y Puente Híbrido para Comandero Móvil (.apk)"
   ],
   "modules": {
     "POS": {

@@ -49,7 +49,13 @@ export default function ComanderoLanSetupScreen({
 }: ComanderoLanSetupScreenProps) {
   const t = getComanderoTheme(themeMode);
   const deviceId = initialConfig.deviceId || getOrCreateComanderoDeviceId();
-  const cloudUrl = initialConfig.cloudUrl || DEFAULT_CLOUD_URL;
+  const [cloudUrl, setCloudUrl] = useState(() => {
+    if (initialConfig.cloudUrl) return initialConfig.cloudUrl;
+    if (typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin) && !window.location.origin.includes('localhost')) {
+      return window.location.origin;
+    }
+    return DEFAULT_CLOUD_URL;
+  });
 
   const [terminals, setTerminals] = useState<LanTerminalInfo[]>([]);
   const [principalIpLocal, setPrincipalIpLocal] = useState(initialConfig.hostIp || '');
@@ -108,9 +114,17 @@ export default function ComanderoLanSetupScreen({
     setErrorMsg(null);
     setLanDetectedLabel(null);
     try {
-      let found = lanIp ? await probeLanHost(normalizeHostIp(lanIp), 4545, 1300) : null;
+      const candidateIp = lanIp || principalIpLocal;
+      let found = candidateIp ? await probeLanHost(normalizeHostIp(candidateIp), 4545, 1400) : null;
       if (!found || !found.isPrimaryServer) {
-        for (const prefix of SUBNET_PRESETS) {
+        const dynPrefix =
+          principalIpLocal && principalIpLocal.split('.').length === 4
+            ? principalIpLocal.split('.').slice(0, 3).join('.')
+            : '';
+        const subnetsToScan = dynPrefix
+          ? [dynPrefix, ...SUBNET_PRESETS.filter((p) => p !== dynPrefix)]
+          : SUBNET_PRESETS;
+        for (const prefix of subnetsToScan) {
           found = await discoverPrimaryServerOnSubnet(prefix, 4545);
           if (found) break;
         }
@@ -342,6 +356,18 @@ export default function ComanderoLanSetupScreen({
 
             {showEmergencyLan && (
               <div className="mt-2 space-y-2">
+                <div>
+                  <label className={`block font-mono text-[10px] font-bold uppercase ${t.micro} mb-1`}>
+                    Servidor Nube (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={cloudUrl}
+                    onChange={(e) => setCloudUrl(e.target.value)}
+                    placeholder={DEFAULT_CLOUD_URL}
+                    className={`w-full h-9 px-2.5 border font-mono text-xs outline-none ${t.input}`}
+                  />
+                </div>
                 <div className="flex gap-2">
                   <input
                     type="text"

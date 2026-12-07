@@ -75,8 +75,10 @@ import {
   printThermalTicket,
   printRawEscPosRemote,
   readScaleWeightOnce,
+  setDesktopFullscreen,
   subscribeThermalPrintQueue,
   syncLanNodeConfigToRust,
+  toggleDesktopFullscreen,
   type ThermalPrintQueueStatus,
   type ThermalTicketData,
   useBarcodeScanner,
@@ -386,6 +388,9 @@ export default function PosAppShell({
   });
   const [cajasAbiertasHoy, setCajasAbiertasHoy] = useState<string[]>([]);
   const [pedidosCrm, setPedidosCrm] = useState<CrmPedidoRecord[]>([]);
+  const [domNavMode, setDomNavMode] = useState<'NEW_BTN' | 'CARDS'>('NEW_BTN');
+  const [focusedDomIdx, setFocusedDomIdx] = useState(0);
+  const domCardRefs = useRef<Array<HTMLDivElement | null>>([]);
   const prevCrmPendientesRef = useRef<number>(0);
 
   const [showAsignarClienteModal, setShowAsignarClienteModal] = useState(false);
@@ -576,14 +581,24 @@ export default function PosAppShell({
     setTimeout(() => captureInputRef.current?.focus(), 40);
   }, []);
 
-  const toggleBrowserFullscreen = () => {
+  const toggleBrowserFullscreen = useCallback(() => {
+    if (isTauriDesktop()) {
+      void toggleDesktopFullscreen();
+      return;
+    }
     if (typeof document === 'undefined') return;
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen?.().catch(() => {});
     } else {
       document.exitFullscreen?.().catch(() => {});
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (isComanderoMode && isStandaloneDesktop) {
+      void setDesktopFullscreen(true);
+    }
+  }, [isComanderoMode, isStandaloneDesktop]);
 
   const refreshTerminalCajas = useCallback(async (devId: string, ip: string) => {
     if (isLanHostedWeb) return;
@@ -1351,24 +1366,41 @@ export default function PosAppShell({
     };
   }, [isLanHostedWeb, isOnline, pendingLanCount, offlineQueue.length, posConfig.rolTerminal, effectiveLanHost, syncingProgress, syncBidirectionalWithCloud]);
 
-  // Heartbeat cada 60s en Caja Principal: detecta cambio de IP por DHCP y actualiza pos_cajas en Cloud
+  // Heartbeat permanente cada 20s en Caja Principal: mantiene vivo el puente móvil y refresca IP DHCP
   useEffect(() => {
     if (isLanHostedWeb || posConfig.rolTerminal !== 'PRINCIPAL' || !deviceId) return;
-    const ipTimer = setInterval(() => {
+    const sendBeat = () => {
       if (!isOnline) return;
       void getLocalIpAddress().then((curIp) => {
-        if (curIp && curIp !== ipLocal && curIp !== '127.0.0.1') {
-          setIpLocal(curIp);
-          void refreshTerminalCajas(deviceId, curIp);
-        }
+        const effectiveIp = curIp && curIp !== '127.0.0.1' ? curIp : ipLocal || '';
+        if (effectiveIp && effectiveIp !== ipLocal) setIpLocal(effectiveIp);
+        void refreshTerminalCajas(deviceId, effectiveIp);
       });
-    }, 60000);
+    };
+    sendBeat();
+    const ipTimer = setInterval(sendBeat, 20000);
     return () => clearInterval(ipTimer);
   }, [isLanHostedWeb, posConfig.rolTerminal, deviceId, ipLocal, isOnline, refreshTerminalCajas]);
+
+  // Drenador rápido cada 2.5s de comandas remotas (Comandero Móvil 4G/AP-Isolation -> Impresora local de Caja Principal)
+  useEffect(() => {
+    if (isLanHostedWeb || posConfig.rolTerminal !== 'PRINCIPAL') return;
+    const remotePrintTimer = setInterval(() => {
+      if (!isOnline) return;
+      void fetchPosState('live');
+    }, 2500);
+    return () => clearInterval(remotePrintTimer);
+  }, [isLanHostedWeb, posConfig.rolTerminal, isOnline, fetchPosState]);
 
   const prodStockMap = useMemo(() => {
     const m = new Map<string, number>();
     productos.forEach((p) => m.set(p.id, Number(p.existencia ?? 0)));
+    return m;
+  }, [productos]);
+
+  const prodTarifaMap = useMemo(() => {
+    const m = new Map<string, number>();
+    productos.forEach((p) => m.set(p.id, p.tarifa_impoconsumo === 0 ? 0 : 8));
     return m;
   }, [productos]);
 
@@ -2309,6 +2341,7 @@ export default function PosAppShell({
         cantidad: it.cantidad,
         precioUnitario: it.precio_unitario,
         subtotal: it.subtotal,
+        tarifaImpoconsumo: it.tarifa_impuesto ?? (it.producto_id ? prodTarifaMap.get(it.producto_id) : undefined) ?? 8,
         notas: it.notas_comanda,
         devuelto: false,
       })),
@@ -2479,6 +2512,7 @@ export default function PosAppShell({
           cantidad: it.cantidad,
           precioUnitario: it.precio_unitario,
           subtotal: it.subtotal,
+          tarifaImpoconsumo: it.tarifa_impuesto ?? (it.producto_id ? prodTarifaMap.get(it.producto_id) : undefined) ?? 8,
           notas: it.notas_comanda,
         })),
         subtotal: ordenActiva.subtotal_bruto,
@@ -3240,6 +3274,8 @@ export default function PosAppShell({
       if (e.key === 'F2' && e.shiftKey && posConfig.habilitaDomicilios) {
         e.preventDefault();
         setActiveTab('DOMICILIOS');
+        setDomNavMode('NEW_BTN');
+        setFocusedDomIdx(0);
         return;
       }
       if (e.key === 'F2' && !e.shiftKey && posConfig.habilitaMesas) {
@@ -3279,6 +3315,18 @@ export default function PosAppShell({
       if (e.key === 'F7') { e.preventDefault(); if (!isComanderoMode) setCashFlowModal('ENTRADA'); return; }
       if (e.key === 'F8') { e.preventDefault(); if (!isComanderoMode) setCashFlowModal('SALIDA'); return; }
       if (e.key === 'F9') { e.preventDefault(); if (!isComanderoMode) setActiveTab('CRM_PEDIDOS'); return; }
+      if (e.key === 'F10') {
+        e.preventDefault();
+        if (!isComanderoMode) {
+          if (activeTab === 'CORTE') {
+            void openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
+            notify('ok', 'Cajón monedero abierto para conteo.');
+          } else {
+            setShowManualDrawerModal(true);
+          }
+        }
+        return;
+      }
       if (e.key === 'F12') { e.preventDefault(); if (!isComanderoMode) void abrirModalCobro(); return; }
 
       // Shift + Enter: Nuevo Ticket rápido en Ventas
@@ -3366,6 +3414,70 @@ export default function PosAppShell({
         setTableTransferInitialTab('UNIR');
         setShowTableTransferModal(true);
         return;
+      }
+
+      // Navegación por teclado en Despacho de Domicilios (Shift+F2)
+      if (activeTab === 'DOMICILIOS' && posConfig.habilitaDomicilios && !isAnyModalOpen && !isTextArea && !isOtherInput) {
+        const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const domCols = w >= 1024 ? 3 : w >= 768 ? 2 : 1;
+        if (domNavMode === 'NEW_BTN') {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            setShowDomicilioModal(true);
+            return;
+          }
+          if ((e.key === 'ArrowDown' || e.key === 'ArrowRight') && ordenesDomicilio.length > 0) {
+            e.preventDefault();
+            setDomNavMode('CARDS');
+            setFocusedDomIdx(0);
+            domCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
+            return;
+          }
+        } else if (domNavMode === 'CARDS') {
+          if (e.key === 'ArrowRight' && ordenesDomicilio.length > 0) {
+            e.preventDefault();
+            const next = Math.min(ordenesDomicilio.length - 1, focusedDomIdx + 1);
+            setFocusedDomIdx(next);
+            domCardRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+            return;
+          }
+          if (e.key === 'ArrowLeft' && ordenesDomicilio.length > 0) {
+            e.preventDefault();
+            const prev = Math.max(0, focusedDomIdx - 1);
+            setFocusedDomIdx(prev);
+            domCardRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
+            return;
+          }
+          if (e.key === 'ArrowDown' && ordenesDomicilio.length > 0) {
+            e.preventDefault();
+            const next = Math.min(ordenesDomicilio.length - 1, focusedDomIdx + domCols);
+            setFocusedDomIdx(next);
+            domCardRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (focusedDomIdx - domCols < 0) {
+              setDomNavMode('NEW_BTN');
+            } else {
+              const prev = focusedDomIdx - domCols;
+              setFocusedDomIdx(prev);
+              domCardRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
+            }
+            return;
+          }
+          if (e.key === 'Enter') {
+            const dom = ordenesDomicilio[focusedDomIdx];
+            if (dom) {
+              e.preventDefault();
+              activeOrdenIdSyncRef.current = dom.id;
+              setOrdenActivaId(dom.id);
+              setActiveTab('VENTAS');
+              focusCapture();
+            }
+            return;
+          }
+        }
       }
 
       // Navegación por teclado exclusiva en módulo F2: MESAS
@@ -3926,6 +4038,10 @@ export default function PosAppShell({
           lanConnected={lanConnected}
           isStandaloneDesktop={isStandaloneDesktop}
           themeMode={themeMode}
+          scalePct={effectiveScalePct}
+          isAutoScale={posConfig.escalaInterfazModo !== 'MANUAL'}
+          onAdjustScale={handleAdjustUiScale}
+          onToggleFullscreen={toggleBrowserFullscreen}
           onToggleTheme={toggleThemeMode}
           onMinimizeDesktop={() => void minimizeDesktopApp()}
           onCloseDesktop={() => void closeDesktopApp()}
@@ -4319,11 +4435,15 @@ export default function PosAppShell({
             <span className="truncate max-w-[140px]">
               {cajaNombre.replace(/^CAJA\s+/i, '')} · {cajeroNombre}
             </span>
-            <span className="text-zinc-400">|</span>
-            <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-              <Clock className="w-3 h-3 shrink-0" />
-              <PosLiveDuration sinceIso={sesionActiva?.hora_apertura} />
-            </span>
+            {!isComanderoMode && (
+              <>
+                <span className="text-zinc-400">|</span>
+                <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                  <Clock className="w-3 h-3 shrink-0" />
+                  <PosLiveDuration sinceIso={sesionActiva?.hora_apertura} />
+                </span>
+              </>
+            )}
           </button>
 
           {isComanderoMode ? (
@@ -4343,9 +4463,12 @@ export default function PosAppShell({
           ) : (
             <button
               onClick={() => setShowManualDrawerModal(true)}
-              title="Abrir Caja Registradora (con nota y soporte PDF)"
+              title="Abrir Caja Registradora (F10)"
               className="px-3 h-8 rounded-lg bg-amber-500 hover:bg-amber-400 border border-amber-600 text-zinc-950 font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition"
             >
+              <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-amber-700/30 bg-white/75 text-zinc-900">
+                F10
+              </span>
               <Unlock className="w-3.5 h-3.5 text-zinc-950" />
               <span className="hidden lg:inline">Cajón</span>
             </button>
@@ -5597,15 +5720,36 @@ export default function PosAppShell({
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-lg font-bold text-zinc-900">Despacho de Domicilios</h2>
-              <p className="text-xs text-zinc-500">Pedidos separados de las ventas en punto</p>
+              <p className="text-xs text-zinc-500">
+                Enter: Nuevo Domicilio · ↑↓←→: navegar domicilios · Enter en tarjeta: abrir ticket
+              </p>
             </div>
-            <button onClick={() => setShowDomicilioModal(true)} className="px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer">
+            <button
+              onClick={() => setShowDomicilioModal(true)}
+              className={`px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer ${
+                domNavMode === 'NEW_BTN' ? 'ring-2 ring-blue-400 ring-offset-2' : ''
+              }`}
+            >
               <Bike className="w-4 h-4" /> + Nuevo Domicilio
             </button>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {ordenesDomicilio.map((dom) => (
-              <div key={dom.id} className="bg-white rounded-lg border border-zinc-200 p-4 flex flex-col justify-between">
+            {ordenesDomicilio.map((dom, domIdx) => {
+              const isDomFocused = domNavMode === 'CARDS' && focusedDomIdx === domIdx;
+              return (
+              <div
+                key={dom.id}
+                ref={(el) => {
+                  domCardRefs.current[domIdx] = el;
+                }}
+                onClick={() => {
+                  setDomNavMode('CARDS');
+                  setFocusedDomIdx(domIdx);
+                }}
+                className={`bg-white rounded-lg border p-4 flex flex-col justify-between transition ${
+                  isDomFocused ? 'border-blue-600 ring-2 ring-blue-500 shadow-md' : 'border-zinc-200'
+                }`}
+              >
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-sm text-zinc-900">{dom.consecutivo}</span>
@@ -5656,7 +5800,8 @@ export default function PosAppShell({
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -5806,6 +5951,7 @@ export default function PosAppShell({
           flujoEfectivoDetallado={flujoEfectivoDetallado}
           consumosInternosHoy={consumosInternosHoy}
           eventosTurno={eventosTurno}
+          ordenesTurno={ordenesFacturadasHoy}
           busyAction={busyAction}
           onExecuteCierre={async (tipo, contado, obs, datafonosContados, transfContadas) => {
             setBusyAction(true);
@@ -6188,6 +6334,7 @@ export default function PosAppShell({
                 cantidad: it.cantidad,
                 precioUnitario: it.precio_unitario,
                 subtotal: it.subtotal,
+                tarifaImpoconsumo: it.tarifa_impuesto ?? (it.producto_id ? prodTarifaMap.get(it.producto_id) : undefined) ?? 8,
               })),
               subtotal: orden.subtotal_bruto,
               descuento: orden.descuento,
