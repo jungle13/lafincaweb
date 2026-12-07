@@ -5,11 +5,13 @@ import {
   Briefcase,
   ClipboardList,
   MessageCircle,
+  Pencil,
   Phone,
   Plus,
   RefreshCw,
   Search,
   ShoppingBag,
+  Trash2,
   Users,
 } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
@@ -27,6 +29,7 @@ import CrmOrderBuilderModal, {
 export default function CrmPage() {
   const { user } = useAuth();
   const usuarioActual = user?.username || 'Asesor CRM';
+  const isAdmin = String(user?.role || '').toUpperCase() === 'ADMIN' || ['admin', 'eliana'].includes(String(user?.username || '').toLowerCase());
 
   const [tab, setTab] = useState<'CLIENTES' | 'PEDIDOS'>('CLIENTES');
   const [clientes, setClientes] = useState<CrmClienteRecord[]>([]);
@@ -41,9 +44,11 @@ export default function CrmPage() {
 
   const [activeClienteId, setActiveClienteId] = useState<string | null>(null);
   const [showOrderBuilder, setShowOrderBuilder] = useState(false);
+  const [editingOrder, setEditingOrder] = useState<CrmPedidoRecord | null>(null);
 
-  // Nuevo cliente (Empresa opcional, Contacto y Teléfono obligatorios)
+  // Nuevo / Editar cliente (Empresa opcional, Contacto y Teléfono obligatorios)
   const [showNewClient, setShowNewClient] = useState(false);
+  const [editingClientId, setEditingClientId] = useState<string | null>(null);
   const [contacto, setContacto] = useState('');
   const [telefono, setTelefono] = useState('');
   const [empresa, setEmpresa] = useState('');
@@ -116,13 +121,85 @@ export default function CrmPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeCliente, showNewClient, showOrderBuilder, tab, filteredClientes, selectedIdx]);
 
+  const openEditClient = (cli: CrmClienteRecord) => {
+    setEditingClientId(cli.id);
+    setContacto(cli.nombre_contacto || '');
+    setTelefono(cli.telefono || '');
+    setEmpresa(cli.empresa_entidad || '');
+    setDireccion(cli.direccion || '');
+    setBarrio(cli.barrio || '');
+    setNotas(cli.notas || '');
+    setShowNewClient(true);
+  };
+
+  const handleDeleteClient = async (cli: CrmClienteRecord) => {
+    if (!window.confirm(`¿Eliminar al cliente "${cli.nombre_contacto}"? Si tiene pedidos históricos se conservará su historial contable y se ocultará del directorio.`)) {
+      return;
+    }
+    const res = await fetch('/api/crm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'ELIMINAR_CLIENTE', cliente_id: cli.id }),
+    });
+    const json = await res.json();
+    if (res.ok && json.success) {
+      if (activeClienteId === cli.id) setActiveClienteId(null);
+      notifyToast(`Cliente "${cli.nombre_contacto}" eliminado del directorio.`);
+      await loadCrm(false);
+    } else {
+      notifyToast(json.error || 'No se pudo eliminar el cliente');
+    }
+  };
+
+  const handleCancelPedido = async (p: CrmPedidoRecord) => {
+    const estaComandado =
+      Boolean(p.comandado_at) || ['COMANDADO_COCINA', 'EN_RUTA_DOMICILIO'].includes(p.estado_operativo);
+    if (estaComandado && !isAdmin) {
+      notifyToast('Solo un usuario Administrativo puede cancelar un pedido que ya fue comandado.');
+      return;
+    }
+    const motivo = window.prompt(
+      estaComandado
+        ? `CANCELACIÓN ADMINISTRATIVA de ${p.codigo_pedido} (los platos comandados se enviarán a MERMAS). Ingresa el motivo obligatorio:`
+        : `Motivo de cancelación para ${p.codigo_pedido} (opcional):`,
+      ''
+    );
+    if (motivo === null) return;
+    if (estaComandado && !motivo.trim()) {
+      notifyToast('El motivo es obligatorio para cancelar un pedido comandado.');
+      return;
+    }
+    const res = await fetch('/api/crm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'ANULAR_PEDIDO_CRM',
+        pedido_id: p.id,
+        motivo: motivo.trim() || 'Cancelado desde CRM',
+        usuario_nombre: usuarioActual,
+      }),
+    });
+    const json = await res.json();
+    if (res.ok && json.success) {
+      notifyToast(
+        json.teniaComanda
+          ? `Pedido ${p.codigo_pedido} cancelado y platos enviados a Mermas.`
+          : `Pedido ${p.codigo_pedido} cancelado.`
+      );
+      await loadCrm(false);
+    } else {
+      notifyToast(json.error || 'No se pudo cancelar el pedido');
+    }
+  };
+
   const handleCreateCliente = async (e: React.FormEvent) => {
     e.preventDefault();
     const res = await fetch('/api/crm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        action: 'CREAR_CLIENTE',
+        action: editingClientId ? 'ACTUALIZAR_CLIENTE' : 'CREAR_CLIENTE',
+        ...(editingClientId ? { id: editingClientId } : {}),
         nombre_contacto: contacto,
         telefono,
         empresa_entidad: empresa || null,
@@ -133,6 +210,8 @@ export default function CrmPage() {
     });
     const json = await res.json();
     if (res.ok && json.success && json.cliente) {
+      const wasEdit = Boolean(editingClientId);
+      setEditingClientId(null);
       setContacto('');
       setTelefono('');
       setEmpresa('');
@@ -140,11 +219,11 @@ export default function CrmPage() {
       setBarrio('');
       setNotas('');
       setShowNewClient(false);
-      notifyToast('Cliente registrado. Abriendo bitácora...');
+      notifyToast(wasEdit ? 'Cliente actualizado.' : 'Cliente registrado. Abriendo bitácora...');
       await loadCrm(false);
       setActiveClienteId(json.cliente.id);
     } else {
-      notifyToast(json.error || 'Error registrando cliente');
+      notifyToast(json.error || 'Error guardando cliente');
     }
   };
 
@@ -172,12 +251,12 @@ export default function CrmPage() {
   };
 
   const kpis = useMemo(() => {
-    const menusEnviados = clientes.filter((c) => c.ultimo_envio_menu).length;
+    const enCurso = pedidos.filter((p) => !['COBRADO', 'ANULADO'].includes(p.estado_operativo)).length;
     const pendientesCaja = pedidos.filter((p) => p.estado_operativo === 'PENDIENTE_CAJA').length;
     const totalPedidos = pedidos
       .filter((p) => p.estado_operativo !== 'ANULADO')
       .reduce((acc, p) => acc + Number(p.gran_total || 0), 0);
-    return { totalClientes: clientes.length, menusEnviados, pendientesCaja, totalPedidos };
+    return { totalClientes: clientes.length, enCurso, pendientesCaja, totalPedidos };
   }, [clientes, pedidos]);
 
   return (
@@ -205,7 +284,16 @@ export default function CrmPage() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowNewClient((v) => !v)}
+            onClick={() => {
+              setEditingClientId(null);
+              setContacto('');
+              setTelefono('');
+              setEmpresa('');
+              setDireccion('');
+              setBarrio('');
+              setNotas('');
+              setShowNewClient((v) => !v);
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" /> Nuevo Cliente
@@ -276,9 +364,16 @@ export default function CrmPage() {
           </div>
           <div className="flex items-end gap-2">
             <button type="submit" className="h-9 px-4 bg-slate-900 text-white font-bold cursor-pointer">
-              Guardar e Ir a Bitácora
+              {editingClientId ? 'Guardar Cambios' : 'Guardar e Ir a Bitácora'}
             </button>
-            <button type="button" onClick={() => setShowNewClient(false)} className="h-9 px-3 border border-slate-300 cursor-pointer">
+            <button
+              type="button"
+              onClick={() => {
+                setShowNewClient(false);
+                setEditingClientId(null);
+              }}
+              className="h-9 px-3 border border-slate-300 cursor-pointer"
+            >
               Cancelar
             </button>
           </div>
@@ -291,10 +386,21 @@ export default function CrmPage() {
           bitacora={bitacora.filter((b) => b.cliente_id === activeCliente.id)}
           pedidos={pedidos.filter((p) => p.cliente_id === activeCliente.id)}
           usuarioActual={usuarioActual}
+          isAdmin={isAdmin}
           onBack={() => setActiveClienteId(null)}
           onRefresh={() => void loadCrm(false)}
           onEnviarMenu={handleEnviarMenu}
-          onOpenOrderBuilder={() => setShowOrderBuilder(true)}
+          onOpenOrderBuilder={() => {
+            setEditingOrder(null);
+            setShowOrderBuilder(true);
+          }}
+          onEditCliente={openEditClient}
+          onDeleteCliente={handleDeleteClient}
+          onEditPedido={(p) => {
+            setEditingOrder(p);
+            setShowOrderBuilder(true);
+          }}
+          onCancelPedido={handleCancelPedido}
         />
       ) : (
         <>
@@ -305,8 +411,8 @@ export default function CrmPage() {
               <div className="text-lg font-bold text-slate-900 mt-0.5">{kpis.totalClientes}</div>
             </div>
             <div className="bg-white border border-slate-200 p-3.5">
-              <div className="text-[11px] font-semibold text-slate-500 uppercase">Menús Enviados</div>
-              <div className="text-lg font-bold text-emerald-700 mt-0.5">{kpis.menusEnviados}</div>
+              <div className="text-[11px] font-semibold text-slate-500 uppercase">Pedidos en Curso</div>
+              <div className="text-lg font-bold text-emerald-700 mt-0.5">{kpis.enCurso}</div>
             </div>
             <div className="bg-white border border-slate-200 p-3.5">
               <div className="text-[11px] font-semibold text-slate-500 uppercase">Pendientes en Caja POS</div>
@@ -380,21 +486,32 @@ export default function CrmPage() {
                           {cli.empresa_entidad}
                         </span>
                       )}
-                      <span className="px-2 py-0.5 bg-sky-50 border border-sky-200 text-[10.5px] font-bold text-sky-800">
-                        {cli.etapa_seguimiento}
-                      </span>
                     </div>
                     <div className="text-xs text-slate-600 flex flex-wrap items-center gap-3">
                       <span className="inline-flex items-center gap-1 font-mono">
-                        <Phone className="w-3 h-3 text-slate-400" /> {cli.telefono}
+                        <Phone className="w-3 h-3 text-slate-400" /> {cli.telefono || 'Sin teléfono'}
                       </span>
-                      {cli.ultimo_envio_menu && (
-                        <span className="text-emerald-700 font-semibold">Menú enviado: {cli.ultimo_envio_menu}</span>
-                      )}
+                      {cli.direccion && <span className="text-slate-500">{cli.direccion}</span>}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => openEditClient(cli)}
+                      title="Editar cliente"
+                      className="p-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteClient(cli)}
+                      title="Eliminar cliente"
+                      className="p-1.5 border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => void handleEnviarMenu(cli)}
@@ -425,10 +542,15 @@ export default function CrmPage() {
                     <th className="py-2.5 px-3">Estado en Caja POS</th>
                     <th className="py-2.5 px-3">Factura / Pago</th>
                     <th className="py-2.5 px-3 text-right">Total</th>
+                    <th className="py-2.5 px-3 text-center">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {pedidos.map((p) => (
+                  {pedidos.map((p) => {
+                    const estaComandado =
+                      Boolean(p.comandado_at) || ['COMANDADO_COCINA', 'EN_RUTA_DOMICILIO'].includes(p.estado_operativo);
+                    const estaCerrado = ['COBRADO', 'ANULADO'].includes(p.estado_operativo);
+                    return (
                     <tr key={p.id} className="hover:bg-slate-50">
                       <td className="py-2 px-3 font-mono font-bold text-slate-900">{p.codigo_pedido}</td>
                       <td className="py-2 px-3 font-mono font-bold">{p.fecha_entrega}</td>
@@ -455,8 +577,38 @@ export default function CrmPage() {
                         )}
                       </td>
                       <td className="py-2 px-3 text-right font-mono font-extrabold">{formatMoney(p.gran_total)}</td>
+                      <td className="py-2 px-3 text-center">
+                        <div className="inline-flex items-center gap-1">
+                          {!estaComandado && !estaCerrado && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cli = clientes.find((c) => c.id === p.cliente_id);
+                                if (cli) setActiveClienteId(cli.id);
+                                setEditingOrder(p);
+                                setShowOrderBuilder(true);
+                              }}
+                              title="Editar pedido"
+                              className="p-1 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {!estaCerrado && (!estaComandado || isAdmin) && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCancelPedido(p)}
+                              title={estaComandado ? 'Cancelar pedido comandado (Admin -> Mermas)' : 'Cancelar pedido'}
+                              className="p-1 border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -464,19 +616,24 @@ export default function CrmPage() {
         </>
       )}
 
-      {showOrderBuilder && activeCliente && (
+      {showOrderBuilder && (activeCliente || editingOrder) && (
         <CrmOrderBuilderModal
-          clienteId={activeCliente.id}
-          clienteNombre={activeCliente.nombre_contacto}
-          clienteEmpresa={activeCliente.empresa_entidad}
+          clienteId={activeCliente?.id || editingOrder?.cliente_id || ''}
+          clienteNombre={activeCliente?.nombre_contacto || editingOrder?.cliente_nombre || 'Cliente'}
+          clienteEmpresa={activeCliente?.empresa_entidad ?? editingOrder?.cliente_empresa}
           usuarioNombre={usuarioActual}
           productosPos={productosPos}
           insumosCatalog={insumosCatalog}
+          editingOrder={editingOrder}
           onCreated={() => {
-            notifyToast('Pedido enviado a Pedidos CRM en Cajas POS.');
+            notifyToast(editingOrder ? 'Pedido actualizado.' : 'Pedido enviado a Pedidos CRM en Cajas POS.');
+            setEditingOrder(null);
             void loadCrm(false);
           }}
-          onClose={() => setShowOrderBuilder(false)}
+          onClose={() => {
+            setShowOrderBuilder(false);
+            setEditingOrder(null);
+          }}
         />
       )}
     </div>

@@ -58,8 +58,25 @@ body {
   }
 }
 
+html[data-hide-shortcuts="true"] .eliana-kbd,
 [data-hide-shortcuts="true"] .eliana-kbd {
   display: none !important;
+}
+
+@keyframes eliana-crm-pending-blink {
+  0%, 72%, 100% {
+    background-color: transparent;
+    color: inherit;
+  }
+  78%, 90% {
+    background-color: #FEF3C7;
+    color: #92400E;
+    box-shadow: inset 0 0 0 2px #F59E0B;
+  }
+}
+
+.eliana-crm-pending-blink {
+  animation: eliana-crm-pending-blink 4.5s ease-in-out infinite;
 }
 
 /* Anillo de foco nítido para navegación espacial por teclado en modales y módulos */

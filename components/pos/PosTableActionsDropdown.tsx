@@ -23,6 +23,7 @@ interface PosTableActionsDropdownProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   onCloseReturnFocus?: () => void;
+  align?: 'left' | 'right';
 }
 
 function getOptionIcon(id: TableActionOption['id']) {
@@ -46,6 +47,7 @@ export default function PosTableActionsDropdown({
   isOpen,
   onOpenChange,
   onCloseReturnFocus,
+  align = 'left',
 }: PosTableActionsDropdownProps) {
   const [activeIdx, setActiveIdx] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -136,7 +138,7 @@ export default function PosTableActionsDropdown({
       {isOpen && (
         <div
           role="menu"
-          className="absolute left-0 top-full mt-1 w-64 bg-white border border-zinc-300 shadow-xl py-1 z-[10005]"
+          className={`absolute ${align === 'right' ? 'right-0' : 'left-0'} top-full mt-1 w-64 bg-white border border-zinc-300 shadow-xl py-1 z-[10005]`}
         >
           {options.map((opt, idx) => (
             <button

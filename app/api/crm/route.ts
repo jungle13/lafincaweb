@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { getColombiaDateStr } from '@/lib/dateUtils';
+import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
+import { verifySupervisorPin } from '@/lib/supervisorAuth';
+import { registrarMermaPorCancelacionComandada } from '@/services/kardexService';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -10,6 +13,26 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const clienteId = searchParams.get('cliente_id');
     const includeCatalog = searchParams.get('include_catalog') === '1';
+    const isLite = searchParams.get('lite') === '1';
+    const queryStr = (searchParams.get('q') || '').trim();
+
+    if (isLite) {
+      let qBuilder = supabase
+        .from('crm_clientes')
+        .select('id, codigo, nombre_contacto, telefono, empresa_entidad, direccion')
+        .eq('activo', true)
+        .order('updated_at', { ascending: false })
+        .limit(80);
+      if (queryStr) {
+        const safeQ = queryStr.replace(/[%_,]/g, '');
+        qBuilder = qBuilder.or(
+          `nombre_contacto.ilike.%${safeQ}%,telefono.ilike.%${safeQ}%,empresa_entidad.ilike.%${safeQ}%`
+        );
+      }
+      const { data, error } = await qBuilder;
+      if (error) throw error;
+      return NextResponse.json({ success: true, clientes: data || [] });
+    }
 
     const [clientesRes, pedidosRes, bitacoraRes, productosRes, insumosRes] = await Promise.all([
       supabase
@@ -75,20 +98,21 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     const action = String(body.action || '').trim();
     const today = getColombiaDateStr();
 
-    if (action === 'CREAR_CLIENTE' || action === 'GUARDAR_CLIENTE_DOMICILIO') {
+    if (action === 'CREAR_CLIENTE' || action === 'ACTUALIZAR_CLIENTE' || action === 'GUARDAR_CLIENTE_DOMICILIO') {
       const nombreContacto = String(body.nombre_contacto || body.nombre || '').trim();
       const telefono = String(body.telefono || '').trim();
       const telNorm = telefono.replace(/\D/g, '');
+      const permitirSinTel = Boolean(body.permitir_sin_telefono);
       const empresaEntidad = body.empresa_entidad ?? body.empresa;
       const empresaClean = empresaEntidad ? String(empresaEntidad).trim() || null : null;
 
-      if (!nombreContacto || telNorm.length < 7) {
+      if (!nombreContacto || (!permitirSinTel && telNorm.length < 7)) {
         return NextResponse.json(
           { success: false, error: 'Nombre de contacto y teléfono válido (mín. 7 dígitos) son obligatorios.' },
           { status: 400 }
@@ -116,16 +140,18 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: true, cliente: data });
       }
 
-      const { data: existingTel } = await supabase
-        .from('crm_clientes')
-        .select('*')
-        .eq('telefono_normalizado', telNorm)
-        .eq('activo', true)
-        .limit(1)
-        .maybeSingle();
+      if (telNorm.length >= 7) {
+        const { data: existingTel } = await supabase
+          .from('crm_clientes')
+          .select('*')
+          .eq('telefono_normalizado', telNorm)
+          .eq('activo', true)
+          .limit(1)
+          .maybeSingle();
 
-      if (existingTel) {
-        return NextResponse.json({ success: true, cliente: existingTel, deduplicated: true });
+        if (existingTel) {
+          return NextResponse.json({ success: true, cliente: existingTel, deduplicated: true });
+        }
       }
 
       const { data: allCli } = await supabase.from('crm_clientes').select('codigo');
@@ -347,6 +373,305 @@ export async function POST(request: Request) {
       ]);
 
       return NextResponse.json({ success: true, pedido });
+    }
+
+    if (action === 'ELIMINAR_CLIENTE') {
+      const clienteId = String(body.cliente_id || body.id || '').trim();
+      if (!clienteId) {
+        return NextResponse.json({ success: false, error: 'cliente_id obligatorio.' }, { status: 400 });
+      }
+      const [{ count: pedCount }, { count: bitCount }] = await Promise.all([
+        supabase.from('crm_pedidos').select('id', { count: 'exact', head: true }).eq('cliente_id', clienteId),
+        supabase.from('crm_bitacora_seguimiento').select('id', { count: 'exact', head: true }).eq('cliente_id', clienteId),
+      ]);
+      if ((pedCount || 0) > 0 || (bitCount || 0) > 0) {
+        const { error } = await supabase
+          .from('crm_clientes')
+          .update({ activo: false, updated_at: new Date().toISOString() })
+          .eq('id', clienteId);
+        if (error) throw error;
+        return NextResponse.json({ success: true, softDeleted: true });
+      }
+      const { error } = await supabase.from('crm_clientes').delete().eq('id', clienteId);
+      if (error) throw error;
+      return NextResponse.json({ success: true, softDeleted: false });
+    }
+
+    if (action === 'EDITAR_PEDIDO_CRM') {
+      const pedidoId = String(body.pedido_id || '').trim();
+      const fechaEntrega = String(body.fecha_entrega || today).slice(0, 10);
+      const itemsInput = Array.isArray(body.items) ? body.items : [];
+      const usuarioNombre = String(body.usuario_nombre || 'Asesor CRM').trim();
+
+      if (!pedidoId || !fechaEntrega || itemsInput.length === 0) {
+        return NextResponse.json(
+          { success: false, error: 'pedido_id, fecha_entrega y al menos 1 producto son obligatorios.' },
+          { status: 400 }
+        );
+      }
+
+      const { data: ped, error: errPed } = await supabase
+        .from('crm_pedidos')
+        .select('*')
+        .eq('id', pedidoId)
+        .single();
+      if (errPed || !ped) {
+        return NextResponse.json({ success: false, error: 'Pedido CRM no encontrado.' }, { status: 404 });
+      }
+      if (['COBRADO', 'ANULADO', 'COMANDADO_COCINA', 'EN_RUTA_DOMICILIO'].includes(ped.estado_operativo) || ped.comandado_at) {
+        return NextResponse.json(
+          { success: false, error: 'Este pedido ya fue comandado o cerrado y no puede editarse.' },
+          { status: 409 }
+        );
+      }
+
+      if (ped.pos_orden_id) {
+        const [{ data: posOrd }, { data: posItems }] = await Promise.all([
+          supabase.from('pos_ordenes').select('id, estado').eq('id', ped.pos_orden_id).maybeSingle(),
+          supabase.from('pos_orden_items').select('id, estado_comanda, comandado_at').eq('orden_id', ped.pos_orden_id),
+        ]);
+        if (posOrd && ['FACTURADA', 'ANULADA'].includes(posOrd.estado)) {
+          return NextResponse.json({ success: false, error: 'La orden en POS ya está cerrada.' }, { status: 409 });
+        }
+        const tieneComandados = (posItems || []).some(
+          (i) => (i.estado_comanda !== 'PENDIENTE' && i.estado_comanda !== 'ANULADO') || Boolean(i.comandado_at)
+        );
+        if (tieneComandados) {
+          return NextResponse.json(
+            { success: false, error: 'Este pedido ya tiene platos comandados en cocina y no puede editarse.' },
+            { status: 409 }
+          );
+        }
+      }
+
+      const preparedItems = itemsInput.map((it: any) => {
+        const cant = Math.max(0.01, Number(it.cantidad || 1));
+        const precio = Math.max(0, Number(it.precio_unitario || 0));
+        const sub = Math.round(cant * precio);
+        return {
+          pedido_id: pedidoId,
+          producto_id: it.producto_id || null,
+          insumo_id: it.insumo_id || null,
+          codigo_producto: it.codigo_producto || null,
+          nombre_producto: String(it.nombre_producto || 'Producto').trim(),
+          categoria: it.categoria || 'GENERAL',
+          unidad: it.unidad || 'Und',
+          cantidad: cant,
+          precio_unitario: precio,
+          subtotal: sub,
+          notas_item: it.notas_item ? String(it.notas_item).trim() : null,
+          detalle_compuesto: it.detalle_compuesto || null,
+        };
+      });
+
+      const granTotal = preparedItems.reduce((acc: number, it: any) => acc + it.subtotal, 0);
+      const subtotal = Math.round(granTotal / 1.08);
+      const impuesto = Math.max(0, granTotal - subtotal);
+
+      await supabase.from('crm_pedido_items').delete().eq('pedido_id', pedidoId);
+      const { error: insErr } = await supabase.from('crm_pedido_items').insert(preparedItems);
+      if (insErr) throw insErr;
+
+      const { data: updatedPed, error: updErr } = await supabase
+        .from('crm_pedidos')
+        .update({
+          fecha_entrega: fechaEntrega,
+          hora_entrega_sugerida: body.hora_entrega_sugerida || null,
+          modalidad_sugerida: body.modalidad_sugerida || 'POR_DEFINIR',
+          anotaciones_pedido: body.anotaciones_pedido ? String(body.anotaciones_pedido).trim() : null,
+          subtotal,
+          impuesto,
+          gran_total: granTotal,
+          total_items: preparedItems.reduce((acc: number, it: any) => acc + it.cantidad, 0),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', pedidoId)
+        .select('*')
+        .single();
+      if (updErr) throw updErr;
+
+      if (ped.pos_orden_id) {
+        await supabase.from('pos_orden_items').delete().eq('orden_id', ped.pos_orden_id).eq('estado_comanda', 'PENDIENTE');
+        await supabase.from('pos_orden_items').insert(
+          preparedItems.map((it: any) => ({
+            orden_id: ped.pos_orden_id,
+            producto_id: it.producto_id,
+            codigo_producto: it.codigo_producto,
+            nombre_producto: it.nombre_producto,
+            categoria: it.categoria,
+            estacion_comanda: 'COCINA_PARRILLA',
+            unidad: it.unidad,
+            cantidad: it.cantidad,
+            precio_unitario: it.precio_unitario,
+            subtotal: it.subtotal,
+            estado_comanda: 'PENDIENTE',
+            notas_comanda: it.notas_item,
+            componentes_compuesto: it.detalle_compuesto || [],
+          }))
+        );
+        await supabase
+          .from('pos_ordenes')
+          .update({
+            subtotal_bruto: subtotal,
+            impoconsumo: impuesto,
+            gran_total: granTotal,
+            observaciones: body.anotaciones_pedido ? String(body.anotaciones_pedido).trim() : null,
+            fecha_entrega_programada: fechaEntrega,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', ped.pos_orden_id);
+      }
+
+      await supabase.from('crm_bitacora_seguimiento').insert({
+        cliente_id: ped.cliente_id,
+        tipo_evento: 'ACTUALIZACION_POS',
+        nota: `Pedido ${ped.codigo_pedido} editado por ${usuarioNombre} ($${granTotal.toLocaleString('es-CO')}).`,
+        usuario_nombre: usuarioNombre,
+        pedido_id: pedidoId,
+      });
+
+      return NextResponse.json({ success: true, pedido: updatedPed });
+    }
+
+    if (action === 'ANULAR_PEDIDO_CRM') {
+      const pedidoId = String(body.pedido_id || '').trim();
+      const motivo = String(body.motivo || '').trim();
+      let usuarioNombre = String(body.usuario_nombre || 'CRM').trim();
+      const supervisorPin = String(body.supervisor_pin || '').trim();
+
+      if (!pedidoId) {
+        return NextResponse.json({ success: false, error: 'pedido_id obligatorio.' }, { status: 400 });
+      }
+
+      const { data: ped, error: errPed } = await supabase
+        .from('crm_pedidos')
+        .select('*, items:crm_pedido_items(*)')
+        .eq('id', pedidoId)
+        .single();
+      if (errPed || !ped) {
+        return NextResponse.json({ success: false, error: 'Pedido CRM no encontrado.' }, { status: 404 });
+      }
+      if (ped.estado_operativo === 'COBRADO' || ped.estado_operativo === 'ANULADO') {
+        return NextResponse.json(
+          { success: false, error: `El pedido ya está en estado ${ped.estado_operativo}.` },
+          { status: 409 }
+        );
+      }
+
+      let posItemsComandados: any[] = [];
+      let posOrdRow: any = null;
+      if (ped.pos_orden_id) {
+        const [{ data: ord }, { data: pItems }] = await Promise.all([
+          supabase.from('pos_ordenes').select('*').eq('id', ped.pos_orden_id).maybeSingle(),
+          supabase.from('pos_orden_items').select('*').eq('orden_id', ped.pos_orden_id),
+        ]);
+        posOrdRow = ord;
+        posItemsComandados = (pItems || []).filter(
+          (i) => i.estado_comanda === 'COMANDADO' || Boolean(i.comandado_at)
+        );
+      }
+
+      const estaComandado =
+        Boolean(ped.comandado_at) ||
+        ['COMANDADO_COCINA', 'EN_RUTA_DOMICILIO'].includes(ped.estado_operativo) ||
+        posItemsComandados.length > 0;
+
+      if (estaComandado) {
+        const token = request.cookies.get(AUTH_COOKIE_NAME)?.value || '';
+        const session = token ? await verifyAuthToken(token) : null;
+        const isSessionAdmin = session && normalizeSystemRole(session.role, session.username) === 'ADMIN';
+        let pinAdminName: string | null = null;
+
+        if (!isSessionAdmin) {
+          if (!supervisorPin) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'ADMIN_REQUIRED',
+                error: 'Este pedido ya fue comandado. Solo un Administrador puede cancelarlo (se enviará a mermas).',
+              },
+              { status: 403 }
+            );
+          }
+          const supCheck = await verifySupervisorPin(supervisorPin);
+          if (!supCheck.ok) {
+            return NextResponse.json(
+              { success: false, code: 'ADMIN_REQUIRED', error: 'Clave de Administrador incorrecta.' },
+              { status: 403 }
+            );
+          }
+          pinAdminName = supCheck.supervisorName || 'Admin';
+        }
+        usuarioNombre = pinAdminName || session?.name || usuarioNombre;
+
+        if (!motivo) {
+          return NextResponse.json(
+            { success: false, error: 'El motivo de cancelación es obligatorio para pedidos comandados.' },
+            { status: 400 }
+          );
+        }
+
+        const itemsParaMerma =
+          posItemsComandados.length > 0
+            ? posItemsComandados
+            : (ped.items || []).map((i: any) => ({
+                producto_id: i.producto_id,
+                nombre_producto: i.nombre_producto,
+                categoria: i.categoria,
+                unidad: i.unidad,
+                cantidad: Number(i.cantidad || 1),
+                precio_unitario: Number(i.precio_unitario || 0),
+              }));
+
+        await registrarMermaPorCancelacionComandada(supabase, {
+          fecha: today,
+          ordenConsecutivo: posOrdRow?.consecutivo || ped.codigo_pedido,
+          itemsComandados: itemsParaMerma,
+          motivo,
+          usuario: usuarioNombre,
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      if (ped.pos_orden_id) {
+        await supabase
+          .from('pos_ordenes')
+          .update({ estado: 'ANULADA', updated_at: nowIso })
+          .eq('id', ped.pos_orden_id);
+        await supabase
+          .from('pos_orden_items')
+          .update({ estado_comanda: 'ANULADO', estado_kds: 'CANCELADO', motivo_anulacion: motivo || 'Anulado desde CRM', anulado_por: usuarioNombre })
+          .eq('orden_id', ped.pos_orden_id);
+        if (posOrdRow?.mesa_numero || posOrdRow?.canal_venta === 'SALON_MESA') {
+          await supabase
+            .from('pos_mesas')
+            .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
+            .or(`orden_activa_id.eq.${ped.pos_orden_id}${posOrdRow.mesa_numero ? `,numero.eq.${posOrdRow.mesa_numero}` : ''}`);
+        }
+      }
+
+      const { error: updAnulErr } = await supabase
+        .from('crm_pedidos')
+        .update({
+          estado_operativo: 'ANULADO',
+          anulado_at: nowIso,
+          anulado_por: usuarioNombre,
+          motivo_anulacion: motivo || 'Cancelado desde CRM',
+          tenia_comanda_al_anular: estaComandado,
+          updated_at: nowIso,
+        })
+        .eq('id', pedidoId);
+      if (updAnulErr) throw updAnulErr;
+
+      await supabase.from('crm_bitacora_seguimiento').insert({
+        cliente_id: ped.cliente_id,
+        tipo_evento: 'ACTUALIZACION_POS',
+        nota: `Pedido ${ped.codigo_pedido} anulado por ${usuarioNombre}${estaComandado ? ' (con registro en Mermas)' : ''}. Motivo: ${motivo || 'Sin motivo'}.`,
+        usuario_nombre: usuarioNombre,
+        pedido_id: pedidoId,
+      });
+
+      return NextResponse.json({ success: true, teniaComanda: estaComandado });
     }
 
     return NextResponse.json({ success: false, error: 'Acción no reconocida.' }, { status: 400 });

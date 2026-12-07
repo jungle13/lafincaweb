@@ -3,11 +3,12 @@
 import React, { useState } from 'react';
 import {
   ArrowLeft,
-  Clock,
   MessageCircle,
+  Pencil,
   Phone,
   Plus,
   ShoppingBag,
+  Trash2,
   User,
 } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
@@ -72,11 +73,16 @@ export interface CrmPedidoRecord {
   created_at: string;
   items?: Array<{
     id: string;
+    producto_id?: string | null;
+    codigo_producto?: string | null;
     nombre_producto: string;
+    categoria?: string | null;
+    unidad?: string | null;
     cantidad: number;
     precio_unitario: number;
     subtotal: number;
     notas_item?: string | null;
+    detalle_compuesto?: Array<{ grupo: string; opcion: string; producto_ref_id?: string | null }> | null;
   }>;
 }
 
@@ -85,10 +91,15 @@ interface CrmClientBitacoraViewProps {
   bitacora: CrmBitacoraRecord[];
   pedidos: CrmPedidoRecord[];
   usuarioActual: string;
+  isAdmin: boolean;
   onBack: () => void;
   onRefresh: () => void;
   onEnviarMenu: (cliente: CrmClienteRecord) => void;
   onOpenOrderBuilder: () => void;
+  onEditCliente: (cliente: CrmClienteRecord) => void;
+  onDeleteCliente: (cliente: CrmClienteRecord) => void;
+  onEditPedido: (pedido: CrmPedidoRecord) => void;
+  onCancelPedido: (pedido: CrmPedidoRecord) => void;
 }
 
 const ESTADO_LABELS: Record<string, { label: string; cls: string }> = {
@@ -106,10 +117,15 @@ export default function CrmClientBitacoraView({
   bitacora,
   pedidos,
   usuarioActual,
+  isAdmin,
   onBack,
   onRefresh,
   onEnviarMenu,
   onOpenOrderBuilder,
+  onEditCliente,
+  onDeleteCliente,
+  onEditPedido,
+  onCancelPedido,
 }: CrmClientBitacoraViewProps) {
   const [tipoEvento, setTipoEvento] = useState<'LLAMADA' | 'INTENTO_CONTACTO' | 'NOTA'>('LLAMADA');
   const [resultado, setResultado] = useState('Contestó');
@@ -174,14 +190,27 @@ export default function CrmClientBitacoraView({
                 <Phone className="w-3.5 h-3.5 text-slate-400" /> {cliente.telefono}
               </span>
               {cliente.direccion && <span>Dir: {cliente.direccion}</span>}
-              {cliente.ultimo_envio_menu && (
-                <span className="text-emerald-700 font-semibold">Menú enviado: {cliente.ultimo_envio_menu}</span>
-              )}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => onEditCliente(cliente)}
+            className="px-2.5 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+            title="Editar cliente"
+          >
+            <Pencil className="w-3.5 h-3.5" /> Editar
+          </button>
+          <button
+            type="button"
+            onClick={() => onDeleteCliente(cliente)}
+            className="px-2.5 py-2 border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+            title="Eliminar cliente"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => onEnviarMenu(cliente)}
@@ -303,14 +332,40 @@ export default function CrmClientBitacoraView({
             ) : (
               pedidos.map((p) => {
                 const st = ESTADO_LABELS[p.estado_operativo] || { label: p.estado_operativo, cls: 'bg-slate-100 text-slate-700 border-slate-200' };
+                const estaComandado =
+                  Boolean(p.comandado_at) ||
+                  ['COMANDADO_COCINA', 'EN_RUTA_DOMICILIO'].includes(p.estado_operativo);
+                const estaCerrado = ['COBRADO', 'ANULADO'].includes(p.estado_operativo);
+                const puedeEditar = !estaComandado && !estaCerrado;
+                const puedeAnular = !estaCerrado && (!estaComandado || isAdmin);
                 return (
                   <div key={p.id} className="border border-slate-200 p-3 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono font-bold text-slate-900">{p.codigo_pedido}</span>
                         <span className={`px-2 py-0.5 text-[10.5px] font-bold border ${st.cls}`}>{st.label}</span>
                       </div>
-                      <span className="font-mono font-extrabold text-slate-950">{formatMoney(p.gran_total)}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-extrabold text-slate-950">{formatMoney(p.gran_total)}</span>
+                        {puedeEditar && (
+                          <button
+                            type="button"
+                            onClick={() => onEditPedido(p)}
+                            className="px-2 py-1 border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" /> Editar
+                          </button>
+                        )}
+                        {puedeAnular && (
+                          <button
+                            type="button"
+                            onClick={() => onCancelPedido(p)}
+                            className="px-2 py-1 border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" /> {estaComandado ? 'Cancelar (Admin)' : 'Cancelar'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-3 gap-y-0.5">
                       <span>Entrega: <b>{p.fecha_entrega}</b> {p.hora_entrega_sugerida || ''}</span>

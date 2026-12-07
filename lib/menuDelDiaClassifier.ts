@@ -50,6 +50,22 @@ const NON_PROTEIN_PORTION_KW = [
   'mazamorra',
 ];
 
+export const PRINCIPIO_QUICK_TAGS: readonly string[] = [
+  'Frijoles',
+  'Blanquillos',
+  'Lentejas',
+  'Garbanzos',
+  'Arveja',
+  'Verduras salteadas',
+  'Espaguetis',
+  'Macarrones',
+  'Habichuelas',
+  'Papa chorreada',
+  'Puré de papa',
+  'Papa guisada',
+  'Brócoli al vapor',
+];
+
 const PRINCIPIO_KW = [
   'principio',
   'frijol',
@@ -59,7 +75,6 @@ const PRINCIPIO_KW = [
   'ensalada',
   'maduro',
   'arepa',
-  'aguacate',
   'papa cocida',
   'tajada',
   'verdura',

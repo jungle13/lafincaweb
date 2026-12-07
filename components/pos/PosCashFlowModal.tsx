@@ -69,7 +69,15 @@ interface SubcategoriaPosOption {
   grupo_pos: 'INSUMOS_COSTOS' | 'GASTOS' | 'PAGO_TURNO' | 'PRESTAMOS_VALES' | null;
 }
 
-const SALIDAS_CACHE_KEY = 'pos_salidas_catalog_cache_v1';
+const SALIDAS_CACHE_KEY = 'pos_salidas_catalog_cache_v2';
+const DEFAULT_GASTOS_POS_6 = [
+  'Gastos Servicios Públicos',
+  'Gastos Telefonía',
+  'Gastos Limpieza y Aseo',
+  'Gastos Transporte',
+  'Gastos Mantenimiento',
+  'Gastos Generales',
+] as const;
 
 interface CategoriaContablePos {
   id: string;
@@ -117,7 +125,7 @@ export default function PosCashFlowModal({
   const [subcategoriasPos, setSubcategoriasPos] = useState<SubcategoriaPosOption[]>([]);
 
   // Gasto Operativo / Administrativo
-  const [categoriaGasto, setCategoriaGasto] = useState('Gastos Generales y Papelería');
+  const [categoriaGasto, setCategoriaGasto] = useState('Gastos Generales');
   const [nuevaCatGasto, setNuevaCatGasto] = useState('');
   const [showNuevaCatGasto, setShowNuevaCatGasto] = useState(false);
 
@@ -188,6 +196,7 @@ export default function PosCashFlowModal({
     if (mode !== 'SALIDA') return;
     let active = true;
     try {
+      localStorage.removeItem('pos_salidas_catalog_cache_v1');
       const cached = localStorage.getItem(SALIDAS_CACHE_KEY);
       if (cached) {
         const parsed = JSON.parse(cached);
@@ -230,11 +239,15 @@ export default function PosCashFlowModal({
   }, [mode]);
 
   const categoriasGasto = useMemo(() => {
-    const fromHier = subcategoriasPos
-      .filter((s) => s.visible_en_pos && s.grupo_pos === 'GASTOS')
-      .map((s) => s.subcategoria_nombre);
-    return Array.from(new Set([...fromHier, ...categoriasExtra]));
-  }, [subcategoriasPos, categoriasExtra]);
+    const fromHier = Array.from(
+      new Set(
+        subcategoriasPos
+          .filter((s) => s.visible_en_pos && s.grupo_pos === 'GASTOS')
+          .map((s) => s.subcategoria_nombre)
+      )
+    );
+    return fromHier.length > 0 ? fromHier : [...DEFAULT_GASTOS_POS_6];
+  }, [subcategoriasPos]);
 
   const categoriasCostoDirecto = useMemo(() => {
     const fromHier = subcategoriasPos
@@ -840,13 +853,6 @@ export default function PosCashFlowModal({
                     <span className="text-[11px] font-bold text-zinc-600">
                       Categoría del Gasto (← / → / ↑ / ↓):
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowNuevaCatGasto((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" /> Nueva categoría
-                    </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {categoriasGasto.map((cat, idx) => {

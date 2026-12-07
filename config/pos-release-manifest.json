@@ -1,10 +1,10 @@
 {
-  "appVersion": "2.1.0",
+  "appVersion": "2.1.1",
   "publishedAt": "2026-12-06",
   "releaseNotes": [
-    "Módulo Pedidos CRM integrado en Cajas POS con campanita de alertas, lock multi-caja y Tag CRM en F5 Ventas",
-    "Salidas de Caja POS conectadas a las 9 Categorías Principales / Subcategorías activas y conversión por presentación de compra",
-    "Motor Kardex desacoplado en 3 modos (KARDEX_POS 1:1, CONTROL_BODEGA, SOLO_COSTO) y mermas automáticas al anular ítems comandados"
+    "Fix Pedidos CRM -> Ticket POS (estado_domicilio y notas de comanda), atajo F9 y parpadeo de alerta pendiente",
+    "Fix toggle Mostrar atajos en botones, Acciones de Mesa en barra superior y buscador inteligente Teléfono/Nombre en Asignar Cliente",
+    "Menú del Día con precios reales de BD, 13 tags rápidos de Principio sin costo, Sin Sopa ($0) y F8 Gasto Operativo depurado a 6 subcategorías"
   ],
   "modules": {
     "POS": {

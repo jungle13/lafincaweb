@@ -1223,6 +1223,15 @@ export async function POST(request: NextRequest) {
       if (!rpcComErr && rpcCom && typeof rpcCom === 'object') {
         const comandados = Array.isArray((rpcCom as any).comandados) ? (rpcCom as any).comandados : [];
         const porEstacion: Record<string, any[]> = comandados.length > 0 ? { COCINA: comandados } : {};
+        void syncCrmOrderLifecycle(
+          orden_id,
+          {
+            estado_operativo: 'COMANDADO_COCINA',
+            comandado_at: new Date().toISOString(),
+          },
+          `Pedido comandado a cocina desde ${cajaNombre} por ${cajeroNombre}.`,
+          cajeroNombre
+        );
         return NextResponse.json({
           success: true,
           comandados,
@@ -2555,6 +2564,16 @@ export async function POST(request: NextRequest) {
             p_incrementar_pedido: true,
           });
         }
+        void syncCrmOrderLifecycle(
+          orden_id,
+          {
+            canal_ejecucion_pos: String(canal_venta).toUpperCase(),
+            mesa_asignada: mesa_numero || null,
+            ...(domiciliario_nombre ? { domiciliario_asignado: domiciliario_nombre } : {}),
+          },
+          `Canal actualizado en POS: ${canal_venta}${mesa_numero ? ` (Mesa ${mesa_numero})` : ''}.`,
+          cajeroNombre
+        );
         return NextResponse.json({
           success: true,
           orden: (rpcCanal as any).orden || null,
