@@ -1,5 +1,5 @@
 {
-  "appVersion": "2.1.4",
+  "appVersion": "2.1.5",
   "publishedAt": "2026-12-07",
   "releaseNotes": [
     "Menú del Día corregido: Porc principio conserva las opciones amarillas en comentarios y persiste la etiqueta Menú del Día en POS, CRM y Móvil",
@@ -17,7 +17,7 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.1.4",
+      "version": "2.1.5",
       "updatedAt": "2026-12-07",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
       "changelog": "Buscador inteligente en F1, Modo Oscuro de alto contraste, Configuración pantalla completa y Anulación directa en F5."
@@ -242,7 +242,7 @@
       "href": "/crm",
       "executionMode": "WEB_SUITE",
       "cashierAllowed": false,
-      "version": "2.1.4",
+      "version": "2.1.5",
       "updatedAt": "2026-12-07",
       "description": "Gestión comercial de clientes corporativos, pedidos programados a caja POS y seguimiento de cartera.",
       "changelog": "Generador de pedidos unificado con Menú del Día y sincronización directa con Caja POS."

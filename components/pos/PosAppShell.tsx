@@ -4386,54 +4386,11 @@ export default function PosAppShell({
         </div>
       )}
 
-      {/* 1. BARRA SUPERIOR EDITORIAL 1PX (ANTI-SOLAPAMIENTO EN CUALQUIER RESOLUCIÓN) */}
-      <header className="relative bg-white text-zinc-900 px-2.5 lg:px-3 py-1.5 flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-1.5 lg:gap-2 shrink-0 border-b border-zinc-200">
-        <div className="flex items-center justify-between gap-2 min-w-0 max-w-full">
-          <div className="flex items-center gap-2 min-w-0 max-w-full">
-            <div className="flex items-center gap-2 pr-2 border-r border-zinc-200 shrink-0">
-              <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
-            </div>
-
-            <nav className="hidden lg:flex flex-wrap items-center border border-zinc-300 bg-white min-w-0">
-              {navModules.map((tab, navIdx) => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.key;
-                const shouldBlinkCrm =
-                  tab.key === 'CRM_PEDIDOS' &&
-                  !active &&
-                  pedidosCrm.some((p) => p.estado_operativo === 'PENDIENTE_CAJA');
-                return (
-                  <button
-                    key={tab.key}
-                    data-testid={`pos-nav-${tab.key}`}
-                    onClick={() => setActiveTab(tab.key)}
-                    className={`h-8 px-2 xl:px-2.5 font-mono text-[10px] xl:text-[10.5px] font-bold uppercase tracking-[0.04em] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      navIdx > 0 ? 'border-l border-zinc-300' : ''
-                    } ${
-                      active
-                        ? 'bg-zinc-900 text-white'
-                        : shouldBlinkCrm
-                          ? 'bg-white text-zinc-800 hover:bg-zinc-100 eliana-crm-pending-blink'
-                          : 'bg-white text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    {tab.fKey && (
-                      <span
-                        className={`eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border ${
-                          active
-                            ? 'bg-white/15 text-white border-white/25'
-                            : 'bg-zinc-50 text-zinc-600 border-zinc-200'
-                        }`}
-                      >
-                        {tab.fKey}
-                      </span>
-                    )}
-                    <span>{tab.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
+      {/* 1. BARRA SUPERIOR EDITORIAL 1PX (ANTI-SOLAPAMIENTO: ARRIBA LOGO + CONTROLES, ABAJO MÓDULOS SI SE AJUSTA) */}
+      <header className="relative bg-white text-zinc-900 px-2.5 lg:px-3 py-1.5 flex flex-wrap items-center justify-between gap-1.5 lg:gap-2 shrink-0 border-b border-zinc-200">
+        <div className="flex items-center justify-between gap-2 w-full lg:w-auto lg:order-1 shrink-0">
+          <div className="flex items-center gap-2 pr-2 lg:border-r border-zinc-200 shrink-0">
+            <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
           </div>
 
           {/* Controles rápidos visibles siempre en fila superior en móvil/tablet */}
@@ -4510,7 +4467,7 @@ export default function PosAppShell({
         </div>
 
         {/* Fila 2 en móvil/tablet (< lg): Módulos POS con scroll horizontal táctil sin recortes */}
-        <nav className="flex lg:hidden items-center border border-zinc-300 divide-x divide-zinc-300 bg-white overflow-x-auto eliana-touch-scroll shrink-0">
+        <nav className="flex lg:hidden items-center border border-zinc-300 divide-x divide-zinc-300 bg-white overflow-x-auto eliana-touch-scroll shrink-0 w-full">
           {navModules.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.key;
@@ -4537,7 +4494,49 @@ export default function PosAppShell({
           })}
         </nav>
 
-        <div className="hidden lg:flex items-center gap-1.5 text-xs relative ml-auto shrink-0">
+        {/* Navegación Escritorio (en monitores ajustados queda en fila inferior completa; en pantallas anchas en la fila única) */}
+        <nav className="hidden lg:flex flex-wrap items-center border border-zinc-300 bg-white w-full 2xl:w-auto lg:order-3 2xl:order-2 min-w-0">
+          {navModules.map((tab, navIdx) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.key;
+            const shouldBlinkCrm =
+              tab.key === 'CRM_PEDIDOS' &&
+              !active &&
+              pedidosCrm.some((p) => p.estado_operativo === 'PENDIENTE_CAJA');
+            return (
+              <button
+                key={tab.key}
+                data-testid={`pos-nav-${tab.key}`}
+                onClick={() => setActiveTab(tab.key)}
+                className={`h-8 px-2 xl:px-2.5 font-mono text-[10px] xl:text-[10.5px] font-bold uppercase tracking-[0.04em] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  navIdx > 0 ? 'border-l border-zinc-300' : ''
+                } ${
+                  active
+                    ? 'bg-zinc-900 text-white'
+                    : shouldBlinkCrm
+                      ? 'bg-white text-zinc-800 hover:bg-zinc-100 eliana-crm-pending-blink'
+                      : 'bg-white text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                {tab.fKey && (
+                  <span
+                    className={`eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border ${
+                      active
+                        ? 'bg-white/15 text-white border-white/25'
+                        : 'bg-zinc-50 text-zinc-600 border-zinc-200'
+                    }`}
+                  >
+                    {tab.fKey}
+                  </span>
+                )}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="hidden lg:flex items-center gap-1.5 text-xs relative lg:order-2 2xl:order-3 ml-auto shrink-0">
           <button
             type="button"
             onClick={() => void syncBidirectionalWithCloud()}
