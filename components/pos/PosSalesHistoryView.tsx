@@ -297,7 +297,7 @@ export default function PosSalesHistoryView({
         }
         return;
       }
-      if (e.key === 'ArrowLeft') {
+      if (e.key === 'ArrowRight') {
         e.preventDefault();
         if (!ordenActiva) {
           const picked = ticketsFiltrados[focusedListIdx];
@@ -307,7 +307,7 @@ export default function PosSalesHistoryView({
         setTimeout(() => detailReprintBtnRef.current?.focus(), 20);
         return;
       }
-      if (e.key === 'ArrowRight' && salesNavZone === 'DETAIL') {
+      if (e.key === 'ArrowLeft' && salesNavZone === 'DETAIL') {
         e.preventDefault();
         setSalesNavZone('LIST');
         ticketBtnRefs.current[focusedListIdx]?.focus();
@@ -640,7 +640,100 @@ export default function PosSalesHistoryView({
       {/* 3. Contenido Principal */}
       {subTab === 'FACTURAS' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 lg:min-h-0 lg:overflow-hidden">
-          {/* Detalle Izquierdo Completo del Ticket (se despliega solo al seleccionar un ticket) */}
+          {/* Lista de Facturas a la izquierda (ocupa 100% por defecto; al seleccionar un ticket queda a la izquierda) */}
+          <div className={`${ordenActiva ? 'lg:col-span-5 max-h-[45dvh] lg:max-h-none' : 'lg:col-span-12'} bg-white border border-zinc-200 flex flex-col lg:min-h-0 overflow-hidden`}>
+            <div className="px-3 py-2 border-b border-zinc-200 bg-zinc-50 text-xs font-bold text-zinc-700 flex items-center justify-between">
+              <span>Tickets Filtrados ({ticketsFiltrados.length})</span>
+              <span className="text-[11px] font-normal text-zinc-500">
+                ↑↓ navegar · Enter ver detalle · → detalle · ← lista
+              </span>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-zinc-100">
+              {ticketsFiltrados.length === 0 ? (
+                <div className="p-8 text-center text-xs text-zinc-400">
+                  No hay tickets que coincidan con los filtros seleccionados.
+                </div>
+              ) : (
+                ticketsFiltrados.map((o, idx) => {
+                  const badge = getChannelBadge(o);
+                  const devs = devolucionesPorOrden.get(o.id) || [];
+                  const active = ordenActiva?.id === o.id;
+                  const isFocusedRow = salesNavZone === 'LIST' && focusedListIdx === idx;
+                  const isConsumo = o.metodo_pago === 'CONSUMO_INTERNO';
+                  return (
+                    <button
+                      key={o.id}
+                      ref={(el) => {
+                        ticketBtnRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      onClick={() => {
+                        setFocusedListIdx(idx);
+                        setSelectedOrdenId(o.id);
+                        setSalesNavZone('DETAIL');
+                      }}
+                      className={`w-full px-3.5 py-3 text-left flex items-center justify-between gap-2 cursor-pointer transition ${
+                        active
+                          ? 'bg-blue-50 border-l-4 border-l-blue-600'
+                          : isFocusedRow
+                            ? 'bg-zinc-100 border-l-4 border-l-zinc-900'
+                            : 'hover:bg-zinc-50'
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-sm text-zinc-950">{o.consecutivo}</span>
+                          <span className={`px-2 py-0.5 text-[10px] font-bold border ${badge.cls}`}>
+                            {badge.label}
+                          </span>
+                          {o.origen_pedido === 'CRM' && (
+                            <span className="px-2 py-0.5 text-[10px] font-extrabold bg-indigo-100 text-indigo-800 border border-indigo-300">
+                              CRM{o.crm_usuario_nombre ? ` · ${o.crm_usuario_nombre}` : ''}
+                            </span>
+                          )}
+                          {isConsumo && (
+                            <span className="px-2 py-0.5 text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                              CONSUMO
+                            </span>
+                          )}
+                          {devs.length > 0 && (
+                            <span className="px-2 py-0.5 text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                              DEV. ({devs.length})
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-zinc-600 truncate">
+                          Mesero: <b>{o.mesero_nombre || o.cajero_nombre}</b>
+                          {o.cliente_nombre ? ` · Cliente: ${o.cliente_nombre}` : ''}
+                        </div>
+                        <div className="text-[11px] text-zinc-400">
+                          {o.metodo_pago} · Pagado: {formatColombiaTime(o.pagado_at || o.closed_at || o.created_at)}
+                          {(() => {
+                            const dur = formatElapsedDuration(o.created_at, o.pagado_at || o.closed_at);
+                            return dur ? (
+                              <span className="ml-1.5 text-amber-700 font-semibold">· ⏱ {dur}</span>
+                            ) : null;
+                          })()}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="font-extrabold text-sm tabular-nums text-zinc-950">
+                          {isConsumo ? '$0 (Ref ' + formatMoney(o.subtotal_bruto || o.gran_total) + ')' : formatMoney(o.gran_total)}
+                        </div>
+                        {Number(o.propina || 0) > 0 && (
+                          <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                            +{formatMoney(o.propina)} prop.
+                          </div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Detalle Derecho Completo del Ticket (se despliega a la derecha al seleccionar un ticket) */}
           {ordenActiva && (
             <div className="lg:col-span-7 bg-white border border-zinc-200 flex flex-col min-h-0 overflow-hidden">
             {isReadOnlyOtherCaja && (
@@ -978,99 +1071,6 @@ export default function PosSalesHistoryView({
               </>
             </div>
           )}
-
-          {/* Lista de Facturas (ocupa 100% por defecto; al seleccionar un ticket pasa a la derecha) */}
-          <div className={`${ordenActiva ? 'lg:col-span-5 max-h-[45dvh] lg:max-h-none' : 'lg:col-span-12'} bg-white border border-zinc-200 flex flex-col lg:min-h-0 overflow-hidden`}>
-            <div className="px-3 py-2 border-b border-zinc-200 bg-zinc-50 text-xs font-bold text-zinc-700 flex items-center justify-between">
-              <span>Tickets Filtrados ({ticketsFiltrados.length})</span>
-              <span className="text-[11px] font-normal text-zinc-500">
-                ↑↓ navegar · Enter ver detalle · ← detalle · → lista
-              </span>
-            </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-zinc-100">
-              {ticketsFiltrados.length === 0 ? (
-                <div className="p-8 text-center text-xs text-zinc-400">
-                  No hay tickets que coincidan con los filtros seleccionados.
-                </div>
-              ) : (
-                ticketsFiltrados.map((o, idx) => {
-                  const badge = getChannelBadge(o);
-                  const devs = devolucionesPorOrden.get(o.id) || [];
-                  const active = ordenActiva?.id === o.id;
-                  const isFocusedRow = salesNavZone === 'LIST' && focusedListIdx === idx;
-                  const isConsumo = o.metodo_pago === 'CONSUMO_INTERNO';
-                  return (
-                    <button
-                      key={o.id}
-                      ref={(el) => {
-                        ticketBtnRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      onClick={() => {
-                        setFocusedListIdx(idx);
-                        setSelectedOrdenId(o.id);
-                        setSalesNavZone('DETAIL');
-                      }}
-                      className={`w-full px-3.5 py-3 text-left flex items-center justify-between gap-2 cursor-pointer transition ${
-                        active
-                          ? 'bg-blue-50 border-l-4 border-l-blue-600'
-                          : isFocusedRow
-                            ? 'bg-zinc-100 border-l-4 border-l-zinc-900'
-                            : 'hover:bg-zinc-50'
-                      }`}
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-sm text-zinc-950">{o.consecutivo}</span>
-                          <span className={`px-2 py-0.5 text-[10px] font-bold border ${badge.cls}`}>
-                            {badge.label}
-                          </span>
-                          {o.origen_pedido === 'CRM' && (
-                            <span className="px-2 py-0.5 text-[10px] font-extrabold bg-indigo-100 text-indigo-800 border border-indigo-300">
-                              CRM{o.crm_usuario_nombre ? ` · ${o.crm_usuario_nombre}` : ''}
-                            </span>
-                          )}
-                          {isConsumo && (
-                            <span className="px-2 py-0.5 text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
-                              CONSUMO
-                            </span>
-                          )}
-                          {devs.length > 0 && (
-                            <span className="px-2 py-0.5 text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
-                              DEV. ({devs.length})
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs text-zinc-600 truncate">
-                          Mesero: <b>{o.mesero_nombre || o.cajero_nombre}</b>
-                          {o.cliente_nombre ? ` · Cliente: ${o.cliente_nombre}` : ''}
-                        </div>
-                        <div className="text-[11px] text-zinc-400">
-                          {o.metodo_pago} · Pagado: {formatColombiaTime(o.pagado_at || o.closed_at || o.created_at)}
-                          {(() => {
-                            const dur = formatElapsedDuration(o.created_at, o.pagado_at || o.closed_at);
-                            return dur ? (
-                              <span className="ml-1.5 text-amber-700 font-semibold">· ⏱ {dur}</span>
-                            ) : null;
-                          })()}
-                        </div>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <div className="font-extrabold text-sm tabular-nums text-zinc-950">
-                          {isConsumo ? '$0 (Ref ' + formatMoney(o.subtotal_bruto || o.gran_total) + ')' : formatMoney(o.gran_total)}
-                        </div>
-                        {Number(o.propina || 0) > 0 && (
-                          <div className="text-[11px] font-semibold text-emerald-700 tabular-nums">
-                            +{formatMoney(o.propina)} prop.
-                          </div>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
         </div>
       )}
 

@@ -4494,8 +4494,8 @@ export default function PosAppShell({
           })}
         </nav>
 
-        {/* Navegación Escritorio (en monitores ajustados queda en fila inferior completa; en pantallas anchas en la fila única) */}
-        <nav className="hidden lg:flex flex-wrap items-center border border-zinc-300 bg-white w-full 2xl:w-auto lg:order-3 2xl:order-2 min-w-0">
+        {/* Navegación Escritorio (siempre debajo de la fila superior con Salir, sin importar el zoom) */}
+        <nav className="hidden lg:flex flex-wrap items-center border border-zinc-300 bg-white w-full lg:order-3 min-w-0">
           {navModules.map((tab, navIdx) => {
             const Icon = tab.icon;
             const active = activeTab === tab.key;
@@ -4536,7 +4536,7 @@ export default function PosAppShell({
           })}
         </nav>
 
-        <div className="hidden lg:flex items-center gap-1.5 text-xs relative lg:order-2 2xl:order-3 ml-auto shrink-0">
+        <div className="hidden lg:flex items-center gap-1.5 text-xs relative lg:order-2 ml-auto shrink-0">
           <button
             type="button"
             onClick={() => void syncBidirectionalWithCloud()}
