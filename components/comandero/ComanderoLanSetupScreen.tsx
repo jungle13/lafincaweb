@@ -254,7 +254,7 @@ export default function ComanderoLanSetupScreen({
             <div className={`font-mono text-[10px] font-bold uppercase tracking-[0.14em] ${t.micro}`}>
               VINCULACIÓN RÁPIDA
             </div>
-            <h1 className="text-base font-bold">Vincular este Celular a La Finca</h1>
+            <h1 className="text-base font-bold">Vincular este Celular a ELIANA POS</h1>
             <p className={`text-xs ${t.muted}`}>
               Funciona con datos móviles (4G/5G) o cualquier red Wi-Fi. Solo elige la comandera e ingresa su contraseña.
             </p>
@@ -270,7 +270,7 @@ export default function ComanderoLanSetupScreen({
           {loadingList ? (
             <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs">
               <Loader2 className="w-6 h-6 animate-spin" />
-              <span className={t.muted}>Cargando comanderas de La Finca...</span>
+              <span className={t.muted}>Cargando comanderas disponibles...</span>
             </div>
           ) : (
             <form onSubmit={(e) => void handleBindSubmit(e)} className="space-y-3.5">

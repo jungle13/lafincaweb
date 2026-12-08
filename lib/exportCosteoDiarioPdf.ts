@@ -598,7 +598,7 @@ export function generateCosteoDiarioPdf({
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(...PDF_COLORS.textMuted);
-    doc.text('La Finca — Sistema de Costeo e Inventario', marginX, LETTER_HEIGHT - 7.5);
+    doc.text(`${companyName || 'ELIANA'} — Sistema de Costeo e Inventario`, marginX, LETTER_HEIGHT - 7.5);
     doc.text(`Página ${i} de ${totalPages}`, LETTER_WIDTH - marginX, LETTER_HEIGHT - 7.5, { align: 'right' });
   }
 

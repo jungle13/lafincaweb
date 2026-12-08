@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { formatMoney } from '@/lib/formatters';
+import { getCachedCompanyDisplayName } from '@/lib/empresaConfig';
 
 export type TipoMedida = 'KGS' | 'UNIDADES' | 'KGS_Y_UNIDADES' | 'PAQUETES';
 
@@ -46,7 +47,7 @@ export function generateCatalogoPdf({
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.setTextColor(15, 23, 42); // slate-900
-  doc.text('RESTAURANTE LA FINCA CHOCLOS Y ASADOS', marginX, 13);
+  doc.text(getCachedCompanyDisplayName().toUpperCase(), marginX, 13);
 
   doc.setFontSize(9.5);
   doc.setFont('helvetica', 'bold');
@@ -258,7 +259,7 @@ export function generateCatalogoPdf({
       doc.setFontSize(7);
       doc.setTextColor(148, 163, 184);
       doc.text(str, pageWidth - marginX, pageHeight - 6, { align: 'right' });
-      doc.text('Restaurante La Finca - Software de Control Operativo y Costeo de Carnes e Insumos', marginX, pageHeight - 6);
+      doc.text(`${getCachedCompanyDisplayName()} — ELIANA Suite de Costeo e Inventario`, marginX, pageHeight - 6);
     },
     margin: { top: 10, right: marginX, bottom: 20, left: marginX },
   });

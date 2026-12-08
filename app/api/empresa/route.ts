@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
-import { DEFAULT_EMPRESA_CONFIG } from '@/lib/empresaConfig';
+import { DEFAULT_EMPRESA_CONFIG, normalizeEmpresaConfig } from '@/lib/empresaConfig';
 import { computeNitCheckDigit } from '@/lib/colombianTaxEngine';
 
 export const dynamic = 'force-dynamic';
@@ -27,11 +27,7 @@ export async function GET() {
 
     return NextResponse.json({
       success: true,
-      empresa: {
-        ...DEFAULT_EMPRESA_CONFIG,
-        ...data,
-        impuesto_pct: Number(data.impuesto_pct ?? DEFAULT_EMPRESA_CONFIG.impuesto_pct),
-      },
+      empresa: normalizeEmpresaConfig(data),
     });
   } catch {
     return NextResponse.json({ success: true, empresa: DEFAULT_EMPRESA_CONFIG });
@@ -55,7 +51,11 @@ export async function PUT(req: NextRequest) {
     const body = await req.json();
     const cleanNit = String(body?.nit || '').trim();
     const dv = String(body?.digito_verificacion || '').trim() || computeNitCheckDigit(cleanNit);
-    const payload = {
+    const principiosList = Array.isArray(body?.opciones_principio_menu)
+      ? body.opciones_principio_menu.map((item: unknown) => String(item || '').trim()).filter(Boolean)
+      : undefined;
+
+    const payload: Record<string, unknown> = {
       id: 1,
       nombre_comercial: String(body?.nombre_comercial || DEFAULT_EMPRESA_CONFIG.nombre_comercial).trim(),
       razon_social: String(body?.razon_social || body?.nombre_comercial || DEFAULT_EMPRESA_CONFIG.nombre_comercial).trim(),
@@ -74,9 +74,17 @@ export async function PUT(req: NextRequest) {
       direccion: String(body?.direccion || '').trim(),
       telefono: String(body?.telefono || '').trim(),
       logo_url: String(body?.logo_url || '').trim(),
+      logo_empresa_claro_url: String(body?.logo_empresa_claro_url || '').trim(),
+      logo_empresa_oscuro_url: String(body?.logo_empresa_oscuro_url || '').trim(),
       impuesto_nombre: String(body?.impuesto_nombre || 'Impoconsumo').trim(),
       impuesto_pct: Number(body?.impuesto_pct ?? 8),
       moneda: String(body?.moneda || 'COP').trim(),
+      giro_negocio: String(body?.giro_negocio || 'RESTAURANTE').trim(),
+      lema_fiscal: String(body?.lema_fiscal || '').trim(),
+      mensaje_pie_ticket: String(body?.mensaje_pie_ticket || 'Gracias por su compra').trim(),
+      saludo_whatsapp_crm: String(body?.saludo_whatsapp_crm || '').trim(),
+      habilitar_menu_compuesto: body?.habilitar_menu_compuesto !== false,
+      ...(principiosList !== undefined ? { opciones_principio_menu: principiosList } : {}),
       updated_at: new Date().toISOString(),
     };
 

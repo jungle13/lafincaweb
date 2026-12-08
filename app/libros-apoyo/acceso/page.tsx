@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Wallet, Lock, User, ArrowRight, Loader2, ShieldCheck, AlertCircle } from 'lucide-react';
+import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 
 export default function AccesoCajeroPage() {
   const router = useRouter();
@@ -59,12 +60,7 @@ export default function AccesoCajeroPage() {
         {/* Cabecera */}
         <div className="bg-[#050811] p-6 text-white text-center space-y-3">
           <div className="flex items-center justify-center">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/rf2.png"
-              alt="La Finca Choclos y Asados"
-              className="h-10 w-auto object-contain mx-auto filter drop-shadow-[0_2px_4px_rgba(0,0,0,0.6)]"
-            />
+            <ElianaBrandLogo theme="dark" size="md" />
           </div>
           <div>
             <h1 className="text-base font-bold tracking-tight text-white">
@@ -167,7 +163,7 @@ export default function AccesoCajeroPage() {
         <div className="p-3 bg-slate-100 border-t border-slate-200 text-center">
           <p className="text-[10px] text-slate-500 flex items-center justify-center gap-1 font-medium">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Módulo de Control de Efectivo y Caja Menor • La Finca</span>
+            <span>Módulo de Control de Efectivo y Caja Menor • ELIANA Suite</span>
           </p>
         </div>
       </div>

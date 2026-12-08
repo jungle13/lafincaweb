@@ -173,7 +173,11 @@ export function exportReportToPdf(data: ReportPayload): void {
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13.5);
-  doc.text('RESTAURANTE CHOCLOS Y ASADOS LA FINCA — CONTABILIDAD', 14, 11);
+  const empresaHeader =
+    String((data as unknown as { empresa?: { razon_social?: string; nombre_comercial?: string } })?.empresa?.razon_social ||
+      (data as unknown as { empresa?: { nombre_comercial?: string } })?.empresa?.nombre_comercial ||
+      'ELIANA SUITE').trim().toUpperCase();
+  doc.text(`${empresaHeader} — CONTABILIDAD`, 14, 11);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.text(`${title}  |  Nivel: ${filtros.nivel}`, 14, 18);

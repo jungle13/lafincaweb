@@ -72,15 +72,18 @@ export interface ElianaPosConfig {
   escalaInterfazModo?: 'AUTO' | 'MANUAL';
   escalaInterfazPct?: number;
   mostrarAtajosTeclado?: boolean;
+
+  // 7. Opciones Dinámicas de Menú Compuesto (sincronizado desde empresa_config)
+  opcionesPrincipioMenu?: string[];
 }
 
 export const POS_CONFIG_STORAGE_KEY = 'eliana_pos_terminal_config_v1';
 
 export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
-  nombreComercial: 'CHOCLOS Y ASADOS LA FINCA',
-  subtituloComercial: 'RESPONSABLE IMPUESTO AL CONSUMO',
-  nit: '901.364.338-4',
-  direccion: 'CARRERA 72 No. 13-04',
+  nombreComercial: 'MI EMPRESA',
+  subtituloComercial: '',
+  nit: '',
+  direccion: '',
   telefono: '',
   mensajePieTicket: '¡Gracias por su compra!',
 
@@ -120,6 +123,7 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
   escalaInterfazModo: 'AUTO',
   escalaInterfazPct: 100,
   mostrarAtajosTeclado: true,
+  opcionesPrincipioMenu: [],
 };
 
 export function getPresetForGiro(giro: GiroNegocio): Partial<ElianaPosConfig> {
@@ -203,4 +207,40 @@ export function saveElianaPosConfig(config: ElianaPosConfig): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+export function syncEmpresaToPosConfig(emp: {
+  nombre_comercial?: string;
+  lema_fiscal?: string;
+  subtitulo?: string;
+  nit?: string;
+  direccion?: string;
+  telefono?: string;
+  mensaje_pie_ticket?: string;
+  impuesto_nombre?: string;
+  impuesto_pct?: number;
+  giro_negocio?: string;
+  opciones_principio_menu?: string[];
+}): ElianaPosConfig {
+  const current = loadElianaPosConfig();
+  const next: ElianaPosConfig = {
+    ...current,
+    nombreComercial: String(emp.nombre_comercial || '').trim() || current.nombreComercial,
+    subtituloComercial:
+      String(emp.lema_fiscal || emp.subtitulo || '').trim() || current.subtituloComercial,
+    nit: String(emp.nit || '').trim() || current.nit,
+    direccion: String(emp.direccion || '').trim() || current.direccion,
+    telefono: String(emp.telefono || '').trim() || current.telefono,
+    mensajePieTicket:
+      String(emp.mensaje_pie_ticket || '').trim() || current.mensajePieTicket,
+    nombreImpuesto: String(emp.impuesto_nombre || '').trim() || current.nombreImpuesto,
+    porcentajeImpuesto: Number.isFinite(Number(emp.impuesto_pct))
+      ? Number(emp.impuesto_pct)
+      : current.porcentajeImpuesto,
+    opcionesPrincipioMenu: Array.isArray(emp.opciones_principio_menu)
+      ? emp.opciones_principio_menu.map((s) => String(s || '').trim()).filter(Boolean)
+      : current.opcionesPrincipioMenu,
+  };
+  saveElianaPosConfig(next);
+  return next;
 }

@@ -70,7 +70,7 @@ export function formatLongSpanishDate(dateStr: string): string {
  */
 export function generateInventarioConsolidadoPdf({
   sheet,
-  companyName = 'RESTAURANTE CHOCLOS Y ASADOS LA FINCA',
+  companyName = 'ELIANA SUITE',
   reportTitle = 'INFORME DE INVENTARIO Y CIERRES (BODEGA Y COCINA)'
 }: ExportPdfOptions): jsPDF {
   const doc = new jsPDF({

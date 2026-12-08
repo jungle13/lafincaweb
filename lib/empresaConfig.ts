@@ -1,21 +1,41 @@
 export interface EmpresaConfig {
   id: number;
   nombre_comercial: string;
+  razon_social?: string;
   pos_nombre: string;
   subtitulo: string;
   propietario: string;
   nit: string;
+  digito_verificacion?: string;
+  tipo_persona?: string;
+  regimen_tributario?: string;
+  es_agente_retenedor?: boolean;
+  iva_compras_mayor_valor_costo?: boolean;
+  uvt_vigente?: number;
+  tarifa_reteica_por_mil?: number;
+  capital_inicial_patrimonio?: number;
   direccion: string;
   telefono: string;
   logo_url: string;
+  logo_empresa_claro_url?: string;
+  logo_empresa_oscuro_url?: string;
   impuesto_nombre: string;
   impuesto_pct: number;
   moneda: string;
+  giro_negocio?: string;
+  lema_fiscal?: string;
+  mensaje_pie_ticket?: string;
+  saludo_whatsapp_crm?: string;
+  habilitar_menu_compuesto?: boolean;
+  opciones_principio_menu?: string[];
 }
+
+export const EMPRESA_CACHE_STORAGE_KEY = 'eliana_empresa_config_cache_v1';
 
 export const DEFAULT_EMPRESA_CONFIG: EmpresaConfig = {
   id: 1,
   nombre_comercial: process.env.NEXT_PUBLIC_EMPRESA_NOMBRE || 'ELIANA',
+  razon_social: process.env.NEXT_PUBLIC_EMPRESA_RAZON_SOCIAL || '',
   pos_nombre: process.env.NEXT_PUBLIC_POS_NOMBRE || 'ELIANA POS',
   subtitulo: process.env.NEXT_PUBLIC_EMPRESA_SUBTITULO || 'Sistema de Gestión y Costeo',
   propietario: process.env.NEXT_PUBLIC_EMPRESA_PROPIETARIO || '',
@@ -23,10 +43,78 @@ export const DEFAULT_EMPRESA_CONFIG: EmpresaConfig = {
   direccion: process.env.NEXT_PUBLIC_EMPRESA_DIRECCION || '',
   telefono: process.env.NEXT_PUBLIC_EMPRESA_TELEFONO || '',
   logo_url: '',
+  logo_empresa_claro_url: '',
+  logo_empresa_oscuro_url: '',
   impuesto_nombre: 'Impoconsumo',
   impuesto_pct: 8,
   moneda: 'COP',
+  giro_negocio: 'RESTAURANTE',
+  lema_fiscal: '',
+  mensaje_pie_ticket: 'Gracias por su compra',
+  saludo_whatsapp_crm:
+    'Hola {cliente}, te saludamos de {empresa}. Compartimos nuestro catálogo y menú para pedidos.',
+  habilitar_menu_compuesto: true,
+  opciones_principio_menu: [],
 };
+
+export function normalizeEmpresaConfig(raw?: Partial<EmpresaConfig> | null): EmpresaConfig {
+  const merged: EmpresaConfig = {
+    ...DEFAULT_EMPRESA_CONFIG,
+    ...(raw || {}),
+    impuesto_pct: Number(raw?.impuesto_pct ?? DEFAULT_EMPRESA_CONFIG.impuesto_pct),
+    habilitar_menu_compuesto: raw?.habilitar_menu_compuesto !== false,
+    opciones_principio_menu: Array.isArray(raw?.opciones_principio_menu)
+      ? raw.opciones_principio_menu.map((item) => String(item || '').trim()).filter(Boolean)
+      : DEFAULT_EMPRESA_CONFIG.opciones_principio_menu,
+  };
+  return merged;
+}
+
+export function loadCachedEmpresaConfig(): EmpresaConfig {
+  if (typeof window === 'undefined') return DEFAULT_EMPRESA_CONFIG;
+  try {
+    const raw = localStorage.getItem(EMPRESA_CACHE_STORAGE_KEY);
+    if (!raw) return DEFAULT_EMPRESA_CONFIG;
+    return normalizeEmpresaConfig(JSON.parse(raw) as Partial<EmpresaConfig>);
+  } catch {
+    return DEFAULT_EMPRESA_CONFIG;
+  }
+}
+
+export function saveCachedEmpresaConfig(cfg: Partial<EmpresaConfig> | null | undefined): EmpresaConfig {
+  const normalized = normalizeEmpresaConfig(cfg);
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(EMPRESA_CACHE_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // Ignorar errores de cuota
+    }
+  }
+  return normalized;
+}
+
+export function getCachedCompanyDisplayName(): string {
+  const cfg = loadCachedEmpresaConfig();
+  return (
+    String(cfg.razon_social || '').trim() ||
+    String(cfg.nombre_comercial || '').trim() ||
+    'ELIANA SUITE'
+  );
+}
+
+export function formatCrmWhatsappGreeting(
+  empresa: Pick<EmpresaConfig, 'nombre_comercial' | 'saludo_whatsapp_crm'>,
+  clientName?: string | null
+): string {
+  const cliente = String(clientName || '').trim() || 'estimado cliente';
+  const nombreEmpresa = String(empresa.nombre_comercial || '').trim() || 'nuestro equipo';
+  const template =
+    String(empresa.saludo_whatsapp_crm || '').trim() ||
+    'Hola {cliente}, te saludamos de {empresa}. Compartimos nuestro catálogo para pedidos y eventos.';
+  return template
+    .replace(/\{cliente\}/gi, cliente)
+    .replace(/\{empresa\}/gi, nombreEmpresa);
+}
 
 export function isTauriDesktop(): boolean {
   if (typeof window === 'undefined') return false;

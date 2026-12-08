@@ -59,7 +59,7 @@ export default function ImportarConteosModal({
       dropzoneTitle="Arrastra aquí el archivo .txt de Conteos Diarios"
       dropzoneSubtitle="o haz clic para buscarlo en tu computador"
       promptTitle="¿Tienes fotos de planillas físicas? Usa este Prompt de IA"
-      promptDescription="Copia este prompt y pégalo en ChatGPT, Claude o Gemini adjuntando las fotos de los conteos. La IA organizará las 7 hojas en el formato oficial de La Finca para que arrastres el archivo resultante aquí."
+      promptDescription="Copia este prompt y pégalo en ChatGPT, Claude o Gemini adjuntando las fotos de los conteos. La IA organizará las 7 hojas en el formato oficial de ELIANA Suite para que arrastres el archivo resultante aquí."
       promptTemplate={PROMPT_IMPORTAR_CONTEOS}
       onFileContent={handleFileContent}
       isProcessing={isProcessing}

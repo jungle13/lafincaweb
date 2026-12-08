@@ -102,7 +102,9 @@ export async function POST(req: Request) {
       // 1.1. Menú Principal
       if (action === 'menu_principal') {
         await supabase.from('telegram_borradores_ingesta').delete().eq('chat_id', chatId);
-        const welcome = `🥩 *Panel Operativo • Restaurante La Finca*
+        const { data: empRow } = await supabase.from('empresa_config').select('nombre_comercial').eq('id', 1).maybeSingle();
+        const empName = String(empRow?.nombre_comercial || 'ELIANA Suite').trim();
+        const welcome = `🥩 *Panel Operativo • ${empName}*
 
 Selecciona una opción rápida para consultar datos en tiempo real o registrar consumos del día:`;
         await responderNuevoMensaje(chatId, welcome, getMenuPrincipalKeyboard());
@@ -559,8 +561,10 @@ Los datos ya están disponibles en el módulo de Ventas y el panel de Auditoría
     const normText = text.toLowerCase();
     if (['/start', '/menu', 'menu', 'menú', 'hola', 'buenas', 'inicio'].includes(normText)) {
       await supabase.from('telegram_borradores_ingesta').delete().eq('chat_id', chatId);
+      const { data: empRow } = await supabase.from('empresa_config').select('nombre_comercial').eq('id', 1).maybeSingle();
+      const empName = String(empRow?.nombre_comercial || 'ELIANA Suite').trim();
 
-      const welcome = `🥩 *¡Hola ${sender.first_name}! Bienvenido al Asistente de La Finca.*
+      const welcome = `🥩 *¡Hola ${sender.first_name}! Bienvenido al Asistente de ${empName}.*
 
 Toca una de las siguientes opciones para consultar la información en tiempo real o registrar consumos del día:`;
 
@@ -609,7 +613,7 @@ Toca una de las siguientes opciones para consultar la información en tiempo rea
 export async function GET() {
   return NextResponse.json({
     status: 'online',
-    servicio: 'La Finca Telegram Bot Webhook & Menu Interactivo',
+    servicio: 'ELIANA Telegram Bot Webhook & Menu Interactivo',
     timestamp: new Date().toISOString(),
   });
 }

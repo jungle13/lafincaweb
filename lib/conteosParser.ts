@@ -405,8 +405,8 @@ export function parseConteosTxt(
 /**
  * Prompt oficial estandarizado para que cualquier IA procese fotos de planillas físicas
  */
-export const PROMPT_IMPORTAR_CONTEOS = `Eres un asistente experto en digitalización de inventarios y conteos físicos del restaurante campestre "La Finca".
-Tu misión es recibir fotos o transcripciones de planillas físicas diarias de conteos y generar UN ÚNICO archivo de texto plano (.txt) perfectamente estructurado y estandarizado para el sistema contable de La Finca.
+export const PROMPT_IMPORTAR_CONTEOS = `Eres un asistente experto en digitalización de inventarios y conteos físicos empresariales.
+Tu misión es recibir fotos o transcripciones de planillas físicas diarias de conteos y generar UN ÚNICO archivo de texto plano (.txt) perfectamente estructurado y estandarizado para el sistema contable ELIANA Suite.
 
 INSTRUCCIONES CLAVE:
 1. Extrae los conteos de cada foto y organízalos estrictamente en las siguientes 7 secciones operativas:
@@ -437,7 +437,7 @@ INSTRUCCIONES CLAVE:
    - Papas a la francesa | 15.0 | Kg | Bolsas congelador
 
 4. REGLAS DE NOMBRES Y UNIDADES:
-   - Usa los nombres canónicos del catálogo de La Finca:
+   - Usa los nombres canónicos del catálogo oficial del establecimiento:
      * Carnes: "Punta de anca res", "Lomo de caracho (Churrasco)", "Baby beef (Lomo viche)", "Sobrebarriga delgada", "Costilla San Luis cerdo", "Costilla ahumada de cerdo", "Tocino / Chicharrón cocina", "Chorizo Paisa tradicional", "Chorizo de pollo", "Rellena / Morcilla tradicional", "Lengua de res", "Filete de pechuga pollo", "Pollo entero / Presas (Sancocho/Tamal)", "Trucha arcoíris entera", "Tilapia roja fresca entera", "Salmón premium (Filete)", "Camarón precocido de cultivo".
      * Fruver/Verduras: "Tomate chonto", "Cebolla cabezona", "Cebolla larga", "Plátano maduro", "Plátano verde", "Yuca", "Papa criolla", "Papa pastusa", "Papas a la francesa", "Zanahoria", "Pimentón rojo", "Lechuga Batavia", "Repollo morado", "Limón Tahití", "Aguacate papelillo", "Cilantro", "Mazorca choclo".
      * Abarrotes y Lácteos: "Huevos frescos AA", "Leche entera institucional", "Arroz blanco institucional", "Aceite vegetal 20L", "Mazamorra con leche / Maíz peto".
@@ -446,7 +446,7 @@ INSTRUCCIONES CLAVE:
 
 5. PLANTILLA EXACTA A GENERAR (Devuelve solo este texto plano):
 ======================================================================
-HOJA DE COSTEO DIARIO - IMPORTACIÓN DE CONTEOS LA FINCA
+HOJA DE COSTEO DIARIO - IMPORTACIÓN DE CONTEOS ELIANA SUITE
 ======================================================================
 FECHA: YYYY-MM-DD
 OBSERVACIONES: Conteo oficial extraído de planillas físicas

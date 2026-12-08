@@ -57,8 +57,10 @@ import {
   DEFAULT_ELIANA_POS_CONFIG,
   loadElianaPosConfig,
   saveElianaPosConfig,
+  syncEmpresaToPosConfig,
   type ElianaPosConfig,
 } from '@/lib/posConfig';
+import { saveCachedEmpresaConfig } from '@/lib/empresaConfig';
 import {
   enqueueThermalPrintJob,
   lanAckPendingOps,
@@ -493,6 +495,21 @@ export default function PosAppShell({
     });
   }, []);
   const [domiciliarioTargetOrden, setDomiciliarioTargetOrden] = useState<PosOrden | null>(null);
+  useEffect(() => {
+    let active = true;
+    posFetch('/api/empresa', { cache: 'no-store', timeoutMs: 4500 })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !d?.empresa) return;
+        const emp = saveCachedEmpresaConfig(d.empresa);
+        const synced = syncEmpresaToPosConfig(emp);
+        setPosConfig(synced);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [domiciliarioDraftName, setDomiciliarioDraftName] = useState('');
 
   const [cashFlowModal, setCashFlowModal] = useState<'ENTRADA' | 'SALIDA' | null>(null);

@@ -60,7 +60,7 @@ export function getTransportBadgeInfo(
     return { dotClass: 'bg-emerald-500', label: `Wi-Fi Local · ${hostLabel}` };
   }
   if (transport === 'CLOUD_CONNECTED') {
-    return { dotClass: 'bg-emerald-500', label: 'Conectado · Nube La Finca' };
+    return { dotClass: 'bg-emerald-500', label: 'Conectado · Nube ELIANA' };
   }
   if (transport === 'RESTAURANT_OFFLINE') {
     return { dotClass: 'bg-amber-500', label: 'Caja Principal sin internet' };

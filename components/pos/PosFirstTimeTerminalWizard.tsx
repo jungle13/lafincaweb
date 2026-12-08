@@ -138,7 +138,7 @@ export default function PosFirstTimeTerminalWizard({
       setCatalogError(
         err instanceof Error
           ? err.message
-          : 'Sin conexión con el servidor de La Finca. Verifica tu acceso a internet para el seteo inicial.'
+          : 'Sin conexión con el servidor ELIANA. Verifica tu acceso a internet para el seteo inicial.'
       );
     } finally {
       setLoadingCatalog(false);
@@ -345,7 +345,7 @@ export default function PosFirstTimeTerminalWizard({
         ) : loadingCatalog ? (
           <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-zinc-500">
             <Loader2 className="w-6 h-6 animate-spin text-zinc-700" />
-            <span>Conectando con La Finca para cargar las terminales...</span>
+            <span>Conectando con ELIANA para cargar las terminales...</span>
           </div>
         ) : catalogError ? (
           <div className="space-y-4">

@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import './desktop.css';
 import localManifestJson from '@/config/pos-release-manifest.json';
 import PosAppShell from '@/components/pos/PosAppShell';
+import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import ElianaDesktopHub from '@/components/pos/ElianaDesktopHub';
 import ElianaLauncherSettingsModal from '@/components/pos/ElianaLauncherSettingsModal';
 import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
@@ -498,12 +499,9 @@ function DesktopAuthGate() {
         </button>
       </div>
       <div className="bg-white border border-[#E4E4E7] max-w-sm w-full p-6 space-y-4">
-        <div className="text-center space-y-1">
-          <div className="inline-flex items-center gap-2">
-            <span className="text-xl font-black tracking-[0.14em] text-[#111111]">ELIANA</span>
-            <span className="px-2 py-0.5 bg-[#1D4ED8] text-white font-mono text-[10px] font-bold">
-              SUITE
-            </span>
+        <div className="text-center space-y-2">
+          <div className="flex items-center justify-center">
+            <ElianaBrandLogo theme="light" size="md" />
           </div>
           <p className="text-xs text-[#52525B]">
             Terminal de Escritorio Autónoma (Online &amp; Red Local LAN)

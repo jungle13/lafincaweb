@@ -39,7 +39,9 @@ import {
   formatDurationHMS,
   getTerminalCajaNombre,
   isTauriDesktop,
+  saveCachedEmpresaConfig,
 } from '@/lib/empresaConfig';
+import { syncEmpresaToPosConfig } from '@/lib/posConfig';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import { canUserAccessPath } from '@/lib/rbacPermissions';
 import { hasFullSuiteAccess } from '@/lib/suiteAccess';
@@ -327,8 +329,10 @@ export default function WelcomePage() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (d?.empresa) {
-          setEmpresa(d.empresa);
-          setEmpresaForm(d.empresa);
+          const emp = saveCachedEmpresaConfig(d.empresa);
+          syncEmpresaToPosConfig(emp);
+          setEmpresa(emp);
+          setEmpresaForm(emp);
         }
       })
       .catch(() => {});
@@ -424,8 +428,10 @@ export default function WelcomePage() {
       if (!res.ok || !data?.success) {
         setEmpresaMsg(data?.error || 'No se pudo guardar.');
       } else {
-        setEmpresa(data.empresa);
-        setEmpresaForm(data.empresa);
+        const emp = saveCachedEmpresaConfig(data.empresa);
+        syncEmpresaToPosConfig(emp);
+        setEmpresa(emp);
+        setEmpresaForm(emp);
         setShowEmpresaModal(false);
       }
     } catch {

@@ -9,6 +9,7 @@ import {
   type ModeloBascula,
   type ModeloCajon,
 } from '@/lib/posConfig';
+import { loadCachedEmpresaConfig, saveCachedEmpresaConfig } from '@/lib/empresaConfig';
 import {
   authorizeWindowsFirewallLan4545,
   checkLanHealth,
@@ -294,6 +295,40 @@ export default function PosTerminalSettingsModal({
                     className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md font-bold"
                   />
                 </div>
+                <div className="col-span-2">
+                  <label className="font-semibold text-zinc-700 block mb-1">
+                    Régimen / Lema Fiscal en Ticket (ej. RESPONSABLE IMPUESTO AL CONSUMO)
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.subtituloComercial}
+                    onChange={(e) => setDraft({ ...draft, subtituloComercial: e.target.value })}
+                    placeholder="Opcional"
+                    className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md"
+                  />
+                </div>
+                {(draft.giro === 'RESTAURANTE' || draft.giro === 'HIBRIDO') && (
+                  <div className="col-span-2">
+                    <label className="font-semibold text-zinc-700 block mb-1">
+                      Opciones Rápidas de Principio / Acompañamientos (separadas por coma, editables por empresa)
+                    </label>
+                    <input
+                      type="text"
+                      value={(draft.opcionesPrincipioMenu || []).join(', ')}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          opcionesPrincipioMenu: e.target.value
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                      placeholder="Ej. Frijoles, Lentejas, Garbanzos, Arveja..."
+                      className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md"
+                    />
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -604,6 +639,26 @@ export default function PosTerminalSettingsModal({
             <button
               onClick={() => {
                 void syncLanNodeConfigToRust(draft);
+                const cachedEmp = loadCachedEmpresaConfig();
+                const mergedEmp = saveCachedEmpresaConfig({
+                  ...cachedEmp,
+                  nombre_comercial: draft.nombreComercial,
+                  nit: draft.nit,
+                  direccion: draft.direccion,
+                  telefono: draft.telefono,
+                  lema_fiscal: draft.subtituloComercial,
+                  mensaje_pie_ticket: draft.mensajePieTicket,
+                  impuesto_nombre: draft.nombreImpuesto,
+                  impuesto_pct: draft.porcentajeImpuesto,
+                  giro_negocio: draft.giro,
+                  opciones_principio_menu: draft.opcionesPrincipioMenu || [],
+                });
+                void posFetch('/api/empresa', {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(mergedEmp),
+                  timeoutMs: 4000,
+                }).catch(() => {});
                 onSave(draft);
                 onClose();
               }}

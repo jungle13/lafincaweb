@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ArrowLeft, Ban, Printer } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
+import { getCachedCompanyDisplayName } from '@/lib/empresaConfig';
 
 export default function ComprobanteEgresoDetallePage() {
   const params = useParams<{ id: string }>();
@@ -115,7 +116,7 @@ export default function ComprobanteEgresoDetallePage() {
         <div className="flex items-start justify-between border-b border-zinc-200 pb-4">
           <div>
             <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">
-              Restaurante Choclos y Asados La Finca
+              {getCachedCompanyDisplayName()}
             </div>
             <h1 className="text-xl font-extrabold text-zinc-950">Comprobante de Egreso {ce.consecutivo}</h1>
             <div className="text-xs text-zinc-600 mt-1">

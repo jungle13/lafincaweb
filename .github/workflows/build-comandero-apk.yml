@@ -11,6 +11,7 @@ on:
       - 'lib/comanderoLanClient.ts'
       - 'vite.comandero.config.ts'
       - 'capacitor.config.ts'
+      - 'public/brand/**'
       - 'android/**'
       - '.github/workflows/build-comandero-apk.yml'
 

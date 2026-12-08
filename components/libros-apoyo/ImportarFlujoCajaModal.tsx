@@ -44,7 +44,7 @@ interface Props {
   onSuccess: (count: number) => void;
 }
 
-export const AI_PROMPT_FLUJO_CAJA = `Actúa como un experto contable y auditor de caja menor para restaurantes. Analiza la(s) foto(s), imagen(es) o apuntes del cuaderno de caja menor, notas de gastos, recibos y cuadres diarios adjuntos, y genera un archivo de texto plano (.txt) estructurado para el sistema "La Finca Costeo e Inventario".
+export const AI_PROMPT_FLUJO_CAJA = `Actúa como un experto contable y auditor de caja menor. Analiza la(s) foto(s), imagen(es) o apuntes del cuaderno de caja menor, notas de gastos, recibos y cuadres diarios adjuntos, y genera un archivo de texto plano (.txt) estructurado para el sistema "ELIANA Costeo e Inventario".
 
 REGLAS DE EXTRACCIÓN:
 1. Puedes procesar UN solo flujo de caja (un día) o MÚLTIPLES flujos de caja (varios días) en el mismo archivo.

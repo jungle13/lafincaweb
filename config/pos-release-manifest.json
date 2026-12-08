@@ -1,10 +1,10 @@
 {
-  "appVersion": "2.1.6",
-  "publishedAt": "2026-12-07",
+  "appVersion": "2.1.7",
+  "publishedAt": "2026-12-08",
   "releaseNotes": [
-    "Menú del Día corregido: Porc principio conserva las opciones amarillas en comentarios y persiste la etiqueta Menú del Día en POS, CRM y Móvil",
-    "F1 minimalista con buscador inteligente autocompletable, header anti-solapamiento, Modo Oscuro de alto contraste y Configuración a pantalla completa",
-    "F5 Ventas con filtros colapsables, detalle bajo demanda, navegación 2D y Anular Ticket autorizado (Eliana/Arturo/Jackeline); botón único de cajón en Corte"
+    "Nueva identidad visual oficial ELIANA POS adaptativa (logo claro en modo oscuro y logo oscuro en modo claro) en Web, Windows (.exe/.msi) y Android (.apk)",
+    "Arquitectura 100% modular multi-empresa gobernada desde base de datos (empresa_config + sincronización offline hacia tickets térmicos, PDFs, Menú del Día, CRM e IA)",
+    "Regeneración de íconos nativos de escritorio Windows y app móvil Android ELIANA Comandero"
   ],
   "modules": {
     "POS": {
@@ -17,10 +17,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.1.6",
-      "updatedAt": "2026-12-07",
+      "version": "2.1.7",
+      "updatedAt": "2026-12-08",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
-      "changelog": "Buscador inteligente en F1, Modo Oscuro de alto contraste, Configuración pantalla completa y Anulación directa en F5."
+      "changelog": "Logos oficiales ELIANA POS (modo claro/oscuro), ícono nativo actualizado y datos de empresa 100% modulares desde base de datos."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",

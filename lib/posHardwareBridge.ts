@@ -18,32 +18,31 @@ import {
   wrapWords,
 } from '@/lib/thermal58Layout';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
+import { loadCachedEmpresaConfig } from '@/lib/empresaConfig';
 
 export function buildOfficialThermalHeader(cfg: ElianaPosConfig, cols: number): string[] {
+  const emp = loadCachedEmpresaConfig();
   const rawName = String(cfg.nombreComercial || '').trim();
   const nombreEmpresa =
-    !rawName || rawName.toUpperCase() === 'ELIANA POS'
-      ? 'CHOCLOS Y ASADOS LA FINCA'
+    !rawName || rawName.toUpperCase() === 'ELIANA POS' || rawName.toUpperCase() === 'MI EMPRESA'
+      ? String(emp.nombre_comercial || '').trim() || 'ELIANA POS'
       : rawName;
-  const nit = String(cfg.nit || '').trim() || '901.364.338-4';
-  const direccion = String(cfg.direccion || '').trim() || 'CARRERA 72 No. 13-04';
-  const telefono = String(cfg.telefono || '').trim();
+  const nit = String(cfg.nit || emp.nit || '').trim();
+  const direccion = String(cfg.direccion || emp.direccion || '').trim();
+  const telefono = String(cfg.telefono || emp.telefono || '').trim();
   const rawSub = String(cfg.subtituloComercial || '').trim();
   const regimen =
     !rawSub || rawSub.toUpperCase() === 'PUNTO DE VENTA'
-      ? 'RESPONSABLE IMPUESTO AL CONSUMO'
+      ? String(emp.lema_fiscal || emp.subtitulo || '').trim()
       : rawSub;
 
   return [
     ...centerWrapped('ELIANA POS', cols),
-    ...centerWrapped(nombreEmpresa, cols),
-    ...centerWrapped(`NIT: ${nit}`, cols),
-    ...centerWrapped(direccion, cols),
+    ...(nombreEmpresa.toUpperCase() !== 'ELIANA POS' ? centerWrapped(nombreEmpresa, cols) : []),
+    ...(nit ? centerWrapped(`NIT: ${nit}`, cols) : []),
+    ...(direccion ? centerWrapped(direccion, cols) : []),
     ...(telefono ? centerWrapped(`Tel: ${telefono}`, cols) : []),
-    ...centerWrapped(regimen, cols),
-    ...(!regimen.toUpperCase().includes('IMPUESTO AL CONSUMO')
-      ? centerWrapped('RESPONSABLE IMPUESTO AL CONSUMO', cols)
-      : []),
+    ...(regimen ? centerWrapped(regimen, cols) : []),
   ];
 }
 

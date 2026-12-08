@@ -11,7 +11,13 @@ export const DEFAULT_MARGIN_TOP_P1 = 20.0;
 export const DEFAULT_MARGIN_TOP_OTHERS = 13.0;
 export const DEFAULT_MARGIN_BOTTOM = 270.0;
 
-export const DEFAULT_COMPANY_NAME = 'RESTAURANTE CHOCLOS Y ASADOS LA FINCA';
+import { getCachedCompanyDisplayName } from '@/lib/empresaConfig';
+
+export const DEFAULT_COMPANY_NAME = 'ELIANA SUITE';
+export function resolveReportCompanyName(explicit?: string | null): string {
+  const clean = String(explicit || '').trim();
+  return clean || getCachedCompanyDisplayName();
+}
 
 /**
  * Paleta de colores minimalista y sobria (escala de grises pizarra profesional).

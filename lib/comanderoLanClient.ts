@@ -417,7 +417,7 @@ export async function fetchCloudComanderos(
     return {
       ok: false,
       terminals: [],
-      error: 'No se pudo conectar con el servidor de La Finca. Revisa tu conexión a internet.',
+      error: 'No se pudo conectar con el servidor ELIANA. Revisa tu conexión a internet.',
     };
   }
 }
@@ -459,7 +459,7 @@ export async function bindCloudTerminal(
         : '',
     };
   } catch {
-    return { ok: false, error: 'Sin internet para vincular la comandera con La Finca.' };
+    return { ok: false, error: 'Sin internet para vincular la comandera con la nube ELIANA.' };
   }
 }
 

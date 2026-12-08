@@ -1077,7 +1077,7 @@ export default function LibrosApoyoContent({
             </div>
             <div className="min-w-0">
               <h1 className="text-xs sm:text-sm font-bold tracking-tight text-white flex items-center gap-1.5 leading-none truncate">
-                Portal de Libro de Caja • La Finca
+                Portal de Libro de Caja • ELIANA Suite
               </h1>
               <p className="text-[10px] text-slate-400 font-medium mt-1 truncate">
                 Cajero: <span className="text-orange-400 font-bold">{currentCajeroName}</span>

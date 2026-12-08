@@ -35,6 +35,7 @@ import {
 import type { CachedSessionUser } from '@/lib/posApiClient';
 import type { ElianaPosConfig } from '@/lib/posConfig';
 import type { DesktopUpdateProgress } from '@/lib/posHardwareBridge';
+import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import {
   filterSuiteModulesForUser,
   type ComputedModuleCardState,
@@ -252,7 +253,7 @@ export default function ElianaDesktopHub({
       {/* 1. Barra Superior de Ventana (44px editorial) */}
       <header className={`h-11 border-b flex items-center justify-between shrink-0 ${borderCol}`}>
         <div className="flex items-center h-full pl-5 gap-3 min-w-0">
-          <span className="text-[15px] font-semibold tracking-tight">ELIANA</span>
+          <ElianaBrandLogo theme={isDark ? 'dark' : 'light'} size="xs" />
           <span className={`h-4 w-px ${isDark ? 'bg-[#242429]' : 'bg-[#E4E4E7]'}`} />
           <span className={`text-[12.5px] font-medium truncate ${mutedTxt}`}>
             Suite Operativa y de Gestión

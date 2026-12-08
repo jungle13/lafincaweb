@@ -15,6 +15,7 @@ import {
   Users,
 } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
+import { formatCrmWhatsappGreeting, loadCachedEmpresaConfig } from '@/lib/empresaConfig';
 import { useAuth } from '@/context/AuthContext';
 import CrmClientBitacoraView, {
   type CrmBitacoraRecord,
@@ -242,9 +243,8 @@ export default function CrmPage() {
       void loadCrm(false);
       const digits = cli.telefono.replace(/\D/g, '');
       if (digits.length >= 10 && typeof window !== 'undefined') {
-        const msg = encodeURIComponent(
-          `Hola ${cli.nombre_contacto}, te saludamos de Restaurante La Finca Choclos y Asados. Compartimos nuestro menú para pedidos y eventos.`
-        );
+        const emp = loadCachedEmpresaConfig();
+        const msg = encodeURIComponent(formatCrmWhatsappGreeting(emp, cli.nombre_contacto));
         window.open(`https://wa.me/57${digits.slice(-10)}?text=${msg}`, '_blank');
       }
     }

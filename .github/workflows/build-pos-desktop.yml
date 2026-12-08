@@ -1,4 +1,4 @@
-name: Build La Finca POS Desktop (.exe / .msi)
+name: Build ELIANA POS Desktop (.exe / .msi)
 
 on:
   workflow_dispatch:
@@ -11,6 +11,7 @@ on:
       - 'pos-desktop/**'
       - 'lib/pos*.ts'
       - 'config/pos-release-manifest.json'
+      - 'public/brand/**'
       - 'tailwind.config.ts'
       - 'package.json'
       - '.github/workflows/build-pos-desktop.yml'
@@ -46,8 +47,8 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Generate Tauri icons from Logo
-        run: npx --yes @tauri-apps/cli@^2 icon public/Logo.png --fit contain
+      - name: Generate Tauri icons from official ELIANA icon
+        run: npx --yes @tauri-apps/cli@^2 icon public/brand/app-icon-eliana-1024.png --fit contain
 
       - name: Build Windows Installer (.exe and .msi)
         uses: tauri-apps/tauri-action@v0

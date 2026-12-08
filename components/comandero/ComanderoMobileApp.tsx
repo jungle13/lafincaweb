@@ -14,6 +14,8 @@ import KitchenKanbanBoard, {
   type PendingKdsMove,
 } from '@/components/cocina/KitchenKanbanBoard';
 import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
+import { saveCachedEmpresaConfig } from '@/lib/empresaConfig';
+import { syncEmpresaToPosConfig } from '@/lib/posConfig';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
 import PosTableManualStateModal from '@/components/pos/PosTableManualStateModal';
 import {
@@ -229,6 +231,22 @@ export default function ComanderoMobileApp() {
     const timer = setInterval(() => setNowMs(Date.now()), 5000);
     return () => clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const base = String(lanConfig.cloudUrl || 'https://lafincaweb.vercel.app').replace(/\/+$/, '');
+    fetch(`${base}/api/empresa`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !d?.empresa) return;
+        const emp = saveCachedEmpresaConfig(d.empresa);
+        syncEmpresaToPosConfig(emp);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [lanConfig.cloudUrl]);
 
   // Transición transparente si la orden off-ord-* se graduó a UUID en Supabase; solo salir si la mesa realmente se liberó/facturó
   useEffect(() => {
@@ -853,7 +871,7 @@ export default function ComanderoMobileApp() {
     }
   };
 
-  const hostLabel = lanConfig.hostIp ? `${lanConfig.hostIp}:${lanConfig.port}` : 'Nube La Finca';
+  const hostLabel = lanConfig.hostIp ? `${lanConfig.hostIp}:${lanConfig.port}` : 'Nube ELIANA';
   const isBound = Boolean(lanConfig.boundCajaId && (lanConfig.deviceToken || lanConfig.hostIp));
   const showWifiLockOverlay =
     !showLanSetup &&

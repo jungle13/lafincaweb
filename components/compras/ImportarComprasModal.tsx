@@ -40,7 +40,7 @@ interface Props {
   onImportData: (data: ParsedFacturaData[]) => void;
 }
 
-const AI_PROMPT_TEMPLATE = `Actúa como un experto contable y de costeo para restaurantes. Analiza la(s) foto(s), imagen(es) o archivo(s) PDF de la(s) factura(s) / remisión(es) de compra adjunta(s) y genera un archivo de texto plano (.txt) estructurado para el sistema "La Finca Costeo e Inventario".
+const AI_PROMPT_TEMPLATE = `Actúa como un experto contable y de costeo empresarial. Analiza la(s) foto(s), imagen(es) o archivo(s) PDF de la(s) factura(s) / remisión(es) de compra adjunta(s) y genera un archivo de texto plano (.txt) estructurado para el sistema "ELIANA Costeo e Inventario".
 
 REGLAS DE EXTRACCIÓN:
 1. Puedes procesar UNA o MÚLTIPLES facturas a la vez en un solo archivo. Separa cada factura claramente con el delimitador:

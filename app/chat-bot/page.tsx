@@ -542,7 +542,7 @@ export default function ChatBotPage() {
                           ) : (
                             <>
                               <Bot className="w-2.5 h-2.5 text-emerald-400" />
-                              <span className="text-emerald-300">Asistente La Finca (IA)</span>
+                              <span className="text-emerald-300">Asistente ELIANA (IA)</span>
                             </>
                           )}
                         </div>
@@ -598,7 +598,7 @@ export default function ChatBotPage() {
               💬
             </div>
             <h2 className="text-xl font-light text-[#e9edef] mb-2">
-              Historial de Telegram de La Finca
+              Historial de Telegram • ELIANA Suite
             </h2>
             <p className="text-xs text-[#8696a0] max-w-md leading-relaxed mb-6">
               Audita las interacciones, preguntas operativas y respuestas emitidas por el asistente en tiempo real. Selecciona una persona de la lista izquierda para comenzar.

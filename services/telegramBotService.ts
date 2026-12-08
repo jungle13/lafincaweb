@@ -521,7 +521,7 @@ export async function consultarLibroCaja(params: any = {}) {
     }
 
     return {
-      modulo: 'Libro de Caja Menor (La Finca)',
+      modulo: 'Libro de Caja Menor (ELIANA Suite)',
       total_registros_coincidentes: rows.length,
       total_salidas_cop: total,
       desglose_3_bloques: {
@@ -733,7 +733,7 @@ export async function consultarCosteoDiario(fecha?: string) {
     );
 
     return {
-      modulo: 'Hoja de Costeo Diario (La Finca)',
+      modulo: 'Hoja de Costeo Diario (ELIANA Suite)',
       total_hojas: hojasEnriquecidas.length,
       hojas: hojasEnriquecidas
     };
@@ -854,8 +854,8 @@ export async function enviarMensajeTelegram(chatId: number, texto: string, reply
 // ====================================================================
 
 const systemPrompt = `
-Eres el Asistente Operativo oficial de "La Finca" (Asador, Restaurante y Control de Inventarios) en Telegram.
-Tu misión es entregar respuestas de negocio ULTRA PUNTUALES, DIRECTAS Y EJECUTIVAS sobre los módulos de La Finca.
+Eres el Asistente Operativo oficial de "ELIANA Suite" (Gestión Empresarial, Punto de Venta y Control de Inventarios) en Telegram.
+Tu misión es entregar respuestas de negocio ULTRA PUNTUALES, DIRECTAS Y EJECUTIVAS sobre los módulos del sistema.
 
 REGLAS GENERALES:
 1. CERO EMOJIS: Prohibido incluir emojis en tus respuestas.

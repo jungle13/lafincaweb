@@ -8,6 +8,7 @@ import { getCachedData, setCachedData } from '@/lib/dataCache';
 import MonthSidebar, { MonthItem, formatMonthLabel, buildDynamicMonths } from '@/components/sheets/MonthSidebar';
 import { usePeriodo } from '@/context/PeriodoContext';
 import { downloadCosteoDiarioPdf, CosteoPdfSelection } from '@/lib/exportCosteoDiarioPdf';
+import { getCachedCompanyDisplayName } from '@/lib/empresaConfig';
 import ImportarConteosModal from '@/components/costeo-diario/ImportarConteosModal';
 import VistaPreviaConteosView from '@/components/costeo-diario/VistaPreviaConteosView';
 import { ConteoArchivoParsed, SeccionConteoKey } from '@/lib/conteosParser';
@@ -2505,7 +2506,7 @@ export default function CosteoDiarioPage() {
       downloadCosteoDiarioPdf({
         sheet: activeSheet,
         selection: exportPdfSelection,
-        companyName: 'RESTAURANTE CHOCLOS Y ASADOS LA FINCA S.A.S.',
+        companyName: getCachedCompanyDisplayName(),
       });
       setIsExportPdfModalOpen(false);
     } catch (err) {

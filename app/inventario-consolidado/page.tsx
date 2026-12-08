@@ -27,6 +27,7 @@ import {
 import MonthSidebar, { MonthItem, formatMonthLabel, buildDynamicMonths } from '@/components/sheets/MonthSidebar';
 import { usePeriodo } from '@/context/PeriodoContext';
 import { downloadInventarioConsolidadoPdf } from '@/lib/exportInventarioConsolidadoPdf';
+import { getCachedCompanyDisplayName } from '@/lib/empresaConfig';
 import { usePersistedState, hasPersistedValue } from '@/lib/usePersistedState';
 import { getCachedData, setCachedData } from '@/lib/dataCache';
 
@@ -985,7 +986,7 @@ export default function InventarioConsolidadoPage() {
     try {
       downloadInventarioConsolidadoPdf({
         sheet: sheetToExport,
-        companyName: 'RESTAURANTE CHOCLOS Y ASADOS LA FINCA',
+        companyName: getCachedCompanyDisplayName(),
         reportTitle: 'INFORME DE INVENTARIO Y CIERRES (BODEGA Y COCINA)'
       });
       setToastMessage('Informe PDF descargado exitosamente');

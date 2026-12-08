@@ -1,4 +1,6 @@
 import type { ProductoVenta } from '@/components/pos/types';
+import { loadCachedEmpresaConfig } from '@/lib/empresaConfig';
+import { loadElianaPosConfig } from '@/lib/posConfig';
 
 export type MenuDelDiaStep = 'PROTEINA' | 'PRINCIPIO' | 'SOPA';
 
@@ -50,34 +52,25 @@ const NON_PROTEIN_PORTION_KW = [
   'mazamorra',
 ];
 
-export const PRINCIPIO_QUICK_TAGS: readonly string[] = [
-  'Frijoles',
-  'Blanquillos',
-  'Lentejas',
-  'Garbanzos',
-  'Arveja',
-  'Verduras salteadas',
-  'Espaguetis',
-  'Macarrones',
-  'Habichuelas',
-  'Papa chorreada',
-  'Puré de papa',
-  'Papa guisada',
-  'Brócoli al vapor',
-];
-
 export const PRINCIPIO_TAG_PREFIX = '__PRINCIPIO_TAG__';
 
-export const PRINCIPIO_VIRTUAL_PRODUCTS: ProductoVenta[] = PRINCIPIO_QUICK_TAGS.map((tag, idx) => ({
-  id: `${PRINCIPIO_TAG_PREFIX}${tag}`,
-  codigo: '',
-  nombre: tag,
-  categoria: 'ENTRADAS',
-  precio_total: 0,
-  precio_neto: 0,
-  paso_menu_dia: 'PRINCIPIO',
-  orden_menu_dia: 100 + idx,
-}));
+export function buildPrincipioVirtualProducts(tags?: readonly string[] | null): ProductoVenta[] {
+  const cleanTags = Array.isArray(tags)
+    ? tags.map((t) => String(t || '').trim()).filter(Boolean)
+    : [];
+  return cleanTags.map((tag, idx) => ({
+    id: `${PRINCIPIO_TAG_PREFIX}${tag}`,
+    codigo: '',
+    nombre: tag,
+    categoria: 'ENTRADAS',
+    precio_total: 0,
+    precio_neto: 0,
+    paso_menu_dia: 'PRINCIPIO',
+    orden_menu_dia: 100 + idx,
+  }));
+}
+
+export const PRINCIPIO_VIRTUAL_PRODUCTS: ProductoVenta[] = [];
 const PRINCIPIO_KW = [
   'principio',
   'frijol',
@@ -175,7 +168,16 @@ export function getMenuDelDiaItems(
       (p) => normText(p.nombre).includes('porc principio') || String(p.codigo || '').trim() === '62'
     );
     const basePrincipio = porcPrincipio.length > 0 ? porcPrincipio.slice(0, 1) : baseSuggestions.slice(0, 1);
-    const combined = [...basePrincipio, SIN_PRINCIPIO_VIRTUAL_PRODUCT, ...PRINCIPIO_VIRTUAL_PRODUCTS];
+    const posTags = loadElianaPosConfig().opcionesPrincipioMenu;
+    const empTags = loadCachedEmpresaConfig().opciones_principio_menu;
+    const dynamicTags =
+      Array.isArray(posTags) && posTags.length > 0
+        ? posTags
+        : Array.isArray(empTags) && empTags.length > 0
+          ? empTags
+          : [];
+    const dynamicPrincipios = buildPrincipioVirtualProducts(dynamicTags);
+    const combined = [...basePrincipio, SIN_PRINCIPIO_VIRTUAL_PRODUCT, ...dynamicPrincipios];
     if (!q) {
       return { suggestions: combined, extraMatches: [] };
     }

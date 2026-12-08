@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permisos por defecto para La Finca POS",
+  "description": "Permisos por defecto para ELIANA POS",
   "windows": ["main", "suite_*"],
   "permissions": [
     "core:default",
