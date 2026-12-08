@@ -1,10 +1,10 @@
 {
-  "appVersion": "2.1.8",
+  "appVersion": "2.1.9",
   "publishedAt": "2026-12-08",
   "releaseNotes": [
-    "Botón Cerrar Sesión sin cerrar caja + Pantalla de Descanso animada (claro/oscuro cada 2 min con efecto prender/apagar luz) y Splash de arranque en blanco",
-    "Nuevo ícono isotipo-color transparente para barra de Windows, instalador, Android APK y Favicon",
-    "Solución multi-red definitiva en Comandero Móvil (eliminado falso error de liberación y conflicto de device_id + keepalive persistente en Caja Principal)"
+    "Corrección definitiva del splash de arranque blanco (ElianaBootSplash) en Escritorio, Comanderas PC, Comandero Móvil y Web para transición inmediata al Login",
+    "Atajo universal de teclado Alt+L (y Ctrl+Shift+L / F4 en Comanderas) para Cerrar Sesión sin cerrar caja hacia la Pantalla de Descanso",
+    "Blindaje anti-rebote al despertar de la Pantalla de Descanso"
   ],
   "modules": {
     "POS": {
@@ -17,10 +17,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.1.8",
+      "version": "2.1.9",
       "updatedAt": "2026-12-08",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
-      "changelog": "Cierre de sesión sin cerrar caja, Pantalla de Descanso claro/oscuro cada 2 min, Splash de arranque, isotipo-color y Comandero Móvil multi-red."
+      "changelog": "Fix de transición del Splash de arranque hacia el Login en todas las terminales + atajo universal Alt+L (F4 en Comanderas) para Cerrar Sesión."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",

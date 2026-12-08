@@ -199,6 +199,13 @@ export default function ElianaDesktopHub({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const isAltL = e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'l';
+      const isCtrlShiftL = e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'l';
+      if ((isAltL || isCtrlShiftL) && !e.repeat) {
+        e.preventDefault();
+        onLogout();
+        return;
+      }
       if (e.key === 'Escape') {
         setOpenMenuKey(null);
         setShowChangelogModal(false);
@@ -215,7 +222,7 @@ export default function ElianaDesktopHub({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onOpenModule, permittedModules]);
+  }, [onLogout, onOpenModule, permittedModules]);
 
   useEffect(() => {
     const closeMenus = () => setOpenMenuKey(null);
@@ -304,7 +311,7 @@ export default function ElianaDesktopHub({
           <button
             type="button"
             onClick={onLogout}
-            title="Cerrar sesión de usuario"
+            title="Cerrar sesión de usuario (Alt+L)"
             className={`w-11 h-11 border-l flex items-center justify-center cursor-pointer transition-colors ${borderCol} ${
               isDark ? 'hover:bg-[#1A1A20]' : 'hover:bg-white'
             }`}

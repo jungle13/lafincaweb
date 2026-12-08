@@ -237,6 +237,23 @@ export default function ComanderoMobileApp() {
   }, []);
 
   useEffect(() => {
+    if (!activeWaiter) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const isF4 = e.key === 'F4' && !e.shiftKey;
+      const isAltL = e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'l';
+      const isCtrlShiftL = e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'l';
+      if (!isF4 && !isAltL && !isCtrlShiftL) return;
+      e.preventDefault();
+      setActiveOrdenId(null);
+      setActiveWaiter(null);
+      setIsStandby(true);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeWaiter]);
+
+  useEffect(() => {
     let active = true;
     const base = String(lanConfig.cloudUrl || 'https://lafincaweb.vercel.app').replace(/\/+$/, '');
     fetch(`${base}/api/empresa`, { cache: 'no-store' })

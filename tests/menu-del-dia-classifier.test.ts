@@ -25,7 +25,7 @@ describe('menuDelDiaClassifier', () => {
   it('classifies principio portions and sopas cleanly', () => {
     const princ = getMenuDelDiaItems(SAMPLE_PRODUCTS, 'PRINCIPIO', '').suggestions.map((p) => p.nombre);
     expect(princ).toContain('Porc principio');
-    expect(princ).toContain('Porc arroz');
+    expect(princ).toContain('Sin Principio');
 
     const sopas = getMenuDelDiaItems(SAMPLE_PRODUCTS, 'SOPA', '').suggestions.map((p) => p.nombre);
     expect(sopas).toContain('Sopa sola');

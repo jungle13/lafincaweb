@@ -124,7 +124,7 @@ describe('comanderoLanClient (Strict Establishment LAN)', () => {
     expect(opRes.code).toBe('WAITING_ESTABLISHMENT_WIFI');
   });
 
-  it('detects when Admin POS releases the device binding', async () => {
+  it('detects when Admin POS reassigns the device binding to another terminal', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
@@ -138,7 +138,7 @@ describe('comanderoLanClient (Strict Establishment LAN)', () => {
             {
               id: 'caja-cmd-1',
               nombre: 'COMANDERO CELULAR 1',
-              device_id: null,
+              device_id: 'otro-dispositivo-distinto',
             },
           ],
         }),

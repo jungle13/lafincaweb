@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Menu, User, Home } from 'lucide-react';
 import { useSidebar } from '@/context/SidebarContext';
@@ -69,6 +70,20 @@ export default function TopHeader() {
     router.replace('/?standby=1');
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const isAltL = e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'l';
+      const isCtrlShiftL = e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'l';
+      if (!isAltL && !isCtrlShiftL) return;
+      e.preventDefault();
+      void handleLogout();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <header className="sticky top-0 z-30 h-14 bg-[#FFFFFF] border-b border-[#E4E4E7] px-3 md:px-6 py-2 flex items-center justify-between">
       {/* Lado Izquierdo: Botón Menú (solo ADMIN) + Logo + Título del Módulo */}
@@ -130,7 +145,7 @@ export default function TopHeader() {
           <button
             onClick={handleLogout}
             type="button"
-            title="Cerrar sesión"
+            title="Cerrar sesión (Alt+L)"
             className="h-8 px-2.5 border border-[#E4E4E7] bg-[#FAFAFA] font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-[#52525B] hover:text-[#BE123C] hover:border-[#BE123C] hover:bg-[#FBECEE] transition-colors cursor-pointer whitespace-nowrap"
           >
             <span className="sm:hidden">Salir</span>

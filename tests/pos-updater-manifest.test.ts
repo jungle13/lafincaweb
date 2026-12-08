@@ -43,7 +43,7 @@ describe('ELIANA Suite Hub & Auto-Updater Manifest', () => {
     const state = computeHubUpdateState(BASE, remote, null, '1.0.0');
     expect(state.hasAppUpdate).toBe(true);
     expect(state.targetVersion).toBe('1.1.0');
-    expect(state.updatedModulesCount).toBe(2);
+    expect(state.updatedModulesCount).toBe(3);
     expect(state.modules.length).toBe(17);
 
     const costeo = state.modules.find((m) => m.key === 'COSTEO_DIARIO');

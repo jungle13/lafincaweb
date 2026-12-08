@@ -43,19 +43,21 @@ export default function ElianaBrandStandbyScreen({
     return () => clearTimeout(t);
   }, [lampPulse]);
 
-  // Despertar con cualquier tecla, clic o toque (con grace period de 280ms al montar)
+  // Despertar con cualquier tecla, clic o toque (con grace period de 400ms y filtro anti-rebote)
   useEffect(() => {
     mountedAtRef.current = Date.now();
     wokenRef.current = false;
 
     const triggerWake = () => {
       if (wokenRef.current) return;
-      if (Date.now() - mountedAtRef.current < 280) return;
+      if (Date.now() - mountedAtRef.current < 400) return;
       wokenRef.current = true;
       onWake();
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (e.key === 'Alt' || e.key === 'Control' || e.key === 'Shift' || e.key === 'Meta') return;
       e.preventDefault();
       e.stopPropagation();
       triggerWake();

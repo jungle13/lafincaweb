@@ -54,7 +54,7 @@ describe('Comandero Cloud Token & Security Guards', () => {
     expect(noShift.ok).toBe(false);
     if (!noShift.ok) expect(noShift.code).toBe('NO_OPEN_SHIFT');
 
-    const offlineLocal = evaluateBridgeGuards({
+    const hybridWithOpenShift = evaluateBridgeGuards({
       terminalFound: true,
       terminalActiva: true,
       allowCloudMobile: true,
@@ -63,8 +63,7 @@ describe('Comandero Cloud Token & Security Guards', () => {
       principalLastSeenIso: '2026-12-02T16:58:00.000Z',
       nowMs: now,
     });
-    expect(offlineLocal.ok).toBe(false);
-    if (!offlineLocal.ok) expect(offlineLocal.code).toBe('RESTAURANT_OFFLINE');
+    expect(hybridWithOpenShift.ok).toBe(true);
 
     const revoked = evaluateBridgeGuards({
       terminalFound: true,

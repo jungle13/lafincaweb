@@ -97,8 +97,9 @@ function DesktopAuthGate() {
   useEffect(() => {
     let active = true;
     const bootstrap = async () => {
-      const loadedCfg = loadElianaPosConfig();
-      let binding = await loadTerminalBinding();
+      try {
+        const loadedCfg = loadElianaPosConfig();
+        let binding = await loadTerminalBinding();
 
       // Si hay internet, verificar que la terminal no haya sido liberada en Admin POS
       // y refrescar automáticamente la IP de Caja Principal si somos Auxiliar/Comandero.
@@ -167,14 +168,16 @@ function DesktopAuthGate() {
       setServerUrl(getApiBaseUrl());
       const cached = getCachedOfflineSession();
       const token = getStoredDesktopToken();
-      if (cached && token) {
-        setSession(cached);
-        setViewMode(finalCfg.startupScreen === 'POS_VENTAS' ? 'POS' : 'HUB');
+        if (cached && token) {
+          setSession(cached);
+          setViewMode(finalCfg.startupScreen === 'POS_VENTAS' ? 'POS' : 'HUB');
+        }
+        void getDesktopAppVersion().then((v) => {
+          if (v) setInstalledVersion(v);
+        });
+      } finally {
+        if (active) setChecking(false);
       }
-      setChecking(false);
-      void getDesktopAppVersion().then((v) => {
-        if (v) setInstalledVersion(v);
-      });
     };
     void bootstrap();
     return () => {

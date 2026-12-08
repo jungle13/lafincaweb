@@ -3333,10 +3333,12 @@ export default function PosAppShell({
 
       if (hasActiveModalNavLayer()) return;
 
-      // Atajo rápido global en Comandero: F4 o Ctrl+L -> Cerrar sesión de mesero y pasar a pantalla de descanso
+      // Atajo rápido global en Comandero: F4, Alt+L o Ctrl+L -> Cerrar sesión de mesero y pasar a pantalla de descanso
       if (
         isComanderoMode &&
-        ((e.key === 'F4' && !e.shiftKey) || (e.ctrlKey && e.key.toLowerCase() === 'l'))
+        ((e.key === 'F4' && !e.shiftKey) ||
+          (e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'l') ||
+          (e.ctrlKey && e.key.toLowerCase() === 'l'))
       ) {
         e.preventDefault();
         setShowMoreToolsMenu(false);
@@ -4186,8 +4188,22 @@ export default function PosAppShell({
     }
   }, [isComanderoMode, onDesktopLogout]);
 
+  useEffect(() => {
+    const onShortcutLogout = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const isAltL = e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'l';
+      const isCtrlShiftL = e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'l';
+      if (!isAltL && !isCtrlShiftL) return;
+      e.preventDefault();
+      e.stopPropagation();
+      handleCloseUserSessionOnly();
+    };
+    window.addEventListener('keydown', onShortcutLogout, true);
+    return () => window.removeEventListener('keydown', onShortcutLogout, true);
+  }, [handleCloseUserSessionOnly]);
+
   // Acceso 100% hermético: nunca renderiza la interfaz del POS hasta validar turno abierto (en Cajas) o Mesero (en Comanderos)
-  if (isComanderoMode && !bootSplashDone) {
+  if (isComanderoMode && !isStandaloneDesktop && !bootSplashDone) {
     return (
       <ElianaBootSplash
         ready={!loading}
@@ -4784,9 +4800,12 @@ export default function PosAppShell({
           <button
             type="button"
             onClick={handleCloseUserSessionOnly}
-            title="Cerrar Sesión de Usuario sin cerrar la caja (activa pantalla de descanso)"
-            className="px-2.5 py-1.5 rounded-lg bg-[#0E244D] hover:bg-[#16346B] text-white font-semibold flex items-center gap-1 cursor-pointer"
+            title="Cerrar Sesión de Usuario sin cerrar la caja (Alt+L)"
+            className="px-2.5 py-1.5 rounded-lg bg-[#0E244D] hover:bg-[#16346B] text-white font-semibold flex items-center gap-1.5 cursor-pointer"
           >
+            <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-white/25 bg-white/10 text-white">
+              ALT+L
+            </span>
             <Lock className="w-3.5 h-3.5" />
             <span className="hidden xl:inline text-xs">Cerrar Sesión</span>
           </button>
