@@ -393,12 +393,14 @@ export async function fetchCloudComanderos(
   terminals: LanTerminalInfo[];
   principalIpLocal?: string;
   boundCaja?: LanTerminalInfo | null;
+  issuedToken?: string;
   error?: string;
 }> {
   const base = String(cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '');
   try {
     const qs = new URLSearchParams({ include_comanderos: '1' });
     if (deviceId) qs.set('device_id', deviceId);
+    qs.set('issue_token', '1');
     const res = await fetchWithTimeout(
       `${base}/api/pos/cajas?${qs.toString()}`,
       { method: 'GET', cache: 'no-store' },
@@ -412,7 +414,8 @@ export async function fetchCloudComanderos(
     const comanderos = rawList.filter((c) => c.tipo_terminal === 'COMANDERO_SALON');
     const principalIpLocal = data.principalInfo?.ip_local ? normalizeHostIp(String(data.principalInfo.ip_local)) : '';
     const boundCaja = data.bound && data.boundCaja ? (data.boundCaja as LanTerminalInfo) : null;
-    return { ok: true, terminals: comanderos, principalIpLocal, boundCaja };
+    const issuedToken = data.device_token ? String(data.device_token) : undefined;
+    return { ok: true, terminals: comanderos, principalIpLocal, boundCaja, issuedToken };
   } catch {
     return {
       ok: false,
@@ -521,9 +524,9 @@ export async function fetchComanderoStateSmart(
         let unboundByAdmin = false;
         if (cfg.boundCajaId && Array.isArray(normalized.cajasCatalogo) && normalized.cajasCatalogo.length > 0) {
           const myRow = normalized.cajasCatalogo.find((c) => c.id === cfg.boundCajaId);
-          if (!myRow || (myRow.device_id !== cfg.deviceId && myRow.device_id !== null)) {
-            unboundByAdmin = Boolean(myRow && myRow.device_id !== cfg.deviceId);
-          } else if (myRow && !myRow.device_id) {
+          // Solo marcar como reasignada si la caché LAN muestra explícitamente que OTRO device_id tomó esta comandera;
+          // nunca marcar unbound cuando myRow.device_id es null porque la caché LAN puede estar desactualizada respecto a la nube.
+          if (myRow && myRow.device_id && myRow.device_id !== cfg.deviceId) {
             unboundByAdmin = true;
           }
         }
@@ -569,13 +572,14 @@ export async function fetchComanderoStateSmart(
         if (principalIp && principalIp !== cfg.hostIp) {
           onIpAutoHealed?.(principalIp);
         }
-        const principalOnline = data?.cajaPrincipalOnline !== false;
+        const turnoAbierto = data?.turnoCajaAbierto !== false;
+        const principalOnline = data?.cajaPrincipalOnline !== false || turnoAbierto;
         return {
           ok: true,
           transport: principalOnline ? 'CLOUD_CONNECTED' : 'RESTAURANT_OFFLINE',
           state: normalized,
           isLite: Boolean(options?.lite),
-          turnoCajaAbierto: data?.turnoCajaAbierto !== false,
+          turnoCajaAbierto: turnoAbierto,
           cajaPrincipalOnline: principalOnline,
         };
       }

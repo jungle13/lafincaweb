@@ -160,6 +160,8 @@ import {
 } from '@/lib/menuDelDiaClassifier';
 import { PosExitConfirmModal, PosOpenShiftGate } from '@/components/pos/PosShiftGateModal';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScreen';
+import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
 import { evaluateCheckoutLock, isComanderoActionAllowed } from '@/lib/posMultiTerminal';
 import { formatDurationHMS, isTauriDesktop } from '@/lib/empresaConfig';
 import {
@@ -442,6 +444,8 @@ export default function PosAppShell({
   const [showCreditosModal, setShowCreditosModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
+  const [standbyMode, setStandbyMode] = useState(false);
+  const [bootSplashDone, setBootSplashDone] = useState(false);
   const [showCancelarTicketModal, setShowCancelarTicketModal] = useState(false);
   const [operarios, setOperarios] = useState<OperarioPos[]>([]);
   const [categorias, setCategorias] = useState<PosCategoria[]>([]);
@@ -3329,7 +3333,7 @@ export default function PosAppShell({
 
       if (hasActiveModalNavLayer()) return;
 
-      // Atajo rápido global en Comandero: F4 o Ctrl+L -> Cambiar de Mesero en 0ms
+      // Atajo rápido global en Comandero: F4 o Ctrl+L -> Cerrar sesión de mesero y pasar a pantalla de descanso
       if (
         isComanderoMode &&
         ((e.key === 'F4' && !e.shiftKey) || (e.ctrlKey && e.key.toLowerCase() === 'l'))
@@ -3338,6 +3342,7 @@ export default function PosAppShell({
         setShowMoreToolsMenu(false);
         setShowTableActionsMenu(false);
         setActiveWaiter(null);
+        setStandbyMode(true);
         return;
       }
 
@@ -4162,7 +4167,36 @@ export default function PosAppShell({
   // Temporizador en vivo del turno abierto (HH:MM:SS)
   // Cronómetro de turno aislado en <PosLiveDuration /> (0 re-renders en PosAppShell)
 
+  const handleCloseUserSessionOnly = useCallback(() => {
+    setShowExitModal(false);
+    setShowMoreToolsMenu(false);
+    if (isComanderoMode) {
+      setActiveWaiter(null);
+      setStandbyMode(true);
+      return;
+    }
+    if (onDesktopLogout) {
+      onDesktopLogout();
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      void fetch('/api/auth/logout', { method: 'POST' }).finally(() => {
+        window.location.href = '/?standby=1';
+      });
+    }
+  }, [isComanderoMode, onDesktopLogout]);
+
   // Acceso 100% hermético: nunca renderiza la interfaz del POS hasta validar turno abierto (en Cajas) o Mesero (en Comanderos)
+  if (isComanderoMode && !bootSplashDone) {
+    return (
+      <ElianaBootSplash
+        ready={!loading}
+        minDurationMs={950}
+        onFinished={() => setBootSplashDone(true)}
+      />
+    );
+  }
+
   if (loading) {
     return (
       <div
@@ -4172,6 +4206,15 @@ export default function PosAppShell({
         <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="md" />
         <div className="font-mono text-xs text-zinc-500 uppercase tracking-wider">Verificando estado del turno...</div>
       </div>
+    );
+  }
+
+  if (isComanderoMode && standbyMode && !activeWaiter) {
+    return (
+      <ElianaBrandStandbyScreen
+        terminalLabel={cajaNombre}
+        onWake={() => setStandbyMode(false)}
+      />
     );
   }
 
@@ -4237,6 +4280,59 @@ export default function PosAppShell({
         )}
       </>
     );
+  }
+
+  if (!isComanderoMode && sesionActiva && sesionActiva.estado === 'ABIERTA' && user) {
+    const isShiftOwner =
+      (sesionActiva.usuario_username &&
+        user.username &&
+        sesionActiva.usuario_username.toLowerCase() === user.username.toLowerCase()) ||
+      (sesionActiva.cajero_nombre &&
+        user.name &&
+        sesionActiva.cajero_nombre.toLowerCase() === user.name.toLowerCase());
+
+    if (!isShiftOwner) {
+      return (
+        <div
+          data-pos-theme={themeMode}
+          className="eliana-pos-editorial fixed inset-0 z-[10000] w-screen h-screen bg-zinc-100 flex items-center justify-center p-4 select-none"
+        >
+          <div className="bg-white border border-zinc-300 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
+              <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
+              <Lock className="w-5 h-5 text-amber-600" />
+            </div>
+            <div className="space-y-1.5">
+              <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-700">
+                TURNO ACTIVO DE OTRO USUARIO
+              </div>
+              <h2 className="text-base font-bold text-zinc-950">
+                {cajaNombre} está abierta por {sesionActiva.cajero_nombre}
+              </h2>
+              <p className="text-xs text-zinc-600 leading-relaxed">
+                Tu usuario (<b>{user.name}</b>) no es el titular de este turno abierto (#{sesionActiva.numero_turno}). Puedes trabajar normalmente en los demás módulos autorizados para tu cargo o cerrar sesión para que ingrese el cajero titular.
+              </p>
+            </div>
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={goDashboard}
+                className="w-full py-2.5 px-3 bg-[#111111] hover:bg-[#27272A] text-white text-xs font-bold uppercase font-mono tracking-wider cursor-pointer"
+              >
+                Ir a los Demás Módulos
+              </button>
+              <button
+                type="button"
+                onClick={handleCloseUserSessionOnly}
+                className="w-full py-2.5 px-3 border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-semibold cursor-pointer"
+              >
+                Cerrar Sesión (Pantalla de Descanso)
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
   }
 
   if (!isComanderoMode && !sesionActiva) {
@@ -4439,12 +4535,12 @@ export default function PosAppShell({
             {isComanderoMode ? (
               <button
                 type="button"
-                onClick={() => setActiveWaiter(null)}
-                title="Cambiar Mesero"
+                onClick={handleCloseUserSessionOnly}
+                title="Cerrar Sesión (deja caja abierta y pasa a pantalla de descanso)"
                 className="px-2.5 h-8 bg-sky-50 border border-sky-300 text-sky-900 font-bold flex items-center gap-1 cursor-pointer"
               >
                 <UserCheck className="w-3.5 h-3.5 text-sky-700" />
-                <span className="text-[11px] hidden sm:inline">Mesero</span>
+                <span className="text-[11px] hidden sm:inline">Cerrar Sesión</span>
               </button>
             ) : (
               <button
@@ -4599,15 +4695,15 @@ export default function PosAppShell({
             <button
               type="button"
               data-testid="comandero-switch-waiter-btn"
-              onClick={() => setActiveWaiter(null)}
-              title="Bloquear Comandero / Cambiar de Mesero (F4)"
+              onClick={handleCloseUserSessionOnly}
+              title="Cerrar Sesión / Pantalla de Descanso (F4)"
               className="px-3 h-8 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-300 text-sky-900 font-bold flex items-center gap-1.5 cursor-pointer transition"
             >
               <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-sky-300 bg-white text-sky-800">
                 F4
               </span>
               <UserCheck className="w-3.5 h-3.5 text-sky-700" />
-              <span className="hidden lg:inline">Cambiar Mesero</span>
+              <span className="hidden lg:inline">Cerrar Sesión</span>
             </button>
           ) : activeTab !== 'CORTE' ? (
             <button
@@ -4683,6 +4779,16 @@ export default function PosAppShell({
             className="w-8 h-8 border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 flex items-center justify-center cursor-pointer shrink-0"
           >
             {themeMode === 'DARK' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCloseUserSessionOnly}
+            title="Cerrar Sesión de Usuario sin cerrar la caja (activa pantalla de descanso)"
+            className="px-2.5 py-1.5 rounded-lg bg-[#0E244D] hover:bg-[#16346B] text-white font-semibold flex items-center gap-1 cursor-pointer"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline text-xs">Cerrar Sesión</span>
           </button>
 
           <button
@@ -6819,6 +6925,7 @@ export default function PosAppShell({
             setShowExitModal(false);
             goDashboard();
           }}
+          onLogoutUserWithoutClosingShift={handleCloseUserSessionOnly}
         />
       )}
 

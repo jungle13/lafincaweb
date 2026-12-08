@@ -245,6 +245,7 @@ interface PosExitConfirmModalProps {
   onClose: () => void;
   onGoToCutAndClose: () => void;
   onLeaveOpenAndExit: () => void;
+  onLogoutUserWithoutClosingShift?: () => void;
 }
 
 export function PosExitConfirmModal({
@@ -252,6 +253,7 @@ export function PosExitConfirmModal({
   onClose,
   onGoToCutAndClose,
   onLeaveOpenAndExit,
+  onLogoutUserWithoutClosingShift,
 }: PosExitConfirmModalProps) {
   return (
     <div className="fixed inset-0 z-[10000] bg-zinc-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
@@ -291,6 +293,17 @@ export function PosExitConfirmModal({
             <LogOut className="w-4 h-4" />
             {sesionActiva ? 'Dejar Turno Abierto y Salir al Panel' : 'Salir al Panel'}
           </button>
+
+          {onLogoutUserWithoutClosingShift && (
+            <button
+              type="button"
+              onClick={onLogoutUserWithoutClosingShift}
+              className="w-full py-2.5 px-3 rounded-lg bg-[#0E244D] hover:bg-[#16346B] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Lock className="w-4 h-4" />
+              Cerrar Sesión de Usuario (Dejar Caja Abierta)
+            </button>
+          )}
 
           <button
             onClick={onClose}

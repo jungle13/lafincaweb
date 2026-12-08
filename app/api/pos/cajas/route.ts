@@ -44,6 +44,9 @@ export async function GET(req: NextRequest) {
     const supabase = getSupabase();
     const principalInfo = await fetchPrincipalInfo(supabase);
 
+    let resolvedBoundCaja: Record<string, unknown> | null = null;
+    let issuedDeviceToken: string | undefined;
+
     if (deviceId) {
       const { data: boundCaja } = await supabase
         .from('pos_cajas')
@@ -59,28 +62,19 @@ export async function GET(req: NextRequest) {
         if (ipLocal && ipLocal !== 'WEB' && ipLocal !== boundCaja.ip_local) {
           updateIp.ip_local = ipLocal;
         }
-        let issuedDeviceToken: string | undefined;
         if (searchParams.get('issue_token') === '1') {
           issuedDeviceToken = generateDeviceToken();
           updateIp.device_token_hash = hashDeviceToken(issuedDeviceToken);
         }
         await supabase.from('pos_cajas').update(updateIp).eq('id', boundCaja.id);
         const { password_caja, ...safeBound } = boundCaja as Record<string, unknown>;
-        const resolvedCaja = {
+        resolvedBoundCaja = {
           ...safeBound,
           ip_local: ipLocal && ipLocal !== 'WEB' ? ipLocal : boundCaja.ip_local,
           password_hash: password_caja
             ? hashCajaPassword(String(boundCaja.id), String(password_caja))
             : undefined,
         };
-        return NextResponse.json({
-          success: true,
-          bound: true,
-          caja: resolvedCaja,
-          boundCaja: resolvedCaja,
-          ...(issuedDeviceToken ? { device_token: issuedDeviceToken } : {}),
-          principalInfo,
-        });
       }
     }
 
@@ -113,6 +107,20 @@ export async function GET(req: NextRequest) {
       (c) => c.es_principal && Boolean(c.device_id)
     );
 
+    if (resolvedBoundCaja) {
+      return NextResponse.json({
+        success: true,
+        bound: true,
+        caja: resolvedBoundCaja,
+        boundCaja: resolvedBoundCaja,
+        ...(issuedDeviceToken ? { device_token: issuedDeviceToken } : {}),
+        cajasLibres,
+        cajasCatalogo: safeCajas,
+        existePrincipalVinculada,
+        principalInfo,
+      });
+    }
+
     return NextResponse.json({
       success: true,
       bound: false,
@@ -122,8 +130,14 @@ export async function GET(req: NextRequest) {
       principalInfo,
     });
   } catch (err: unknown) {
+    const errMsg =
+      err instanceof Error
+        ? err.message
+        : typeof (err as { message?: unknown })?.message === 'string'
+          ? String((err as { message: string }).message)
+          : 'Error consultando cajas';
     return NextResponse.json(
-      { success: false, error: err instanceof Error ? err.message : 'Error consultando cajas' },
+      { success: false, error: errMsg },
       { status: 500 }
     );
   }
@@ -204,6 +218,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Liberar cualquier terminal previa vinculada a este mismo device_id para evitar colisión de índice único
+    await supabase
+      .from('pos_cajas')
+      .update({
+        device_id: null,
+        device_token_hash: null,
+        ip_local: '',
+        ultima_conexion_at: null,
+      })
+      .eq('device_id', deviceId)
+      .neq('id', caja.id);
+
     const deviceToken = generateDeviceToken();
     const deviceTokenHash = hashDeviceToken(deviceToken);
 
@@ -230,8 +256,14 @@ export async function POST(req: NextRequest) {
       principalInfo,
     });
   } catch (err: unknown) {
+    const errMsg =
+      err instanceof Error
+        ? err.message
+        : typeof (err as { message?: unknown })?.message === 'string'
+          ? String((err as { message: string }).message)
+          : 'Error vinculando terminal';
     return NextResponse.json(
-      { success: false, error: err instanceof Error ? err.message : 'Error vinculando terminal' },
+      { success: false, error: errMsg },
       { status: 500 }
     );
   }

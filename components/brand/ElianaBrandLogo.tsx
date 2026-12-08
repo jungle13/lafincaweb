@@ -9,7 +9,7 @@ export interface ElianaBrandLogoProps {
   mode?: 'full' | 'isotipo';
   /** 'light' = fondo claro (texto oscuro #0e244d + #1f5bd5); 'dark' = fondo oscuro (texto blanco #fff). */
   theme?: 'dark' | 'light';
-  size?: 'xs' | 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   className?: string;
 }
 
@@ -24,6 +24,8 @@ const HEIGHT_BY_SIZE: Record<NonNullable<ElianaBrandLogoProps['size']>, number> 
   sm: 26,
   md: 32,
   lg: 44,
+  xl: 64,
+  '2xl': 84,
 };
 
 function BrandGradientDefs({ id }: { id: string }) {
@@ -61,8 +63,8 @@ export default function ElianaBrandLogo({
   const height = HEIGHT_BY_SIZE[size] || 32;
 
   if (mode === 'isotipo') {
-    const viewBox = '0 0 118.93 102.02';
-    const width = Math.round((height * 118.93) / 102.02);
+    const viewBox = '0 0 114.16 102.02';
+    const width = Math.round((height * 114.16) / 102.02);
     return (
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -75,7 +77,6 @@ export default function ElianaBrandLogo({
       >
         <BrandGradientDefs id={gradId} />
         <path d={ISOTIPO_MAIN_PATH} fill={`url(#${gradId})`} />
-        {theme === 'dark' && <path d={ISOTIPO_WHITE_ACCENT_PATH} fill="#ffffff" />}
       </svg>
     );
   }

@@ -65,27 +65,8 @@ export default function TopHeader() {
   const currentTitle = getModuleTitle();
 
   const handleLogout = async () => {
-    // Verificar si existe un turno de caja abierto en este equipo antes de cerrar sesión
-    try {
-      const caja = getTerminalCajaNombre();
-      const fecha = getColombiaDateStr();
-      const res = await fetch(`/api/pos?fecha=${encodeURIComponent(fecha)}&caja=${encodeURIComponent(caja)}`, {
-        cache: 'no-store',
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const sesionAbierta = data?.sesionActiva;
-        if (sesionAbierta && sesionAbierta.estado === 'ABIERTA') {
-          router.push('/pos?tab=CORTE&forceClose=1');
-          return;
-        }
-      }
-    } catch {
-      // Continuar cierre de sesión si no se pudo consultar
-    }
-
     await logout();
-    router.replace('/');
+    router.replace('/?standby=1');
   };
 
   return (

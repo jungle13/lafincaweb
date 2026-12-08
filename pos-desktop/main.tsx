@@ -4,6 +4,8 @@ import './desktop.css';
 import localManifestJson from '@/config/pos-release-manifest.json';
 import PosAppShell from '@/components/pos/PosAppShell';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScreen';
+import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
 import ElianaDesktopHub from '@/components/pos/ElianaDesktopHub';
 import ElianaLauncherSettingsModal from '@/components/pos/ElianaLauncherSettingsModal';
 import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
@@ -36,14 +38,17 @@ import {
 import {
   checkDesktopBinaryUpdate,
   closeDesktopApp,
+  enqueueThermalPrintJob,
   getDesktopAppVersion,
   installAndRestartDesktopUpdate,
   minimizeDesktopApp,
   openExternalBrowser,
   openSuiteModuleWindow,
+  printRawEscPosRemote,
   syncLanNodeConfigToRust,
   type DesktopUpdateProgress,
 } from '@/lib/posHardwareBridge';
+import { getColombiaDateStr } from '@/lib/dateUtils';
 import { isTauriDesktop } from '@/lib/empresaConfig';
 import {
   acknowledgeWebSuiteModulesUpdate,
@@ -81,6 +86,13 @@ function DesktopAuthGate() {
   const [showLauncherSettings, setShowLauncherSettings] = useState(false);
   const [showHardwareSettings, setShowHardwareSettings] = useState(false);
   const [syncedWebMap, setSyncedWebMap] = useState(() => getSyncedWebModuleVersions());
+  const [isStandby, setIsStandby] = useState(false);
+  const [bootSplashDone, setBootSplashDone] = useState(false);
+  const [openShiftOwner, setOpenShiftOwner] = useState<{
+    cajero_nombre: string;
+    usuario_username?: string | null;
+    numero_turno?: number;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -226,6 +238,69 @@ function DesktopAuthGate() {
     setUpdateError(null);
   }, []);
 
+  // Worker persistente de Caja Principal: mantiene heartbeat vivo e imprime comandas de la nube
+  // incluso cuando el cajero cerró sesión (Pantalla de Descanso) o está en el Hub.
+  useEffect(() => {
+    if (!terminalBinding || terminalBinding.rolTerminal !== 'PRINCIPAL') return;
+    if (session && viewMode === 'POS') return; // PosAppShell ya gestiona el ciclo activo
+
+    let active = true;
+    const processedRemotePrintIds = new Set<string>();
+
+    const pollPrincipalKeepalive = async () => {
+      try {
+        const fecha = getColombiaDateStr();
+        const res = await posFetch(
+          `/api/pos?fecha=${encodeURIComponent(fecha)}&caja=${encodeURIComponent(terminalBinding.cajaNombre)}&scope=live&device_id=${encodeURIComponent(terminalBinding.deviceId)}`,
+          { cache: 'no-store', timeoutMs: 5000 }
+        );
+        if (!res.ok || !active) return;
+        const data = await res.json();
+        if (data?.sesionActiva && data.sesionActiva.estado === 'ABIERTA') {
+          setOpenShiftOwner({
+            cajero_nombre: String(data.sesionActiva.cajero_nombre || ''),
+            usuario_username: data.sesionActiva.usuario_username
+              ? String(data.sesionActiva.usuario_username)
+              : null,
+            numero_turno: Number(data.sesionActiva.numero_turno || 1),
+          });
+        } else {
+          setOpenShiftOwner(null);
+        }
+
+        const pendingPrints = Array.isArray(data?.impresionesRemotasPendientes)
+          ? data.impresionesRemotasPendientes
+          : [];
+        for (const job of pendingPrints) {
+          if (!job?.id || processedRemotePrintIds.has(job.id)) continue;
+          processedRemotePrintIds.add(job.id);
+          const printerTarget = String(job.printer_ip || posConfig.ipImpresora || '').trim();
+          const content = String(job.contenido_escpos || '');
+          if (printerTarget && content) {
+            enqueueThermalPrintJob(`COMANDA-${String(job.id).slice(0, 6)}`, () =>
+              printRawEscPosRemote(content, printerTarget)
+            );
+          }
+          void posFetch('/api/pos', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'MARCAR_IMPRESION_REMOTA', id: job.id }),
+            timeoutMs: 3500,
+          }).catch(() => {});
+        }
+      } catch {
+        // Ignorar si no hay internet temporalmente
+      }
+    };
+
+    void pollPrincipalKeepalive();
+    const timer = setInterval(() => void pollPrincipalKeepalive(), 15000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [terminalBinding, session, viewMode, posConfig]);
+
   const handleInstallAndRestart = useCallback(async () => {
     setInstallingUpdate(true);
     setUpdateError(null);
@@ -314,8 +389,18 @@ function DesktopAuthGate() {
         );
         const loadedCfg = loadElianaPosConfig();
         setPosConfig(loadedCfg);
-        setViewMode(loadedCfg.startupScreen === 'POS_VENTAS' ? 'POS' : 'HUB');
-        setSession(getCachedOfflineSession());
+        const loggedUser = getCachedOfflineSession();
+        const isSameShiftOwner =
+          !openShiftOwner ||
+          !loggedUser ||
+          (openShiftOwner.usuario_username &&
+            openShiftOwner.usuario_username.toLowerCase() === loggedUser.username.toLowerCase()) ||
+          openShiftOwner.cajero_nombre.toLowerCase() === loggedUser.name.toLowerCase();
+        setViewMode(
+          loadedCfg.startupScreen === 'POS_VENTAS' && isSameShiftOwner ? 'POS' : 'HUB'
+        );
+        setIsStandby(false);
+        setSession(loggedUser);
         return;
       } catch (netErr: unknown) {
         const isNet =
@@ -332,7 +417,15 @@ function DesktopAuthGate() {
         }
         const loadedCfg = loadElianaPosConfig();
         setPosConfig(loadedCfg);
-        setViewMode(loadedCfg.startupScreen === 'POS_VENTAS' ? 'POS' : 'HUB');
+        const isSameShiftOwner =
+          !openShiftOwner ||
+          (openShiftOwner.usuario_username &&
+            openShiftOwner.usuario_username.toLowerCase() === offlineUser.username.toLowerCase()) ||
+          openShiftOwner.cajero_nombre.toLowerCase() === offlineUser.name.toLowerCase();
+        setViewMode(
+          loadedCfg.startupScreen === 'POS_VENTAS' && isSameShiftOwner ? 'POS' : 'HUB'
+        );
+        setIsStandby(false);
         setSession(offlineUser);
       }
     } catch (err: unknown) {
@@ -342,11 +435,13 @@ function DesktopAuthGate() {
     }
   };
 
-  if (checking) {
+  if (checking || !bootSplashDone) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white font-mono text-xs text-zinc-600">
-        Iniciando ELIANA Suite...
-      </div>
+      <ElianaBootSplash
+        ready={!checking}
+        minDurationMs={950}
+        onFinished={() => setBootSplashDone(true)}
+      />
     );
   }
 
@@ -409,6 +504,7 @@ function DesktopAuthGate() {
               clearDesktopAuthSession();
               setViewMode('HUB');
               setSession(null);
+              setIsStandby(true);
             }}
             onCloseApp={() => void closeDesktopApp()}
           />
@@ -458,7 +554,17 @@ function DesktopAuthGate() {
           clearDesktopAuthSession();
           setViewMode('HUB');
           setSession(null);
+          setIsStandby(true);
         }}
+      />
+    );
+  }
+
+  if (isStandby) {
+    return (
+      <ElianaBrandStandbyScreen
+        terminalLabel={terminalBinding.cajaNombre}
+        onWake={() => setIsStandby(false)}
       />
     );
   }

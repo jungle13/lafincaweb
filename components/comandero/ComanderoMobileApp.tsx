@@ -14,6 +14,8 @@ import KitchenKanbanBoard, {
   type PendingKdsMove,
 } from '@/components/cocina/KitchenKanbanBoard';
 import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
+import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScreen';
+import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
 import { saveCachedEmpresaConfig } from '@/lib/empresaConfig';
 import { syncEmpresaToPosConfig } from '@/lib/posConfig';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
@@ -82,6 +84,8 @@ export default function ComanderoMobileApp() {
   const [busy, setBusy] = useState(false);
   const [retryingWifi, setRetryingWifi] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [bootSplashDone, setBootSplashDone] = useState(false);
+  const [isStandby, setIsStandby] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const idMapRef = useRef<Record<string, string>>({});
@@ -893,6 +897,14 @@ export default function ComanderoMobileApp() {
         </div>
       )}
 
+      {!bootSplashDone && (
+        <ElianaBootSplash
+          ready={true}
+          minDurationMs={950}
+          onFinished={() => setBootSplashDone(true)}
+        />
+      )}
+
       {showLanSetup ? (
         <ComanderoLanSetupScreen
           initialConfig={lanConfig}
@@ -940,6 +952,11 @@ export default function ComanderoMobileApp() {
             }}
           />
         </div>
+      ) : isStandby && !activeWaiter ? (
+        <ElianaBrandStandbyScreen
+          terminalLabel={lanConfig.boundCajaNombre}
+          onWake={() => setIsStandby(false)}
+        />
       ) : !activeWaiter ? (
         <ComanderoPinScreen
           operarios={state.operarios}
@@ -978,6 +995,7 @@ export default function ComanderoMobileApp() {
           onSwitchWaiter={() => {
             setActiveOrdenId(null);
             setActiveWaiter(null);
+            setIsStandby(true);
           }}
         />
       ) : (
@@ -994,7 +1012,10 @@ export default function ComanderoMobileApp() {
           onOpenLanSetup={() => setShowLanSetup(true)}
           onOpenKitchenKanban={() => setShowKitchenKanban(true)}
           onRefreshState={() => void syncFromServer()}
-          onLogoutWaiter={() => setActiveWaiter(null)}
+          onLogoutWaiter={() => {
+            setActiveWaiter(null);
+            setIsStandby(true);
+          }}
           onSelectMesa={(m) => void handleOpenMesa(m)}
           onManageManualTableState={(m) => setManualStateMesaTarget(m)}
           onSelectOrdenParaLlevar={(o) => setActiveOrdenId(o.id)}

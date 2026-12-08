@@ -47,8 +47,8 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Generate Tauri icons from official ELIANA icon
-        run: npx --yes @tauri-apps/cli@^2 icon public/brand/app-icon-eliana-1024.png --fit contain
+      - name: Generate Tauri icons from official ELIANA isotipo-color
+        run: npx --yes @tauri-apps/cli@^2 icon public/brand/isotipo-color-1024.png --fit contain
 
       - name: Build Windows Installer (.exe and .msi)
         uses: tauri-apps/tauri-action@v0

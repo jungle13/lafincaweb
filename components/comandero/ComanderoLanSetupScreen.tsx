@@ -81,11 +81,12 @@ export default function ComanderoLanSetupScreen({
       setTerminals(res.terminals);
       if (res.principalIpLocal) setPrincipalIpLocal(res.principalIpLocal);
 
-      if (res.boundCaja && initialConfig.deviceToken) {
+      if (res.boundCaja && (initialConfig.deviceToken || res.issuedToken)) {
         onConnected({
           ...initialConfig,
           cloudUrl,
           hostIp: res.principalIpLocal || initialConfig.hostIp,
+          deviceToken: res.issuedToken || initialConfig.deviceToken,
           deviceId,
           boundCajaId: res.boundCaja.id,
           boundCajaNombre: res.boundCaja.nombre,

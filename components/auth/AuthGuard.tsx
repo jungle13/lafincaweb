@@ -1,15 +1,30 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { canUserAccessPath } from '@/lib/rbacPermissions';
+import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScreen';
+import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
 import LoginForm from './LoginForm';
 
 export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { user, isAuthenticated, isLoading } = useAuth();
+  const [standbyWake, setStandbyWake] = useState(false);
+  const [hasStandbyParam, setHasStandbyParam] = useState(false);
+  const [bootDone, setBootDone] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('standby') === '1') {
+      setHasStandbyParam(true);
+      setStandbyWake(false);
+    }
+  }, [pathname, isAuthenticated]);
 
   // El Portal Cajero (/libros-apoyo/acceso y /libros-apoyo/cajero) es una interfaz hermética
   // con autenticación propia de PIN para cajeros, no debe requerir login administrativo.
@@ -21,15 +36,28 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
 
-  if (isLoading) {
+  if (isLoading || (!isAuthenticated && !hasStandbyParam && !bootDone)) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-white">
-        <div className="text-sm font-medium text-slate-400">Cargando...</div>
-      </div>
+      <ElianaBootSplash
+        ready={!isLoading}
+        minDurationMs={800}
+        onFinished={() => setBootDone(true)}
+      />
     );
   }
 
   if (!isAuthenticated) {
+    if (hasStandbyParam && !standbyWake) {
+      return (
+        <ElianaBrandStandbyScreen
+          onWake={() => {
+            setStandbyWake(true);
+            setHasStandbyParam(false);
+            router.replace(pathname || '/');
+          }}
+        />
+      );
+    }
     return <LoginForm />;
   }
 

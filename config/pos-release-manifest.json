@@ -1,10 +1,10 @@
 {
-  "appVersion": "2.1.7",
+  "appVersion": "2.1.8",
   "publishedAt": "2026-12-08",
   "releaseNotes": [
-    "Nueva identidad visual oficial ELIANA POS adaptativa (logo claro en modo oscuro y logo oscuro en modo claro) en Web, Windows (.exe/.msi) y Android (.apk)",
-    "Arquitectura 100% modular multi-empresa gobernada desde base de datos (empresa_config + sincronización offline hacia tickets térmicos, PDFs, Menú del Día, CRM e IA)",
-    "Regeneración de íconos nativos de escritorio Windows y app móvil Android ELIANA Comandero"
+    "Botón Cerrar Sesión sin cerrar caja + Pantalla de Descanso animada (claro/oscuro cada 2 min con efecto prender/apagar luz) y Splash de arranque en blanco",
+    "Nuevo ícono isotipo-color transparente para barra de Windows, instalador, Android APK y Favicon",
+    "Solución multi-red definitiva en Comandero Móvil (eliminado falso error de liberación y conflicto de device_id + keepalive persistente en Caja Principal)"
   ],
   "modules": {
     "POS": {
@@ -17,10 +17,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.1.7",
+      "version": "2.1.8",
       "updatedAt": "2026-12-08",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
-      "changelog": "Logos oficiales ELIANA POS (modo claro/oscuro), ícono nativo actualizado y datos de empresa 100% modulares desde base de datos."
+      "changelog": "Cierre de sesión sin cerrar caja, Pantalla de Descanso claro/oscuro cada 2 min, Splash de arranque, isotipo-color y Comandero Móvil multi-red."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",
