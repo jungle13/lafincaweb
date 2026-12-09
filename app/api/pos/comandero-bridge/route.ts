@@ -3,6 +3,9 @@ import { createClient } from '@supabase/supabase-js';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import { hashWaiterPin, isComanderoActionAllowed } from '@/lib/posMultiTerminal';
 import { resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
+import { verifyStrictAnnulmentAuthorizerPin } from '@/lib/supervisorAuth';
+import { registrarMermaPorCancelacionComandada } from '@/services/kardexService';
+import { formatThermalTicket } from '@/lib/posHardwareBridge';
 import {
   evaluateBridgeGuards,
   hashDeviceToken,
@@ -45,7 +48,7 @@ async function resolveBridgeContext(req: NextRequest, bodyDeviceId?: string) {
   const tokenHash = hashDeviceToken(token);
   const { data: terminal } = await supabase
     .from('pos_cajas')
-    .select('id, nombre, es_principal, tipo_terminal, device_id, device_token_hash, activa, allow_cloud_mobile, ip_local')
+    .select('id, nombre, es_principal, tipo_terminal, device_id, device_token_hash, activa, allow_cloud_mobile, ip_local, impresora_comandas_id, impresora_recibos_id')
     .eq('device_id', deviceId)
     .maybeSingle();
 
@@ -150,7 +153,7 @@ export async function GET(req: NextRequest) {
           supabase
             .from('productos_venta')
             .select(
-              'id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos'
+              'id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos, paso_menu_dia, orden_menu_dia'
             )
             .eq('activo', true)
             .order('nombre', { ascending: true }),
@@ -293,13 +296,78 @@ export async function POST(req: NextRequest) {
     const cajaNombre = terminal!.nombre;
     const cajeroNombre = String(body?.cajero_nombre || 'Mesero').trim();
 
+    const isSameOwnerOrAdmin = async (ordenId: string | null | undefined): Promise<{ ok: true } | { ok: false; owner: string }> => {
+      if (!ordenId) return { ok: true };
+      const { data: ord } = await supabase
+        .from('pos_ordenes')
+        .select('mesero_nombre')
+        .eq('id', ordenId)
+        .maybeSingle();
+      const owner = String(ord?.mesero_nombre || '').trim();
+      if (!owner) return { ok: true };
+      if (owner.toLowerCase() === cajeroNombre.toLowerCase()) return { ok: true };
+      const lowerActor = cajeroNombre.toLowerCase();
+      if (['admin', 'administradora', 'eliana', 'arturo', 'jackeline'].includes(lowerActor)) return { ok: true };
+      return { ok: false, owner };
+    };
+
+    const recalcularOrdenBridge = async (ordenId: string) => {
+      const { data: activos } = await supabase
+        .from('pos_orden_items')
+        .select('subtotal, impuesto_valor')
+        .eq('orden_id', ordenId)
+        .neq('estado_comanda', 'ANULADO');
+      const total = Math.round((activos || []).reduce((acc, x) => acc + Number(x.subtotal || 0), 0));
+      const imp = Math.round((activos || []).reduce((acc, x) => acc + Number(x.impuesto_valor || 0), 0));
+      await supabase
+        .from('pos_ordenes')
+        .update({ subtotal_bruto: total, impoconsumo: imp, gran_total: total, updated_at: new Date().toISOString() })
+        .eq('id', ordenId);
+    };
+
+    const resolveTerminalPrinterRoute = async (): Promise<{ printerIp: string; printerName: string }> => {
+      const dispId = terminal!.impresora_comandas_id || terminal!.impresora_recibos_id;
+      if (dispId) {
+        const { data: disp } = await supabase
+          .from('pos_dispositivos')
+          .select('nombre, direccion')
+          .eq('id', dispId)
+          .maybeSingle();
+        if (disp?.direccion) {
+          return { printerIp: String(disp.direccion), printerName: String(disp.nombre || 'Impresora Asignada') };
+        }
+      }
+      const { data: fallbackDisp } = await supabase
+        .from('pos_dispositivos')
+        .select('nombre, direccion')
+        .eq('activo', true)
+        .eq('rol_uso', 'COMANDAS_COCINA')
+        .limit(1)
+        .maybeSingle();
+      return {
+        printerIp: fallbackDisp?.direccion ? String(fallbackDisp.direccion) : '',
+        printerName: fallbackDisp?.nombre ? String(fallbackDisp.nombre) : 'Comandas Cocina',
+      };
+    };
+
     if (action === 'ABRIR_O_AGREGAR_ORDEN') {
+      if (body.orden_id) {
+        const own = await isSameOwnerOrAdmin(String(body.orden_id));
+        if (!own.ok) {
+          return NextResponse.json(
+            { success: false, error: `Esta mesa pertenece a ${own.owner}. Solo puedes consultarla o imprimir precuenta.` },
+            { status: 403 }
+          );
+        }
+      }
       const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_abrir_o_agregar_orden', {
         p_payload: {
           ...body,
           fecha: todayStr,
           periodo_id: `per-${todayStr.slice(0, 7)}`,
           caja_nombre: cajaNombre,
+          caja_id: terminal!.id,
+          rol_terminal: 'COMANDERO',
           cajero_nombre: cajeroNombre,
         },
       });
@@ -313,50 +381,378 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    if (action === 'ACTUALIZAR_CANTIDAD') {
-      const { item_id, orden_id, cantidad } = body;
-      const qty = Math.max(1, Number(cantidad || 1));
+    if (action === 'ACTUALIZAR_CANTIDAD' || action === 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD') {
+      const { item_id, orden_id, cantidad, precio_unitario } = body;
+      const own = await isSameOwnerOrAdmin(orden_id);
+      if (!own.ok) {
+        return NextResponse.json(
+          { success: false, error: `Solo ${own.owner} puede editar esta cuenta.` },
+          { status: 403 }
+        );
+      }
+      const qty = Math.max(0.01, Number(cantidad || 1));
       const { data: it } = await supabase.from('pos_orden_items').select('*').eq('id', item_id).single();
       if (!it) {
         return NextResponse.json({ success: false, error: 'Ítem no encontrado' }, { status: 404 });
       }
-      const subtotal = Math.round(Number(it.precio_unitario || 0) * qty);
+      if (it.estado_comanda !== 'PENDIENTE') {
+        return NextResponse.json(
+          { success: false, error: 'No puedes cambiar la cantidad de un producto ya comandado.' },
+          { status: 403 }
+        );
+      }
+      const unitPrice = precio_unitario !== undefined ? Math.max(0, Number(precio_unitario)) : Number(it.precio_unitario || 0);
+      const subtotal = Math.round(unitPrice * qty);
+      const tarifa = Number(it.tarifa_impuesto || 0);
+      const impuestoValor = tarifa > 0 ? subtotal - Math.round(subtotal / (1 + tarifa / 100)) : 0;
       await supabase
         .from('pos_orden_items')
-        .update({ cantidad: qty, subtotal })
+        .update({ cantidad: qty, precio_unitario: unitPrice, subtotal, impuesto_valor: impuestoValor })
         .eq('id', item_id);
 
-      const { data: activos } = await supabase
-        .from('pos_orden_items')
-        .select('subtotal')
-        .eq('orden_id', orden_id)
-        .neq('estado_comanda', 'ANULADO');
-      const total = Math.round((activos || []).reduce((acc, x) => acc + Number(x.subtotal || 0), 0));
-      await supabase
-        .from('pos_ordenes')
-        .update({ subtotal_bruto: total, gran_total: total, updated_at: new Date().toISOString() })
-        .eq('id', orden_id);
-
+      await recalcularOrdenBridge(orden_id);
       return NextResponse.json({ success: true });
     }
 
-    if (action === 'ANULAR_ITEM_ORDEN') {
+    if (action === 'ACTUALIZAR_NOTA_ITEM') {
+      const { item_id, orden_id, notas_comanda } = body;
+      if (orden_id) {
+        const own = await isSameOwnerOrAdmin(orden_id);
+        if (!own.ok) {
+          return NextResponse.json(
+            { success: false, error: `Solo ${own.owner} puede editar notas de esta cuenta.` },
+            { status: 403 }
+          );
+        }
+      }
+      const { data: it } = await supabase.from('pos_orden_items').select('orden_id').eq('id', item_id).maybeSingle();
+      if (!it) {
+        return NextResponse.json({ success: false, error: 'Ítem no encontrado' }, { status: 404 });
+      }
+      const cleanNote = String(notas_comanda || '').trim();
+      await supabase
+        .from('pos_orden_items')
+        .update({ notas_comanda: cleanNote || null })
+        .eq('id', item_id);
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === 'ANULAR_ITEM_ORDEN' || action === 'ELIMINAR_ITEM_PENDIENTE') {
       const { item_id, orden_id, motivo = 'Ajuste desde comandera móvil' } = body;
+      const own = await isSameOwnerOrAdmin(orden_id);
+      if (!own.ok) {
+        return NextResponse.json(
+          { success: false, error: `Solo ${own.owner} puede quitar productos de esta cuenta.` },
+          { status: 403 }
+        );
+      }
+      const { data: it } = await supabase.from('pos_orden_items').select('estado_comanda').eq('id', item_id).maybeSingle();
+      if (it && it.estado_comanda !== 'PENDIENTE') {
+        return NextResponse.json(
+          { success: false, error: 'Este producto ya fue comandado; requiere cancelación autorizada en Caja o con PIN de administrador.' },
+          { status: 403 }
+        );
+      }
       await supabase
         .from('pos_orden_items')
         .update({ estado_comanda: 'ANULADO', anulado_por: cajeroNombre, motivo_anulacion: motivo })
         .eq('id', item_id);
-      const { data: activos } = await supabase
+      await recalcularOrdenBridge(orden_id);
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === 'ANULAR_ORDEN_COMPLETA') {
+      const { orden_id, motivo = '', authorizer_pin = '' } = body;
+      if (!orden_id) {
+        return NextResponse.json({ success: false, error: 'orden_id requerido' }, { status: 400 });
+      }
+      const own = await isSameOwnerOrAdmin(orden_id);
+      if (!own.ok) {
+        return NextResponse.json(
+          { success: false, error: `Solo ${own.owner} o un administrador puede cancelar esta mesa.` },
+          { status: 403 }
+        );
+      }
+      const { data: orden } = await supabase.from('pos_ordenes').select('*').eq('id', orden_id).maybeSingle();
+      if (!orden) {
+        return NextResponse.json({ success: false, error: 'Orden no encontrada' }, { status: 404 });
+      }
+      const { data: itemsOrden } = await supabase
         .from('pos_orden_items')
-        .select('subtotal')
+        .select('id, producto_id, nombre_producto, categoria, unidad, cantidad, precio_unitario, estado_comanda, comandado_at')
         .eq('orden_id', orden_id)
         .neq('estado_comanda', 'ANULADO');
-      const total = Math.round((activos || []).reduce((acc, x) => acc + Number(x.subtotal || 0), 0));
+      const comandadosList = (itemsOrden || []).filter(
+        (it: any) => it.estado_comanda === 'COMANDADO' || Boolean(it.comandado_at)
+      );
+      const tieneComandados = comandadosList.length > 0;
+      let autorizadoPor = cajeroNombre;
+      if (tieneComandados) {
+        const cleanMotivo = String(motivo || '').trim();
+        if (!cleanMotivo) {
+          return NextResponse.json(
+            { success: false, code: 'SUPERVISOR_PIN_REQUIRED', error: 'Ingresa la justificación y el PIN de 4 dígitos de Eliana, Arturo o Jackeline.' },
+            { status: 403 }
+          );
+        }
+        const authStrict = await verifyStrictAnnulmentAuthorizerPin(String(authorizer_pin || ''));
+        if (!authStrict.ok) {
+          return NextResponse.json(
+            { success: false, code: 'SUPERVISOR_PIN_INVALID', error: 'PIN de 4 dígitos inválido. Solo Eliana, Arturo o Jackeline pueden autorizar cancelar un ticket ya comandado.' },
+            { status: 403 }
+          );
+        }
+        autorizadoPor = authStrict.authorizerName;
+      }
+
       await supabase
         .from('pos_ordenes')
-        .update({ subtotal_bruto: total, gran_total: total, updated_at: new Date().toISOString() })
+        .update({
+          estado: 'ANULADA',
+          cancelado_motivo: String(motivo || 'Cancelación desde comandero').trim(),
+          updated_at: new Date().toISOString(),
+        })
         .eq('id', orden_id);
+
+      await supabase
+        .from('pos_orden_items')
+        .update({ estado_comanda: 'ANULADO', anulado_por: autorizadoPor, motivo_anulacion: String(motivo || 'Cancelación de ticket') })
+        .eq('orden_id', orden_id);
+
+      if (orden.canal_venta === 'SALON_MESA' || orden.mesa_numero) {
+        await supabase
+          .from('pos_mesas')
+          .update({
+            estado: 'LIBRE',
+            orden_activa_id: null,
+            mesero_actual: null,
+            abierta_at: null,
+            estado_manual: null,
+            motivo_estado: null,
+          })
+          .or(`orden_activa_id.eq.${orden_id}${orden.mesa_numero ? `,numero.eq.${orden.mesa_numero}` : ''}`);
+      }
+
+      if (tieneComandados) {
+        await registrarMermaPorCancelacionComandada(supabase, {
+          fecha: todayStr,
+          ordenConsecutivo: orden.consecutivo || String(orden_id).slice(0, 8),
+          itemsComandados: comandadosList,
+          motivo: String(motivo || 'Cancelación en comandero'),
+          usuario: autorizadoPor,
+        });
+      }
+
+      await supabase.from('pos_auditoria_eventos').insert({
+        fecha: todayStr,
+        caja_nombre: cajaNombre,
+        caja_id: terminal!.id,
+        usuario_cajero: cajeroNombre,
+        autorizado_por: autorizadoPor,
+        tipo_alerta: tieneComandados ? 'CANCELACION_TICKET_COMANDADO' : 'ANULACION_ORDEN_SIN_COMANDAR',
+        nivel_riesgo: tieneComandados ? 'ALTO' : 'BAJO',
+        orden_consecutivo: orden.consecutivo,
+        mesa_numero: orden.mesa_numero,
+        valor_afectado: Number(orden.gran_total || 0),
+        descripcion: `Ticket ${orden.consecutivo} cancelado desde ${cajaNombre} por ${cajeroNombre}${tieneComandados ? ` (Autorizó: ${autorizadoPor})` : ''}. Motivo: ${motivo || 'Sin comandar'}.`,
+      });
+
+      return NextResponse.json({ success: true, authorizerName: autorizadoPor });
+    }
+
+    if (action === 'IMPRIMIR_PRECUENTA') {
+      const { orden_id } = body;
+      if (!orden_id) {
+        return NextResponse.json({ success: false, error: 'orden_id requerido' }, { status: 400 });
+      }
+      const { data: ord } = await supabase
+        .from('pos_ordenes')
+        .select('*, items:pos_orden_items(*)')
+        .eq('id', orden_id)
+        .maybeSingle();
+      if (!ord) {
+        return NextResponse.json({ success: false, error: 'Orden no encontrada' }, { status: 404 });
+      }
+      const nextCount = Number(ord.precuenta_impresa_veces || 0) + 1;
+      await supabase
+        .from('pos_ordenes')
+        .update({
+          estado: 'PRECUENTA',
+          precuenta_impresa_veces: nextCount,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', orden_id);
+      if (ord.mesa_numero) {
+        await supabase
+          .from('pos_mesas')
+          .update({ estado: 'PRECUENTA_IMPRESA', precuenta_impresa_count: nextCount })
+          .eq('orden_activa_id', orden_id);
+      }
+
+      const itemsActivosOrd = (ord.items || []).filter((it: any) => it.estado_comanda !== 'ANULADO');
+      const { printerIp, printerName } = await resolveTerminalPrinterRoute();
+      const ticketContent = formatThermalTicket({
+        titulo: 'PRECUENTA',
+        subtitulo: 'Documento informativo - No es factura',
+        consecutivo: ord.consecutivo,
+        fecha: new Date().toLocaleString('es-CO'),
+        caja: cajaNombre,
+        cajero: cajeroNombre,
+        mesero: ord.mesero_nombre || cajeroNombre,
+        canal: ord.canal_venta,
+        mesaNumero: ord.mesa_numero,
+        clienteNombre: ord.cliente_nombre,
+        clienteTelefono: ord.cliente_telefono,
+        clienteDireccion: ord.cliente_direccion,
+        domiciliarioNombre: ord.domiciliario_nombre,
+        items: itemsActivosOrd.map((it: any) => ({
+          nombre: it.nombre_producto,
+          cantidad: it.cantidad,
+          precioUnitario: it.precio_unitario,
+          subtotal: it.subtotal,
+          tarifaImpoconsumo: it.tarifa_impuesto ?? 8,
+          notas: it.notas_comanda,
+        })),
+        subtotal: ord.subtotal_bruto,
+        descuento: ord.descuento,
+        propina: 0,
+        costoDomicilio: ord.costo_domicilio,
+        total: Math.max(0, Number(ord.subtotal_bruto || 0) - Number(ord.descuento || 0) + Number(ord.costo_domicilio || 0)),
+        footer: `Solicitada desde ${cajaNombre}`,
+      });
+      const jobKey = `precuenta-${terminal!.id}-${orden_id}-${nextCount}`;
+      await supabase.from('pos_cola_impresion').upsert(
+        {
+          fecha: todayStr,
+          orden_id,
+          estacion: 'PRECUENTA',
+          printer_ip: printerIp || null,
+          contenido_escpos: ticketContent,
+          job_key: jobKey,
+          creado_por: `${cajeroNombre} (${cajaNombre})`,
+          estado: 'PENDIENTE',
+        },
+        { onConflict: 'job_key', ignoreDuplicates: true }
+      );
+
+      return NextResponse.json({
+        success: true,
+        printerIp,
+        printerName,
+        content: ticketContent,
+      });
+    }
+
+    if (action === 'PROBAR_IMPRESION_TERMINAL') {
+      const { printerIp, printerName } = await resolveTerminalPrinterRoute();
+      const testContent = formatThermalTicket({
+        titulo: 'PRUEBA DE IMPRESION',
+        subtitulo: `Terminal: ${cajaNombre}`,
+        consecutivo: `TEST-${Date.now().toString().slice(-4)}`,
+        fecha: new Date().toLocaleString('es-CO'),
+        caja: cajaNombre,
+        cajero: cajeroNombre,
+        mesero: cajeroNombre,
+        canal: 'MOSTRADOR_LLEVAR',
+        items: [
+          {
+            nombre: `Impresora: ${printerName}`,
+            cantidad: 1,
+            precioUnitario: 0,
+            subtotal: 0,
+            notas: printerIp ? `Ruta: ${printerIp}` : 'Ruta por defecto Cocina/Comandas',
+          },
+        ],
+        subtotal: 0,
+        total: 0,
+        footer: 'Conexion de comandera verificada',
+      });
+      const jobKey = `test-${terminal!.id}-${Date.now()}`;
+      await supabase.from('pos_cola_impresion').insert({
+        fecha: todayStr,
+        orden_id: null,
+        estacion: 'PRUEBA_TERMINAL',
+        printer_ip: printerIp || null,
+        contenido_escpos: testContent,
+        job_key: jobKey,
+        creado_por: `${cajeroNombre} (${cajaNombre})`,
+        estado: 'PENDIENTE',
+      });
+      return NextResponse.json({
+        success: true,
+        printerIp,
+        printerName,
+        content: testContent,
+      });
+    }
+
+    if (action === 'CAMBIAR_CANAL_ORDEN') {
+      const { orden_id, canal_venta = 'SALON_MESA', mesa_numero } = body;
+      const own = await isSameOwnerOrAdmin(orden_id);
+      if (!own.ok) {
+        return NextResponse.json(
+          { success: false, error: `Solo ${own.owner} puede mover esta mesa.` },
+          { status: 403 }
+        );
+      }
+      const targetMesa = mesa_numero ? Number(mesa_numero) : null;
+      await supabase
+        .from('pos_mesas')
+        .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
+        .eq('orden_activa_id', orden_id);
+
+      await supabase
+        .from('pos_ordenes')
+        .update({
+          canal_venta,
+          mesa_numero: canal_venta === 'SALON_MESA' ? targetMesa : null,
+          mesas_unidas: canal_venta === 'SALON_MESA' && targetMesa ? [targetMesa] : [],
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', orden_id);
+
+      if (canal_venta === 'SALON_MESA' && targetMesa) {
+        await supabase
+          .from('pos_mesas')
+          .update({
+            estado: 'OCUPADA',
+            orden_activa_id: orden_id,
+            mesero_actual: cajeroNombre,
+            abierta_at: new Date().toISOString(),
+          })
+          .eq('numero', targetMesa);
+      }
       return NextResponse.json({ success: true });
+    }
+
+    if (action === 'UNIR_MESA_CONTIGUA') {
+      const { orden_id, mesa_contigua_numero } = body;
+      const own = await isSameOwnerOrAdmin(orden_id);
+      if (!own.ok) {
+        return NextResponse.json(
+          { success: false, error: `Solo ${own.owner} puede unir mesas en esta cuenta.` },
+          { status: 403 }
+        );
+      }
+      const targetNum = Number(mesa_contigua_numero || 0);
+      if (!orden_id || !targetNum) {
+        return NextResponse.json({ success: false, error: 'Datos de unión incompletos' }, { status: 400 });
+      }
+      const { data: ord } = await supabase.from('pos_ordenes').select('mesa_numero, mesas_unidas').eq('id', orden_id).single();
+      const currentList: number[] = Array.isArray(ord?.mesas_unidas) ? ord.mesas_unidas.map(Number) : [];
+      if (ord?.mesa_numero && !currentList.includes(Number(ord.mesa_numero))) currentList.push(Number(ord.mesa_numero));
+      if (!currentList.includes(targetNum)) currentList.push(targetNum);
+      currentList.sort((a, b) => a - b);
+
+      await supabase
+        .from('pos_ordenes')
+        .update({ mesas_unidas: currentList, updated_at: new Date().toISOString() })
+        .eq('id', orden_id);
+      await supabase
+        .from('pos_mesas')
+        .update({ estado: 'OCUPADA', orden_activa_id: orden_id, mesero_actual: cajeroNombre })
+        .eq('numero', targetNum);
+      return NextResponse.json({ success: true, mesas_unidas: currentList });
     }
 
     if (action === 'ENVIAR_COMANDA') {
@@ -431,10 +827,21 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'ENCOLAR_IMPRESION_COMANDA') {
-      const { orden_id = null, estacion = 'COCINA', printer_ip = null, contenido_escpos = '' } = body;
+      const { orden_id = null, estacion = 'COCINA', printer_ip = null, contenido_escpos = '', job_key = null } = body;
       const cleanContent = String(contenido_escpos || '').trim();
       if (!cleanContent) {
         return NextResponse.json({ success: false, error: 'contenido_escpos requerido' }, { status: 400 });
+      }
+      const cleanJobKey = job_key ? String(job_key).trim() : null;
+      if (cleanJobKey) {
+        const { data: existing } = await supabase
+          .from('pos_cola_impresion')
+          .select('id')
+          .eq('job_key', cleanJobKey)
+          .maybeSingle();
+        if (existing?.id) {
+          return NextResponse.json({ success: true, id: existing.id, deduplicated: true });
+        }
       }
       const { data: inserted, error: insErr } = await supabase
         .from('pos_cola_impresion')
@@ -444,6 +851,7 @@ export async function POST(req: NextRequest) {
           estacion: String(estacion || 'COCINA'),
           printer_ip: printer_ip || null,
           contenido_escpos: cleanContent,
+          job_key: cleanJobKey,
           creado_por: cajeroNombre || cajaNombre,
           estado: 'PENDIENTE',
         })

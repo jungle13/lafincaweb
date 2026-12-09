@@ -30,6 +30,23 @@ export interface EmpresaConfig {
   opciones_principio_menu?: string[];
 }
 
+export const DEFAULT_OPCIONES_PRINCIPIO_MENU: string[] = [
+  'Frijoles',
+  'Ullucos',
+  'Spaguetti',
+  'Lentejas',
+  'Garbanzos',
+  'Arvejas',
+  'Tallarin de carne',
+  'Maduro con queso',
+  'Maduro asado',
+  'Papa salada',
+  'Verdura fria',
+  'Verdura caliente',
+  'Papas a la francesa',
+  'Brócoli al vapor',
+];
+
 export const EMPRESA_CACHE_STORAGE_KEY = 'eliana_empresa_config_cache_v1';
 
 export const DEFAULT_EMPRESA_CONFIG: EmpresaConfig = {
@@ -54,18 +71,20 @@ export const DEFAULT_EMPRESA_CONFIG: EmpresaConfig = {
   saludo_whatsapp_crm:
     'Hola {cliente}, te saludamos de {empresa}. Compartimos nuestro catálogo y menú para pedidos.',
   habilitar_menu_compuesto: true,
-  opciones_principio_menu: [],
+  opciones_principio_menu: DEFAULT_OPCIONES_PRINCIPIO_MENU,
 };
 
 export function normalizeEmpresaConfig(raw?: Partial<EmpresaConfig> | null): EmpresaConfig {
+  const rawPrincipios = Array.isArray(raw?.opciones_principio_menu)
+    ? raw.opciones_principio_menu.map((item) => String(item || '').trim()).filter(Boolean)
+    : [];
   const merged: EmpresaConfig = {
     ...DEFAULT_EMPRESA_CONFIG,
     ...(raw || {}),
     impuesto_pct: Number(raw?.impuesto_pct ?? DEFAULT_EMPRESA_CONFIG.impuesto_pct),
     habilitar_menu_compuesto: raw?.habilitar_menu_compuesto !== false,
-    opciones_principio_menu: Array.isArray(raw?.opciones_principio_menu)
-      ? raw.opciones_principio_menu.map((item) => String(item || '').trim()).filter(Boolean)
-      : DEFAULT_EMPRESA_CONFIG.opciones_principio_menu,
+    opciones_principio_menu:
+      rawPrincipios.length > 0 ? rawPrincipios : DEFAULT_OPCIONES_PRINCIPIO_MENU,
   };
   return merged;
 }

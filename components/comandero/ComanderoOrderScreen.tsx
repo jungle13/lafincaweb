@@ -20,6 +20,8 @@ import {
 import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
 import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
 import {
+  getPrincipioOptionsList,
+  isPorcPrincipioProduct,
   SIN_PRINCIPIO_VIRTUAL_ID,
   SIN_PRINCIPIO_VIRTUAL_PRODUCT,
   SIN_SOPA_VIRTUAL_ID,
@@ -50,6 +52,8 @@ interface ComanderoOrderScreenProps {
   onTransferMesa: (targetMesaNumero: number) => void;
   onUnirMesa: (targetMesaNumero: number) => void;
   onCancelUncommandedOrder?: () => void;
+  onCancelCommandedOrder?: (payload: { motivo: string; authorizer_pin: string }) => Promise<void>;
+  isForeignOrder?: boolean;
   waiterName?: string;
   onSwitchWaiter?: () => void;
 }
@@ -81,6 +85,8 @@ export default function ComanderoOrderScreen({
   onTransferMesa,
   onUnirMesa,
   onCancelUncommandedOrder,
+  onCancelCommandedOrder,
+  isForeignOrder = false,
   waiterName,
   onSwitchWaiter,
 }: ComanderoOrderScreenProps) {
@@ -91,12 +97,22 @@ export default function ComanderoOrderScreen({
   const [showOrderSheet, setShowOrderSheet] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [confirmCancelOrder, setConfirmCancelOrder] = useState(false);
+  const [showCancelCommandedModal, setShowCancelCommandedModal] = useState(false);
+  const [cancelMotivo, setCancelMotivo] = useState('');
+  const [cancelPin, setCancelPin] = useState('');
+  const [cancelErr, setCancelErr] = useState<string | null>(null);
+  const [cancellingCommanded, setCancellingCommanded] = useState(false);
+  const [confirmResendComanda, setConfirmResendComanda] = useState(false);
+  const lastActionTapRef = React.useRef<number>(0);
   const [tableActionMode, setTableActionMode] = useState<'MOVER' | 'UNIR' | null>(null);
   const [noteTarget, setNoteTarget] = useState<PosOrdenItem | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const [menuDiaStep, setMenuDiaStep] = useState<MenuDelDiaStep>('PROTEINA');
+  const [principioUnfolded, setPrincipioUnfolded] = useState(false);
+  const [showMobilePrincipioPicker, setShowMobilePrincipioPicker] = useState(false);
   const [menuDiaCompleted, setMenuDiaCompleted] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
   const [menuDiaBanner, setMenuDiaBanner] = useState<string | null>(null);
+  const principioOptions = useMemo(() => [...getPrincipioOptionsList(), 'Sin Principio'], []);
 
   const handleMobileMenuDiaProduct = (p: ProductoVenta) => {
     if (p.id === SIN_SOPA_VIRTUAL_ID || p.id === SIN_PRINCIPIO_VIRTUAL_ID) {
@@ -125,10 +141,12 @@ export default function ComanderoOrderScreen({
     onAddProduct(p, [{ grupo: 'ORIGEN', opcion: 'MENU_DIA' }]);
     setMenuDiaCompleted((prev) => ({ ...prev, [menuDiaStep]: p.nombre }));
     if (menuDiaStep === 'PROTEINA') {
+      setPrincipioUnfolded(false);
       setMenuDiaStep('PRINCIPIO');
     } else if (menuDiaStep === 'PRINCIPIO') {
-      // Permanece en 2. PRINCIPIO para seleccionar el principio amarillo como nota
+      setPrincipioUnfolded(true);
     } else {
+      setPrincipioUnfolded(false);
       setMenuDiaBanner(`Menú del Día armado (+ ${p.nombre}).`);
       setTimeout(() => setMenuDiaBanner(null), 2800);
       setMenuDiaStep('PROTEINA');
@@ -138,6 +156,7 @@ export default function ComanderoOrderScreen({
 
   const handleMobilePrincipioTag = (tag: string) => {
     if (tag === 'Sin Principio') {
+      setPrincipioUnfolded(false);
       handleMobileMenuDiaProduct(SIN_PRINCIPIO_VIRTUAL_PRODUCT);
       return;
     }
@@ -151,6 +170,7 @@ export default function ComanderoOrderScreen({
       const nextN = prevN ? `${prevN} · Principio: ${tag}` : `Principio: ${tag}`;
       onUpdateNote(ultimo, nextN);
     }
+    setPrincipioUnfolded(false);
     setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: tag }));
     setMenuDiaStep('SOPA');
   };
@@ -258,9 +278,28 @@ export default function ComanderoOrderScreen({
         </div>
       </header>
 
+      {isForeignOrder && (
+        <div className="px-3 py-2 bg-amber-500/15 border-b border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-between gap-2 shrink-0">
+          <span>Solo consulta · Mesa atendida por {orden.mesero_nombre || 'otro mesero'}. Puedes imprimir precuenta.</span>
+          <button
+            type="button"
+            disabled={itemsActivos.length === 0 || busy}
+            onClick={() => {
+              const now = Date.now();
+              if (now - lastActionTapRef.current < 700) return;
+              lastActionTapRef.current = now;
+              onPrintPrecuenta();
+            }}
+            className="h-7 px-2.5 bg-blue-600 text-white font-mono text-[10px] font-bold uppercase shrink-0 cursor-pointer disabled:opacity-40"
+          >
+            Precuenta
+          </button>
+        </div>
+      )}
+
       {showMoreMenu && (
         <div className={`${t.surface} border-b ${t.border} px-3 py-2 flex items-center gap-2 overflow-x-auto eliana-touch-scroll shrink-0`}>
-          {orden.mesa_numero && (
+          {orden.mesa_numero && !isForeignOrder && (
             <>
               <button
                 type="button"
@@ -290,6 +329,9 @@ export default function ComanderoOrderScreen({
             type="button"
             disabled={itemsActivos.length === 0 || busy}
             onClick={() => {
+              const now = Date.now();
+              if (now - lastActionTapRef.current < 700) return;
+              lastActionTapRef.current = now;
               setShowMoreMenu(false);
               onPrintPrecuenta();
             }}
@@ -298,13 +340,20 @@ export default function ComanderoOrderScreen({
             <Printer className="w-3.5 h-3.5" />
             <span>Imprimir Precuenta</span>
           </button>
-          {itemsComandados.length === 0 && onCancelUncommandedOrder && (
+          {!isForeignOrder && (onCancelUncommandedOrder || onCancelCommandedOrder) && (
             <button
               type="button"
               disabled={busy}
               onClick={() => {
                 setShowMoreMenu(false);
-                setConfirmCancelOrder(true);
+                if (itemsComandados.length === 0) {
+                  setConfirmCancelOrder(true);
+                } else {
+                  setCancelMotivo('');
+                  setCancelPin('');
+                  setCancelErr(null);
+                  setShowCancelCommandedModal(true);
+                }
               }}
               className="h-9 px-3 border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40 cursor-pointer"
             >
@@ -389,16 +438,28 @@ export default function ComanderoOrderScreen({
             productos={productos}
             isDark={t.isDark}
             step={menuDiaStep}
-            onStepChange={setMenuDiaStep}
+            onStepChange={(nextStep) => {
+              if (nextStep !== 'PRINCIPIO') setPrincipioUnfolded(false);
+              setMenuDiaStep(nextStep);
+            }}
+            principioUnfolded={principioUnfolded}
+            onPrincipioUnfoldedChange={setPrincipioUnfolded}
             completedSteps={menuDiaCompleted}
             completedBanner={menuDiaBanner}
             onReset={() => {
               setMenuDiaStep('PROTEINA');
+              setPrincipioUnfolded(false);
               setMenuDiaCompleted({});
               setMenuDiaBanner(null);
             }}
-            onSelectProduct={handleMobileMenuDiaProduct}
-            onSelectPrincipioTag={handleMobilePrincipioTag}
+            onSelectProduct={(p) => {
+              if (isForeignOrder) return;
+              handleMobileMenuDiaProduct(p);
+            }}
+            onSelectPrincipioTag={(tag) => {
+              if (isForeignOrder) return;
+              handleMobilePrincipioTag(tag);
+            }}
           />
         </div>
       ) : (
@@ -415,8 +476,15 @@ export default function ComanderoOrderScreen({
               >
                 <button
                   type="button"
-                  onClick={() => onAddProduct(p)}
-                  className="text-left flex-1 flex flex-col justify-between cursor-pointer"
+                  disabled={isForeignOrder}
+                  onClick={() => {
+                    if (isForeignOrder) return;
+                    onAddProduct(p);
+                    if (isPorcPrincipioProduct(p)) {
+                      setShowMobilePrincipioPicker(true);
+                    }
+                  }}
+                  className="text-left flex-1 flex flex-col justify-between cursor-pointer disabled:opacity-60"
                 >
                   <span className={`font-bold text-xs ${t.text} leading-snug line-clamp-2`}>
                     {p.nombre}
@@ -483,15 +551,27 @@ export default function ComanderoOrderScreen({
 
         <button
           type="button"
-          disabled={busy || itemsActivos.length === 0}
-          onClick={onSendComanda}
+          disabled={busy || itemsActivos.length === 0 || isForeignOrder}
+          onClick={() => {
+            if (isForeignOrder) return;
+            const now = Date.now();
+            if (now - lastActionTapRef.current < 800) return;
+            lastActionTapRef.current = now;
+            if (totalPendingUnits === 0 && itemsComandados.length > 0) {
+              setConfirmResendComanda(true);
+            } else {
+              onSendComanda();
+            }
+          }}
           className="flex-1 h-11 bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-40 text-white font-mono text-xs font-bold uppercase tracking-[0.06em] flex items-center justify-center gap-2 cursor-pointer"
         >
           <ChefHat className="w-4 h-4" />
           <span>
-            {totalPendingUnits > 0
-              ? `Enviar Comanda (${totalPendingUnits})`
-              : 'Reenviar Comanda'}
+            {isForeignOrder
+              ? 'Solo Consulta'
+              : totalPendingUnits > 0
+                ? `Enviar Comanda (${totalPendingUnits})`
+                : 'Reenviar Comanda'}
           </span>
         </button>
       </footer>
@@ -619,19 +699,43 @@ export default function ComanderoOrderScreen({
               )}
             </div>
 
-            <div className={`p-3 border-t ${t.border} ${t.surface}`}>
+            <div className={`p-3 border-t ${t.border} ${t.surface} flex gap-2`}>
               <button
                 type="button"
                 disabled={busy || itemsActivos.length === 0}
                 onClick={() => {
+                  const now = Date.now();
+                  if (now - lastActionTapRef.current < 700) return;
+                  lastActionTapRef.current = now;
                   setShowOrderSheet(false);
-                  onSendComanda();
+                  onPrintPrecuenta();
                 }}
-                className="w-full h-11 bg-[#1D4ED8] text-white font-mono text-xs font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
+                className={`h-11 px-3 border ${t.secondaryBtn} font-mono text-xs font-bold uppercase flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer`}
               >
-                <ChefHat className="w-4 h-4" />
-                <span>Enviar Comanda a Cocina</span>
+                <Printer className="w-4 h-4" />
+                <span>Precuenta</span>
               </button>
+              {!isForeignOrder && (
+                <button
+                  type="button"
+                  disabled={busy || itemsActivos.length === 0}
+                  onClick={() => {
+                    const now = Date.now();
+                    if (now - lastActionTapRef.current < 800) return;
+                    lastActionTapRef.current = now;
+                    setShowOrderSheet(false);
+                    if (totalPendingUnits === 0 && itemsComandados.length > 0) {
+                      setConfirmResendComanda(true);
+                    } else {
+                      onSendComanda();
+                    }
+                  }}
+                  className="flex-1 h-11 bg-[#1D4ED8] text-white font-mono text-xs font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChefHat className="w-4 h-4" />
+                  <span>{totalPendingUnits > 0 ? 'Enviar Comanda a Cocina' : 'Reenviar Comanda'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -699,6 +803,174 @@ export default function ComanderoOrderScreen({
                 className={`flex-1 h-10 ${t.primaryBtn} font-mono text-xs font-bold uppercase cursor-pointer`}
               >
                 Guardar Nota
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showMobilePrincipioPicker && (
+        <div
+          onClick={() => setShowMobilePrincipioPicker(false)}
+          className="fixed inset-0 z-[70] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md ${t.surface} border ${t.border} max-h-[80dvh] flex flex-col safe-area-pb`}
+          >
+            <div className={`px-4 py-3 border-b ${t.border} flex items-center justify-between`}>
+              <div>
+                <div className="font-bold text-sm">Seleccionar Principio</div>
+                <div className={`text-[11px] ${t.muted}`}>Se guardará como nota debajo de Porc principio</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMobilePrincipioPicker(false)}
+                className={`w-8 h-8 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-3 overflow-y-auto grid grid-cols-2 gap-2">
+              {principioOptions.map((tag) => {
+                const isSin = tag === 'Sin Principio';
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => {
+                      handleMobilePrincipioTag(tag);
+                      setShowMobilePrincipioPicker(false);
+                    }}
+                    className={`p-3 border text-left font-bold text-xs cursor-pointer ${
+                      isSin
+                        ? `${t.secondaryBtn}`
+                        : t.isDark
+                          ? 'bg-amber-950/40 border-amber-700/40 text-amber-100'
+                          : 'bg-amber-50 border-amber-300 text-amber-950'
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmResendComanda && (
+        <div
+          onClick={() => setConfirmResendComanda(false)}
+          className="fixed inset-0 z-[75] bg-black/60 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-sm ${t.surface} border ${t.border} p-4 space-y-3`}
+          >
+            <div className="font-bold text-sm">Comanda ya enviada anteriormente</div>
+            <p className={`text-xs ${t.muted} leading-relaxed`}>
+              Todos los productos de este ticket ya fueron enviados a cocina. ¿Deseas imprimir y reenviar la comanda nuevamente?
+            </p>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmResendComanda(false)}
+                className={`flex-1 h-10 border ${t.secondaryBtn} text-xs font-bold cursor-pointer`}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmResendComanda(false);
+                  onSendComanda();
+                }}
+                className="flex-1 h-10 bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
+              >
+                Sí, Reenviar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showCancelCommandedModal && onCancelCommandedOrder && (
+        <div
+          onClick={() => !cancellingCommanded && setShowCancelCommandedModal(false)}
+          className="fixed inset-0 z-[75] bg-black/60 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-sm ${t.surface} border ${t.border} p-4 space-y-3`}
+          >
+            <div className="flex items-center justify-between border-b pb-2 border-rose-500/30">
+              <span className="font-bold text-sm text-rose-500">Cancelar Ticket Comandado</span>
+              <button
+                type="button"
+                disabled={cancellingCommanded}
+                onClick={() => setShowCancelCommandedModal(false)}
+                className={`w-8 h-8 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className={`text-xs ${t.muted}`}>
+              Este ticket ya tiene ítems enviados a cocina. Requiere justificación y el PIN de 4 dígitos de <b>Eliana</b>, <b>Arturo</b> o <b>Jackeline</b>.
+            </p>
+            <div className="space-y-2">
+              <input
+                type="text"
+                value={cancelMotivo}
+                onChange={(e) => setCancelMotivo(e.target.value)}
+                placeholder="Motivo de cancelación..."
+                className={`w-full h-9 px-3 border ${t.input} text-xs outline-none`}
+              />
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={cancelPin}
+                onChange={(e) => setCancelPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="PIN Admin (4 dígitos)"
+                className={`w-full h-10 px-3 border ${t.input} font-mono text-sm tracking-[0.25em] text-center outline-none`}
+              />
+            </div>
+            {cancelErr && (
+              <div className="p-2 border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-semibold text-center">
+                {cancelErr}
+              </div>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={cancellingCommanded}
+                onClick={() => setShowCancelCommandedModal(false)}
+                className={`flex-1 h-10 border ${t.secondaryBtn} text-xs font-bold cursor-pointer`}
+              >
+                Volver
+              </button>
+              <button
+                type="button"
+                disabled={cancellingCommanded || !cancelMotivo.trim() || cancelPin.length !== 4}
+                onClick={async () => {
+                  setCancellingCommanded(true);
+                  setCancelErr(null);
+                  try {
+                    await onCancelCommandedOrder({
+                      motivo: cancelMotivo.trim(),
+                      authorizer_pin: cancelPin,
+                    });
+                    setShowCancelCommandedModal(false);
+                  } catch (err: unknown) {
+                    setCancelErr(err instanceof Error ? err.message : 'PIN inválido o error cancelando.');
+                  } finally {
+                    setCancellingCommanded(false);
+                  }
+                }}
+                className="flex-1 h-10 bg-rose-600 text-white text-xs font-bold disabled:opacity-40 cursor-pointer"
+              >
+                {cancellingCommanded ? 'Validando...' : 'Autorizar y Cancelar'}
               </button>
             </div>
           </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { ChefHat, Clock, LogOut, Moon, Plus, RefreshCw, Settings, Sun, Utensils } from 'lucide-react';
+import { ChefHat, Clock, FileText, LogOut, Moon, Plus, Printer, RefreshCw, Sun, Utensils } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero/comanderoTheme';
 import { formatMoney } from '@/lib/formatters';
@@ -19,8 +19,11 @@ interface ComanderoTablesScreenProps {
   nowMs: number;
   themeMode: 'LIGHT' | 'DARK';
   onToggleTheme: () => void;
-  onOpenLanSetup: () => void;
+  onOpenLanSetup?: () => void;
   onOpenKitchenKanban?: () => void;
+  onOpenMyMovements?: () => void;
+  onTestPrint?: () => void;
+  testingPrint?: boolean;
   onRefreshState: () => void;
   onLogoutWaiter: () => void;
   onSelectMesa: (mesa: PosMesa, forceOpenNew?: boolean) => void;
@@ -41,8 +44,10 @@ export default function ComanderoTablesScreen({
   nowMs,
   themeMode,
   onToggleTheme,
-  onOpenLanSetup,
   onOpenKitchenKanban,
+  onOpenMyMovements,
+  onTestPrint,
+  testingPrint = false,
   onRefreshState,
   onLogoutWaiter,
   onSelectMesa,
@@ -129,6 +134,29 @@ export default function ComanderoTablesScreen({
               <ChefHat className="w-4 h-4 text-blue-600" />
             </button>
           )}
+          {onOpenMyMovements && (
+            <button
+              type="button"
+              onClick={onOpenMyMovements}
+              title="Mis Movimientos / Ventas del Día"
+              className={`h-9 px-2.5 border ${t.secondaryBtn} font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer`}
+            >
+              <FileText className="w-3.5 h-3.5 text-emerald-600" />
+              <span className="hidden sm:inline">Mis Ventas</span>
+            </button>
+          )}
+          {onTestPrint && (
+            <button
+              type="button"
+              disabled={testingPrint}
+              onClick={onTestPrint}
+              title="Probar Ticket en impresora de comandas asignada"
+              className={`h-9 px-2.5 border ${t.secondaryBtn} font-mono text-[10px] font-bold uppercase flex items-center gap-1 disabled:opacity-50 cursor-pointer`}
+            >
+              <Printer className="w-3.5 h-3.5 text-amber-500" />
+              <span className="hidden sm:inline">{testingPrint ? 'Probando...' : 'Probar Ticket'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onRefreshState}
@@ -136,14 +164,6 @@ export default function ComanderoTablesScreen({
             className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
           >
             <RefreshCw className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenLanSetup}
-            title="Configuración Wi-Fi del Establecimiento"
-            className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
-          >
-            <Settings className="w-4 h-4" />
           </button>
           <button
             type="button"

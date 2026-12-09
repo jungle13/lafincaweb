@@ -373,7 +373,7 @@ export async function GET(request: Request) {
       ] = await Promise.all([
         supabase
           .from('productos_venta')
-          .select('id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos')
+          .select('id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos, paso_menu_dia, orden_menu_dia')
           .eq('activo', true)
           .order('nombre', { ascending: true }),
         supabase
@@ -742,22 +742,21 @@ export async function GET(request: Request) {
     );
     const jornadaCerradaTotal = !sesionActiva && ultimaSesionCaja?.estado === 'CERRADA_TOTAL';
 
+    const claimPrint = searchParams.get('claim_print') === '1';
     let impresionesRemotasPendientes: any[] = [];
-    if (impresionesRpc !== null) {
-      impresionesRemotasPendientes = impresionesRpc;
-    } else {
+    if (claimPrint) {
       try {
-        const { data: colaImp } = await supabase
-          .from('pos_cola_impresion')
-          .select('id, orden_id, estacion, printer_ip, contenido_escpos, creado_por, created_at')
-          .eq('fecha', fecha)
-          .eq('estado', 'PENDIENTE')
-          .order('created_at', { ascending: true })
-          .limit(25);
-        impresionesRemotasPendientes = colaImp || [];
+        const { data: claimed, error: claimErr } = await supabase.rpc('rpc_reclamar_impresiones_pendientes', {
+          p_limit: 25,
+        });
+        if (!claimErr && Array.isArray(claimed)) {
+          impresionesRemotasPendientes = claimed;
+        }
       } catch {
         impresionesRemotasPendientes = [];
       }
+    } else if (impresionesRpc !== null && cajaNombre.toUpperCase().includes('PRINCIPAL')) {
+      impresionesRemotasPendientes = impresionesRpc;
     }
 
     const { cajasCatalogo, dispositivos } = await getCajasYDispositivosCached();
@@ -3367,10 +3366,21 @@ export async function POST(request: NextRequest) {
 
     // 21. Cola de Impresión Remota (para Comanderos vía 4G / Nube)
     if (action === 'ENCOLAR_IMPRESION_COMANDA') {
-      const { orden_id = null, estacion = 'COCINA', printer_ip = null, contenido_escpos = '' } = body;
+      const { orden_id = null, estacion = 'COCINA', printer_ip = null, contenido_escpos = '', job_key = null } = body;
       const cleanContent = String(contenido_escpos || '').trim();
       if (!cleanContent) {
         return NextResponse.json({ success: false, error: 'contenido_escpos requerido' }, { status: 400 });
+      }
+      const cleanJobKey = job_key ? String(job_key).trim() : null;
+      if (cleanJobKey) {
+        const { data: existingJob } = await supabase
+          .from('pos_cola_impresion')
+          .select('id')
+          .eq('job_key', cleanJobKey)
+          .maybeSingle();
+        if (existingJob?.id) {
+          return NextResponse.json({ success: true, id: existingJob.id, deduplicated: true });
+        }
       }
       const { data: inserted, error: insErr } = await supabase
         .from('pos_cola_impresion')
@@ -3380,6 +3390,7 @@ export async function POST(request: NextRequest) {
           estacion: String(estacion || 'COCINA'),
           printer_ip: printer_ip || null,
           contenido_escpos: cleanContent,
+          job_key: cleanJobKey,
           creado_por: cajeroNombre || 'Comandero 4G',
           estado: 'PENDIENTE',
         })

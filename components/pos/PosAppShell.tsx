@@ -149,8 +149,11 @@ import { getTableWaiters } from '@/lib/staffFilters';
 import KitchenKanbanBoard from '@/components/cocina/KitchenKanbanBoard';
 import PosWaiterPinGate from '@/components/pos/PosWaiterPinGate';
 import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
+import PosPrincipioSelectorModal from '@/components/pos/PosPrincipioSelectorModal';
+import ComanderoMyMovementsModal from '@/components/comandero/ComanderoMyMovementsModal';
 import {
   getMenuDelDiaItems,
+  isPorcPrincipioProduct,
   MENU_DEL_DIA_STEPS,
   PRINCIPIO_TAG_PREFIX,
   SIN_PRINCIPIO_VIRTUAL_ID,
@@ -355,6 +358,12 @@ export default function PosAppShell({
   const [navZone, setNavZone] = useState<'SEARCH' | 'CATEGORIES' | 'MENU_STEPS' | 'PRODUCTS' | 'TICKET'>('SEARCH');
   const [focusedProductIndex, setFocusedProductIndex] = useState(0);
   const [menuDiaStep, setMenuDiaStep] = useState<MenuDelDiaStep>('PROTEINA');
+  const [menuDiaPrincipioUnfolded, setMenuDiaPrincipioUnfolded] = useState(false);
+  const [principioModalTarget, setPrincipioModalTarget] = useState<{
+    itemId: string;
+    ordenId: string;
+    productName: string;
+  } | null>(null);
   const [menuDiaCompleted, setMenuDiaCompleted] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
   const [menuDiaBanner, setMenuDiaBanner] = useState<string | null>(null);
   const menuDiaBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -383,6 +392,7 @@ export default function PosAppShell({
 
   // Modales y Terminal Multi-Caja
   const [showCobroModal, setShowCobroModal] = useState(false);
+  const [showMyMovementsModal, setShowMyMovementsModal] = useState(false);
   const [manualStateMesaTarget, setManualStateMesaTarget] = useState<PosMesa | null>(null);
   const [deviceId, setDeviceId] = useState('');
   const [ipLocal, setIpLocal] = useState('127.0.0.1');
@@ -809,7 +819,7 @@ export default function PosAppShell({
       const res = await posFetch(
         `/api/pos?fecha=${fechaHoy}&caja=${encodeURIComponent(cajaNombre)}&scope=${scope}${
           deviceId ? `&device_id=${encodeURIComponent(deviceId)}` : ''
-        }`,
+        }${posConfig.rolTerminal === 'PRINCIPAL' ? '&claim_print=1' : ''}`,
         {
           timeoutMs: 8000,
         }
@@ -1531,9 +1541,11 @@ export default function PosAppShell({
   }, [productos, catFiltro, captureInput]);
 
   const menuDiaFlatItems = useMemo(() => {
-    const { suggestions, extraMatches } = getMenuDelDiaItems(productos, menuDiaStep, captureInput);
+    const { suggestions, extraMatches } = getMenuDelDiaItems(productos, menuDiaStep, captureInput, {
+      includePrincipioTags: menuDiaPrincipioUnfolded,
+    });
     return [...suggestions, ...extraMatches];
-  }, [productos, menuDiaStep, captureInput]);
+  }, [productos, menuDiaStep, captureInput, menuDiaPrincipioUnfolded]);
 
   const productosComunes = useMemo(() => productos.slice(0, 12), [productos]);
 
@@ -1711,6 +1723,48 @@ export default function PosAppShell({
     }, 350);
   }, [fetchPosState]);
 
+  const handleProbarTicketTerminal = useCallback(async () => {
+    const targetId = isComanderoMode
+      ? boundCaja?.impresora_comandas_id || boundCaja?.impresora_recibos_id
+      : boundCaja?.impresora_recibos_id || boundCaja?.impresora_comandas_id;
+    const disp = dispositivos.find((d) => d.id === targetId);
+    const printerLabel = disp?.nombre || (isComanderoMode ? 'Impresora Comandas' : 'Impresora Caja');
+    await safePrintTicket(
+      {
+        titulo: 'PRUEBA DE IMPRESION',
+        subtitulo: `Terminal: ${cajaNombre}`,
+        consecutivo: `TEST-${Date.now().toString().slice(-4)}`,
+        fecha: new Date().toLocaleString('es-CO'),
+        caja: cajaNombre,
+        cajero: cajeroNombre,
+        mesero: cajeroNombre,
+        canal: 'MOSTRADOR_LLEVAR',
+        items: [
+          {
+            nombre: `Rol: ${isComanderoMode ? 'COMANDERO (COCINA)' : 'CAJA (RECIBOS)'}`,
+            cantidad: 1,
+            precioUnitario: 0,
+            subtotal: 0,
+            notas: `Impresora: ${printerLabel}`,
+          },
+        ],
+        subtotal: 0,
+        total: 0,
+        footer: 'Prueba de terminal completada',
+      },
+      isComanderoMode ? 'COCINA' : 'CAJA'
+    );
+    notify('ok', `Ticket de prueba enviado a ${printerLabel}.`);
+  }, [isComanderoMode, boundCaja, dispositivos, safePrintTicket, cajaNombre, cajeroNombre, notify]);
+
+  const isForeignComanderoOrder = Boolean(
+    isComanderoMode &&
+      ordenActiva?.mesero_nombre &&
+      activeWaiter?.nombre_cajero &&
+      ordenActiva.mesero_nombre.trim().toLowerCase() !== activeWaiter.nombre_cajero.trim().toLowerCase() &&
+      !activeWaiter.acceso_admin_total
+  );
+
   const handleAgregarProducto = useCallback(
     async (
       prod: ProductoVenta,
@@ -1720,6 +1774,10 @@ export default function PosAppShell({
         componentes_compuesto?: Array<{ grupo: string; opcion: string; precio_adicional?: number }>;
       }
     ) => {
+      if (isForeignComanderoOrder) {
+        notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre}. Puedes imprimir precuenta.`);
+        return;
+      }
       if (prod.es_compuesto && prod.grupos_compuesto && prod.grupos_compuesto.length > 0) {
         setCompoundWizardProd(prod);
         return;
@@ -1810,6 +1868,18 @@ export default function PosAppShell({
       }
 
       // 2. Cola secuencial atómica resolviendo UUID real si el ticket nació optimista
+      const shouldOpenPrincipioModal =
+        isPorcPrincipioProduct(prod) &&
+        !extraOpts?.notas_comanda &&
+        (!touchMode || catFiltro !== 'MENÚ DEL DÍA' || menuDiaStep !== 'PRINCIPIO');
+      if (shouldOpenPrincipioModal) {
+        setPrincipioModalTarget({
+          itemId: tempItemId,
+          ordenId: targetOrdenId,
+          productName: prod.nombre,
+        });
+      }
+
       const capturedOrdKey = targetOrdenId;
       inFlightPosMutationsRef.current += 1;
       orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
@@ -2564,6 +2634,10 @@ export default function PosAppShell({
         costoDomicilio: ordenActiva.costo_domicilio,
         total: totalFinal,
         metodoPago: isConsumo ? 'CONSUMO INTERNO ($0 EN CAJA)' : payload.metodo_pago,
+        pagoEfectivo: isConsumo ? 0 : payload.pago_efectivo,
+        pagoDatafono: isConsumo ? 0 : payload.pago_datafono,
+        pagoTransferencia: isConsumo ? 0 : payload.pago_transferencia,
+        pagoCredito: isConsumo ? 0 : payload.pago_credito,
         efectivoRecibido: payload.pago_efectivo > 0 ? payload.efectivo_recibido : undefined,
         cambio: payload.pago_efectivo > 0 ? cambioEntregado : undefined,
         footer: isConsumo ? 'Firma Beneficiario: ___________________' : undefined,
@@ -3055,12 +3129,15 @@ export default function PosAppShell({
       setMenuDiaCompleted((prev) => ({ ...prev, [menuDiaStep]: prod.nombre }));
       if (menuDiaStep === 'PROTEINA') {
         setFocusedProductIndex(0);
+        setMenuDiaPrincipioUnfolded(false);
         setMenuDiaStep('PRINCIPIO');
       } else if (menuDiaStep === 'PRINCIPIO') {
-        // Permanece en 2. PRINCIPIO y enfoca los cuadros amarillos para elegir el principio como comentario
+        // Al seleccionar Porc principio ($7.500), desplegar y enfocar los cuadros amarillos
+        setMenuDiaPrincipioUnfolded(true);
         setFocusedProductIndex(2);
       } else {
         setFocusedProductIndex(0);
+        setMenuDiaPrincipioUnfolded(false);
         setMenuDiaBanner(`Menú del Día armado (+ ${prod.nombre}). Listo para otro menú.`);
         if (menuDiaBannerTimerRef.current) clearTimeout(menuDiaBannerTimerRef.current);
         menuDiaBannerTimerRef.current = setTimeout(() => setMenuDiaBanner(null), 3200);
@@ -3108,6 +3185,7 @@ export default function PosAppShell({
       }
       setCaptureInput('');
       setFocusedProductIndex(0);
+      setMenuDiaPrincipioUnfolded(false);
       setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: tag }));
       setMenuDiaStep('SOPA');
     },
@@ -3115,6 +3193,7 @@ export default function PosAppShell({
   );
   const handleResetMenuDia = useCallback(() => {
     setMenuDiaStep('PROTEINA');
+    setMenuDiaPrincipioUnfolded(false);
     setMenuDiaCompleted({});
     setMenuDiaBanner(null);
     setCaptureInput('');
@@ -4937,6 +5016,22 @@ export default function PosAppShell({
             </div>
             <button
               type="button"
+              onClick={() => { setShowMoreToolsMenu(false); void handleProbarTicketTerminal(); }}
+              className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
+            >
+              <Printer className="w-4 h-4 text-amber-600" /> Probar Ticket ({isComanderoMode ? 'Comandas' : 'Caja'})
+            </button>
+            {isComanderoMode && (
+              <button
+                type="button"
+                onClick={() => { setShowMoreToolsMenu(false); setShowMyMovementsModal(true); }}
+                className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
+              >
+                <Receipt className="w-4 h-4 text-emerald-600" /> Mis Ventas / Movimientos
+              </button>
+            )}
+            <button
+              type="button"
               onClick={() => { setShowMoreToolsMenu(false); void fetchPosState(); }}
               className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
             >
@@ -5639,9 +5734,12 @@ export default function PosAppShell({
                       step={menuDiaStep}
                       onStepChange={(nextStep) => {
                         setMenuDiaStep(nextStep);
+                        if (nextStep !== 'PRINCIPIO') setMenuDiaPrincipioUnfolded(false);
                         setFocusedProductIndex(0);
                         setNavZone('MENU_STEPS');
                       }}
+                      principioUnfolded={menuDiaPrincipioUnfolded}
+                      onPrincipioUnfoldedChange={setMenuDiaPrincipioUnfolded}
                       completedSteps={menuDiaCompleted}
                       completedBanner={menuDiaBanner}
                       onReset={handleResetMenuDia}
@@ -6604,6 +6702,60 @@ export default function PosAppShell({
         </div>
       )}
 
+      {/* Modal Selección Rápida de Principio (al ingresar Porc principio con panel oculto o búsqueda inteligente) */}
+      <PosPrincipioSelectorModal
+        isOpen={Boolean(principioModalTarget)}
+        productName={principioModalTarget?.productName}
+        isDark={themeMode === 'DARK'}
+        onClose={() => {
+          setPrincipioModalTarget(null);
+          focusCapture();
+        }}
+        onSelect={(tag) => {
+          const target = principioModalTarget;
+          setPrincipioModalTarget(null);
+          if (!target) {
+            focusCapture();
+            return;
+          }
+          const formattedNote = tag === 'Sin Principio' ? 'Sin Principio' : `Principio: ${tag}`;
+          setOrdenes((prev) =>
+            prev.map((o) =>
+              o.id === target.ordenId || (optimisticOrderIdMapRef.current[target.ordenId] && o.id === optimisticOrderIdMapRef.current[target.ordenId])
+                ? {
+                    ...o,
+                    items: (o.items || []).map((it) => {
+                      if (it.id !== target.itemId && optimisticItemIdMapRef.current[target.itemId] !== it.id) {
+                        return it;
+                      }
+                      const prevNote = (it.notas_comanda || '').trim();
+                      const nextNote = prevNote ? `${prevNote} · ${formattedNote}` : formattedNote;
+                      return { ...it, notas_comanda: nextNote };
+                    }),
+                  }
+                : o
+            )
+          );
+          orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+            const realItemId = optimisticItemIdMapRef.current[target.itemId] || target.itemId;
+            await executePosAction('ACTUALIZAR_NOTA_ITEM', {
+              item_id: realItemId,
+              notas_comanda: formattedNote,
+            }).catch(() => {});
+          });
+          focusCapture();
+        }}
+      />
+
+      {showMyMovementsModal && (
+        <ComanderoMyMovementsModal
+          isOpen={showMyMovementsModal}
+          waiterName={cajeroNombre}
+          isDark={themeMode === 'DARK'}
+          onClose={() => setShowMyMovementsModal(false)}
+        />
+      )}
+
       {/* Modal CTRL+P */}
       {showArtComunModal && (
         <div className="fixed inset-0 z-[10000] bg-zinc-200 flex items-center justify-center p-4">
@@ -6681,6 +6833,12 @@ export default function PosAppShell({
               costoDomicilio: orden.costo_domicilio,
               total: orden.gran_total,
               metodoPago: orden.metodo_pago,
+              pagoEfectivo: orden.pago_efectivo,
+              pagoDatafono: orden.pago_datafono,
+              pagoTransferencia: orden.pago_transferencia,
+              pagoCredito: (orden as unknown as { pago_credito?: number }).pago_credito,
+              efectivoRecibido: (orden as unknown as { efectivo_recibido?: number }).efectivo_recibido,
+              cambio: (orden as unknown as { cambio_entregado?: number }).cambio_entregado,
             });
             notify('ok', `Copia de ${orden.consecutivo} enviada.`);
           }}

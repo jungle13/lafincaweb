@@ -1,5 +1,5 @@
 import type { ProductoVenta } from '@/components/pos/types';
-import { loadCachedEmpresaConfig } from '@/lib/empresaConfig';
+import { DEFAULT_OPCIONES_PRINCIPIO_MENU, loadCachedEmpresaConfig } from '@/lib/empresaConfig';
 import { loadElianaPosConfig } from '@/lib/posConfig';
 
 export type MenuDelDiaStep = 'PROTEINA' | 'PRINCIPIO' | 'SOPA';
@@ -148,10 +148,26 @@ export function isMenuDelDiaSuggestion(
   return false;
 }
 
+export function getPrincipioOptionsList(): string[] {
+  const posTags = loadElianaPosConfig().opcionesPrincipioMenu;
+  const empTags = loadCachedEmpresaConfig().opciones_principio_menu;
+  if (Array.isArray(posTags) && posTags.length > 0) return posTags;
+  if (Array.isArray(empTags) && empTags.length > 0) return empTags;
+  return DEFAULT_OPCIONES_PRINCIPIO_MENU;
+}
+
+export function isPorcPrincipioProduct(prod: Pick<ProductoVenta, 'codigo' | 'nombre'> | null | undefined): boolean {
+  if (!prod) return false;
+  const code = String(prod.codigo || '').trim();
+  const n = normText(prod.nombre);
+  return code === '62' || n.includes('porc principio');
+}
+
 export function getMenuDelDiaItems(
   productos: ProductoVenta[],
   step: MenuDelDiaStep,
-  searchQuery: string
+  searchQuery: string,
+  options?: { includePrincipioTags?: boolean }
 ): { suggestions: ProductoVenta[]; extraMatches: ProductoVenta[] } {
   const q = normText(searchQuery);
   const hasDbConfig = productos.some((p) => Boolean(p.paso_menu_dia));
@@ -168,16 +184,12 @@ export function getMenuDelDiaItems(
       (p) => normText(p.nombre).includes('porc principio') || String(p.codigo || '').trim() === '62'
     );
     const basePrincipio = porcPrincipio.length > 0 ? porcPrincipio.slice(0, 1) : baseSuggestions.slice(0, 1);
-    const posTags = loadElianaPosConfig().opcionesPrincipioMenu;
-    const empTags = loadCachedEmpresaConfig().opciones_principio_menu;
-    const dynamicTags =
-      Array.isArray(posTags) && posTags.length > 0
-        ? posTags
-        : Array.isArray(empTags) && empTags.length > 0
-          ? empTags
-          : [];
+    const dynamicTags = getPrincipioOptionsList();
     const dynamicPrincipios = buildPrincipioVirtualProducts(dynamicTags);
-    const combined = [...basePrincipio, SIN_PRINCIPIO_VIRTUAL_PRODUCT, ...dynamicPrincipios];
+    const shouldIncludeTags = Boolean(options?.includePrincipioTags) || Boolean(q);
+    const combined = shouldIncludeTags
+      ? [...basePrincipio, SIN_PRINCIPIO_VIRTUAL_PRODUCT, ...dynamicPrincipios]
+      : [...basePrincipio, SIN_PRINCIPIO_VIRTUAL_PRODUCT];
     if (!q) {
       return { suggestions: combined, extraMatches: [] };
     }

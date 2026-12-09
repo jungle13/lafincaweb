@@ -9,6 +9,7 @@ import ComanderoLanSetupScreen from '@/components/comandero/ComanderoLanSetupScr
 import ComanderoPinScreen from '@/components/comandero/ComanderoPinScreen';
 import ComanderoTablesScreen from '@/components/comandero/ComanderoTablesScreen';
 import ComanderoOrderScreen from '@/components/comandero/ComanderoOrderScreen';
+import ComanderoMyMovementsModal from '@/components/comandero/ComanderoMyMovementsModal';
 import KitchenKanbanBoard, {
   mergeKdsOrdenesWithPendingLocks,
   type PendingKdsMove,
@@ -86,7 +87,23 @@ export default function ComanderoMobileApp() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [bootSplashDone, setBootSplashDone] = useState(false);
   const [isStandby, setIsStandby] = useState(false);
+  const [showMyMovements, setShowMyMovements] = useState(false);
+  const [testingPrint, setTestingPrint] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const SAVED_WAITER_KEY = 'eliana_apk_saved_waiter_v1';
+
+  useEffect(() => {
+    if (activeWaiter || isStandby || state.operarios.length === 0) return;
+    try {
+      const raw = localStorage.getItem(SAVED_WAITER_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { id?: string; username?: string };
+      const match = state.operarios.find(
+        (o) => (parsed.id && o.id === parsed.id) || (parsed.username && o.username === parsed.username)
+      );
+      if (match) setActiveWaiter(match);
+    } catch {}
+  }, [state.operarios, activeWaiter, isStandby]);
 
   const idMapRef = useRef<Record<string, string>>({});
   const activeMesaNumeroRef = useRef<number | null>(null);
@@ -735,6 +752,7 @@ export default function ComanderoMobileApp() {
         const res = await sendComanderoOpSmart(lanConfig, 'ANULAR_ORDEN_COMPLETA', {
           orden_id: targetId,
           motivo: 'Ticket sin comandar cancelado desde comandero',
+          cajero_nombre: activeWaiter?.nombre_cajero,
         });
         if (!res.success) {
           notify('err', res.error || 'No se pudo cancelar el ticket.');
@@ -747,12 +765,35 @@ export default function ComanderoMobileApp() {
     });
   };
 
+  const handleCancelCommandedOrder = async (payload: { motivo: string; authorizer_pin: string }) => {
+    if (!activeOrden || !activeWaiter) return;
+    const rawId = activeOrden.id;
+    const targetId = idMapRef.current[rawId] || rawId;
+    const res = await sendComanderoOpSmart(lanConfig, 'ANULAR_ORDEN_COMPLETA', {
+      orden_id: targetId,
+      motivo: payload.motivo,
+      authorizer_pin: payload.authorizer_pin,
+      cajero_nombre: activeWaiter.nombre_cajero,
+    });
+    if (!res.success) {
+      throw new Error(res.error || 'No se pudo autorizar la cancelación del ticket.');
+    }
+    const next = cancelOptimisticUncommandedOrder(state.ordenes, state.mesas, rawId);
+    setState((prev) => ({ ...prev, ordenes: next.ordenes, mesas: next.mesas }));
+    activeMesaNumeroRef.current = null;
+    setActiveOrdenId(null);
+    void triggerHaptic(ImpactStyle.Medium);
+    notify('ok', `Ticket cancelado (Autorizó: ${res.authorizerName || 'Administrador'}).`);
+    void syncFromServer(false);
+  };
+
   const handleSendComanda = () => {
     if (!activeOrden || !activeWaiter) return;
     const targetOrderId = activeOrden.id;
-    const pendingItems = (activeOrden.items || []).filter(
-      (it) => it.estado_comanda === 'PENDIENTE'
-    );
+    const activeItems = (activeOrden.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
+    const pendingItems = activeItems.filter((it) => it.estado_comanda === 'PENDIENTE');
+    const isResend = pendingItems.length === 0 && activeItems.length > 0;
+    const itemsToPrint = isResend ? activeItems : pendingItems;
     const snapshotOrden = activeOrden;
     const waiterName = activeWaiter.nombre_cajero;
 
@@ -761,13 +802,13 @@ export default function ComanderoMobileApp() {
       ordenes: markOptimisticOrderCommanded(prev.ordenes, targetOrderId),
     }));
     void triggerHaptic(ImpactStyle.Medium);
-    notify('ok', 'Comanda enviada a cocina.');
+    notify('ok', isResend ? 'Reenvío de comanda enviado a cocina.' : 'Comanda enviada a cocina.');
     activeMesaNumeroRef.current = null;
     setActiveOrdenId(null);
 
-    if (pendingItems.length > 0) {
+    if (itemsToPrint.length > 0) {
       const ticket = formatThermalTicket({
-        titulo: 'COMANDA COCINA',
+        titulo: isResend ? 'REENVÍO COMANDA COCINA' : 'COMANDA COCINA',
         subtitulo: snapshotOrden.mesa_numero
           ? `MESA ${snapshotOrden.mesa_numero}`
           : snapshotOrden.consecutivo,
@@ -778,7 +819,7 @@ export default function ComanderoMobileApp() {
         mesero: waiterName,
         canal: snapshotOrden.canal_venta,
         mesaNumero: snapshotOrden.mesa_numero,
-        items: pendingItems.map((it) => ({
+        items: itemsToPrint.map((it) => ({
           nombre: it.notas_comanda
             ? `${it.nombre_producto} [${it.notas_comanda}]`
             : it.nombre_producto,
@@ -786,8 +827,8 @@ export default function ComanderoMobileApp() {
           precioUnitario: it.precio_unitario,
           subtotal: it.subtotal,
         })),
-        subtotal: pendingItems.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-        total: pendingItems.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+        subtotal: itemsToPrint.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+        total: itemsToPrint.reduce((a, b) => a + Number(b.subtotal || 0), 0),
         footer: `Mesero: ${waiterName}`,
       });
       void printComandaSmart(lanConfig, ticket, '', idMapRef.current[targetOrderId] || targetOrderId).catch(
@@ -819,16 +860,17 @@ export default function ComanderoMobileApp() {
     const next = markOptimisticOrderPrecuenta(state.ordenes, state.mesas, targetOrderId);
     setState((prev) => ({ ...prev, ordenes: next.ordenes, mesas: next.mesas }));
     void triggerHaptic(ImpactStyle.Light);
-    notify('ok', 'Precuenta solicitada en Caja Principal.');
+    notify('ok', 'Precuenta enviada a impresora.');
 
     inFlightMutationsRef.current += 1;
     mutationChainRef.current = mutationChainRef.current.then(async () => {
       try {
         const res = await sendComanderoOpSmart(lanConfig, 'IMPRIMIR_PRECUENTA', {
           orden_id: idMapRef.current[targetOrderId] || targetOrderId,
+          cajero_nombre: activeWaiter?.nombre_cajero,
         });
         if (!res.success) {
-          notify('err', res.error || 'No se pudo solicitar precuenta.');
+          notify('err', res.error || 'No se pudo imprimir precuenta.');
           void syncFromServer(false);
         }
       } finally {
@@ -836,6 +878,24 @@ export default function ComanderoMobileApp() {
         scheduleQuickLanSync();
       }
     });
+  };
+
+  const handleTestPrintTerminal = async () => {
+    if (!activeWaiter || testingPrint) return;
+    setTestingPrint(true);
+    try {
+      const res = await sendComanderoOpSmart(lanConfig, 'PROBAR_IMPRESION_TERMINAL', {
+        cajero_nombre: activeWaiter.nombre_cajero,
+      });
+      if (res.success) {
+        const pName = String(res.printerName || 'Impresora de Comandas');
+        notify('ok', `Ticket de prueba enviado a ${pName}.`);
+      } else {
+        notify('err', res.error || 'No se pudo enviar la prueba de impresión.');
+      }
+    } finally {
+      setTestingPrint(false);
+    }
   };
 
   const handleTransferMesa = (targetMesaNumero: number) => {
@@ -985,8 +1045,18 @@ export default function ComanderoMobileApp() {
           onOpenLanSetup={() => setShowLanSetup(true)}
           onOpenKitchenKanban={() => setShowKitchenKanban(true)}
           onRefreshState={() => void syncFromServer()}
-          onSelectWaiter={(w) => {
+          onSelectWaiter={(w, rememberDevice = true) => {
             void triggerHaptic(ImpactStyle.Light);
+            try {
+              if (rememberDevice) {
+                localStorage.setItem(
+                  SAVED_WAITER_KEY,
+                  JSON.stringify({ id: w.id, username: w.username })
+                );
+              } else {
+                localStorage.removeItem(SAVED_WAITER_KEY);
+              }
+            } catch {}
             setActiveWaiter(w);
           }}
         />
@@ -998,6 +1068,13 @@ export default function ComanderoMobileApp() {
           productos={state.productos}
           busy={busy}
           themeMode={themeMode}
+          isForeignOrder={Boolean(
+            activeOrden.mesero_nombre &&
+              activeWaiter.nombre_cajero &&
+              activeOrden.mesero_nombre.trim().toLowerCase() !==
+                activeWaiter.nombre_cajero.trim().toLowerCase() &&
+              !activeWaiter.acceso_admin_total
+          )}
           onBackToTables={() => setActiveOrdenId(null)}
           onAddProduct={handleAddProduct}
           onChangeQty={(it, d) => void handleChangeQty(it, d)}
@@ -1008,8 +1085,12 @@ export default function ComanderoMobileApp() {
           onTransferMesa={(num) => handleTransferMesa(num)}
           onUnirMesa={(num) => void handleUnirMesa(num)}
           onCancelUncommandedOrder={() => handleCancelUncommandedOrder()}
+          onCancelCommandedOrder={handleCancelCommandedOrder}
           waiterName={activeWaiter.nombre_cajero}
           onSwitchWaiter={() => {
+            try {
+              localStorage.removeItem(SAVED_WAITER_KEY);
+            } catch {}
             setActiveOrdenId(null);
             setActiveWaiter(null);
             setIsStandby(true);
@@ -1026,10 +1107,15 @@ export default function ComanderoMobileApp() {
           nowMs={nowMs}
           themeMode={themeMode}
           onToggleTheme={handleToggleTheme}
-          onOpenLanSetup={() => setShowLanSetup(true)}
           onOpenKitchenKanban={() => setShowKitchenKanban(true)}
+          onOpenMyMovements={() => setShowMyMovements(true)}
+          onTestPrint={() => void handleTestPrintTerminal()}
+          testingPrint={testingPrint}
           onRefreshState={() => void syncFromServer()}
           onLogoutWaiter={() => {
+            try {
+              localStorage.removeItem(SAVED_WAITER_KEY);
+            } catch {}
             setActiveWaiter(null);
             setIsStandby(true);
           }}
@@ -1141,6 +1227,18 @@ export default function ComanderoMobileApp() {
               }
             });
           }}
+        />
+      )}
+
+      {showMyMovements && activeWaiter && (
+        <ComanderoMyMovementsModal
+          isOpen={showMyMovements}
+          waiterName={activeWaiter.nombre_cajero}
+          isDark={themeMode === 'DARK'}
+          cloudUrl={lanConfig.cloudUrl}
+          deviceToken={lanConfig.deviceToken}
+          deviceId={lanConfig.deviceId}
+          onClose={() => setShowMyMovements(false)}
         />
       )}
 

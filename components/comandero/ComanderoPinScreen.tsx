@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { ChefHat, Lock, Moon, RefreshCw, Settings, Sun, UserCheck, X } from 'lucide-react';
+import { ChefHat, Lock, Moon, RefreshCw, Sun, UserCheck, X } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero/comanderoTheme';
 import { hashWaiterPin } from '@/lib/posMultiTerminal';
@@ -15,10 +15,10 @@ interface ComanderoPinScreenProps {
   transportMode: ConnectionTransportMode;
   themeMode: 'LIGHT' | 'DARK';
   onToggleTheme: () => void;
-  onOpenLanSetup: () => void;
+  onOpenLanSetup?: () => void;
   onOpenKitchenKanban?: () => void;
   onRefreshState: () => void;
-  onSelectWaiter: (waiter: OperarioPos) => void;
+  onSelectWaiter: (waiter: OperarioPos, rememberDevice?: boolean) => void;
 }
 
 export default function ComanderoPinScreen({
@@ -54,12 +54,13 @@ export default function ComanderoPinScreen({
 
   const [selectedWaiter, setSelectedWaiter] = useState<OperarioPos | null>(null);
   const [pin, setPin] = useState('');
+  const [rememberDevice, setRememberDevice] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
 
   const verifyPinValue = async (waiter: OperarioPos, candidate: string) => {
     if (!waiter.pin_hash) {
-      onSelectWaiter(waiter);
+      onSelectWaiter(waiter, rememberDevice);
       return;
     }
     setVerifying(true);
@@ -68,7 +69,7 @@ export default function ComanderoPinScreen({
       if (computed === waiter.pin_hash) {
         setErrorMsg(null);
         setPin('');
-        onSelectWaiter(waiter);
+        onSelectWaiter(waiter, rememberDevice);
       } else {
         setErrorMsg('PIN incorrecto. Intenta de nuevo.');
         setPin('');
@@ -83,7 +84,7 @@ export default function ComanderoPinScreen({
 
   const handleChooseWaiter = (w: OperarioPos) => {
     if (!w.pin_hash) {
-      onSelectWaiter(w);
+      onSelectWaiter(w, rememberDevice);
       return;
     }
     setSelectedWaiter(w);
@@ -144,14 +145,6 @@ export default function ComanderoPinScreen({
             className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
           >
             <RefreshCw className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenLanSetup}
-            title="Configurar Red"
-            className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
-          >
-            <Settings className="w-4 h-4" />
           </button>
           <button
             type="button"
@@ -223,6 +216,16 @@ export default function ComanderoPinScreen({
                 </button>
               ))}
             </div>
+
+            <label className={`flex items-center gap-2 text-xs font-medium cursor-pointer select-none ${t.text}`}>
+              <input
+                type="checkbox"
+                checked={rememberDevice}
+                onChange={(e) => setRememberDevice(e.target.checked)}
+                className="w-4 h-4 accent-[#1D4ED8]"
+              />
+              <span>Guardar sesión en este dispositivo</span>
+            </label>
 
             <button
               type="button"

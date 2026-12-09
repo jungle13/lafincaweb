@@ -709,10 +709,12 @@ export async function printComandaSmart(
   cfg: ComanderoLanConfig,
   content: string,
   printerIp = '',
-  ordenId?: string
+  ordenId?: string,
+  estacion = 'COCINA'
 ): Promise<{ success: boolean; error?: string }> {
   if (!content.trim()) return { success: true };
 
+  const jobKey = `cmd-${cfg.deviceId || 'term'}-${ordenId || 'test'}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const skipPrintLan = Boolean(cfg.deviceToken) && isLanCurrentlyIsolated();
   if (cfg.hostIp && !skipPrintLan) {
     const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
@@ -722,9 +724,9 @@ export async function printComandaSmart(
         {
           method: 'POST',
           headers: buildLanHeaders(cfg.lanKey, true),
-          body: JSON.stringify({ printerIp, content }),
+          body: JSON.stringify({ printerIp, content, job_key: jobKey }),
         },
-        cfg.deviceToken ? 650 : 2500
+        3200
       );
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.success) {
@@ -748,9 +750,10 @@ export async function printComandaSmart(
           body: JSON.stringify({
             action: 'ENCOLAR_IMPRESION_COMANDA',
             orden_id: ordenId || null,
-            estacion: 'COCINA',
+            estacion,
             printer_ip: printerIp || null,
             contenido_escpos: content,
+            job_key: jobKey,
             device_id: cfg.deviceId,
             cajero_nombre: cfg.boundCajaNombre || 'Comandero',
           }),

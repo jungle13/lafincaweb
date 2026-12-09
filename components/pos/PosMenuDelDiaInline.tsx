@@ -20,6 +20,8 @@ interface PosMenuDelDiaInlineProps {
   externalQuery?: string;
   step?: MenuDelDiaStep;
   onStepChange?: (nextStep: MenuDelDiaStep) => void;
+  principioUnfolded?: boolean;
+  onPrincipioUnfoldedChange?: (unfolded: boolean) => void;
   completedSteps?: Partial<Record<MenuDelDiaStep, string>>;
   completedBanner?: string | null;
   onReset?: () => void;
@@ -41,6 +43,8 @@ export default function PosMenuDelDiaInline({
   externalQuery,
   step: controlledStep,
   onStepChange,
+  principioUnfolded: controlledPrincipioUnfolded,
+  onPrincipioUnfoldedChange,
   completedSteps: controlledCompleted,
   completedBanner: controlledBanner,
   onReset,
@@ -55,16 +59,23 @@ export default function PosMenuDelDiaInline({
   onSelectPrincipioTag,
 }: PosMenuDelDiaInlineProps) {
   const [internalStep, setInternalStep] = useState<MenuDelDiaStep>('PROTEINA');
+  const [internalPrincipioUnfolded, setInternalPrincipioUnfolded] = useState(false);
   const [internalCompleted, setInternalCompleted] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
   const [internalQuery, setInternalQuery] = useState('');
   const [internalBanner, setInternalBanner] = useState<string | null>(null);
 
   const step = controlledStep ?? internalStep;
+  const principioUnfolded = controlledPrincipioUnfolded ?? internalPrincipioUnfolded;
+  const setPrincipioUnfolded = (next: boolean) => {
+    if (onPrincipioUnfoldedChange) onPrincipioUnfoldedChange(next);
+    else setInternalPrincipioUnfolded(next);
+  };
   const completedSteps = controlledCompleted ?? internalCompleted;
   const completedBanner = controlledBanner !== undefined ? controlledBanner : internalBanner;
   const effectiveQuery = externalQuery !== undefined ? externalQuery : internalQuery;
 
   const setStep = (next: MenuDelDiaStep) => {
+    if (next !== 'PRINCIPIO') setPrincipioUnfolded(false);
     if (onStepChange) onStepChange(next);
     else setInternalStep(next);
   };
@@ -75,8 +86,8 @@ export default function PosMenuDelDiaInline({
   );
 
   const { suggestions, extraMatches } = useMemo(
-    () => getMenuDelDiaItems(productos, step, effectiveQuery),
-    [productos, step, effectiveQuery]
+    () => getMenuDelDiaItems(productos, step, effectiveQuery, { includePrincipioTags: principioUnfolded }),
+    [productos, step, effectiveQuery, principioUnfolded]
   );
 
   const handlePick = (prod: ProductoVenta) => {
@@ -117,10 +128,12 @@ export default function PosMenuDelDiaInline({
       setInternalCompleted((prev) => ({ ...prev, [step]: prod.nombre }));
       if (step === 'PROTEINA') {
         setInternalBanner(null);
+        setInternalPrincipioUnfolded(false);
         setInternalStep('PRINCIPIO');
       } else if (step === 'PRINCIPIO') {
-        // Al seleccionar Porc principio ($7.500), permanecer en 2. PRINCIPIO para elegir la opción amarilla (Frijoles, Garbanzos, etc.)
+        // Al seleccionar Porc principio ($7.500), desplegar y enfocar los cuadros amarillos
         setInternalBanner(null);
+        setInternalPrincipioUnfolded(true);
         onItemFocusChange?.(2);
       } else {
         setInternalBanner(
@@ -139,6 +152,7 @@ export default function PosMenuDelDiaInline({
       return;
     }
     setInternalStep('PROTEINA');
+    setInternalPrincipioUnfolded(false);
     setInternalCompleted({});
     setInternalQuery('');
     setInternalBanner(null);

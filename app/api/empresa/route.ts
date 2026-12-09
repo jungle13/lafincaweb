@@ -53,7 +53,7 @@ export async function PUT(req: NextRequest) {
     const dv = String(body?.digito_verificacion || '').trim() || computeNitCheckDigit(cleanNit);
     const principiosList = Array.isArray(body?.opciones_principio_menu)
       ? body.opciones_principio_menu.map((item: unknown) => String(item || '').trim()).filter(Boolean)
-      : undefined;
+      : [];
 
     const payload: Record<string, unknown> = {
       id: 1,
@@ -84,7 +84,7 @@ export async function PUT(req: NextRequest) {
       mensaje_pie_ticket: String(body?.mensaje_pie_ticket || 'Gracias por su compra').trim(),
       saludo_whatsapp_crm: String(body?.saludo_whatsapp_crm || '').trim(),
       habilitar_menu_compuesto: body?.habilitar_menu_compuesto !== false,
-      ...(principiosList !== undefined ? { opciones_principio_menu: principiosList } : {}),
+      ...(principiosList.length > 0 ? { opciones_principio_menu: principiosList } : {}),
       updated_at: new Date().toISOString(),
     };
 

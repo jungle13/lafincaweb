@@ -48,6 +48,7 @@ import {
 import { downloadCajaMenorResumenPdf } from '@/lib/exportCajaMenorPdf';
 import SheetTabsBar from '@/components/sheets/SheetTabsBar';
 import ImportarFlujoCajaModal from '@/components/libros-apoyo/ImportarFlujoCajaModal';
+import LibroCajaAuditoriaView from '@/components/libros-apoyo/LibroCajaAuditoriaView';
 import Modal from '@/components/ui/Modal';
 import { formatMoney } from '@/lib/formatters';
 import { useAuth } from '@/context/AuthContext';
@@ -169,6 +170,7 @@ export default function LibrosApoyoContent({
     'caja_selected_month_id',
     modoCajeroHermetico ? '2026-11' : (initialDateParam && initialDateParam.length >= 7 ? initialDateParam.slice(0, 7) : null)
   );
+  const [libroMode, setLibroMode] = useState<'AUDITORIA_DIARIA' | 'LIBRO_MENSUAL'>('AUDITORIA_DIARIA');
   const [searchMonthQuery, setSearchMonthQuery] = usePersistedState<string>('caja_search_month', '');
 
   // Mes seleccionado para el detalle (dinámico según la base de datos y períodos)
@@ -924,7 +926,7 @@ export default function LibrosApoyoContent({
   const handleLogout = () => {
     localStorage.removeItem('la_finca_cajero_session');
     setCurrentSessionUser(null);
-    router.push('/libros-apoyo/acceso');
+    router.push('/');
   };
 
   // Cálculos dinámicos de cuadre para el Día / Turno
@@ -972,20 +974,58 @@ export default function LibrosApoyoContent({
   const diferenciaCuadreCajero = diferenciaCuadreDia;
 
   // =========================================================================
-  // VISTA INTERMEDIA: LISTADO DE MESES A PANTALLA COMPLETA
+  // VISTA PRINCIPAL: AUDITORÍA DIARIA MULTI-CAJA O LISTADO DE MESES
   // =========================================================================
   if (selectedMonthId === null && !modoCajeroHermetico) {
     return (
-      <div className="w-full max-w-5xl mx-auto p-4 md:p-8 animate-fade-in font-normal">
-        {/* Encabezado Principal */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
+      <div className="w-full max-w-7xl mx-auto p-4 md:p-6 animate-fade-in font-normal space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
           <div>
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">Hojas de Libro de Caja</h1>
+            <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+              Libro de Caja y Tesorería
+            </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Listado de meses con registros de caja menor ordenados desde el más reciente.
+              Control integral multi-caja, turnos, arqueos, conciliación de comanderas y auditoría de tickets.
             </p>
           </div>
+          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setLibroMode('AUDITORIA_DIARIA')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                libroMode === 'AUDITORIA_DIARIA'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Auditoría Multi-Caja del Día
+            </button>
+            <button
+              type="button"
+              onClick={() => setLibroMode('LIBRO_MENSUAL')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                libroMode === 'LIBRO_MENSUAL'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Hojas Mensuales de Egresos
+            </button>
+          </div>
         </div>
+
+        {libroMode === 'AUDITORIA_DIARIA' ? (
+          <LibroCajaAuditoriaView isAdmin={true} initialFecha={initialDateParam || undefined} />
+        ) : (
+          <div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 tracking-tight">Hojas de Libro de Caja</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Listado de meses con registros de caja menor ordenados desde el más reciente.
+                </p>
+              </div>
+            </div>
 
         {/* Buscador de Meses */}
         <div className="relative mb-3">
@@ -1060,6 +1100,8 @@ export default function LibrosApoyoContent({
                 </div>
               </div>
             ))}
+          </div>
+        )}
           </div>
         )}
       </div>
@@ -1188,7 +1230,7 @@ export default function LibrosApoyoContent({
                             </button>
                           )}
 
-                          {currentSessionUser ? (
+                          {currentSessionUser && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1199,22 +1241,6 @@ export default function LibrosApoyoContent({
                             >
                               <LogOut className="w-4 h-4 text-slate-500" />
                               <span>Cerrar Sesión ({currentSessionUser.username})</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setIsUtilidadesOpen(false);
-                                window.open('/libros-apoyo/acceso', '_blank', 'noopener,noreferrer');
-                              }}
-                              className="w-full flex items-center justify-between px-3.5 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-50 text-left transition-colors cursor-pointer"
-                              title="Abrir Portal Cajero en nueva pestaña"
-                            >
-                              <div className="flex items-center gap-2.5">
-                                <Lock className="w-4 h-4 text-slate-500" />
-                                <span>Portal Cajero</span>
-                              </div>
-                              <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
                             </button>
                           )}
 

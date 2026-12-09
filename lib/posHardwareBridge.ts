@@ -82,6 +82,11 @@ export interface ThermalTicketData {
     propina0?: number;
   };
   metodoPago?: string;
+  pagoEfectivo?: number;
+  pagoDatafono?: number;
+  pagoTransferencia?: number;
+  pagoCredito?: number;
+  pagosDetalle?: Array<{ metodo: string; monto: number; recibido?: number; cambio?: number }>;
   efectivoRecibido?: number;
   cambio?: number;
   footer?: string;
@@ -279,9 +284,29 @@ export function formatThermalTicket(
     if (ticket.metodoPago) {
       lines.push(...wrapWords(`PAGO: ${ticket.metodoPago}`, cols));
     }
+    const pEf = Math.round(Number(ticket.pagoEfectivo || 0));
+    const pTrf = Math.round(Number(ticket.pagoTransferencia || 0));
+    const pDat = Math.round(Number(ticket.pagoDatafono || 0));
+    const pCred = Math.round(Number(ticket.pagoCredito || 0));
+    const legsCount = [pEf > 0, pTrf > 0, pDat > 0, pCred > 0].filter(Boolean).length;
+    const isMixedTicket = String(ticket.metodoPago || '').toUpperCase().includes('MIXTO') || legsCount > 1;
+    if (isMixedTicket) {
+      if (Array.isArray(ticket.pagosDetalle) && ticket.pagosDetalle.length > 0 && legsCount === 0) {
+        for (const leg of ticket.pagosDetalle) {
+          if (Number(leg.monto || 0) > 0) {
+            lines.push(...kvRow(`  ${leg.metodo}:`, `$${Math.round(leg.monto).toLocaleString('es-CO')}`, cols));
+          }
+        }
+      } else {
+        if (pEf > 0) lines.push(...kvRow('  EFECTIVO:', `$${pEf.toLocaleString('es-CO')}`, cols));
+        if (pTrf > 0) lines.push(...kvRow('  TRANSFERENCIA:', `$${pTrf.toLocaleString('es-CO')}`, cols));
+        if (pDat > 0) lines.push(...kvRow('  DATAFONO:', `$${pDat.toLocaleString('es-CO')}`, cols));
+        if (pCred > 0) lines.push(...kvRow('  CREDITO:', `$${pCred.toLocaleString('es-CO')}`, cols));
+      }
+    }
     if (ticket.efectivoRecibido && ticket.efectivoRecibido > 0) {
-      lines.push(...kvRow('RECIBIDO:', `$${Math.round(ticket.efectivoRecibido).toLocaleString('es-CO')}`, cols));
-      lines.push(...kvRow('CAMBIO:', `$${Math.round(ticket.cambio || 0).toLocaleString('es-CO')}`, cols));
+      lines.push(...kvRow(isMixedTicket ? '  RECIBIDO EFEC.:' : 'RECIBIDO:', `$${Math.round(ticket.efectivoRecibido).toLocaleString('es-CO')}`, cols));
+      lines.push(...kvRow(isMixedTicket ? '  CAMBIO:' : 'CAMBIO:', `$${Math.round(ticket.cambio || 0).toLocaleString('es-CO')}`, cols));
     }
   }
 
