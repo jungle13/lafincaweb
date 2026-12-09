@@ -1,10 +1,11 @@
 {
-  "appVersion": "2.1.9",
-  "publishedAt": "2026-12-08",
+  "appVersion": "2.2.0",
+  "publishedAt": "2026-12-09",
   "releaseNotes": [
-    "Corrección definitiva del splash de arranque blanco (ElianaBootSplash) en Escritorio, Comanderas PC, Comandero Móvil y Web para transición inmediata al Login",
-    "Atajo universal de teclado Alt+L (y Ctrl+Shift+L / F4 en Comanderas) para Cerrar Sesión sin cerrar caja hacia la Pantalla de Descanso",
-    "Blindaje anti-rebote al despertar de la Pantalla de Descanso"
+    "Menú del Día: 16 proteínas de $7.000 (incl. Porc molida $7.000), despliegue amarillo al elegir Porc principio (incl. Ullucos) y modal 2D en búsqueda inteligente",
+    "Tickets térmicos con desglose completo de Pago Mixto, prevención de comandas duplicadas y confirmación de reenvío",
+    "Comanderas: paridad total de puente (+/-/notas/precuenta/cancelación), bloqueo solo lectura en mesas ajenas, Guardar sesión en móvil, Probar Ticket por terminal y Mis Ventas + PDF",
+    "Libro de Caja (Tesorería) reestructurado multi-caja/multi-turno con conciliación Comanderas <-> Cajas y retiro de Portal Cajero"
   ],
   "modules": {
     "POS": {
@@ -17,10 +18,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.1.9",
-      "updatedAt": "2026-12-08",
+      "version": "2.2.0",
+      "updatedAt": "2026-12-09",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
-      "changelog": "Fix de transición del Splash de arranque hacia el Login en todas las terminales + atajo universal Alt+L (F4 en Comanderas) para Cerrar Sesión."
+      "changelog": "Menú del Día + modal 2D principio, pago mixto detallado, paridad puente comanderas, Probar Ticket por terminal y Mis Ventas + PDF."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",
@@ -32,10 +33,10 @@
       "href": "/libros-apoyo",
       "executionMode": "WEB_SUITE",
       "cashierAllowed": true,
-      "version": "1.0.1",
-      "updatedAt": "2026-11-29",
-      "description": "Detalle diario de cobros, salidas de efectivo, recibos RC y cuadre paso a paso.",
-      "changelog": "Apertura instantánea en ventana nativa de Windows sin bloqueo de WebView2."
+      "version": "2.0.0",
+      "updatedAt": "2026-12-09",
+      "description": "Auditoría multi-caja y multi-turno, conciliación Comanderas <-> Cajas, arqueos con descuadres, explorador 360° de tickets y exportación PDF/Excel.",
+      "changelog": "Reestructuración completa multi-caja/comandera y retiro de Portal Cajero."
     },
     "COMPRAS": {
       "title": "Facturas Proveedores",
