@@ -170,7 +170,7 @@ export default function LibrosApoyoContent({
     'caja_selected_month_id',
     modoCajeroHermetico ? '2026-11' : (initialDateParam && initialDateParam.length >= 7 ? initialDateParam.slice(0, 7) : null)
   );
-  const [libroMode, setLibroMode] = useState<'AUDITORIA_DIARIA' | 'LIBRO_MENSUAL'>('AUDITORIA_DIARIA');
+  const [auditRefreshSignal, setAuditRefreshSignal] = useState(0);
   const [searchMonthQuery, setSearchMonthQuery] = usePersistedState<string>('caja_search_month', '');
 
   // Mes seleccionado para el detalle (dinámico según la base de datos y períodos)
@@ -288,6 +288,7 @@ export default function LibrosApoyoContent({
     return base.filter(
       (d) =>
         Number(d.total_salidas || 0) > 0 ||
+        Number(d.venta_pos_total || 0) > 0 ||
         (d.responsables_dia && d.responsables_dia !== 'Sin Movimientos') ||
         registros.some((r) => r.fecha === d.fecha) ||
         sesiones.some((s) => s.fecha === d.fecha)
@@ -498,6 +499,7 @@ export default function LibrosApoyoContent({
       setConceptosSugeridos(json.conceptosSugeridos || []);
       if (json.posDiaResumen) setPosDiaResumen(json.posDiaResumen);
       if (Array.isArray(json.bitacoraDia)) setBitacoraDia(json.bitacoraDia);
+      setAuditRefreshSignal((n) => n + 1);
 
       setCachedData(CACHE_KEY, {
         kpis: json.kpis,
@@ -974,58 +976,22 @@ export default function LibrosApoyoContent({
   const diferenciaCuadreCajero = diferenciaCuadreDia;
 
   // =========================================================================
-  // VISTA PRINCIPAL: AUDITORÍA DIARIA MULTI-CAJA O LISTADO DE MESES
+  // VISTA INICIAL: LISTADO DE MESES (HOJAS DE LIBRO DE CAJA) CON SCROLL FLUIDO
   // =========================================================================
   if (selectedMonthId === null && !modoCajeroHermetico) {
     return (
-      <div className="w-full max-w-7xl mx-auto p-4 md:p-6 animate-fade-in font-normal space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-4">
-          <div>
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-              Libro de Caja y Tesorería
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Control integral multi-caja, turnos, arqueos, conciliación de comanderas y auditoría de tickets.
-            </p>
-          </div>
-          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={() => setLibroMode('AUDITORIA_DIARIA')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                libroMode === 'AUDITORIA_DIARIA'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Auditoría Multi-Caja del Día
-            </button>
-            <button
-              type="button"
-              onClick={() => setLibroMode('LIBRO_MENSUAL')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                libroMode === 'LIBRO_MENSUAL'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Hojas Mensuales de Egresos
-            </button>
-          </div>
-        </div>
-
-        {libroMode === 'AUDITORIA_DIARIA' ? (
-          <LibroCajaAuditoriaView isAdmin={true} initialFecha={initialDateParam || undefined} />
-        ) : (
-          <div>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-900 tracking-tight">Hojas de Libro de Caja</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Listado de meses con registros de caja menor ordenados desde el más reciente.
-                </p>
-              </div>
+      <div className="flex-1 h-full min-h-0 overflow-y-auto bg-slate-50">
+        <div className="w-full max-w-5xl mx-auto p-4 md:p-8 animate-fade-in font-normal">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
+            <div>
+              <h1 className="text-xl font-bold text-slate-900 tracking-tight">Hojas de Libro de Caja</h1>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Selecciona un mes para consultar el consolidado y abrir la auditoría diaria multi-caja.
+              </p>
             </div>
+          </div>
+
+          <div>
 
         {/* Buscador de Meses */}
         <div className="relative mb-3">
@@ -1103,7 +1069,7 @@ export default function LibrosApoyoContent({
           </div>
         )}
           </div>
-        )}
+        </div>
       </div>
     );
   }
@@ -1605,386 +1571,59 @@ export default function LibrosApoyoContent({
           </div>
         ) : (
           /* =================================================================== */
-          /* CASO 2: VISTA DETALLE DE CADA DÍA (activeTabId !== null)            */
-          /* Con contenedor lateral contraíble/desplegable sin '+'                */
+          /* CASO 2: VISTA DETALLE DE CADA DÍA EN 5 PESTAÑAS (activeTabId !== null) */
           /* =================================================================== */
-          <div className="flex-1 flex overflow-hidden min-h-0">
-            {/* Área Principal de la Hoja del Día (100% ancho, sin barra Hojas por Fecha) */}
-            <div className="flex-1 overflow-y-auto p-3 sm:p-4 md:p-5 space-y-4 min-w-0">
-              {/* Encabezado del Día */}
-              <div className="bg-white rounded-xl p-3.5 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="px-2.5 py-1 rounded-md bg-slate-900 text-white font-mono font-bold text-xs">
-                      {formatDateTitle(activeTabId)}
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[10px]">
-                      Usuario en Sesión: {currentSessionUser ? `${currentSessionUser.nombre_cajero} (CAJERO)` : `${globalAuthUser?.name?.toUpperCase() || 'ADMIN'} (ADMIN)`}
-                    </span>
-                    {sesionAbiertaDia && (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                        TURNO #{sesionAbiertaDia.numero_turno || 1} ABIERTO POR: {sesionAbiertaDia.cajero_nombre}
-                      </span>
-                    )}
-                    {isFlujoPendienteRelevo && (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                        CIERRE PARCIAL ({ultimaSesionDia?.cajero_nombre}) • ESPERANDO RELEVO EN POS
-                      </span>
-                    )}
-                    {isFlujoCerradoTotal && (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-800">
-                        FLUJO DEL DÍA CERRADO TOTALMENTE
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Vista de auditoría y flujo diario sincronizada con ELIANA POS (los cierres parciales, totales y arqueos se realizan exclusivamente desde el POS).
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 font-semibold text-[11px] border border-emerald-200">
-                    Sincronizado con POS
+          <LibroCajaAuditoriaView
+            fecha={activeTabId}
+            dateTitle={formatDateTitle(activeTabId)}
+            isAdmin={isAdmin}
+            refreshSignal={auditRefreshSignal}
+            onRefreshAll={() => void loadData(false)}
+            statusBadges={
+              <>
+                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[10px]">
+                  {currentSessionUser
+                    ? `${currentSessionUser.nombre_cajero} (CAJERO)`
+                    : `${globalAuthUser?.name?.toUpperCase() || 'ADMIN'} (ADMIN)`}
+                </span>
+                {sesionAbiertaDia && (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    TURNO #{sesionAbiertaDia.numero_turno || 1} ABIERTO: {sesionAbiertaDia.cajero_nombre}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => void loadData(false)}
-                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-semibold text-xs cursor-pointer"
-                  >
-                    Actualizar
-                  </button>
-                  {isFlujoCerradoTotal && isAdmin && activeSesion && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (confirm('¿Reabrir la última sesión de este flujo de caja para permitir nuevas salidas?')) {
-                          fetch('/api/libros-apoyo', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ action: 'REOPEN_FLUJO_CAJA', sesion_id: activeSesion.id, fecha: activeTabId }),
-                          }).then(() => loadData(true));
-                        }
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-600 font-semibold text-xs cursor-pointer"
-                    >
-                      Reabrir (Admin)
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* ============================================================= */}
-              {/* HISTORIAL DE TURNOS / SESIONES DEL FLUJO DEL DÍA              */}
-              {/* ============================================================= */}
-              {sesionesDiaActivo.length > 0 && (
-                <div className="bg-white rounded-xl p-3.5 border border-slate-200 space-y-2.5 shadow-2xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                      <UserCheck className="w-3.5 h-3.5 text-slate-600" />
-                      <span>Sesiones y Entrega de Turnos del Día ({sesionesDiaActivo.length})</span>
-                    </span>
-                    <span className="text-[11px] text-slate-500">
-                      Trazabilidad de efectivo recibido y entregado por cajero
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {sesionesDiaActivo.map((ses: any, idx) => {
-                      const isThisOpen = ses.estado === 'ABIERTA';
-                      const isParcial = ses.estado === 'CERRADA_PARCIAL';
-                      const sesStats = posDiaResumen?.porSesion?.[ses.id];
-
-                      const baseIni = Number(ses.efectivo_inicial || 0);
-                      const vEfectivo = sesStats ? Number(sesStats.ventasEfectivo || 0) : 0;
-                      const cntEfectivo = sesStats ? Number(sesStats.cntEfectivo || 0) : 0;
-                      const vDatafono = sesStats ? Number(sesStats.ventasDatafono || 0) : Number(ses.valor_datafonos || 0);
-                      const cntDatafono = sesStats ? Number(sesStats.cntDatafono || 0) : 0;
-                      const vTransf = sesStats ? Number(sesStats.ventasTransferencia || 0) : Number(ses.valor_otros_medios || 0);
-                      const cntTransf = sesStats ? Number(sesStats.cntTransferencia || 0) : 0;
-                      const vCredito = sesStats ? Number(sesStats.ventasCredito || 0) : 0;
-                      const cntCredito = sesStats ? Number(sesStats.cntCredito || 0) : 0;
-                      const entradasSes = sesStats ? Number(sesStats.entradasEfectivo || 0) : 0;
-                      const salidasSes = sesStats ? Number(sesStats.salidasEfectivo || 0) : Number(ses.total_salidas || 0);
-
-                      const efectivoEsperadoSes = Math.round((baseIni + vEfectivo + entradasSes - salidasSes) / 50) * 50;
-                      const efectivoContadoSes = Number(ses.efectivo_cierre || 0);
-                      const posTurno = sesStats ? Number(sesStats.totalVendido || 0) : Number(ses.venta_pos || 0);
-                      const cantOrdenesSes = sesStats ? Number(sesStats.cantidadOrdenes || 0) : 0;
-                      const diffTurno = isThisOpen
-                        ? 0
-                        : ses.diferencia_cuadre !== undefined && ses.diferencia_cuadre !== null
-                          ? Number(ses.diferencia_cuadre)
-                          : efectivoContadoSes - efectivoEsperadoSes;
-
-                      const horaOpen = ses.hora_apertura
-                        ? new Date(ses.hora_apertura).toLocaleTimeString('es-CO', {
-                            timeZone: 'America/Bogota',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
-                        : '—';
-                      const horaClose = ses.hora_cierre
-                        ? new Date(ses.hora_cierre).toLocaleTimeString('es-CO', {
-                            timeZone: 'America/Bogota',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })
-                        : 'En curso';
-                      const minsDur =
-                        ses.duracion_minutos && Number(ses.duracion_minutos) > 0
-                          ? Number(ses.duracion_minutos)
-                          : ses.hora_apertura
-                            ? Math.max(
-                                1,
-                                Math.round(
-                                  ((ses.hora_cierre ? new Date(ses.hora_cierre).getTime() : Date.now()) -
-                                    new Date(ses.hora_apertura).getTime()) /
-                                    60_000
-                                )
-                              )
-                            : 0;
-                      const durStr =
-                        minsDur >= 60
-                          ? `${Math.floor(minsDur / 60)}h ${minsDur % 60}m`
-                          : `${minsDur}m`;
-
-                      return (
-                        <div
-                          key={ses.id}
-                          className={`p-3.5 rounded-xl border text-xs flex flex-col justify-between gap-2.5 transition-all shadow-2xs ${
-                            isThisOpen
-                              ? 'bg-emerald-50/60 border-emerald-300'
-                              : isParcial
-                              ? 'bg-amber-50/50 border-amber-200'
-                              : 'bg-white border-slate-200 hover:border-slate-300'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between border-b border-slate-100 pb-2 gap-2">
-                            <div className="min-w-0">
-                              <span className="font-bold text-slate-900 block truncate text-xs">
-                                Turno #{ses.numero_turno || idx + 1} • {ses.cajero_nombre}
-                              </span>
-                              <span className="text-[10px] text-slate-500 font-medium block mt-0.5">
-                                {ses.caja_nombre || 'Caja Principal'} · Apertura {horaOpen} · Cierre {horaClose} · <strong>{durStr}</strong>
-                              </span>
-                            </div>
-                            <span
-                              className={`px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider shrink-0 ${
-                                isThisOpen
-                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                                  : isParcial
-                                  ? 'bg-amber-100 text-amber-800 border border-amber-200'
-                                  : 'bg-slate-100 text-slate-700 border border-slate-200'
-                              }`}
-                            >
-                              {isThisOpen ? 'En Turno Activo' : isParcial ? 'Cierre Parcial' : 'Cierre Total'}
-                            </span>
-                          </div>
-
-                          {/* Desglose completo de medios de pago, cantidades, base y movimientos */}
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-[11px] bg-slate-50/80 p-2.5 rounded-lg border border-slate-100">
-                            <div>
-                              <span className="text-[9px] font-bold text-slate-500 uppercase block font-sans">Base Inicial</span>
-                              <span className="font-bold text-slate-800 block mt-0.5">${formatMoney(baseIni)}</span>
-                            </div>
-                            <div>
-                              <span className="text-[9px] font-bold text-slate-500 uppercase block font-sans">
-                                Ventas Efectivo ({cntEfectivo})
-                              </span>
-                              <span className="font-bold text-emerald-700 block mt-0.5">${formatMoney(vEfectivo)}</span>
-                            </div>
-                            <div>
-                              <span className="text-[9px] font-bold text-slate-500 uppercase block font-sans">
-                                Datáfonos ({cntDatafono})
-                              </span>
-                              <span className="font-bold text-indigo-700 block mt-0.5">${formatMoney(vDatafono)}</span>
-                            </div>
-                            <div>
-                              <span className="text-[9px] font-bold text-slate-500 uppercase block font-sans">
-                                Transferencias ({cntTransf})
-                              </span>
-                              <span className="font-bold text-purple-700 block mt-0.5">${formatMoney(vTransf)}</span>
-                            </div>
-                            <div>
-                              <span className="text-[9px] font-bold text-slate-500 uppercase block font-sans">
-                                Créditos ({cntCredito})
-                              </span>
-                              <span className="font-bold text-amber-700 block mt-0.5">${formatMoney(vCredito)}</span>
-                            </div>
-                            <div>
-                              <span className="text-[9px] font-bold text-rose-700 uppercase block font-sans">
-                                Entradas / Salidas
-                              </span>
-                              <span className="font-bold text-slate-900 block mt-0.5">
-                                +${formatMoney(entradasSes)} / -${formatMoney(salidasSes)}
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Pie de cuadre exacto del turno */}
-                          <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between text-[11px] gap-2">
-                            <div>
-                              <span className="text-[9px] font-bold text-slate-500 uppercase block font-sans">
-                                Venta POS ({cantOrdenesSes} facturas) · Esperado Caja: ${formatMoney(efectivoEsperadoSes)}
-                              </span>
-                              <span className="font-mono font-black text-xs text-slate-900">
-                                POS: ${formatMoney(posTurno)} · Contado: {isThisOpen ? 'En curso' : `$${formatMoney(efectivoContadoSes)}`}
-                              </span>
-                            </div>
-                            {!isThisOpen && (
-                              <div className="text-right shrink-0">
-                                <span
-                                  className={`px-2 py-0.5 rounded font-mono font-black text-[11px] ${
-                                    diffTurno === 0
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : diffTurno > 0
-                                        ? 'bg-blue-100 text-blue-800'
-                                        : 'bg-rose-100 text-rose-800'
-                                  }`}
-                                >
-                                  {diffTurno === 0
-                                    ? 'CUADRADA ($0)'
-                                    : diffTurno > 0
-                                      ? `SOBRANTE +$${formatMoney(diffTurno)}`
-                                      : `FALTANTE -$${formatMoney(Math.abs(diffTurno))}`}
-                                </span>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* ============================================================= */}
-              {/* PANEL DE CUADRE DE EFECTIVO Y VENTAS POS DEL DÍA              */}
-              {/* ============================================================= */}
-              {(() => {
-                const baseDia = posDiaResumen ? Number(posDiaResumen.baseInicial || 0) : Number(activeSheet?.base_inicial || 0);
-                const vEf = posDiaResumen ? Number(posDiaResumen.ventasEfectivo?.monto || 0) : Number(activeSheet?.venta_efectivo_pos || 0);
-                const vEfCnt = posDiaResumen ? Number(posDiaResumen.ventasEfectivo?.cantidad || 0) : 0;
-                const vDat = posDiaResumen ? Number(posDiaResumen.ventasDatafono?.monto || 0) : datafonosDia;
-                const vDatCnt = posDiaResumen ? Number(posDiaResumen.ventasDatafono?.cantidad || 0) : 0;
-                const vTr = posDiaResumen ? Number(posDiaResumen.ventasTransferencia?.monto || 0) : otrosMediosDia;
-                const vTrCnt = posDiaResumen ? Number(posDiaResumen.ventasTransferencia?.cantidad || 0) : 0;
-                const vCr = posDiaResumen ? Number(posDiaResumen.ventasCredito?.monto || 0) : 0;
-                const vCrCnt = posDiaResumen ? Number(posDiaResumen.ventasCredito?.cantidad || 0) : 0;
-                const totalPosDia = posDiaResumen ? Number(posDiaResumen.totalVendidoPos || 0) : ventaPosReal;
-                const totalOrdenesDia = posDiaResumen ? Number(posDiaResumen.cantidadOrdenes || 0) : 0;
-                const entradasDia = posDiaResumen ? Number(posDiaResumen.entradasEfectivo || 0) : 0;
-                const salidasEfectivoDia = posDiaResumen ? Number(posDiaResumen.salidasEfectivo || 0) : salidasDia;
-                const esperadoDia = posDiaResumen ? Number(posDiaResumen.efectivoEsperado || 0) : baseDia + vEf + entradasDia - salidasEfectivoDia;
-                const contadoDia = posDiaResumen ? posDiaResumen.efectivoContado : (efectivoDia > 0 ? efectivoDia : null);
-                const diffDia = contadoDia !== null ? contadoDia - esperadoDia : 0;
-
-                return (
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {/* Bloque Izquierdo: Ecuación de Efectivo Físico en Caja */}
-                    <div className="bg-white rounded-xl p-4 border border-slate-200 space-y-3 shadow-2xs">
-                      <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                        <div className="flex items-center gap-2">
-                          <Calculator className="w-4 h-4 text-slate-800" />
-                          <h3 className="font-bold text-slate-900 text-xs uppercase tracking-wider">
-                            Cuadre de Efectivo en Caja ({activeTabId})
-                          </h3>
-                        </div>
-                        <span className="text-[10px] text-slate-500 font-semibold">¿Concuerda el dinero físico?</span>
-                      </div>
-
-                      <div className="space-y-1.5 text-xs">
-                        <div className="flex items-center justify-between py-1 border-b border-slate-100">
-                          <span className="text-slate-600">(+) Base Inicial en Caja</span>
-                          <span className="font-mono font-bold text-slate-900">${formatMoney(baseDia)}</span>
-                        </div>
-                        <div className="flex items-center justify-between py-1 border-b border-slate-100">
-                          <span className="text-slate-600">(+) Ventas en Efectivo POS ({vEfCnt} facturas)</span>
-                          <span className="font-mono font-bold text-emerald-700">+${formatMoney(vEf)}</span>
-                        </div>
-                        <div className="flex items-center justify-between py-1 border-b border-slate-100">
-                          <span className="text-slate-600">(+) Entradas de Efectivo (F7)</span>
-                          <span className="font-mono font-bold text-blue-700">+${formatMoney(entradasDia)}</span>
-                        </div>
-                        <div className="flex items-center justify-between py-1 border-b border-slate-100">
-                          <span className="text-slate-600">(-) Salidas / Recibos de Caja (F8)</span>
-                          <span className="font-mono font-bold text-rose-700">-${formatMoney(salidasEfectivoDia)}</span>
-                        </div>
-                        <div className="flex items-center justify-between py-2 px-2.5 rounded-lg bg-slate-100 font-bold">
-                          <span className="text-slate-900">(=) Efectivo Esperado en Caja</span>
-                          <span className="font-mono text-sm text-slate-900">${formatMoney(esperadoDia)}</span>
-                        </div>
-                        <div className="flex items-center justify-between py-1.5 px-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                          <span className="text-slate-700 font-semibold">Efectivo Físico Contado en Arqueo POS</span>
-                          <span className="font-mono font-bold text-slate-900">
-                            {contadoDia !== null ? `$${formatMoney(contadoDia)}` : 'Turno en curso'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {contadoDia !== null && (
-                        <div
-                          className={`p-2.5 rounded-lg text-xs font-bold flex items-center justify-between ${
-                            diffDia === 0
-                              ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
-                              : diffDia > 0
-                                ? 'bg-blue-50 text-blue-900 border border-blue-200'
-                                : 'bg-rose-50 text-rose-900 border border-rose-200'
-                          }`}
-                        >
-                          <span>Resultado del Arqueo</span>
-                          <span className="font-mono">
-                            {diffDia === 0
-                              ? 'CUADRADA ($0)'
-                              : diffDia > 0
-                                ? `SOBRANTE +$${formatMoney(diffDia)}`
-                                : `FALTANTE -$${formatMoney(Math.abs(diffDia))}`}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Bloque Derecho: Ventas Totales POS por Medio de Pago */}
-                    <div className="bg-white rounded-xl p-4 border border-slate-200 space-y-3 shadow-2xs flex flex-col justify-between">
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                          <h3 className="font-bold text-slate-900 text-xs uppercase tracking-wider">
-                            Resumen Ventas POS por Medio de Pago
-                          </h3>
-                          <span className="text-[11px] font-bold text-slate-600">{totalOrdenesDia} facturas</span>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2.5 text-xs">
-                          <div className="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200">
-                            <div className="text-[10px] font-bold text-emerald-800 uppercase">Efectivo ({vEfCnt})</div>
-                            <div className="font-mono font-black text-sm text-emerald-900 mt-0.5">${formatMoney(vEf)}</div>
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-indigo-50/70 border border-indigo-200">
-                            <div className="text-[10px] font-bold text-indigo-800 uppercase">Datáfonos ({vDatCnt})</div>
-                            <div className="font-mono font-black text-sm text-indigo-900 mt-0.5">${formatMoney(vDat)}</div>
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-purple-50/70 border border-purple-200">
-                            <div className="text-[10px] font-bold text-purple-800 uppercase">Transferencias ({vTrCnt})</div>
-                            <div className="font-mono font-black text-sm text-purple-900 mt-0.5">${formatMoney(vTr)}</div>
-                          </div>
-                          <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200">
-                            <div className="text-[10px] font-bold text-amber-800 uppercase">Créditos ({vCrCnt})</div>
-                            <div className="font-mono font-black text-sm text-amber-900 mt-0.5">${formatMoney(vCr)}</div>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="p-3 rounded-xl bg-slate-900 text-white flex items-center justify-between">
-                        <div>
-                          <div className="text-[10px] font-bold text-slate-300 uppercase">Total Vendido POS del Día</div>
-                          <div className="text-[11px] text-slate-400">Suma de todos los medios de pago</div>
-                        </div>
-                        <div className="font-mono font-black text-lg">${formatMoney(totalPosDia)}</div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
+                )}
+                {isFlujoPendienteRelevo && (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                    CIERRE PARCIAL ({ultimaSesionDia?.cajero_nombre})
+                  </span>
+                )}
+                {isFlujoCerradoTotal && (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-800">
+                    FLUJO CERRADO TOTAL
+                  </span>
+                )}
+              </>
+            }
+            headerExtraActions={
+              isFlujoCerradoTotal && isAdmin && activeSesion ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (confirm('¿Reabrir la última sesión de este flujo de caja para permitir nuevas salidas?')) {
+                      fetch('/api/libros-apoyo', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ action: 'REOPEN_FLUJO_CAJA', sesion_id: activeSesion.id, fecha: activeTabId }),
+                      }).then(() => loadData(true));
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold text-xs cursor-pointer"
+                >
+                  Reabrir (Admin)
+                </button>
+              ) : null
+            }
+            egresosSheetSlot={
+              <div className="space-y-4">
 
               {/* ============================================================= */}
               {/* REGLAS ESTRICTAS DE FORMULARIO SEGÚN SESIÓN Y USUARIO          */}
@@ -2316,108 +1955,9 @@ export default function LibrosApoyoContent({
                 </div>
               </div>
 
-              {/* ============================================================= */}
-              {/* BITÁCORA CRONOLÓGICA DEL DÍA (POS + CAJA + AUDITORÍA)         */}
-              {/* ============================================================= */}
-              <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
-                <div className="p-3.5 border-b border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-slate-700" />
-                    <span className="font-bold text-slate-900 text-xs uppercase tracking-wider">
-                      Bitácora Cronológica del Día ({bitacoraDia.length} eventos)
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1 flex-wrap">
-                    {(
-                      [
-                        { id: 'TODOS', label: 'Todos' },
-                        { id: 'TURNO', label: 'Turnos' },
-                        { id: 'MOVIMIENTO', label: 'Entradas / Salidas' },
-                        { id: 'AUDITORIA', label: 'Auditoría POS' },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setBitacoraFiltro(f.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition ${
-                          bitacoraFiltro === f.id
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {(() => {
-                  const filtrados = bitacoraDia.filter((ev) => {
-                    if (bitacoraFiltro === 'TODOS') return true;
-                    if (bitacoraFiltro === 'TURNO') return ev.tipo === 'TURNO';
-                    if (bitacoraFiltro === 'MOVIMIENTO')
-                      return ev.tipo === 'ENTRADA' || ev.tipo === 'SALIDA';
-                    return ev.tipo === 'AUDITORIA';
-                  });
-                  if (filtrados.length === 0) {
-                    return (
-                      <div className="p-6 text-center text-xs text-slate-400">
-                        No hay eventos cronológicos registrados para este filtro en {activeTabId}.
-                      </div>
-                    );
-                  }
-                  return (
-                    <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
-                      {filtrados.map((ev) => (
-                        <div key={ev.id} className="px-4 py-3 flex items-start justify-between gap-3 hover:bg-slate-50/70">
-                          <div className="flex items-start gap-3 min-w-0">
-                            <span className="font-mono text-[11px] font-bold text-slate-500 shrink-0 mt-0.5">
-                              {ev.hora || '—'}
-                            </span>
-                            <div className="min-w-0 space-y-0.5">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                    ev.tipo === 'TURNO'
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : ev.tipo === 'SALIDA'
-                                        ? 'bg-rose-100 text-rose-800'
-                                        : ev.tipo === 'ENTRADA'
-                                          ? 'bg-blue-100 text-blue-800'
-                                          : 'bg-amber-100 text-amber-800'
-                                  }`}
-                                >
-                                  {ev.tipo}
-                                </span>
-                                {ev.soporte && (
-                                  <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[10px] font-bold text-slate-800">
-                                    {ev.soporte}
-                                  </span>
-                                )}
-                                <span className="text-xs font-bold text-slate-900">{ev.titulo}</span>
-                              </div>
-                              {ev.detalle && (
-                                <p className="text-[11px] text-slate-600">{ev.detalle}</p>
-                              )}
-                            </div>
-                          </div>
-                          <div className="text-right shrink-0">
-                            {typeof ev.monto === 'number' && ev.monto > 0 && (
-                              <div className="font-mono font-bold text-xs text-slate-900">
-                                ${formatMoney(ev.monto)}
-                              </div>
-                            )}
-                            <div className="text-[10px] text-slate-500">{ev.usuario}</div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  );
-                })()}
               </div>
-            </div>
-          </div>
+            }
+          />
         )}
       </div>
 

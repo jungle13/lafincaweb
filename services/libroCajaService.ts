@@ -193,13 +193,55 @@ export async function obtenerDatosLibroCaja(periodoId: string = 'per-2026-10', t
   // Filtrar días vacíos sin movimientos (ej. días futuros pre-creados con $0 y 'Sin Movimientos')
   const fechasConRegistros = new Set(registros.map((r) => r.fecha));
   const fechasConSesiones = new Set(sesiones.map((s) => s.fecha));
-  const diariosActivos = diarios.filter(
-    (d) =>
-      d.total_salidas > 0 ||
-      fechasConRegistros.has(d.fecha) ||
-      fechasConSesiones.has(d.fecha) ||
-      (d.responsables_dia && d.responsables_dia !== 'Sin Movimientos')
-  );
+  const diariosExistentesFechas = new Set(diarios.map((d) => d.fecha));
+
+  const diariosSinteticos: LibroCajaDiario[] = [];
+  const fechasExtra = new Set<string>([
+    ...sesiones.map((s) => s.fecha).filter(Boolean),
+    ...Array.from(ventasMap.keys()).filter((f) => (ventasMap.get(f) || 0) > 0),
+  ]);
+  for (const fecha of Array.from(fechasExtra)) {
+    if (diariosExistentesFechas.has(fecha)) continue;
+    const sesDia = sesiones.filter((s) => s.fecha === fecha);
+    const respStr =
+      sesDia.length > 0
+        ? Array.from(new Set(sesDia.map((s) => s.cajero_nombre).filter(Boolean))).join(', ')
+        : 'POS Tiempo Real';
+    const dayNum = Number(fecha.split('-')[2] || 1);
+    diariosSinteticos.push({
+      id: `sint-${fecha}`,
+      fecha,
+      dia_mes: dayNum,
+      tipo_libro: tipoLibro,
+      periodo_id: `per-${fecha.slice(0, 7)}`,
+      base_inicial: sesDia.reduce((a, s) => a + Number(s.efectivo_inicial || 0), 0),
+      venta_efectivo_pos: ventasMap.get(fecha) || 0,
+      venta_pos_total: ventasMap.get(fecha) || 0,
+      total_datafonos: sesDia.reduce((a, s) => a + Number(s.valor_datafonos || 0), 0),
+      total_otros_medios: sesDia.reduce((a, s) => a + Number(s.valor_otros_medios || 0), 0),
+      total_costos_insumos: 0,
+      total_gastos_operativos: 0,
+      total_turnos_nomina: 0,
+      total_salidas: 0,
+      total_ajustes: 0,
+      efectivo_fisico_cierre: sesDia.reduce((a, s) => a + Number(s.efectivo_cierre || 0), 0),
+      diferencia_cuadre: sesDia.reduce((a, s) => a + Number(s.diferencia_cuadre || 0), 0),
+      responsables_dia: respStr || 'POS',
+      estado: sesDia.some((s) => s.estado === 'ABIERTA') ? 'ABIERTA' : 'AUDITADA',
+      observaciones: '',
+    });
+  }
+
+  const diariosActivos = [...diarios, ...diariosSinteticos]
+    .filter(
+      (d) =>
+        d.total_salidas > 0 ||
+        d.venta_pos_total > 0 ||
+        fechasConRegistros.has(d.fecha) ||
+        fechasConSesiones.has(d.fecha) ||
+        (d.responsables_dia && d.responsables_dia !== 'Sin Movimientos')
+    )
+    .sort((a, b) => a.fecha.localeCompare(b.fecha));
 
   let totalCostosInsumos = 0;
   let totalGastosOperativos = 0;

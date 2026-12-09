@@ -130,7 +130,7 @@ export async function GET(req: NextRequest) {
       totalConsumoInterno: consumosInternos.reduce((a: number, o: any) => a + Number(o.gran_total || 0), 0),
       totalPropinas: facturadas.reduce((a: number, o: any) => a + Number(o.propina || 0), 0),
       totalVendido: facturadas.reduce((a: number, o: any) => a + Number(o.gran_total || 0), 0),
-      totalDevoluciones: devoluciones.reduce((a: number, d: any) => a + Number(d.monto_devuelto || 0), 0),
+      totalDevoluciones: devoluciones.reduce((a: number, d: any) => a + Number(d.valor_devuelto ?? d.monto_devuelto ?? 0), 0),
       totalSalidas: salidas.reduce((a: number, s: any) => a + Number(s.valor_pagado || 0), 0),
       totalEntradas: entradasF7.reduce((a: number, e: any) => a + Number(e.valor_afectado || 0), 0),
       totalAbonosEfectivo: abonosEfectivo.reduce((a: number, c: any) => a + Number(c.monto || 0), 0),
@@ -189,7 +189,7 @@ export async function GET(req: NextRequest) {
         const totEnt = entTurno.reduce((a: number, e: any) => a + Number(e.valor_afectado || 0), 0);
         const totAb = abTurno.reduce((a: number, c: any) => a + Number(c.monto || 0), 0);
         const totSal = salTurno.reduce((a: number, r: any) => a + Number(r.valor_pagado || 0), 0);
-        const totDev = devTurno.reduce((a: number, d: any) => a + Number(d.monto_devuelto || 0), 0);
+        const totDev = devTurno.reduce((a: number, d: any) => a + Number(d.valor_devuelto ?? d.monto_devuelto ?? 0), 0);
         const efectivoEsperado = Math.round(baseInicial + vEfectivo + totAb + totEnt - totSal - totDev);
         const efectivoContado = s.estado === 'ABIERTA' ? null : Number(s.efectivo_cierre ?? 0);
         const descuadre = efectivoContado !== null ? Math.round(efectivoContado - efectivoEsperado) : null;
@@ -232,7 +232,7 @@ export async function GET(req: NextRequest) {
       const totalEnt = entCaja.reduce((a: number, e: any) => a + Number(e.valor_afectado || 0), 0);
       const totalAb = abCaja.reduce((a: number, c: any) => a + Number(c.monto || 0), 0);
       const totalSal = salCaja.reduce((a: number, r: any) => a + Number(r.valor_pagado || 0), 0);
-      const totalDev = devCaja.reduce((a: number, d: any) => a + Number(d.monto_devuelto || 0), 0);
+      const totalDev = devCaja.reduce((a: number, d: any) => a + Number(d.valor_devuelto ?? d.monto_devuelto ?? 0), 0);
       const efectivoEsperadoCaja = Math.round(totalBase + totalEf + totalAb + totalEnt - totalSal - totalDev);
 
       const turnoAbierto = turnosDetalle.find((t: any) => t.estado === 'ABIERTA');
