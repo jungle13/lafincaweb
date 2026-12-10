@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Cpu, Network, RefreshCw, Settings, Store, Unlink, X } from 'lucide-react';
+import { Check, Copy, Cpu, Network, Plus, RefreshCw, RotateCcw, Settings, Store, Unlink, X } from 'lucide-react';
 import {
   getPresetForGiro,
   type ElianaPosConfig,
@@ -9,7 +9,7 @@ import {
   type ModeloBascula,
   type ModeloCajon,
 } from '@/lib/posConfig';
-import { loadCachedEmpresaConfig, saveCachedEmpresaConfig } from '@/lib/empresaConfig';
+import { DEFAULT_OPCIONES_PRINCIPIO_MENU, loadCachedEmpresaConfig, saveCachedEmpresaConfig } from '@/lib/empresaConfig';
 import {
   authorizeWindowsFirewallLan4545,
   checkLanHealth,
@@ -38,7 +38,29 @@ export default function PosTerminalSettingsModal({
   onClose,
 }: PosTerminalSettingsModalProps) {
   const [tab, setTab] = useState<'NEGOCIO' | 'RED_LAN' | 'HARDWARE'>('NEGOCIO');
-  const [draft, setDraft] = useState<ElianaPosConfig>(config);
+  const [draft, setDraft] = useState<ElianaPosConfig>(() => {
+    const cachedEmp = loadCachedEmpresaConfig();
+    const initialPrincipios =
+      Array.isArray(config.opcionesPrincipioMenu) && config.opcionesPrincipioMenu.length > 0
+        ? config.opcionesPrincipioMenu
+        : Array.isArray(cachedEmp.opciones_principio_menu) && cachedEmp.opciones_principio_menu.length > 0
+          ? cachedEmp.opciones_principio_menu
+          : DEFAULT_OPCIONES_PRINCIPIO_MENU;
+    return {
+      ...config,
+      nombreComercial:
+        config.nombreComercial && config.nombreComercial.toUpperCase() !== 'ELIANA'
+          ? config.nombreComercial
+          : cachedEmp.nombre_comercial || config.nombreComercial,
+      nit: config.nit || cachedEmp.nit || '',
+      direccion: config.direccion || cachedEmp.direccion || '',
+      telefono: config.telefono || cachedEmp.telefono || '',
+      opcionesPrincipioMenu: initialPrincipios,
+    };
+  });
+  const [nuevoPrincipioInput, setNuevoPrincipioInput] = useState('');
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [saveErrorMsg, setSaveErrorMsg] = useState<string | null>(null);
   const [localIpDetected, setLocalIpDetected] = useState<string>('127.0.0.1');
   const [lanTestStatus, setLanTestStatus] = useState<string>('');
   const [copiedIp, setCopiedIp] = useState(false);
@@ -57,7 +79,57 @@ export default function PosTerminalSettingsModal({
         if (r.ok) setLocalDbInfo(r.data);
       });
     }
+    let active = true;
+    posFetch('/api/empresa', { cache: 'no-store', timeoutMs: 4000 })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !d?.empresa) return;
+        const emp = saveCachedEmpresaConfig(d.empresa);
+        setDraft((prev) => ({
+          ...prev,
+          nombreComercial: String(emp.nombre_comercial || '').trim() || prev.nombreComercial,
+          subtituloComercial: String(emp.lema_fiscal || emp.subtitulo || '').trim() || prev.subtituloComercial,
+          nit: String(emp.nit || '').trim() || prev.nit,
+          direccion: String(emp.direccion || '').trim() || prev.direccion,
+          telefono: String(emp.telefono || '').trim() || prev.telefono,
+          mensajePieTicket: String(emp.mensaje_pie_ticket || '').trim() || prev.mensajePieTicket,
+          opcionesPrincipioMenu:
+            Array.isArray(emp.opciones_principio_menu) && emp.opciones_principio_menu.length > 0
+              ? emp.opciones_principio_menu
+              : prev.opcionesPrincipioMenu,
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
+
+  const mergePrincipioTags = (currentList: string[], raw: string): string[] => {
+    const incoming = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (incoming.length === 0) return currentList;
+    const seen = new Set(currentList.map((s) => s.toLowerCase()));
+    const next = [...currentList];
+    for (const item of incoming) {
+      if (!seen.has(item.toLowerCase())) {
+        seen.add(item.toLowerCase());
+        next.push(item);
+      }
+    }
+    return next;
+  };
+
+  const handleAddPrincipioInput = () => {
+    if (!nuevoPrincipioInput.trim()) return;
+    setDraft((prev) => ({
+      ...prev,
+      opcionesPrincipioMenu: mergePrincipioTags(prev.opcionesPrincipioMenu || [], nuevoPrincipioInput),
+    }));
+    setNuevoPrincipioInput('');
+  };
 
   const handleChangeGiro = (giro: GiroNegocio) => {
     const preset = getPresetForGiro(giro);
@@ -308,25 +380,80 @@ export default function PosTerminalSettingsModal({
                   />
                 </div>
                 {(draft.giro === 'RESTAURANTE' || draft.giro === 'HIBRIDO') && (
-                  <div className="col-span-2">
-                    <label className="font-semibold text-zinc-700 block mb-1">
-                      Opciones Rápidas de Principio / Acompañamientos (separadas por coma, editables por empresa)
-                    </label>
-                    <input
-                      type="text"
-                      value={(draft.opcionesPrincipioMenu || []).join(', ')}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          opcionesPrincipioMenu: e.target.value
-                            .split(',')
-                            .map((s) => s.trim())
-                            .filter(Boolean),
-                        })
-                      }
-                      placeholder="Ej. Frijoles, Lentejas, Garbanzos, Arveja..."
-                      className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md"
-                    />
+                  <div className="col-span-2 p-3 border border-zinc-200 bg-zinc-50/70 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="font-semibold text-zinc-800 text-xs">
+                        Opciones Rápidas de Principio / Acompañamientos ({(draft.opcionesPrincipioMenu || []).length})
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraft((prev) => ({
+                            ...prev,
+                            opcionesPrincipioMenu: [...DEFAULT_OPCIONES_PRINCIPIO_MENU],
+                          }));
+                          setNuevoPrincipioInput('');
+                        }}
+                        className="px-2 py-1 border border-zinc-300 bg-white hover:bg-zinc-100 text-[11px] font-semibold text-zinc-700 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Restaurar 13 base</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 min-h-[34px]">
+                      {(draft.opcionesPrincipioMenu || []).map((tag, idx) => (
+                        <span
+                          key={`${tag}-${idx}`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-50 border border-amber-300 text-amber-950 text-xs font-semibold"
+                        >
+                          <span>{tag}</span>
+                          <button
+                            type="button"
+                            title={`Quitar ${tag}`}
+                            onClick={() =>
+                              setDraft((prev) => ({
+                                ...prev,
+                                opcionesPrincipioMenu: (prev.opcionesPrincipioMenu || []).filter((_, i) => i !== idx),
+                              }))
+                            }
+                            className="text-amber-700 hover:text-red-600 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </span>
+                      ))}
+                      {(draft.opcionesPrincipioMenu || []).length === 0 && (
+                        <span className="text-xs text-zinc-500 italic">
+                          Sin opciones configuradas. Agrega al menos una o restaura las 13 base.
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={nuevoPrincipioInput}
+                        onChange={(e) => setNuevoPrincipioInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleAddPrincipioInput();
+                          }
+                        }}
+                        placeholder="Escribe un principio (ej. Habichuelas guisadas) o pega varios separados por coma..."
+                        className="flex-1 px-2.5 py-1.5 border border-zinc-300 bg-white text-xs text-zinc-900 outline-none focus:border-blue-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddPrincipioInput}
+                        className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Agregar</span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -627,44 +754,80 @@ export default function PosTerminalSettingsModal({
 
         <div className="px-6 py-3.5 bg-zinc-50 flex justify-between items-center gap-3 border-t border-zinc-200 shrink-0">
           <span className="text-[11px] text-zinc-500">
-            Los cambios de impresoras y cajones por terminal se aplican en caliente; pulsa Guardar para confirmar ajustes locales.
+            {saveErrorMsg ? (
+              <span className="text-red-600 font-semibold">{saveErrorMsg}</span>
+            ) : (
+              'Los cambios de impresoras, cajones y principios se guardan en este equipo y en la nube.'
+            )}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
+              type="button"
+              disabled={savingSettings}
               onClick={onClose}
-              className="px-4 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-semibold text-zinc-700 cursor-pointer"
+              className="px-4 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-semibold text-zinc-700 cursor-pointer disabled:opacity-50"
             >
               Cancelar
             </button>
             <button
-              onClick={() => {
-                void syncLanNodeConfigToRust(draft);
-                const cachedEmp = loadCachedEmpresaConfig();
-                const mergedEmp = saveCachedEmpresaConfig({
-                  ...cachedEmp,
-                  nombre_comercial: draft.nombreComercial,
-                  nit: draft.nit,
-                  direccion: draft.direccion,
-                  telefono: draft.telefono,
-                  lema_fiscal: draft.subtituloComercial,
-                  mensaje_pie_ticket: draft.mensajePieTicket,
-                  impuesto_nombre: draft.nombreImpuesto,
-                  impuesto_pct: draft.porcentajeImpuesto,
-                  giro_negocio: draft.giro,
-                  opciones_principio_menu: draft.opcionesPrincipioMenu || [],
-                });
-                void posFetch('/api/empresa', {
-                  method: 'PUT',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(mergedEmp),
-                  timeoutMs: 4000,
-                }).catch(() => {});
-                onSave(draft);
-                onClose();
+              type="button"
+              disabled={savingSettings}
+              onClick={async () => {
+                setSaveErrorMsg(null);
+                setSavingSettings(true);
+                try {
+                  const finalPrincipios = mergePrincipioTags(
+                    draft.opcionesPrincipioMenu || [],
+                    nuevoPrincipioInput
+                  );
+                  const nextDraft: ElianaPosConfig = {
+                    ...draft,
+                    opcionesPrincipioMenu:
+                      finalPrincipios.length > 0 ? finalPrincipios : DEFAULT_OPCIONES_PRINCIPIO_MENU,
+                  };
+                  void syncLanNodeConfigToRust(nextDraft);
+                  const cachedEmp = loadCachedEmpresaConfig();
+                  const mergedEmp = saveCachedEmpresaConfig({
+                    ...cachedEmp,
+                    nombre_comercial: nextDraft.nombreComercial,
+                    nit: nextDraft.nit,
+                    direccion: nextDraft.direccion,
+                    telefono: nextDraft.telefono,
+                    lema_fiscal: nextDraft.subtituloComercial,
+                    mensaje_pie_ticket: nextDraft.mensajePieTicket,
+                    impuesto_nombre: nextDraft.nombreImpuesto,
+                    impuesto_pct: nextDraft.porcentajeImpuesto,
+                    giro_negocio: nextDraft.giro,
+                    opciones_principio_menu: nextDraft.opcionesPrincipioMenu,
+                  });
+                  try {
+                    const res = await posFetch('/api/empresa', {
+                      method: 'PUT',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify(mergedEmp),
+                      timeoutMs: 5000,
+                    });
+                    if (res.ok) {
+                      const json = await res.json();
+                      if (json?.empresa) {
+                        saveCachedEmpresaConfig(json.empresa);
+                      }
+                    }
+                  } catch {
+                    // Fallback offline: se conserva en localStorage
+                  }
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new Event('eliana-principios-updated'));
+                  }
+                  onSave(nextDraft);
+                  onClose();
+                } finally {
+                  setSavingSettings(false);
+                }
               }}
-              className="px-5 py-2 bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold uppercase font-mono tracking-wider cursor-pointer"
+              className="px-5 py-2 bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold uppercase font-mono tracking-wider cursor-pointer disabled:opacity-50"
             >
-              Guardar Configuración
+              {savingSettings ? 'Guardando...' : 'Guardar Configuración'}
             </button>
           </div>
         </div>

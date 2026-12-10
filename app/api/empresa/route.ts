@@ -41,24 +41,79 @@ export async function PUT(req: NextRequest) {
     const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
     const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
     const session = await verifyAuthToken(cookieToken || bearer || elianaHeader);
-    if (!session || normalizeSystemRole(session.role, session.username) !== 'ADMIN') {
+    if (!session) {
       return NextResponse.json(
-        { success: false, error: 'Solo el administrador puede modificar la configuración de empresa.' },
+        { success: false, error: 'Sesión no autorizada para modificar la configuración.' },
         { status: 403 }
       );
     }
 
     const body = await req.json();
-    const cleanNit = String(body?.nit || '').trim();
-    const dv = String(body?.digito_verificacion || '').trim() || computeNitCheckDigit(cleanNit);
     const principiosList = Array.isArray(body?.opciones_principio_menu)
-      ? body.opciones_principio_menu.map((item: unknown) => String(item || '').trim()).filter(Boolean)
+      ? Array.from(
+          new Set(
+            body.opciones_principio_menu
+              .map((item: unknown) => String(item || '').trim())
+              .filter(Boolean)
+          )
+        )
       : [];
+
+    const supabase = getSupabase();
+    const isAdmin = normalizeSystemRole(session.role, session.username) === 'ADMIN';
+
+    if (!isAdmin) {
+      if (principiosList.length === 0) {
+        return NextResponse.json(
+          { success: false, error: 'Solo el administrador puede modificar los datos fiscales de empresa.' },
+          { status: 403 }
+        );
+      }
+      const { data: updatedPrincipios, error: errPrincipios } = await supabase
+        .from('empresa_config')
+        .update({
+          opciones_principio_menu: principiosList,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', 1)
+        .select()
+        .single();
+
+      if (errPrincipios) {
+        return NextResponse.json({ success: false, error: errPrincipios.message }, { status: 500 });
+      }
+      return NextResponse.json({ success: true, empresa: updatedPrincipios });
+    }
+
+    const { data: existingRow } = await supabase
+      .from('empresa_config')
+      .select('nombre_comercial, razon_social, nit, direccion, telefono')
+      .eq('id', 1)
+      .maybeSingle();
+
+    const incomingNombre = String(body?.nombre_comercial || '').trim();
+    const existingNombre = String(existingRow?.nombre_comercial || '').trim();
+    const safeNombre =
+      (!incomingNombre || (incomingNombre.toUpperCase() === 'ELIANA' && existingNombre && existingNombre.toUpperCase() !== 'ELIANA'))
+        ? existingNombre || DEFAULT_EMPRESA_CONFIG.nombre_comercial
+        : incomingNombre;
+
+    const incomingRazon = String(body?.razon_social || body?.nombre_comercial || '').trim();
+    const existingRazon = String(existingRow?.razon_social || '').trim();
+    const safeRazon =
+      (!incomingRazon || (incomingRazon.toUpperCase() === 'ELIANA' && existingRazon && existingRazon.toUpperCase() !== 'ELIANA'))
+        ? existingRazon || safeNombre
+        : incomingRazon;
+
+    const cleanNit = String(body?.nit || '').trim() || String(existingRow?.nit || '').trim();
+    const cleanDireccion = String(body?.direccion || '').trim() || String(existingRow?.direccion || '').trim();
+    const cleanTelefono = String(body?.telefono || '').trim() || String(existingRow?.telefono || '').trim();
+    const dv = String(body?.digito_verificacion || '').trim() || computeNitCheckDigit(cleanNit);
 
     const payload: Record<string, unknown> = {
       id: 1,
-      nombre_comercial: String(body?.nombre_comercial || DEFAULT_EMPRESA_CONFIG.nombre_comercial).trim(),
-      razon_social: String(body?.razon_social || body?.nombre_comercial || DEFAULT_EMPRESA_CONFIG.nombre_comercial).trim(),
+      nombre_comercial: safeNombre,
+      razon_social: safeRazon,
       pos_nombre: String(body?.pos_nombre || DEFAULT_EMPRESA_CONFIG.pos_nombre).trim(),
       subtitulo: String(body?.subtitulo || DEFAULT_EMPRESA_CONFIG.subtitulo).trim(),
       propietario: String(body?.propietario || '').trim(),
@@ -71,8 +126,8 @@ export async function PUT(req: NextRequest) {
       uvt_vigente: Number(body?.uvt_vigente ?? 49799),
       tarifa_reteica_por_mil: Number(body?.tarifa_reteica_por_mil ?? 6.9),
       capital_inicial_patrimonio: Number(body?.capital_inicial_patrimonio ?? 0),
-      direccion: String(body?.direccion || '').trim(),
-      telefono: String(body?.telefono || '').trim(),
+      direccion: cleanDireccion,
+      telefono: cleanTelefono,
       logo_url: String(body?.logo_url || '').trim(),
       logo_empresa_claro_url: String(body?.logo_empresa_claro_url || '').trim(),
       logo_empresa_oscuro_url: String(body?.logo_empresa_oscuro_url || '').trim(),
@@ -88,7 +143,6 @@ export async function PUT(req: NextRequest) {
       updated_at: new Date().toISOString(),
     };
 
-    const supabase = getSupabase();
     const { data, error } = await supabase
       .from('empresa_config')
       .upsert(payload, { onConflict: 'id' })

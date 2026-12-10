@@ -1,10 +1,9 @@
 {
-  "appVersion": "2.3.0",
+  "appVersion": "2.3.1",
   "publishedAt": "2026-12-10",
   "releaseNotes": [
-    "Impresión: encabezado con nombre de empresa en todos los tickets, notas de comanda preservadas, impresión de tickets cancelados y reporte resumido 1x1 (incl. Consumo Interno)",
-    "Comanderas (Escritorio y Móvil): impresión de prefactura/precuenta usando impresora asignada sin bloqueo y botón de actualización disponible",
-    "Flujos POS: domiciliario opcional, omisión automática de confirmación de comanda para bebidas/insumos sin comanda y cambio de turno (Corte X) con usuario y contraseña del cajero"
+    "Menú del Día: 13 opciones rápidas de principio configurables por chips sin reinicios, selección fluida desde catálogo derecho y buscador inteligente sin doble cobro",
+    "Acciones de Mesa: contraste alto en modo claro y oscuro al navegar opciones con el teclado"
   ],
   "modules": {
     "POS": {
@@ -17,7 +16,7 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.3.0",
+      "version": "2.3.1",
       "updatedAt": "2026-12-10",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
       "changelog": "Menú del Día + modal 2D principio, pago mixto detallado, paridad puente comanderas, Probar Ticket por terminal y Mis Ventas + PDF."

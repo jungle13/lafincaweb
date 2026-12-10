@@ -8,6 +8,7 @@ interface PosPrincipioSelectorModalProps {
   isOpen: boolean;
   productName?: string;
   isDark?: boolean;
+  opcionesPrincipio?: string[];
   onSelect: (tag: string) => void;
   onClose: () => void;
 }
@@ -16,21 +17,32 @@ export default function PosPrincipioSelectorModal({
   isOpen,
   productName = 'Porc principio',
   isDark = false,
+  opcionesPrincipio,
   onSelect,
   onClose,
 }: PosPrincipioSelectorModalProps) {
   const [focusedIdx, setFocusedIdx] = useState(0);
   const [filterText, setFilterText] = useState('');
+  const [principioRev, setPrincipioRev] = useState(0);
   const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const filterRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    const onUpdated = () => setPrincipioRev((r) => r + 1);
+    window.addEventListener('eliana-principios-updated', onUpdated);
+    return () => window.removeEventListener('eliana-principios-updated', onUpdated);
+  }, []);
+
   const options = useMemo(() => {
-    const base = getPrincipioOptionsList();
+    const base =
+      Array.isArray(opcionesPrincipio) && opcionesPrincipio.length > 0
+        ? opcionesPrincipio
+        : getPrincipioOptionsList();
     const list = [...base, 'Sin Principio'];
     const q = filterText.trim().toLowerCase();
     if (!q) return list;
     return list.filter((o) => o.toLowerCase().includes(q));
-  }, [filterText]);
+  }, [filterText, isOpen, opcionesPrincipio, principioRev]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -103,6 +115,7 @@ export default function PosPrincipioSelectorModal({
 
   return (
     <div
+      data-pos-modal="true"
       className="fixed inset-0 z-[130] bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4"
       onClick={onClose}
     >

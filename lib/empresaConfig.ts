@@ -33,18 +33,17 @@ export interface EmpresaConfig {
 export const DEFAULT_OPCIONES_PRINCIPIO_MENU: string[] = [
   'Frijoles',
   'Ullucos',
-  'Spaguetti',
   'Lentejas',
   'Garbanzos',
   'Arvejas',
-  'Tallarin de carne',
-  'Maduro con queso',
-  'Maduro asado',
-  'Papa salada',
-  'Verdura fria',
-  'Verdura caliente',
-  'Papas a la francesa',
-  'Brócoli al vapor',
+  'Blanquillos',
+  'Espaguetis',
+  'Macarrones',
+  'Habichuelas guisadas',
+  'Zanahoria cocida',
+  'Espinacas salteadas',
+  'Verduras salteadas',
+  'Papas guisadas',
 ];
 
 export const EMPRESA_CACHE_STORAGE_KEY = 'eliana_empresa_config_cache_v1';

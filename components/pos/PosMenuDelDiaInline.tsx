@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, RotateCcw, Search, X } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import {
@@ -32,6 +32,7 @@ interface PosMenuDelDiaInlineProps {
   itemBtnRefs?: React.MutableRefObject<Array<HTMLButtonElement | null>>;
   stepBtnRefs?: React.MutableRefObject<Array<HTMLButtonElement | null>>;
   onItemFocusChange?: (idx: number) => void;
+  opcionesPrincipio?: string[];
   onSelectProduct: (producto: ProductoVenta) => void;
   onSelectPrincipioTag?: (tag: string) => void;
 }
@@ -55,6 +56,7 @@ export default function PosMenuDelDiaInline({
   itemBtnRefs,
   stepBtnRefs,
   onItemFocusChange,
+  opcionesPrincipio,
   onSelectProduct,
   onSelectPrincipioTag,
 }: PosMenuDelDiaInlineProps) {
@@ -63,6 +65,13 @@ export default function PosMenuDelDiaInline({
   const [internalCompleted, setInternalCompleted] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
   const [internalQuery, setInternalQuery] = useState('');
   const [internalBanner, setInternalBanner] = useState<string | null>(null);
+  const [principioRev, setPrincipioRev] = useState(0);
+
+  useEffect(() => {
+    const onUpdated = () => setPrincipioRev((r) => r + 1);
+    window.addEventListener('eliana-principios-updated', onUpdated);
+    return () => window.removeEventListener('eliana-principios-updated', onUpdated);
+  }, []);
 
   const step = controlledStep ?? internalStep;
   const principioUnfolded = controlledPrincipioUnfolded ?? internalPrincipioUnfolded;
@@ -86,8 +95,12 @@ export default function PosMenuDelDiaInline({
   );
 
   const { suggestions, extraMatches } = useMemo(
-    () => getMenuDelDiaItems(productos, step, effectiveQuery, { includePrincipioTags: principioUnfolded }),
-    [productos, step, effectiveQuery, principioUnfolded]
+    () =>
+      getMenuDelDiaItems(productos, step, effectiveQuery, {
+        includePrincipioTags: principioUnfolded,
+        customPrincipioTags: opcionesPrincipio,
+      }),
+    [productos, step, effectiveQuery, principioUnfolded, opcionesPrincipio, principioRev]
   );
 
   const handlePick = (prod: ProductoVenta) => {
@@ -131,10 +144,10 @@ export default function PosMenuDelDiaInline({
         setInternalPrincipioUnfolded(false);
         setInternalStep('PRINCIPIO');
       } else if (step === 'PRINCIPIO') {
-        // Al seleccionar Porc principio ($7.500), desplegar y enfocar los cuadros amarillos
+        // Al seleccionar Porc principio ($7.500), desplegar y enfocar la primera opción amarilla
         setInternalBanner(null);
         setInternalPrincipioUnfolded(true);
-        onItemFocusChange?.(2);
+        onItemFocusChange?.(0);
       } else {
         setInternalBanner(
           `Menú del Día agregado (${internalCompleted.PROTEINA || 'Proteína'} · ${internalCompleted.PRINCIPIO || 'Principio'} · ${prod.nombre})`
@@ -266,14 +279,29 @@ export default function PosMenuDelDiaInline({
       <div className="flex-1 overflow-y-auto p-2">
         {suggestions.length > 0 && (
           <>
-            <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-zinc-400 px-1 pb-1 flex items-center justify-between">
-              <span>
-                Sugerencias · {currentMeta.label} ({suggestions.length})
+            <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.1em] text-zinc-400 px-1 pb-1 flex items-center justify-between gap-2">
+              <span className={step === 'PRINCIPIO' && principioUnfolded ? 'text-amber-600' : ''}>
+                {step === 'PRINCIPIO' && principioUnfolded
+                  ? `Elige el principio para Porc principio (${suggestions.length})`
+                  : `Sugerencias · ${currentMeta.label} (${suggestions.length})`}
               </span>
-              {!showSearchInput && (
-                <span className="text-[9px] font-normal text-zinc-400">
-                  ↑↓←→ navegar · Escribe para buscar · Esc volver
-                </span>
+              {step === 'PRINCIPIO' && principioUnfolded ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrincipioUnfolded(false);
+                    onItemFocusChange?.(0);
+                  }}
+                  className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+                >
+                  ← Volver
+                </button>
+              ) : (
+                !showSearchInput && (
+                  <span className="text-[9px] font-normal text-zinc-400">
+                    ↑↓←→ navegar · Escribe para buscar · Esc volver
+                  </span>
+                )
               )}
             </div>
             <div className={`border-t border-l ${borderCls} grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3`}>

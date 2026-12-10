@@ -1565,9 +1565,10 @@ export default function PosAppShell({
   const menuDiaFlatItems = useMemo(() => {
     const { suggestions, extraMatches } = getMenuDelDiaItems(productos, menuDiaStep, captureInput, {
       includePrincipioTags: menuDiaPrincipioUnfolded,
+      customPrincipioTags: posConfig.opcionesPrincipioMenu,
     });
     return [...suggestions, ...extraMatches];
-  }, [productos, menuDiaStep, captureInput, menuDiaPrincipioUnfolded]);
+  }, [productos, menuDiaStep, captureInput, menuDiaPrincipioUnfolded, posConfig.opcionesPrincipioMenu]);
 
   const productosComunes = useMemo(() => productos.slice(0, 12), [productos]);
 
@@ -1794,6 +1795,7 @@ export default function PosAppShell({
       extraOpts?: {
         notas_comanda?: string | null;
         componentes_compuesto?: Array<{ grupo: string; opcion: string; precio_adicional?: number }>;
+        viaMenuDiaPanel?: boolean;
       }
     ) => {
       if (isForeignComanderoOrder) {
@@ -1893,7 +1895,7 @@ export default function PosAppShell({
       const shouldOpenPrincipioModal =
         isPorcPrincipioProduct(prod) &&
         !extraOpts?.notas_comanda &&
-        (!touchMode || catFiltro !== 'MENÚ DEL DÍA' || menuDiaStep !== 'PRINCIPIO');
+        !extraOpts?.viaMenuDiaPanel;
       if (shouldOpenPrincipioModal) {
         setPrincipioModalTarget({
           itemId: tempItemId,
@@ -1932,9 +1934,11 @@ export default function PosAppShell({
 
           const realOrd = res.orden as PosOrden | undefined;
           const realItems = Array.isArray(res.items) ? (res.items as PosOrdenItem[]) : [];
-          const matchedRealItem = [...realItems]
-            .reverse()
-            .find((ri) => (ri.producto_id || '') === prod.id && ri.estado_comanda !== 'ANULADO');
+          const matchedRealItem =
+            realItems.find((ri) => ri.id === tempItemId) ||
+            [...realItems]
+              .reverse()
+              .find((ri) => (ri.producto_id || '') === prod.id && ri.estado_comanda !== 'ANULADO');
           if (matchedRealItem?.id) {
             optimisticItemIdMapRef.current[optimisticItem.id] = matchedRealItem.id;
           }
@@ -3131,17 +3135,26 @@ export default function PosAppShell({
             )
           );
           const targetItemId = ultimoItem.id;
+          inFlightPosMutationsRef.current += 1;
           orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-            const realItemId = optimisticItemIdMapRef.current[targetItemId] || targetItemId;
-            await executePosAction('ACTUALIZAR_NOTA_ITEM', {
-              item_id: realItemId,
-              notas_comanda: nextNote,
-            }).catch(() => {});
+            try {
+              const realItemId = optimisticItemIdMapRef.current[targetItemId] || targetItemId;
+              await executePosAction('ACTUALIZAR_NOTA_ITEM', {
+                item_id: realItemId,
+                notas_comanda: nextNote,
+              });
+            } catch {
+              // ignore transient error
+            } finally {
+              inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+              scheduleDebouncedLiveSync();
+            }
           });
         }
         setCaptureInput('');
         setFocusedProductIndex(0);
         if (prod.id === SIN_PRINCIPIO_VIRTUAL_ID) {
+          setMenuDiaPrincipioUnfolded(false);
           setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: 'Sin Principio' }));
           setMenuDiaStep('SOPA');
           return;
@@ -3155,6 +3168,7 @@ export default function PosAppShell({
       }
       void handleAgregarProducto(prod, 1, {
         componentes_compuesto: [{ grupo: 'ORIGEN', opcion: 'MENU_DIA' }],
+        viaMenuDiaPanel: true,
       });
       setCaptureInput('');
       setMenuDiaCompleted((prev) => ({ ...prev, [menuDiaStep]: prod.nombre }));
@@ -3163,9 +3177,9 @@ export default function PosAppShell({
         setMenuDiaPrincipioUnfolded(false);
         setMenuDiaStep('PRINCIPIO');
       } else if (menuDiaStep === 'PRINCIPIO') {
-        // Al seleccionar Porc principio ($7.500), desplegar y enfocar los cuadros amarillos
+        // Al seleccionar Porc principio ($7.500), desplegar y enfocar la primera opción amarilla
         setMenuDiaPrincipioUnfolded(true);
-        setFocusedProductIndex(2);
+        setFocusedProductIndex(0);
       } else {
         setFocusedProductIndex(0);
         setMenuDiaPrincipioUnfolded(false);
@@ -3206,12 +3220,20 @@ export default function PosAppShell({
           )
         );
         const targetItemId = ultimoItem.id;
+        inFlightPosMutationsRef.current += 1;
         orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-          const realItemId = optimisticItemIdMapRef.current[targetItemId] || targetItemId;
-          await executePosAction('ACTUALIZAR_NOTA_ITEM', {
-            item_id: realItemId,
-            notas_comanda: nextNote,
-          }).catch(() => {});
+          try {
+            const realItemId = optimisticItemIdMapRef.current[targetItemId] || targetItemId;
+            await executePosAction('ACTUALIZAR_NOTA_ITEM', {
+              item_id: realItemId,
+              notas_comanda: nextNote,
+            });
+          } catch {
+            // ignore transient error
+          } finally {
+            inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+            scheduleDebouncedLiveSync();
+          }
         });
       }
       setCaptureInput('');
@@ -3220,7 +3242,7 @@ export default function PosAppShell({
       setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: tag }));
       setMenuDiaStep('SOPA');
     },
-    [handlePickMenuDiaProduct, itemsActivos, ordenActiva?.id, executePosAction]
+    [handlePickMenuDiaProduct, itemsActivos, ordenActiva?.id, executePosAction, scheduleDebouncedLiveSync]
   );
   const handleResetMenuDia = useCallback(() => {
     setMenuDiaStep('PROTEINA');
@@ -3274,6 +3296,7 @@ export default function PosAppShell({
         showAsignarMeseroModal ||
         showAsignarMesaModal ||
         showReenviarComandaModal ||
+        Boolean(principioModalTarget) ||
         notaItemTarget !== null ||
         cashFlowModal !== null;
 
@@ -3299,6 +3322,7 @@ export default function PosAppShell({
         setShowAsignarMesaModal(false);
         setShowMoreToolsMenu(false);
         setShowReenviarComandaModal(false);
+        setPrincipioModalTarget(null);
         setNotaItemTarget(null);
         setCashFlowModal(null);
         setNavZone('SEARCH');
@@ -3434,6 +3458,7 @@ export default function PosAppShell({
         showSettingsModal ||
         showManualDrawerModal ||
         Boolean(notaItemTarget) ||
+        Boolean(principioModalTarget) ||
         showCancelarTicketModal ||
         showExitModal ||
         (typeof document !== 'undefined' && Boolean(document.querySelector('[data-pos-modal="true"]')))
@@ -4181,8 +4206,16 @@ export default function PosAppShell({
     }
     if (catFiltro === 'MENÚ DEL DÍA') {
       const firstMatch = exactCode || menuDiaFlatItems[0];
-      if (firstMatch) handlePickMenuDiaProduct(firstMatch);
-      else notify('err', `No se encontró insumo con "${captureInput}".`);
+      if (firstMatch) {
+        if (isPorcPrincipioProduct(firstMatch)) {
+          void handleAgregarProducto(firstMatch, 1);
+          setCaptureInput('');
+        } else {
+          handlePickMenuDiaProduct(firstMatch);
+        }
+      } else {
+        notify('err', `No se encontró insumo con "${captureInput}".`);
+      }
       return;
     }
     const firstMatch = exactCode || productosFiltrados[0];
@@ -5807,6 +5840,7 @@ export default function PosAppShell({
                         setFocusedProductIndex(idx);
                         setNavZone('PRODUCTS');
                       }}
+                      opcionesPrincipio={posConfig.opcionesPrincipioMenu}
                       onSelectProduct={(p) => {
                         setNavZone('PRODUCTS');
                         handlePickMenuDiaProduct(p);
@@ -6766,6 +6800,7 @@ export default function PosAppShell({
         isOpen={Boolean(principioModalTarget)}
         productName={principioModalTarget?.productName}
         isDark={themeMode === 'DARK'}
+        opcionesPrincipio={posConfig.opcionesPrincipioMenu}
         onClose={() => {
           setPrincipioModalTarget(null);
           focusCapture();
@@ -6795,12 +6830,20 @@ export default function PosAppShell({
                 : o
             )
           );
+          inFlightPosMutationsRef.current += 1;
           orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-            const realItemId = optimisticItemIdMapRef.current[target.itemId] || target.itemId;
-            await executePosAction('ACTUALIZAR_NOTA_ITEM', {
-              item_id: realItemId,
-              notas_comanda: formattedNote,
-            }).catch(() => {});
+            try {
+              const realItemId = optimisticItemIdMapRef.current[target.itemId] || target.itemId;
+              await executePosAction('ACTUALIZAR_NOTA_ITEM', {
+                item_id: realItemId,
+                notas_comanda: formattedNote,
+              });
+            } catch {
+              // ignore transient error
+            } finally {
+              inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+              scheduleDebouncedLiveSync();
+            }
           });
           focusCapture();
         }}

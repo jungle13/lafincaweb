@@ -167,7 +167,7 @@ export function getMenuDelDiaItems(
   productos: ProductoVenta[],
   step: MenuDelDiaStep,
   searchQuery: string,
-  options?: { includePrincipioTags?: boolean }
+  options?: { includePrincipioTags?: boolean; customPrincipioTags?: string[] }
 ): { suggestions: ProductoVenta[]; extraMatches: ProductoVenta[] } {
   const q = normText(searchQuery);
   const hasDbConfig = productos.some((p) => Boolean(p.paso_menu_dia));
@@ -184,11 +184,19 @@ export function getMenuDelDiaItems(
       (p) => normText(p.nombre).includes('porc principio') || String(p.codigo || '').trim() === '62'
     );
     const basePrincipio = porcPrincipio.length > 0 ? porcPrincipio.slice(0, 1) : baseSuggestions.slice(0, 1);
-    const dynamicTags = getPrincipioOptionsList();
+    const dynamicTags =
+      Array.isArray(options?.customPrincipioTags) && options.customPrincipioTags.length > 0
+        ? options.customPrincipioTags
+        : getPrincipioOptionsList();
     const dynamicPrincipios = buildPrincipioVirtualProducts(dynamicTags);
-    const shouldIncludeTags = Boolean(options?.includePrincipioTags) || Boolean(q);
-    const combined = shouldIncludeTags
-      ? [...basePrincipio, SIN_PRINCIPIO_VIRTUAL_PRODUCT, ...dynamicPrincipios]
+    if (options?.includePrincipioTags && !q) {
+      return {
+        suggestions: [...dynamicPrincipios, SIN_PRINCIPIO_VIRTUAL_PRODUCT],
+        extraMatches: [],
+      };
+    }
+    const combined = q
+      ? [...basePrincipio, ...dynamicPrincipios, SIN_PRINCIPIO_VIRTUAL_PRODUCT]
       : [...basePrincipio, SIN_PRINCIPIO_VIRTUAL_PRODUCT];
     if (!q) {
       return { suggestions: combined, extraMatches: [] };

@@ -36,23 +36,24 @@ interface PosTableActionsDropdownProps {
   align?: 'left' | 'right';
 }
 
-function getOptionIcon(id: TableActionOption['id']) {
+function getOptionIcon(id: TableActionOption['id'], active = false) {
+  const activeCls = active ? 'text-white' : '';
   switch (id) {
     case 'CAMBIAR_MESA':
-      return <Utensils className="w-3.5 h-3.5 text-sky-700 shrink-0" />;
+      return <Utensils className={`w-3.5 h-3.5 shrink-0 ${activeCls || 'text-sky-700'}`} />;
     case 'MOVER_MESA':
-      return <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-700 shrink-0" />;
+      return <ArrowRightLeft className={`w-3.5 h-3.5 shrink-0 ${activeCls || 'text-indigo-700'}`} />;
     case 'UNIR_MESA':
-      return <Merge className="w-3.5 h-3.5 text-indigo-700 shrink-0" />;
+      return <Merge className={`w-3.5 h-3.5 shrink-0 ${activeCls || 'text-indigo-700'}`} />;
     case 'DESASIGNAR_MESA':
-      return <Unlink className="w-3.5 h-3.5 text-red-600 shrink-0" />;
+      return <Unlink className={`w-3.5 h-3.5 shrink-0 ${activeCls || 'text-red-600'}`} />;
     case 'PASAR_DOMICILIO':
     case 'ASIGNAR_DOMICILIARIO':
-      return <Bike className="w-3.5 h-3.5 text-emerald-700 shrink-0" />;
+      return <Bike className={`w-3.5 h-3.5 shrink-0 ${activeCls || 'text-emerald-700'}`} />;
     case 'ASIGNAR_CLIENTE':
-      return <UserPlus className="w-3.5 h-3.5 text-blue-700 shrink-0" />;
+      return <UserPlus className={`w-3.5 h-3.5 shrink-0 ${activeCls || 'text-blue-700'}`} />;
     case 'ASIGNAR_PERSONAL':
-      return <Users className="w-3.5 h-3.5 text-sky-700 shrink-0" />;
+      return <Users className={`w-3.5 h-3.5 shrink-0 ${activeCls || 'text-sky-700'}`} />;
   }
 }
 
@@ -103,12 +104,14 @@ export default function PosTableActionsDropdown({
       const next = (activeIdx + 1) % Math.max(1, options.length);
       setActiveIdx(next);
       itemRefs.current[next]?.focus();
+      itemRefs.current[next]?.scrollIntoView({ block: 'nearest' });
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
       const prev = (activeIdx - 1 + options.length) % Math.max(1, options.length);
       setActiveIdx(prev);
       itemRefs.current[prev]?.focus();
+      itemRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
     } else if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
@@ -154,40 +157,51 @@ export default function PosTableActionsDropdown({
           role="menu"
           className={`absolute ${align === 'right' ? 'right-0' : 'left-0'} top-full mt-1 w-64 bg-white border border-zinc-300 shadow-xl py-1 z-[10005]`}
         >
-          {options.map((opt, idx) => (
-            <button
-              key={opt.id}
-              ref={(el) => {
-                itemRefs.current[idx] = el;
-              }}
-              type="button"
-              role="menuitem"
-              onMouseEnter={() => setActiveIdx(idx)}
-              onClick={() => {
-                onOpenChange(false);
-                opt.onSelect();
-              }}
-              className={`w-full px-3 py-2 text-left text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer outline-none ${
-                idx === activeIdx
-                  ? opt.danger
-                    ? 'bg-red-50 text-red-800'
-                    : 'bg-blue-50 text-blue-950'
-                  : opt.danger
-                    ? 'text-red-700 hover:bg-red-50'
-                    : 'text-zinc-800 hover:bg-zinc-50'
-              }`}
-            >
-              <span className="flex items-center gap-2 min-w-0">
-                {getOptionIcon(opt.id)}
-                <span className="truncate">{opt.label}</span>
-              </span>
-              {opt.shortcut && (
-                <span className="eliana-kbd px-1 py-0.5 bg-zinc-100 border border-zinc-200 text-[9.5px] font-mono text-zinc-600 shrink-0">
-                  {opt.shortcut}
+          {options.map((opt, idx) => {
+            const isActive = idx === activeIdx;
+            return (
+              <button
+                key={opt.id}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
+                type="button"
+                role="menuitem"
+                onMouseEnter={() => setActiveIdx(idx)}
+                onClick={() => {
+                  onOpenChange(false);
+                  opt.onSelect();
+                }}
+                className={`w-full px-3 py-2 text-left text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer outline-none transition-colors ${
+                  isActive
+                    ? opt.danger
+                      ? 'bg-red-600 text-white border-l-4 border-l-red-950'
+                      : 'bg-[#1D4ED8] text-white border-l-4 border-l-amber-400'
+                    : opt.danger
+                      ? 'text-red-700 hover:bg-red-50 border-l-4 border-l-transparent'
+                      : 'text-zinc-800 hover:bg-zinc-50 border-l-4 border-l-transparent'
+                }`}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  {getOptionIcon(opt.id, isActive)}
+                  <span className="truncate">{opt.label}</span>
                 </span>
-              )}
-            </button>
-          ))}
+                {opt.shortcut && (
+                  <span
+                    className={`eliana-kbd px-1 py-0.5 border text-[9.5px] font-mono shrink-0 ${
+                      isActive
+                        ? opt.danger
+                          ? 'bg-red-900/80 border-red-300/60 text-white'
+                          : 'bg-blue-900/80 border-blue-300/60 text-white'
+                        : 'bg-zinc-100 border-zinc-200 text-zinc-600'
+                    }`}
+                  >
+                    {opt.shortcut}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

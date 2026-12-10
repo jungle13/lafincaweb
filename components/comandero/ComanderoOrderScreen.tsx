@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRightLeft,
@@ -112,7 +112,18 @@ export default function ComanderoOrderScreen({
   const [showMobilePrincipioPicker, setShowMobilePrincipioPicker] = useState(false);
   const [menuDiaCompleted, setMenuDiaCompleted] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
   const [menuDiaBanner, setMenuDiaBanner] = useState<string | null>(null);
-  const principioOptions = useMemo(() => [...getPrincipioOptionsList(), 'Sin Principio'], []);
+  const [principioRev, setPrincipioRev] = useState(0);
+
+  useEffect(() => {
+    const onUpdated = () => setPrincipioRev((r) => r + 1);
+    window.addEventListener('eliana-principios-updated', onUpdated);
+    return () => window.removeEventListener('eliana-principios-updated', onUpdated);
+  }, []);
+
+  const principioOptions = useMemo(
+    () => [...getPrincipioOptionsList(), 'Sin Principio'],
+    [showMobilePrincipioPicker, principioRev]
+  );
 
   const handleMobileMenuDiaProduct = (p: ProductoVenta) => {
     if (p.id === SIN_SOPA_VIRTUAL_ID || p.id === SIN_PRINCIPIO_VIRTUAL_ID) {

@@ -1,3 +1,5 @@
+import { DEFAULT_OPCIONES_PRINCIPIO_MENU } from './empresaConfig';
+
 export type GiroNegocio = 'RESTAURANTE' | 'COMERCIO_RETAIL' | 'HIBRIDO';
 export type ModeloBascula =
   | 'SERIAL_TIPO_A'
@@ -123,7 +125,7 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
   escalaInterfazModo: 'AUTO',
   escalaInterfazPct: 100,
   mostrarAtajosTeclado: true,
-  opcionesPrincipioMenu: [],
+  opcionesPrincipioMenu: DEFAULT_OPCIONES_PRINCIPIO_MENU,
 };
 
 export function getPresetForGiro(giro: GiroNegocio): Partial<ElianaPosConfig> {
@@ -237,9 +239,11 @@ export function syncEmpresaToPosConfig(emp: {
     porcentajeImpuesto: Number.isFinite(Number(emp.impuesto_pct))
       ? Number(emp.impuesto_pct)
       : current.porcentajeImpuesto,
-    opcionesPrincipioMenu: Array.isArray(emp.opciones_principio_menu)
+    opcionesPrincipioMenu: Array.isArray(emp.opciones_principio_menu) && emp.opciones_principio_menu.length > 0
       ? emp.opciones_principio_menu.map((s) => String(s || '').trim()).filter(Boolean)
-      : current.opcionesPrincipioMenu,
+      : current.opcionesPrincipioMenu && current.opcionesPrincipioMenu.length > 0
+        ? current.opcionesPrincipioMenu
+        : DEFAULT_OPCIONES_PRINCIPIO_MENU,
   };
   saveElianaPosConfig(next);
   return next;
