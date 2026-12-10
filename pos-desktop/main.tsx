@@ -553,6 +553,10 @@ function DesktopAuthGate() {
         onInstallAndRestart={handleInstallAndRestart}
         isStandaloneDesktop={true}
         onOpenAdminPanel={() => setViewMode('HUB')}
+        onSwitchDesktopSession={(newUser, newToken) => {
+          saveDesktopAuthSession(newUser, newToken);
+          setSession(getCachedOfflineSession());
+        }}
         onDesktopLogout={() => {
           clearDesktopAuthSession();
           setViewMode('HUB');

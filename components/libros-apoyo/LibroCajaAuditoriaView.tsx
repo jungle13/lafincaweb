@@ -17,6 +17,7 @@ import {
   FileSpreadsheet,
   Loader2,
   Monitor,
+  Printer,
   Receipt,
   RefreshCw,
   Search,
@@ -27,6 +28,7 @@ import {
 } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { formatMoney } from '@/lib/formatters';
+import { printThermalTicket } from '@/lib/posHardwareBridge';
 import { loadCachedEmpresaConfig } from '@/lib/empresaConfig';
 
 interface TurnoDetalle {
@@ -1325,14 +1327,56 @@ export default function LibroCajaAuditoriaView({
                             {selectedTicket.consecutivo} · {selectedTicket.mesa_numero ? `Mesa ${selectedTicket.mesa_numero}` : selectedTicket.canal_venta} · {selectedTicket.estado}
                           </h3>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleExportSingleTicketPdf(selectedTicket)}
-                          className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>PDF Ticket</span>
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const isAnulada = selectedTicket.estado === 'ANULADA';
+                              void printThermalTicket({
+                                titulo: isAnulada ? 'TICKET CANCELADO' : 'COPIA DE TICKET POS',
+                                esAnulado: isAnulada,
+                                motivoAnulacion: isAnulada ? (selectedTicket.cancelado_motivo || selectedTicket.observaciones || 'Ticket anulado') : null,
+                                anuladoPor: isAnulada ? selectedTicket.cajero_nombre : null,
+                                consecutivo: selectedTicket.consecutivo,
+                                fecha: selectedTicket.created_at ? new Date(selectedTicket.created_at).toLocaleString('es-CO') : '',
+                                caja: selectedTicket.caja_nombre,
+                                cajero: selectedTicket.cajero_nombre,
+                                mesero: selectedTicket.mesero_nombre || selectedTicket.cajero_nombre,
+                                canal: (selectedTicket.canal_venta as 'SALON_MESA' | 'DOMICILIO' | 'MOSTRADOR_LLEVAR') || 'MOSTRADOR_LLEVAR',
+                                mesaNumero: selectedTicket.mesa_numero,
+                                clienteNombre: selectedTicket.cliente_nombre,
+                                items: selectedTicket.items.map((it) => ({
+                                  nombre: it.nombre_producto,
+                                  cantidad: it.cantidad,
+                                  precioUnitario: it.precio_unitario,
+                                  subtotal: it.subtotal,
+                                  notas: it.notas_comanda,
+                                })),
+                                subtotal: selectedTicket.gran_total,
+                                descuento: selectedTicket.descuento,
+                                total: isAnulada ? 0 : selectedTicket.gran_total,
+                                metodoPago: isAnulada ? 'ANULADO ($0)' : selectedTicket.metodo_pago,
+                                pagoEfectivo: isAnulada ? 0 : selectedTicket.pago_efectivo,
+                                pagoDatafono: isAnulada ? 0 : selectedTicket.pago_datafono,
+                                pagoTransferencia: isAnulada ? 0 : selectedTicket.pago_transferencia,
+                                efectivoRecibido: isAnulada ? undefined : selectedTicket.efectivo_recibido,
+                                cambio: isAnulada ? undefined : selectedTicket.cambio_entregado,
+                              });
+                            }}
+                            className="px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 text-slate-900 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Imprimir Ticket</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleExportSingleTicketPdf(selectedTicket)}
+                            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>PDF Ticket</span>
+                          </button>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs">

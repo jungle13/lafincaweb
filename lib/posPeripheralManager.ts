@@ -102,6 +102,37 @@ export function resolvePrinterForAction(params: {
         activePrinters.find((d) => d.rol_uso === 'COMANDAS_COCINA' || d.rol_uso === 'AMBOS') ||
         null;
     }
+  } else if (purpose === 'PRECUENTA') {
+    if (currentCaja?.impresora_recibos_id) {
+      chosen = activePrinters.find((d) => d.id === currentCaja.impresora_recibos_id) || null;
+    }
+    if (!chosen && currentCaja?.impresora_comandas_id) {
+      chosen = activePrinters.find((d) => d.id === currentCaja.impresora_comandas_id) || null;
+    }
+    if (!chosen && currentCaja?.id) {
+      chosen =
+        activePrinters.find(
+          (d) =>
+            d.caja_asignada_id === currentCaja.id &&
+            (d.rol_uso === 'RECIBOS_CAJA' || d.rol_uso === 'AMBOS' || d.rol_uso === 'COMANDAS_COCINA' || d.rol_uso === 'SIN_ASIGNAR')
+        ) || null;
+    }
+    if (!chosen) {
+      const principal = cajasCatalogo.find((c) => c.es_principal);
+      if (principal?.impresora_recibos_id) {
+        chosen = activePrinters.find((d) => d.id === principal.impresora_recibos_id) || null;
+      }
+      if (!chosen && principal?.impresora_comandas_id) {
+        chosen = activePrinters.find((d) => d.id === principal.impresora_comandas_id) || null;
+      }
+    }
+    if (!chosen) {
+      chosen =
+        activePrinters.find((d) => d.rol_uso === 'RECIBOS_CAJA' || d.rol_uso === 'AMBOS') ||
+        activePrinters.find((d) => d.rol_uso === 'COMANDAS_COCINA') ||
+        activePrinters.find((d) => isUsbSpoolTarget(d.direccion)) ||
+        null;
+    }
   } else {
     if (currentCaja?.impresora_recibos_id) {
       chosen = activePrinters.find((d) => d.id === currentCaja.impresora_recibos_id) || null;

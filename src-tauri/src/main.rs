@@ -947,6 +947,11 @@ impl LanStore {
                 .get("cajero_nombre")
                 .and_then(|v| v.as_str())
                 .unwrap_or("CAJERO");
+            let usuario_username = op_json
+                .get("usuario_username")
+                .and_then(|v| v.as_str())
+                .or_else(|| op_json.get("cashier_username").and_then(|v| v.as_str()))
+                .unwrap_or("");
             let base = op_json
                 .get("efectivo_inicial")
                 .and_then(|v| v.as_f64())
@@ -955,6 +960,7 @@ impl LanStore {
                 "id": ses_id,
                 "caja_nombre": caja_nombre,
                 "cajero_nombre": cajero,
+                "usuario_username": usuario_username,
                 "efectivo_inicial": base,
                 "estado": "ABIERTA",
                 "numero_turno": 1

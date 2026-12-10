@@ -21,7 +21,7 @@ import {
 import { formatMoney } from '@/lib/formatters';
 import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
-import { printDetailedSalesStrip } from '@/lib/posHardwareBridge';
+import { printDetailedSalesStrip, printSummarySalesStrip } from '@/lib/posHardwareBridge';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import type { DevolucionDia, PosOrden, PosOrdenItem, SesionCajaResumenHoy } from './types';
 
@@ -30,6 +30,7 @@ interface PosSalesHistoryViewProps {
   cajasAbiertasHoy: string[];
   ordenesFacturadas: PosOrden[];
   consumosInternosHoy: PosOrden[];
+  ordenesAnuladas?: PosOrden[];
   devolucionesDia: DevolucionDia[];
   sesionesHoy?: SesionCajaResumenHoy[];
   currentSesionId?: string | null;
@@ -58,7 +59,7 @@ interface PosSalesHistoryViewProps {
 }
 
 type SubTab = 'FACTURAS' | 'TOTALIZADOS' | 'CONSUMOS';
-type QuickFilter = 'TODOS' | 'CRM' | 'CONSUMO' | 'DEVOLUCIONES' | 'CREDITO';
+type QuickFilter = 'TODOS' | 'CRM' | 'CONSUMO' | 'DEVOLUCIONES' | 'CREDITO' | 'ANULADOS';
 
 function formatElapsedDuration(startIso?: string | null, endIso?: string | null): string | null {
   if (!startIso || !endIso) return null;
@@ -97,6 +98,7 @@ export default function PosSalesHistoryView({
   cajasAbiertasHoy,
   ordenesFacturadas,
   consumosInternosHoy,
+  ordenesAnuladas = [],
   devolucionesDia,
   sesionesHoy = [],
   currentSesionId = null,
@@ -132,6 +134,7 @@ export default function PosSalesHistoryView({
   const [anularPin, setAnularPin] = useState('');
   const [anularError, setAnularError] = useState<string | null>(null);
   const [printScope, setPrintScope] = useState<'DIA_POR_TURNOS' | 'TURNO_ACTUAL' | 'FILTRADOS'>('DIA_POR_TURNOS');
+  const [printFormat, setPrintFormat] = useState<'RESUMIDO' | 'DETALLADO'>('DETALLADO');
   const [printingStrip, setPrintingStrip] = useState(false);
   const [stripMessage, setStripMessage] = useState<string | null>(null);
 
@@ -154,6 +157,11 @@ export default function PosSalesHistoryView({
     return consumosInternosHoy.filter((o) => (o.caja_nombre || currentCajaNombre) === cajaFilter);
   }, [consumosInternosHoy, cajaFilter, currentCajaNombre]);
 
+  const anuladasPorCaja = useMemo(() => {
+    if (cajaFilter === 'TODAS') return ordenesAnuladas;
+    return ordenesAnuladas.filter((o) => (o.caja_nombre || currentCajaNombre) === cajaFilter);
+  }, [ordenesAnuladas, cajaFilter, currentCajaNombre]);
+
   const allTickets = useMemo(() => {
     const map = new Map<string, PosOrden>();
     for (const o of ordenesPorCaja) map.set(o.id, o);
@@ -162,6 +170,17 @@ export default function PosSalesHistoryView({
       String(b.pagado_at || b.created_at || '').localeCompare(String(a.pagado_at || a.created_at || ''))
     );
   }, [ordenesPorCaja, consumosPorCaja]);
+
+  const allTicketsWithAnuladas = useMemo(() => {
+    const map = new Map<string, PosOrden>();
+    for (const o of allTickets) map.set(o.id, o);
+    for (const a of anuladasPorCaja) map.set(a.id, a);
+    return Array.from(map.values()).sort((a, b) =>
+      String(b.pagado_at || b.closed_at || b.updated_at || b.created_at || '').localeCompare(
+        String(a.pagado_at || a.closed_at || a.updated_at || a.created_at || '')
+      )
+    );
+  }, [allTickets, anuladasPorCaja]);
 
   const devolucionesPorOrden = useMemo(() => {
     const map = new Map<string, DevolucionDia[]>();
@@ -219,7 +238,8 @@ export default function PosSalesHistoryView({
 
   const ticketsFiltrados = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return allTickets.filter((o) => {
+    const source = quickFilter === 'ANULADOS' ? anuladasPorCaja : q ? allTicketsWithAnuladas : allTickets;
+    return source.filter((o) => {
       if (quickFilter === 'CRM' && o.origen_pedido !== 'CRM') return false;
       if (quickFilter === 'CONSUMO' && o.metodo_pago !== 'CONSUMO_INTERNO') return false;
       if (quickFilter === 'CREDITO' && Number(o.pago_credito || 0) <= 0 && o.metodo_pago !== 'CREDITO') return false;
@@ -239,11 +259,11 @@ export default function PosSalesHistoryView({
         (o.items || []).some((it) => it.nombre_producto.toLowerCase().includes(q))
       );
     });
-  }, [allTickets, quickFilter, metodoFilter, meseroFilter, mesaFilter, search, devolucionesPorOrden]);
+  }, [allTickets, allTicketsWithAnuladas, anuladasPorCaja, quickFilter, metodoFilter, meseroFilter, mesaFilter, search, devolucionesPorOrden]);
 
   const ordenActiva = useMemo(
-    () => (selectedOrdenId ? allTickets.find((o) => o.id === selectedOrdenId) || null : null),
-    [allTickets, selectedOrdenId]
+    () => (selectedOrdenId ? allTicketsWithAnuladas.find((o) => o.id === selectedOrdenId) || null : null),
+    [allTicketsWithAnuladas, selectedOrdenId]
   );
 
   const activeFiltersCount = useMemo(() => {
@@ -446,6 +466,15 @@ export default function PosSalesHistoryView({
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5 bg-zinc-50 border border-zinc-300 rounded-lg p-1">
               <select
+                value={printFormat}
+                onChange={(e) => setPrintFormat(e.target.value as 'RESUMIDO' | 'DETALLADO')}
+                aria-label="Formato de impresión de ventas"
+                className="px-2 py-1 rounded text-xs font-bold bg-white text-zinc-800 border border-zinc-200 outline-none cursor-pointer"
+              >
+                <option value="RESUMIDO">Resumido (1x1)</option>
+                <option value="DETALLADO">Detallado (Insumos)</option>
+              </select>
+              <select
                 value={printScope}
                 onChange={(e) => setPrintScope(e.target.value as 'DIA_POR_TURNOS' | 'TURNO_ACTUAL' | 'FILTRADOS')}
                 aria-label="Alcance de tira detallada"
@@ -485,8 +514,8 @@ export default function PosSalesHistoryView({
                       );
                     } else if (printScope === 'FILTRADOS') {
                       scopeLabel = `TICKETS FILTRADOS (${ticketsFiltrados.length})`;
-                      targetOrdenes = ticketsFiltrados;
-                      const ids = new Set(ticketsFiltrados.map((t) => t.id));
+                      targetOrdenes = ticketsFiltrados.filter((t) => t.estado !== 'ANULADA');
+                      const ids = new Set(targetOrdenes.map((t) => t.id));
                       targetDevs = devolucionesDia.filter((d) => ids.has(d.orden_id));
                     }
 
@@ -495,7 +524,7 @@ export default function PosSalesHistoryView({
                       return;
                     }
 
-                    const res = await printDetailedSalesStrip({
+                    const payload = {
                       fecha: getColombiaDateStr(),
                       scopeLabel,
                       impresoPor: cajeroActualNombre,
@@ -503,11 +532,15 @@ export default function PosSalesHistoryView({
                       ordenes: targetOrdenes,
                       devoluciones: targetDevs,
                       sesiones: sesionesHoy,
-                    });
+                    };
+                    const res =
+                      printFormat === 'RESUMIDO'
+                        ? await printSummarySalesStrip(payload)
+                        : await printDetailedSalesStrip(payload);
                     setStripMessage(
                       res.ok
-                        ? `Tira enviada (${targetOrdenes.length} factura(s)) y archivada en PDF.`
-                        : `Error al imprimir tira: ${res.error || 'Impresora no disponible'}`
+                        ? `${printFormat === 'RESUMIDO' ? 'Reporte resumido' : 'Tira detallada'} enviada (${targetOrdenes.length} comprobante(s)) y archivada en PDF.`
+                        : `Error al imprimir reporte: ${res.error || 'Impresora no disponible'}`
                     );
                   } finally {
                     setPrintingStrip(false);
@@ -566,6 +599,7 @@ export default function PosSalesHistoryView({
                 { id: 'CONSUMO', label: 'Solo Consumo' },
                 { id: 'DEVOLUCIONES', label: `Con Devolución (${devolucionesDia.length})` },
                 { id: 'CREDITO', label: 'Créditos' },
+                { id: 'ANULADOS', label: `Cancelados (${anuladasPorCaja.length})` },
               ] as const
             ).map((qf) => (
               <button
@@ -691,6 +725,11 @@ export default function PosSalesHistoryView({
                               CRM{o.crm_usuario_nombre ? ` · ${o.crm_usuario_nombre}` : ''}
                             </span>
                           )}
+                          {o.estado === 'ANULADA' && (
+                            <span className="px-2 py-0.5 text-[10px] font-extrabold bg-red-100 text-red-800 border border-red-300">
+                              CANCELADO
+                            </span>
+                          )}
                           {isConsumo && (
                             <span className="px-2 py-0.5 text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
                               CONSUMO
@@ -792,9 +831,9 @@ export default function PosSalesHistoryView({
                       className="px-3 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-bold text-zinc-800 flex items-center gap-1.5 cursor-pointer"
                     >
                       <Printer className="w-4 h-4" />
-                      Reimprimir
+                      {ordenActiva.estado === 'ANULADA' ? 'Imprimir Cancelado' : 'Reimprimir'}
                     </button>
-                    {onAnularTicketFacturado && !isReadOnlyOtherCaja && (
+                    {onAnularTicketFacturado && !isReadOnlyOtherCaja && ordenActiva.estado !== 'ANULADA' && (
                       <button
                         type="button"
                         disabled={busyAction}
@@ -810,7 +849,7 @@ export default function PosSalesHistoryView({
                         Anular Ticket
                       </button>
                     )}
-                    {ordenActiva.metodo_pago !== 'CONSUMO_INTERNO' && !isReadOnlyOtherCaja && (
+                    {ordenActiva.metodo_pago !== 'CONSUMO_INTERNO' && !isReadOnlyOtherCaja && ordenActiva.estado !== 'ANULADA' && (
                       <button
                         type="button"
                         disabled={busyAction}
@@ -955,7 +994,7 @@ export default function PosSalesHistoryView({
                                   </div>
                                 )}
                               </div>
-                              {ordenActiva.metodo_pago !== 'CONSUMO_INTERNO' && !isReadOnlyOtherCaja && (
+                              {ordenActiva.metodo_pago !== 'CONSUMO_INTERNO' && !isReadOnlyOtherCaja && ordenActiva.estado !== 'ANULADA' && (
                                 devueltoCompleto ? (
                                   <span className="px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-100 text-[11px] font-bold text-rose-800 shrink-0">
                                     ✓ Devuelto

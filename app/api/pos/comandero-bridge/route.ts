@@ -6,6 +6,7 @@ import { resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPe
 import { verifyStrictAnnulmentAuthorizerPin } from '@/lib/supervisorAuth';
 import { registrarMermaPorCancelacionComandada } from '@/services/kardexService';
 import { formatThermalTicket } from '@/lib/posHardwareBridge';
+import { DEFAULT_ELIANA_POS_CONFIG, type ElianaPosConfig } from '@/lib/posConfig';
 import {
   evaluateBridgeGuards,
   hashDeviceToken,
@@ -56,7 +57,7 @@ async function resolveBridgeContext(req: NextRequest, bodyDeviceId?: string) {
   const [{ data: principalRow }, { data: openShifts }] = await Promise.all([
     supabase
       .from('pos_cajas')
-      .select('id, nombre, ip_local, ultima_conexion_at, device_id')
+      .select('id, nombre, ip_local, ultima_conexion_at, device_id, impresora_recibos_id, impresora_comandas_id')
       .eq('activa', true)
       .eq('es_principal', true)
       .limit(1)
@@ -153,7 +154,7 @@ export async function GET(req: NextRequest) {
           supabase
             .from('productos_venta')
             .select(
-              'id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos, paso_menu_dia, orden_menu_dia'
+              'id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos, paso_menu_dia, orden_menu_dia, requiere_comanda'
             )
             .eq('activo', true)
             .order('nombre', { ascending: true }),
@@ -325,9 +326,42 @@ export async function POST(req: NextRequest) {
         .eq('id', ordenId);
     };
 
-    const resolveTerminalPrinterRoute = async (): Promise<{ printerIp: string; printerName: string }> => {
-      const dispId = terminal!.impresora_comandas_id || terminal!.impresora_recibos_id;
-      if (dispId) {
+    const resolveEmpresaThermalConfig = async (): Promise<ElianaPosConfig> => {
+      try {
+        const { data: emp } = await supabase
+          .from('empresa_config')
+          .select('nombre_comercial, razon_social, nit, direccion, telefono, lema_fiscal, subtitulo, mensaje_pie_ticket')
+          .eq('id', 1)
+          .maybeSingle();
+        if (!emp) return DEFAULT_ELIANA_POS_CONFIG;
+        return {
+          ...DEFAULT_ELIANA_POS_CONFIG,
+          nombreComercial: String(emp.nombre_comercial || emp.razon_social || '').trim() || DEFAULT_ELIANA_POS_CONFIG.nombreComercial,
+          subtituloComercial: String(emp.lema_fiscal || emp.subtitulo || '').trim(),
+          nit: String(emp.nit || '').trim(),
+          direccion: String(emp.direccion || '').trim(),
+          telefono: String(emp.telefono || '').trim(),
+          mensajePieTicket: String(emp.mensaje_pie_ticket || '').trim() || DEFAULT_ELIANA_POS_CONFIG.mensajePieTicket,
+        };
+      } catch {
+        return DEFAULT_ELIANA_POS_CONFIG;
+      }
+    };
+
+    const resolveTerminalPrinterRoute = async (
+      purpose: 'COMANDA' | 'PRECUENTA' = 'COMANDA'
+    ): Promise<{ printerIp: string; printerName: string }> => {
+      const candidateIds =
+        purpose === 'PRECUENTA'
+          ? [
+              terminal!.impresora_recibos_id,
+              terminal!.impresora_comandas_id,
+              (ctx.principalRow as { impresora_recibos_id?: string | null } | null)?.impresora_recibos_id,
+              (ctx.principalRow as { impresora_comandas_id?: string | null } | null)?.impresora_comandas_id,
+            ]
+          : [terminal!.impresora_comandas_id, terminal!.impresora_recibos_id];
+      for (const dispId of candidateIds) {
+        if (!dispId) continue;
         const { data: disp } = await supabase
           .from('pos_dispositivos')
           .select('nombre, direccion')
@@ -341,12 +375,12 @@ export async function POST(req: NextRequest) {
         .from('pos_dispositivos')
         .select('nombre, direccion')
         .eq('activo', true)
-        .eq('rol_uso', 'COMANDAS_COCINA')
+        .in('rol_uso', purpose === 'PRECUENTA' ? ['RECIBOS_CAJA', 'AMBOS', 'COMANDAS_COCINA'] : ['COMANDAS_COCINA', 'AMBOS'])
         .limit(1)
         .maybeSingle();
       return {
         printerIp: fallbackDisp?.direccion ? String(fallbackDisp.direccion) : '',
-        printerName: fallbackDisp?.nombre ? String(fallbackDisp.nombre) : 'Comandas Cocina',
+        printerName: fallbackDisp?.nombre ? String(fallbackDisp.nombre) : 'Impresora POS',
       };
     };
 
@@ -590,7 +624,10 @@ export async function POST(req: NextRequest) {
       }
 
       const itemsActivosOrd = (ord.items || []).filter((it: any) => it.estado_comanda !== 'ANULADO');
-      const { printerIp, printerName } = await resolveTerminalPrinterRoute();
+      const [{ printerIp, printerName }, empCfg] = await Promise.all([
+        resolveTerminalPrinterRoute('PRECUENTA'),
+        resolveEmpresaThermalConfig(),
+      ]);
       const ticketContent = formatThermalTicket({
         titulo: 'PRECUENTA',
         subtitulo: 'Documento informativo - No es factura',
@@ -619,7 +656,7 @@ export async function POST(req: NextRequest) {
         costoDomicilio: ord.costo_domicilio,
         total: Math.max(0, Number(ord.subtotal_bruto || 0) - Number(ord.descuento || 0) + Number(ord.costo_domicilio || 0)),
         footer: `Solicitada desde ${cajaNombre}`,
-      });
+      }, empCfg);
       const jobKey = `precuenta-${terminal!.id}-${orden_id}-${nextCount}`;
       await supabase.from('pos_cola_impresion').upsert(
         {
@@ -644,7 +681,10 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'PROBAR_IMPRESION_TERMINAL') {
-      const { printerIp, printerName } = await resolveTerminalPrinterRoute();
+      const [{ printerIp, printerName }, empCfg] = await Promise.all([
+        resolveTerminalPrinterRoute(),
+        resolveEmpresaThermalConfig(),
+      ]);
       const testContent = formatThermalTicket({
         titulo: 'PRUEBA DE IMPRESION',
         subtitulo: `Terminal: ${cajaNombre}`,
@@ -666,7 +706,7 @@ export async function POST(req: NextRequest) {
         subtotal: 0,
         total: 0,
         footer: 'Conexion de comandera verificada',
-      });
+      }, empCfg);
       const jobKey = `test-${terminal!.id}-${Date.now()}`;
       await supabase.from('pos_cola_impresion').insert({
         fecha: todayStr,

@@ -1,11 +1,10 @@
 {
-  "appVersion": "2.2.0",
-  "publishedAt": "2026-12-09",
+  "appVersion": "2.3.0",
+  "publishedAt": "2026-12-10",
   "releaseNotes": [
-    "Menú del Día: 16 proteínas de $7.000 (incl. Porc molida $7.000), despliegue amarillo al elegir Porc principio (incl. Ullucos) y modal 2D en búsqueda inteligente",
-    "Tickets térmicos con desglose completo de Pago Mixto, prevención de comandas duplicadas y confirmación de reenvío",
-    "Comanderas: paridad total de puente (+/-/notas/precuenta/cancelación), bloqueo solo lectura en mesas ajenas, Guardar sesión en móvil, Probar Ticket por terminal y Mis Ventas + PDF",
-    "Libro de Caja (Tesorería) reestructurado multi-caja/multi-turno con conciliación Comanderas <-> Cajas y retiro de Portal Cajero"
+    "Impresión: encabezado con nombre de empresa en todos los tickets, notas de comanda preservadas, impresión de tickets cancelados y reporte resumido 1x1 (incl. Consumo Interno)",
+    "Comanderas (Escritorio y Móvil): impresión de prefactura/precuenta usando impresora asignada sin bloqueo y botón de actualización disponible",
+    "Flujos POS: domiciliario opcional, omisión automática de confirmación de comanda para bebidas/insumos sin comanda y cambio de turno (Corte X) con usuario y contraseña del cajero"
   ],
   "modules": {
     "POS": {
@@ -18,8 +17,8 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.2.0",
-      "updatedAt": "2026-12-09",
+      "version": "2.3.0",
+      "updatedAt": "2026-12-10",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
       "changelog": "Menú del Día + modal 2D principio, pago mixto detallado, paridad puente comanderas, Probar Ticket por terminal y Mis Ventas + PDF."
     },

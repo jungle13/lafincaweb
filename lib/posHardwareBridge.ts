@@ -23,10 +23,14 @@ import { loadCachedEmpresaConfig } from '@/lib/empresaConfig';
 export function buildOfficialThermalHeader(cfg: ElianaPosConfig, cols: number): string[] {
   const emp = loadCachedEmpresaConfig();
   const rawName = String(cfg.nombreComercial || '').trim();
-  const nombreEmpresa =
-    !rawName || rawName.toUpperCase() === 'ELIANA POS' || rawName.toUpperCase() === 'MI EMPRESA'
-      ? String(emp.nombre_comercial || '').trim() || 'ELIANA POS'
-      : rawName;
+  const empName = String(emp.nombre_comercial || emp.razon_social || '').trim();
+  const isGeneric = (val: string) =>
+    !val || ['ELIANA', 'ELIANA POS', 'MI EMPRESA'].includes(val.toUpperCase());
+  const nombreEmpresa = !isGeneric(rawName)
+    ? rawName
+    : !isGeneric(empName)
+      ? empName
+      : rawName || empName || 'ELIANA POS';
   const nit = String(cfg.nit || emp.nit || '').trim();
   const direccion = String(cfg.direccion || emp.direccion || '').trim();
   const telefono = String(cfg.telefono || emp.telefono || '').trim();
@@ -37,8 +41,7 @@ export function buildOfficialThermalHeader(cfg: ElianaPosConfig, cols: number): 
       : rawSub;
 
   return [
-    ...centerWrapped('ELIANA POS', cols),
-    ...(nombreEmpresa.toUpperCase() !== 'ELIANA POS' ? centerWrapped(nombreEmpresa, cols) : []),
+    ...centerWrapped(nombreEmpresa, cols),
     ...(nit ? centerWrapped(`NIT: ${nit}`, cols) : []),
     ...(direccion ? centerWrapped(direccion, cols) : []),
     ...(telefono ? centerWrapped(`Tel: ${telefono}`, cols) : []),
@@ -89,6 +92,9 @@ export interface ThermalTicketData {
   pagosDetalle?: Array<{ metodo: string; monto: number; recibido?: number; cambio?: number }>;
   efectivoRecibido?: number;
   cambio?: number;
+  esAnulado?: boolean;
+  motivoAnulacion?: string | null;
+  anuladoPor?: string | null;
   footer?: string;
 }
 
@@ -151,12 +157,22 @@ export function formatThermalTicket(
   const lines: string[] = [
     ...buildOfficialThermalHeader(cfg, cols),
     line,
+    ...(ticket.esAnulado
+      ? [
+          sepLine(cols, '='),
+          ...centerWrapped('*** TICKET CANCELADO ***', cols),
+          ...centerWrapped('DOCUMENTO ANULADO - VALOR $0', cols),
+          sepLine(cols, '='),
+        ]
+      : []),
     ...centerWrapped(upTitle, cols),
     ...(ticket.subtitulo ? centerWrapped(ticket.subtitulo, cols) : []),
     ...wrapWords(`Doc: ${ticket.consecutivo}`, cols),
     ...wrapWords(`Fecha: ${ticket.fecha}`, cols),
     ...wrapWords(`Caja: ${ticket.caja}`, cols),
     ...wrapWords(`Cajero: ${ticket.cajero}`, cols),
+    ...(ticket.esAnulado && ticket.anuladoPor ? wrapWords(`Anulo: ${ticket.anuladoPor}`, cols) : []),
+    ...(ticket.esAnulado && ticket.motivoAnulacion ? wrapWords(`Motivo: ${ticket.motivoAnulacion}`, cols) : []),
     ...(ticket.mesero || ticket.canal === 'SALON_MESA'
       ? wrapWords(`Mesero: ${ticket.mesero || ticket.cajero}`, cols)
       : []),
@@ -268,17 +284,22 @@ export function formatThermalTicket(
       if (ticket.costoDomicilio && ticket.costoDomicilio > 0) {
         lines.push(...kvRow('DOMICILIO:', `$${Math.round(ticket.costoDomicilio).toLocaleString('es-CO')}`, cols));
       }
-      if (!isConsumoInt) {
+      if (!isConsumoInt && !ticket.esAnulado) {
         lines.push(...kvRow('BASE CONSUMO 8%:', `$${Math.round(fiscal.baseGravable8).toLocaleString('es-CO')}`, cols));
         lines.push(...kvRow('IMPOCONSUMO 8%:', `$${Math.round(fiscal.impoconsumo8).toLocaleString('es-CO')}`, cols));
         if (fiscal.excluido0 > 0) {
           lines.push(...kvRow('EXCLUIDO 0%:', `$${Math.round(fiscal.excluido0).toLocaleString('es-CO')}`, cols));
         }
       }
-      if (ticket.propina && ticket.propina > 0) {
+      if (ticket.propina && ticket.propina > 0 && !ticket.esAnulado) {
         lines.push(...kvRow('PROPINA VOL (0%):', `$${Math.round(ticket.propina).toLocaleString('es-CO')}`, cols));
       }
-      lines.push(...kvRow('TOTAL:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
+      if (ticket.esAnulado) {
+        lines.push(...kvRow('VALOR ANULADO:', `$${Math.round(ticket.total || ticket.subtotal).toLocaleString('es-CO')}`, cols));
+        lines.push(...kvRow('TOTAL COBRADO:', '$0 (ANULADO)', cols));
+      } else {
+        lines.push(...kvRow('TOTAL:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
+      }
     }
 
     if (ticket.metodoPago) {
@@ -321,10 +342,13 @@ export function formatPeripheralTestSlip(params: {
   direccion: string;
   anchoMm?: 58 | 80;
 }): string {
-  const cols = getPaperCols(params.anchoMm ?? 58);
+  const cfg = loadElianaPosConfig();
+  const cols = getPaperCols(params.anchoMm ?? cfg.anchoTicketMm ?? 58);
   const line = sepLine(cols, '-');
   const lines = [
-    ...centerWrapped('ELIANA POS — PRUEBA 58MM', cols),
+    ...buildOfficialThermalHeader(cfg, cols),
+    line,
+    ...centerWrapped(`PRUEBA DE IMPRESION (${params.anchoMm ?? 58}MM)`, cols),
     line,
     ...wrapWords(`Equipo: ${params.nombre}`, cols),
     ...wrapWords(`Tipo: ${params.conexion}`, cols),
@@ -734,7 +758,7 @@ export async function sendRawTicketOutput(
   cfg: ElianaPosConfig,
   printerIpOverride?: string,
   pdfMeta?: { categoria: PrintablePdfCategory; consecutivo: string; prefix?: string },
-  options?: { allowDuplicate?: boolean }
+  options?: { allowDuplicate?: boolean; targetLanHost?: string | null }
 ): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string; deduplicated?: boolean }> {
   const upTitle = (title || '').toUpperCase();
   let stationPrinter = '';
@@ -776,11 +800,14 @@ export async function sendRawTicketOutput(
   }
 
   return enqueueSerializedPrint(printerIp, async () => {
-    if (isComanderoTerminal(cfg) && cfg.imprimirComandasPorPrincipal !== false && cfg.ipCajaPrincipal) {
-      const remoteRes = await lanRemotePrint(cfg.ipCajaPrincipal, { printerIp, content: rawText });
+    const remoteHost =
+      options?.targetLanHost ||
+      (isComanderoTerminal(cfg) && cfg.imprimirComandasPorPrincipal !== false ? cfg.ipCajaPrincipal : '');
+    if (remoteHost) {
+      const remoteRes = await lanRemotePrint(remoteHost, { printerIp, content: rawText });
       if (remoteRes.ok) return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser' };
-      if (!isTauriDesktop()) {
-        return { ok: false, mode: 'browser', error: remoteRes.error, rawText };
+      if (!isTauriDesktop() || options?.targetLanHost) {
+        return { ok: false, mode: isTauriDesktop() ? 'tauri' : 'browser', error: remoteRes.error, rawText };
       }
     }
 
@@ -862,7 +889,7 @@ export async function printSalidaEfectivoTicket(
 export async function printThermalTicket(
   ticket: ThermalTicketData,
   printerIpOverride?: string,
-  options?: { allowDuplicate?: boolean }
+  options?: { allowDuplicate?: boolean; targetLanHost?: string | null }
 ): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string; deduplicated?: boolean }> {
   const cfg = loadElianaPosConfig();
   const rawText = formatThermalTicket(ticket, cfg);
@@ -1348,6 +1375,7 @@ export interface DetailedSalesStripOrderItem {
   precio_unitario: number;
   subtotal: number;
   estado_comanda?: string;
+  notas_comanda?: string | null;
 }
 
 export interface DetailedSalesStripPago {
@@ -1529,6 +1557,9 @@ export function formatDetailedSalesStripTicket(
             cols
           )
         );
+        if (it.notas_comanda) {
+          lines.push(...wrapWords(`* ${it.notas_comanda}`, cols, '  '));
+        }
       }
 
       if (Number(o.descuento || 0) > 0) {
@@ -1667,6 +1698,122 @@ export async function printDetailedSalesStrip(
     {
       categoria: 'Cierres_y_Tickets',
       consecutivo: `TIRA-VENTAS-${input.fecha}`,
+    },
+    { allowDuplicate: true }
+  );
+  return { ok: res.ok, error: res.error };
+}
+
+export function formatSummarySalesStripTicket(
+  input: DetailedSalesStripInput,
+  configOverride?: ElianaPosConfig
+): string {
+  const cfg = configOverride || loadElianaPosConfig();
+  const cols = getPaperCols(cfg.anchoTicketMm ?? 58);
+  const lines: string[] = [];
+  const sep = sepLine(cols, '-');
+  const dsep = sepLine(cols, '=');
+
+  lines.push(...buildOfficialThermalHeader(cfg, cols));
+  lines.push(sep);
+  lines.push(...centerWrapped('REPORTE RESUMIDO DE VENTAS', cols));
+  lines.push(...centerWrapped('COMPROBANTE POR COMPROBANTE', cols));
+  lines.push(dsep);
+  lines.push(...wrapWords(`Fecha: ${input.fecha}`, cols));
+  lines.push(...wrapWords(`Alcance: ${input.scopeLabel}`, cols));
+  lines.push(...wrapWords(`Caja: ${input.cajaActual}`, cols));
+  lines.push(...wrapWords(`Usuario: ${input.impresoPor}`, cols));
+  lines.push(...wrapWords(`Impreso: ${fmtStripTime(new Date().toISOString())}`, cols));
+  lines.push(dsep);
+
+  const sorted = [...input.ordenes].sort((a, b) =>
+    String(a.pagado_at || a.closed_at || a.updated_at || '').localeCompare(
+      String(b.pagado_at || b.closed_at || b.updated_at || '')
+    )
+  );
+
+  let granEf = 0;
+  let granDat = 0;
+  let granTrf = 0;
+  let granCred = 0;
+  let granConsumo = 0;
+  let granPropina = 0;
+  let granDesc = 0;
+  let granTotalDia = 0;
+  let countComerciales = 0;
+  let countConsumos = 0;
+
+  for (const o of sorted) {
+    const isConsumo = o.metodo_pago === 'CONSUMO_INTERNO';
+    const hora = fmtStripTime(o.pagado_at || o.closed_at || o.updated_at);
+    const pagoTag = isConsumo
+      ? 'CONS.INT'
+      : o.metodo_pago === 'TRANSFERENCIA'
+        ? 'TRANSF'
+        : o.metodo_pago === 'DATAFONO'
+          ? 'DATAF'
+          : o.metodo_pago === 'CREDITO'
+            ? 'CRED'
+            : o.metodo_pago === 'MIXTO'
+              ? 'MIXTO'
+              : 'EFECT';
+
+    if (isConsumo) {
+      countConsumos += 1;
+      granConsumo += Number(o.gran_total || 0);
+      lines.push(...kvRow(`${o.consecutivo} ${hora} ${pagoTag}`, `Ref ${fmtStripMoney(o.gran_total)}`, cols));
+      if (o.cliente_nombre) {
+        lines.push(...wrapWords(`  Benef: ${o.cliente_nombre}`, cols));
+      }
+    } else {
+      countComerciales += 1;
+      granEf += Number(o.pago_efectivo || 0);
+      granDat += Number(o.pago_datafono || 0);
+      granTrf += Number(o.pago_transferencia || 0);
+      granCred += Number(o.pago_credito || 0);
+      granPropina += Number(o.propina || 0);
+      granDesc += Number(o.descuento || 0);
+      granTotalDia += Number(o.gran_total || 0);
+      lines.push(...kvRow(`${o.consecutivo} ${hora} ${pagoTag}`, fmtStripMoney(o.gran_total), cols));
+    }
+  }
+
+  const totalDevoluciones = input.devoluciones.reduce((acc, d) => acc + Number(d.valor_devuelto || 0), 0);
+
+  lines.push(dsep);
+  lines.push('RESUMEN DE COMPROBANTES');
+  lines.push(...kvRow('Comprobantes Venta:', String(countComerciales), cols));
+  lines.push(...kvRow('Consumos Internos:', String(countConsumos), cols));
+  lines.push(sep);
+  lines.push(...kvRow('Efectivo:', fmtStripMoney(granEf), cols));
+  lines.push(...kvRow('Datafono:', fmtStripMoney(granDat), cols));
+  lines.push(...kvRow('Transferencias:', fmtStripMoney(granTrf), cols));
+  lines.push(...kvRow('Creditos:', fmtStripMoney(granCred), cols));
+  lines.push(...kvRow('Propinas (0%):', fmtStripMoney(granPropina), cols));
+  lines.push(...kvRow('Descuentos:', `-${fmtStripMoney(granDesc)}`, cols));
+  lines.push(...kvRow('Consumos Int. (Ref):', fmtStripMoney(granConsumo), cols));
+  lines.push(...kvRow('Devoluciones:', `-${fmtStripMoney(totalDevoluciones)}`, cols));
+  lines.push(sep);
+  lines.push(...kvRow('TOTAL BRUTO:', fmtStripMoney(granTotalDia), cols));
+  lines.push(...kvRow('TOTAL NETO:', fmtStripMoney(Math.max(0, granTotalDia - totalDevoluciones)), cols));
+  lines.push(dsep);
+
+  return enforceCols(lines, cols);
+}
+
+export async function printSummarySalesStrip(
+  input: DetailedSalesStripInput
+): Promise<{ ok: boolean; error?: string }> {
+  const cfg = loadElianaPosConfig();
+  const rawText = formatSummarySalesStripTicket(input, cfg);
+  const res = await sendRawTicketOutput(
+    'REPORTE RESUMIDO DE VENTAS',
+    rawText,
+    cfg,
+    undefined,
+    {
+      categoria: 'Cierres_y_Tickets',
+      consecutivo: `RESUMEN-VENTAS-${input.fecha}`,
     },
     { allowDuplicate: true }
   );

@@ -12,6 +12,8 @@ interface PosOpenShiftGateProps {
   deviceId: string;
   ipLocal: string;
   jornadaCerradaTotal: boolean;
+  defaultCashierUsername?: string;
+  forceBlankCredentials?: boolean;
   errorMsg?: string | null;
   busyAction: boolean;
   isStandaloneDesktop?: boolean;
@@ -23,6 +25,8 @@ interface PosOpenShiftGateProps {
     caja_id: string;
     caja_nombre: string;
     password: string;
+    cashier_username: string;
+    cashier_password: string;
     efectivo_inicial: number;
     device_id: string;
     ip_local: string;
@@ -37,6 +41,8 @@ export function PosOpenShiftGate({
   deviceId,
   ipLocal,
   jornadaCerradaTotal,
+  defaultCashierUsername = '',
+  forceBlankCredentials = false,
   errorMsg,
   busyAction,
   isStandaloneDesktop = false,
@@ -49,7 +55,18 @@ export function PosOpenShiftGate({
 }: PosOpenShiftGateProps) {
   const [selectedCajaId, setSelectedCajaId] = useState<string>(boundCaja?.id || cajasLibres[0]?.id || '');
   const [password, setPassword] = useState('');
+  const [cashierUsername, setCashierUsername] = useState(
+    forceBlankCredentials ? '' : defaultCashierUsername
+  );
+  const [cashierPassword, setCashierPassword] = useState('');
   const [baseInicial, setBaseInicial] = useState('200000');
+
+  useEffect(() => {
+    if (forceBlankCredentials) {
+      setCashierUsername('');
+      setCashierPassword('');
+    }
+  }, [forceBlankCredentials]);
 
   useEffect(() => {
     if (boundCaja?.id) {
@@ -63,11 +80,15 @@ export function PosOpenShiftGate({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (jornadaCerradaTotal || !activeCajaObj || !password.trim()) return;
+    if (jornadaCerradaTotal || !activeCajaObj) return;
+    if (!boundCaja && !password.trim()) return;
+    if (!cashierUsername.trim() || !cashierPassword.trim()) return;
     await onOpenShift({
       caja_id: activeCajaObj.id,
       caja_nombre: activeCajaObj.nombre,
       password: password.trim(),
+      cashier_username: cashierUsername.trim(),
+      cashier_password: cashierPassword.trim(),
       efectivo_inicial: Number(baseInicial || 0),
       device_id: deviceId,
       ip_local: ipLocal,
@@ -188,17 +209,46 @@ export function PosOpenShiftGate({
               </div>
             )}
 
-            <div>
-              <label className="font-semibold text-zinc-700 block mb-1">Contraseña de la Caja</label>
-              <input
-                autoFocus
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-medium outline-none focus:border-blue-600"
-              />
+            {!boundCaja && (
+              <div>
+                <label className="font-semibold text-zinc-700 block mb-1">
+                  Contraseña de la Caja (Vinculación inicial)
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Contraseña de la terminal..."
+                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-medium outline-none focus:border-blue-600"
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="font-semibold text-zinc-700 block mb-1">Usuario del Cajero *</label>
+                <input
+                  autoFocus={Boolean(boundCaja)}
+                  type="text"
+                  required
+                  value={cashierUsername}
+                  onChange={(e) => setCashierUsername(e.target.value)}
+                  placeholder="Ej. eliana / cajero"
+                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-medium outline-none focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-zinc-700 block mb-1">Contraseña del Cajero *</label>
+                <input
+                  type="password"
+                  required
+                  value={cashierPassword}
+                  onChange={(e) => setCashierPassword(e.target.value)}
+                  placeholder="••••"
+                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-medium outline-none focus:border-blue-600"
+                />
+              </div>
             </div>
 
             <div>

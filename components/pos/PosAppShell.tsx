@@ -122,9 +122,9 @@ import {
   getOrdenMesaNumeros,
 } from '@/lib/posContiguousTables';
 import {
+  authenticateOffline,
   BOUND_CAJA_CACHE_KEY,
   posFetch,
-  sha256Hex,
   verifySupervisorPinOffline,
 } from '@/lib/posApiClient';
 import PosCashCutView from '@/components/pos/PosCashCutView';
@@ -237,6 +237,10 @@ export interface PosAppShellProps {
   onOpenAdminPanel?: () => void;
   isStandaloneDesktop?: boolean;
   onDesktopLogout?: () => void;
+  onSwitchDesktopSession?: (
+    user: { username: string; name: string; role: 'ADMIN' | 'GESTOR' | 'BODEGA' | 'OPERATIVO_POS' | 'SIN_ACCESO' },
+    token?: string
+  ) => void;
 }
 
 export default function PosAppShell({
@@ -251,6 +255,7 @@ export default function PosAppShell({
   onOpenAdminPanel,
   isStandaloneDesktop = false,
   onDesktopLogout,
+  onSwitchDesktopSession,
 }: PosAppShellProps = {}) {
   const user = propUser;
   const goDashboard = useCallback(() => {
@@ -454,6 +459,7 @@ export default function PosAppShell({
   const [showCreditosModal, setShowCreditosModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
+  const [forceBlankCashierAfterCut, setForceBlankCashierAfterCut] = useState(false);
   const [standbyMode, setStandbyMode] = useState(false);
   const [bootSplashDone, setBootSplashDone] = useState(false);
   const [showCancelarTicketModal, setShowCancelarTicketModal] = useState(false);
@@ -568,9 +574,9 @@ export default function PosAppShell({
   }, []);
 
   const resolvePrinterTarget = useCallback(
-    (kind: 'CAJA' | 'COCINA') => {
+    (kind: 'CAJA' | 'COCINA' | 'PRECUENTA') => {
       const route = resolvePrinterForAction({
-        purpose: kind === 'COCINA' ? 'COMANDA' : 'RECIBO',
+        purpose: kind === 'COCINA' ? 'COMANDA' : kind === 'PRECUENTA' ? 'PRECUENTA' : 'RECIBO',
         currentCaja: boundCaja,
         cajasCatalogo,
         dispositivos,
@@ -584,17 +590,20 @@ export default function PosAppShell({
   const safePrintTicket = useCallback(
     async (
       ticket: ThermalTicketData,
-      targetKind: 'CAJA' | 'COCINA' = 'CAJA',
+      targetKind: 'CAJA' | 'COCINA' | 'PRECUENTA' = 'CAJA',
       options?: { allowDuplicate?: boolean }
     ) => {
       const route = resolvePrinterForAction({
-        purpose: targetKind === 'COCINA' ? 'COMANDA' : 'RECIBO',
+        purpose: targetKind === 'COCINA' ? 'COMANDA' : targetKind === 'PRECUENTA' ? 'PRECUENTA' : 'RECIBO',
         currentCaja: boundCaja,
         cajasCatalogo,
         dispositivos,
         fallbackConfig: posConfig,
       });
-      const res = await printThermalTicket(ticket, route.direccion, options);
+      const res = await printThermalTicket(ticket, route.direccion, {
+        ...options,
+        targetLanHost: route.targetLanHost,
+      });
       if (!res.ok) {
         const errMsg = res.error || 'Error de conexión con impresora térmica';
         setFailedPrints((prev) => [
@@ -1458,6 +1467,10 @@ export default function PosAppShell({
     () => ordenes.filter((o) => o.estado === 'FACTURADA' && o.metodo_pago !== 'CONSUMO_INTERNO'),
     [ordenes]
   );
+  const ordenesAnuladasHoy = useMemo(
+    () => ordenes.filter((o) => o.estado === 'ANULADA'),
+    [ordenes]
+  );
   const ordenActiva = useMemo(
     () => ordenesAbiertas.find((o) => o.id === ordenActivaId) || ordenesAbiertas[0] || null,
     [ordenesAbiertas, ordenActivaId]
@@ -1484,6 +1497,23 @@ export default function PosAppShell({
   const itemsActivos = useMemo(
     () => (ordenActiva?.items || []).filter((i) => i.estado_comanda !== 'ANULADO'),
     [ordenActiva]
+  );
+
+  const doesOrderItemRequireComanda = useCallback(
+    (it: PosOrdenItem) => {
+      const prod = it.producto_id ? productos.find((p) => p.id === it.producto_id) : undefined;
+      if (prod?.requiere_comanda !== undefined) return Boolean(prod.requiere_comanda);
+      const catUpper = String(it.categoria || '').trim().toUpperCase();
+      const cat = categorias.find((c) => String(c.nombre || '').trim().toUpperCase() === catUpper);
+      if (cat?.requiere_comanda !== undefined) return Boolean(cat.requiere_comanda);
+      return !['BEBIDAS', 'DESECHABLES', 'INSUMOS'].includes(catUpper);
+    },
+    [productos, categorias]
+  );
+
+  const pendingKitchenItems = useMemo(
+    () => itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE' && doesOrderItemRequireComanda(it)),
+    [itemsActivos, doesOrderItemRequireComanda]
   );
 
   useEffect(() => {
@@ -1522,14 +1552,6 @@ export default function PosAppShell({
       ),
     [operarios]
   );
-
-  useEffect(() => {
-    if (domiciliariosReales.length === 1 && domRepartidor !== domiciliariosReales[0].nombre_cajero) {
-      setDomRepartidor(domiciliariosReales[0].nombre_cajero);
-    } else if (domiciliariosReales.length > 0 && !domiciliariosReales.some((d) => d.nombre_cajero === domRepartidor)) {
-      setDomRepartidor(domiciliariosReales[0].nombre_cajero);
-    }
-  }, [domiciliariosReales, domRepartidor]);
 
   const productosFiltrados = useMemo(() => {
     const q = captureInput.trim().toLowerCase();
@@ -1787,7 +1809,7 @@ export default function PosAppShell({
       let targetOrdenId = activeOrdenIdSyncRef.current || ordenActiva?.id || null;
       const targetCanal = ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR';
       const targetMesaNum = ordenActiva?.mesa_numero || null;
-      const tempItemId = `opt-pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const tempItemId = generatePosUuid();
 
       setCaptureInput('');
       focusCapture();
@@ -1894,6 +1916,7 @@ export default function PosAppShell({
             mesa_numero: targetMesaNum,
             items: [
               {
+                id: tempItemId,
                 producto_id: prod.id,
                 codigo_producto: prod.codigo,
                 nombre_producto: prod.nombre,
@@ -2332,10 +2355,17 @@ export default function PosAppShell({
   const handleEnviarComanda = useCallback(
     (forceResend = false) => {
       if (!ordenActiva) return;
-      const pendientes = itemsActivos.filter((i) => i.estado_comanda === 'PENDIENTE');
+      const pendientes = itemsActivos.filter(
+        (i) => i.estado_comanda === 'PENDIENTE' && doesOrderItemRequireComanda(i)
+      );
+      const allComandables = itemsActivos.filter((i) => doesOrderItemRequireComanda(i));
       if (pendientes.length === 0 && !forceResend) {
         if (itemsActivos.length === 0) {
           notify('err', 'No hay productos en este ticket para enviar a cocina.');
+          return;
+        }
+        if (allComandables.length === 0) {
+          notify('ok', 'Estos productos no requieren comanda en cocina.');
           return;
         }
         setReenviarComandaFocusBtn('CONFIRM');
@@ -2490,7 +2520,7 @@ export default function PosAppShell({
           costoDomicilio: snapshotOrden.costo_domicilio,
           total: snapshotOrden.subtotal_bruto + Number(snapshotOrden.costo_domicilio || 0),
         },
-        'CAJA'
+        'PRECUENTA'
       )
     );
 
@@ -2927,7 +2957,7 @@ export default function PosAppShell({
     const cleanNombre = domNombre.trim();
     const cleanTel = domTelefono.trim();
     const cleanDir = domDireccion.trim();
-    const cleanRep = domRepartidor;
+    const cleanRep = domRepartidor.trim() || null;
     const cleanEnvio = domCostoEnvio;
     const isConv = Boolean(domModoConversion && ordenActiva);
 
@@ -2936,6 +2966,7 @@ export default function PosAppShell({
     setDomNombre('');
     setDomTelefono('');
     setDomDireccion('');
+    setDomRepartidor('');
     setDomDistanciaInfo('');
     focusCapture();
 
@@ -4326,6 +4357,11 @@ export default function PosAppShell({
           themeMode={themeMode}
           scalePct={effectiveScalePct}
           isAutoScale={posConfig.escalaInterfazModo !== 'MANUAL'}
+          hasPendingUpdate={hasPendingUpdate}
+          targetUpdateVersion={targetUpdateVersion}
+          installingUpdate={installingUpdate}
+          updateProgress={updateProgress}
+          onInstallAndRestart={onInstallAndRestart}
           onAdjustScale={handleAdjustUiScale}
           onToggleFullscreen={toggleBrowserFullscreen}
           onToggleTheme={toggleThemeMode}
@@ -4439,6 +4475,8 @@ export default function PosAppShell({
         deviceId={deviceId}
         ipLocal={ipLocal}
         jornadaCerradaTotal={jornadaCerradaTotal}
+        defaultCashierUsername={user?.username || ''}
+        forceBlankCredentials={forceBlankCashierAfterCut}
         errorMsg={shiftError}
         busyAction={busyAction}
         isStandaloneDesktop={isStandaloneDesktop}
@@ -4461,23 +4499,25 @@ export default function PosAppShell({
               });
               data = await res.json();
             } catch {
-              // Sin internet: validar contraseña offline contra hash cacheado antes de abrir en LAN
-              const targetCajaMeta =
-                (boundCaja?.id === payload.caja_id ? boundCaja : null) ||
-                cajasCatalogo.find((c) => c.id === payload.caja_id) ||
-                null;
-              if (targetCajaMeta?.password_hash) {
-                const enteredHash = await sha256Hex(`caja:${payload.caja_id}:${payload.password.trim()}`);
-                if (enteredHash !== targetCajaMeta.password_hash) {
-                  throw new Error('Contraseña de caja incorrecta (validación offline).');
-                }
+              const offlineCashier = await authenticateOffline(
+                payload.cashier_username,
+                payload.cashier_password
+              );
+              if (!offlineCashier) {
+                throw new Error('Usuario o contraseña del cajero incorrectos (validación offline).');
               }
               data = await lanPostAction(posConfig.ipCajaPrincipal, {
                 action: 'ABRIR_TURNO_CAJA',
                 ...payload,
+                cajero_nombre: offlineCashier.name.toUpperCase(),
+                usuario_username: offlineCashier.username.toLowerCase(),
               });
             }
             if (!data?.success) throw new Error(data?.error || 'Error abriendo turno');
+            setForceBlankCashierAfterCut(false);
+            if (data.authUser && onSwitchDesktopSession) {
+              onSwitchDesktopSession(data.authUser, data.authToken);
+            }
             setBoundTerminalCajaNombre(payload.caja_nombre);
             const matchedCaja =
               (boundCaja?.id === payload.caja_id ? boundCaja : null) ||
@@ -4875,6 +4915,22 @@ export default function PosAppShell({
           >
             {themeMode === 'DARK' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
           </button>
+
+          {hasPendingUpdate && onInstallAndRestart && (
+            <button
+              type="button"
+              disabled={installingUpdate}
+              onClick={onInstallAndRestart}
+              title={`Actualizar aplicación a v${targetUpdateVersion || 'nueva'}`}
+              className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-mono text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer"
+            >
+              {installingUpdate
+                ? updateProgress?.phase === 'INSTALLING'
+                  ? 'Instalando...'
+                  : 'Descargando...'
+                : `Actualizar${targetUpdateVersion ? ` v${targetUpdateVersion}` : ''}`}
+            </button>
+          )}
 
           <button
             type="button"
@@ -6400,6 +6456,9 @@ export default function PosAppShell({
                 transferencias_contadas: transfContadas ?? resumenDia.totalTransferencia,
                 observaciones: obs,
               });
+              if (tipo === 'CIERRE_PARCIAL_TURNO') {
+                setForceBlankCashierAfterCut(true);
+              }
               await fetchPosState();
               notify('ok', `${tipo === 'CIERRE_TOTAL_CAJA' ? 'Cierre Total (Z)' : 'Cierre Parcial (X)'} ejecutado.`);
               return (res.resumen as CierreResumen) || null;
@@ -6425,7 +6484,7 @@ export default function PosAppShell({
           busyAction={busyAction}
           hasPendingKitchenItems={
             posConfig.habilitaComandasCocina &&
-            itemsActivos.some((it) => it.estado_comanda === 'PENDIENTE')
+            pendingKitchenItems.length > 0
           }
           isUncommandedModalOpen={showUncommandedComandaModal}
           onRequestSendComandaBeforePay={() => setShowUncommandedComandaModal(true)}
@@ -6606,11 +6665,11 @@ export default function PosAppShell({
       <PosUncommandedKitchenModal
         isOpen={showUncommandedComandaModal}
         busy={busyAction}
-        pendingItems={itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE')}
+        pendingItems={pendingKitchenItems}
         onClose={() => setShowUncommandedComandaModal(false)}
         onConfirmAndSend={async (notaCocina) => {
           if (!ordenActiva) return;
-          const pendingItems = itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE');
+          const pendingItems = pendingKitchenItems;
           setBusyAction(true);
           try {
             const res = await executePosAction('ENVIAR_COMANDA', {
@@ -6801,14 +6860,22 @@ export default function PosAppShell({
           cajasAbiertasHoy={cajasAbiertasHoy}
           ordenesFacturadas={ordenesFacturadasHoy}
           consumosInternosHoy={consumosInternosHoy}
+          ordenesAnuladas={ordenesAnuladasHoy}
           devolucionesDia={devolucionesDia}
           sesionesHoy={sesionesHoy}
           currentSesionId={sesionActiva?.id || null}
           cajeroActualNombre={cajeroNombre}
           busyAction={busyAction}
           onReimprimirOrden={async (orden) => {
+            const isAnulada = orden.estado === 'ANULADA';
+            const anuladoPor =
+              orden.items?.find((it) => it.anulado_por)?.anulado_por ||
+              orden.cajero_nombre;
             await safePrintTicket({
-              titulo: 'COPIA DE FACTURA POS',
+              titulo: isAnulada ? 'TICKET CANCELADO' : 'COPIA DE FACTURA POS',
+              esAnulado: isAnulada,
+              motivoAnulacion: isAnulada ? (orden.cancelado_motivo || orden.observaciones || 'Ticket anulado') : null,
+              anuladoPor: isAnulada ? anuladoPor : null,
               consecutivo: orden.consecutivo,
               fecha: orden.fecha,
               caja: orden.caja_nombre,
@@ -6826,21 +6893,22 @@ export default function PosAppShell({
                 precioUnitario: it.precio_unitario,
                 subtotal: it.subtotal,
                 tarifaImpoconsumo: it.tarifa_impuesto ?? (it.producto_id ? prodTarifaMap.get(it.producto_id) : undefined) ?? 8,
+                notas: it.notas_comanda,
               })),
               subtotal: orden.subtotal_bruto,
               descuento: orden.descuento,
               propina: orden.propina,
               costoDomicilio: orden.costo_domicilio,
-              total: orden.gran_total,
-              metodoPago: orden.metodo_pago,
-              pagoEfectivo: orden.pago_efectivo,
-              pagoDatafono: orden.pago_datafono,
-              pagoTransferencia: orden.pago_transferencia,
-              pagoCredito: (orden as unknown as { pago_credito?: number }).pago_credito,
-              efectivoRecibido: (orden as unknown as { efectivo_recibido?: number }).efectivo_recibido,
-              cambio: (orden as unknown as { cambio_entregado?: number }).cambio_entregado,
+              total: isAnulada ? 0 : orden.gran_total,
+              metodoPago: isAnulada ? 'ANULADO ($0)' : orden.metodo_pago,
+              pagoEfectivo: isAnulada ? 0 : orden.pago_efectivo,
+              pagoDatafono: isAnulada ? 0 : orden.pago_datafono,
+              pagoTransferencia: isAnulada ? 0 : orden.pago_transferencia,
+              pagoCredito: isAnulada ? 0 : (orden as unknown as { pago_credito?: number }).pago_credito,
+              efectivoRecibido: isAnulada ? undefined : (orden as unknown as { efectivo_recibido?: number }).efectivo_recibido,
+              cambio: isAnulada ? undefined : (orden as unknown as { cambio_entregado?: number }).cambio_entregado,
             });
-            notify('ok', `Copia de ${orden.consecutivo} enviada.`);
+            notify('ok', isAnulada ? `Copia de ticket cancelado ${orden.consecutivo} enviada.` : `Copia de ${orden.consecutivo} enviada.`);
           }}
           onDevolverItem={async (payload) => {
             setBusyAction(true);
@@ -7311,30 +7379,42 @@ export default function PosAppShell({
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-zinc-700 mb-1.5">Seleccionar Domiciliario:</label>
-              {domiciliariosReales.length === 0 ? (
-                <div className="p-2.5 bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
-                  No hay domiciliarios creados en Administración POS → Personal.
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {domiciliariosReales.map((d) => d.nombre_cajero).map((rep) => {
-                    const active = domRepartidor === rep;
-                    return (
-                      <button
-                        key={rep}
-                        type="button"
-                        onClick={() => setDomRepartidor(rep)}
-                        className={`py-3 px-2 rounded-xl border text-xs font-bold text-center cursor-pointer transition ${
-                          active
-                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                            : 'bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-blue-50'
-                        }`}
-                      >
-                        {rep}
-                      </button>
-                    );
-                  })}
+              <label className="block text-xs font-bold text-zinc-700 mb-1.5">
+                Seleccionar Domiciliario <span className="font-normal text-zinc-400">(Opcional)</span>:
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDomRepartidor('')}
+                  className={`py-3 px-2 rounded-xl border text-xs font-bold text-center cursor-pointer transition ${
+                    !domRepartidor
+                      ? 'bg-zinc-900 text-white border-zinc-900 shadow-xs'
+                      : 'bg-zinc-50 text-zinc-700 border-zinc-300 hover:bg-zinc-100'
+                  }`}
+                >
+                  Sin asignar
+                </button>
+                {domiciliariosReales.map((d) => d.nombre_cajero).map((rep) => {
+                  const active = domRepartidor === rep;
+                  return (
+                    <button
+                      key={rep}
+                      type="button"
+                      onClick={() => setDomRepartidor(active ? '' : rep)}
+                      className={`py-3 px-2 rounded-xl border text-xs font-bold text-center cursor-pointer transition ${
+                        active
+                          ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                          : 'bg-zinc-50 text-zinc-800 border-zinc-300 hover:bg-blue-50'
+                      }`}
+                    >
+                      {rep}
+                    </button>
+                  );
+                })}
+              </div>
+              {domiciliariosReales.length === 0 && (
+                <div className="mt-2 p-2 bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-semibold">
+                  Sin repartidores creados en Administración POS (puedes crear el domicilio sin asignar).
                 </div>
               )}
             </div>
@@ -7553,7 +7633,32 @@ export default function PosAppShell({
               className="w-full px-3 py-2 border border-zinc-300 rounded-xl text-xs font-semibold"
             />
 
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-between items-center gap-2">
+              {domiciliarioTargetOrden.domiciliario_nombre ? (
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => {
+                    const targetOrd = domiciliarioTargetOrden;
+                    setOrdenes((prev) =>
+                      prev.map((o) => (o.id === targetOrd.id ? { ...o, domiciliario_nombre: null } : o))
+                    );
+                    setDomiciliarioTargetOrden(null);
+                    notify('ok', 'Domiciliario retirado (Sin asignar).');
+                    void executePosAction('ASIGNAR_DOMICILIARIO_ORDEN', {
+                      orden_id: optimisticOrderIdMapRef.current[targetOrd.id] || targetOrd.id,
+                      domiciliario_nombre: '',
+                    }).catch((e: unknown) => {
+                      notify('err', e instanceof Error ? e.message : 'Error actualizando domiciliario');
+                      void fetchPosState('live');
+                    });
+                  }}
+                  className="px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-900 cursor-pointer"
+                >
+                  Dejar sin asignar
+                </button>
+              ) : <span />}
+              <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => setDomiciliarioTargetOrden(null)}
@@ -7564,15 +7669,15 @@ export default function PosAppShell({
               <button
                 type="button"
                 data-nav-submit="true"
-                disabled={busyAction || !domiciliarioDraftName.trim()}
+                disabled={busyAction}
                 onClick={() => {
                   const targetOrd = domiciliarioTargetOrden;
                   const repName = domiciliarioDraftName.trim();
                   setOrdenes((prev) =>
-                    prev.map((o) => (o.id === targetOrd.id ? { ...o, domiciliario_nombre: repName } : o))
+                    prev.map((o) => (o.id === targetOrd.id ? { ...o, domiciliario_nombre: repName || null } : o))
                   );
                   setDomiciliarioTargetOrden(null);
-                  notify('ok', `Domiciliario asignado: ${repName}`);
+                  notify('ok', repName ? `Domiciliario asignado: ${repName}` : 'Domiciliario dejado sin asignar');
                   void executePosAction('ASIGNAR_DOMICILIARIO_ORDEN', {
                     orden_id: optimisticOrderIdMapRef.current[targetOrd.id] || targetOrd.id,
                     domiciliario_nombre: repName,
@@ -7585,6 +7690,7 @@ export default function PosAppShell({
               >
                 Guardar
               </button>
+              </div>
             </div>
           </div>
         )}

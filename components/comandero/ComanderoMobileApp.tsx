@@ -47,6 +47,8 @@ import {
   updateOptimisticItemQtyOrPrice,
 } from '@/lib/posOptimisticEngine';
 import { formatThermalTicket } from '@/lib/posHardwareBridge';
+import localManifestJson from '@/config/pos-release-manifest.json';
+import { compareSemver } from '@/lib/posUpdater';
 import type {
   ComponenteCompuestoElegido,
   OperarioPos,
@@ -89,6 +91,7 @@ export default function ComanderoMobileApp() {
   const [isStandby, setIsStandby] = useState(false);
   const [showMyMovements, setShowMyMovements] = useState(false);
   const [testingPrint, setTestingPrint] = useState(false);
+  const [apkUpdateInfo, setApkUpdateInfo] = useState<{ version: string; apkUrl: string } | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const SAVED_WAITER_KEY = 'eliana_apk_saved_waiter_v1';
 
@@ -281,8 +284,29 @@ export default function ComanderoMobileApp() {
         syncEmpresaToPosConfig(emp);
       })
       .catch(() => {});
+
+    const checkApkVersion = () => {
+      fetch(`${base}/api/pos/version`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((v) => {
+          if (!active || !v?.appVersion) return;
+          const localVer = String((localManifestJson as { appVersion?: string }).appVersion || '0.0.0');
+          if (compareSemver(String(v.appVersion), localVer) > 0) {
+            setApkUpdateInfo({
+              version: String(v.appVersion),
+              apkUrl: String(v.androidApkUrl || `${base}/api/pos/download-apk`),
+            });
+          } else {
+            setApkUpdateInfo(null);
+          }
+        })
+        .catch(() => {});
+    };
+    checkApkVersion();
+    const verTimer = setInterval(checkApkVersion, 30 * 60 * 1000);
     return () => {
       active = false;
+      clearInterval(verTimer);
     };
   }, [lanConfig.cloudUrl]);
 
@@ -513,7 +537,7 @@ export default function ComanderoMobileApp() {
   ) => {
     if (!activeOrden || !activeWaiter) return;
     const unitPrice = Number(prod.precio_total || 0) + extraUnitPrice;
-    const tempItemId = `opt-item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const tempItemId = generatePosUuid();
     const targetOrderId = activeOrden.id;
     const canal = activeOrden.canal_venta;
     const mesaNum = activeOrden.mesa_numero;
@@ -568,6 +592,7 @@ export default function ComanderoMobileApp() {
           mesero_nombre: waiterName,
           items: [
             {
+              id: tempItemId,
               producto_id: prod.id,
               codigo_producto: prod.codigo,
               nombre_producto: prod.nombre,
@@ -791,9 +816,21 @@ export default function ComanderoMobileApp() {
     if (!activeOrden || !activeWaiter) return;
     const targetOrderId = activeOrden.id;
     const activeItems = (activeOrden.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
-    const pendingItems = activeItems.filter((it) => it.estado_comanda === 'PENDIENTE');
-    const isResend = pendingItems.length === 0 && activeItems.length > 0;
-    const itemsToPrint = isResend ? activeItems : pendingItems;
+    const doesRequireComanda = (it: PosOrdenItem) => {
+      const prod = it.producto_id ? state.productos.find((p) => p.id === it.producto_id) : undefined;
+      if (prod?.requiere_comanda !== undefined) return Boolean(prod.requiere_comanda);
+      return !['BEBIDAS', 'DESECHABLES', 'INSUMOS'].includes(String(it.categoria || '').trim().toUpperCase());
+    };
+    const comandables = activeItems.filter(doesRequireComanda);
+    const pendingItems = comandables.filter((it) => it.estado_comanda === 'PENDIENTE');
+    const isResend = pendingItems.length === 0 && comandables.length > 0;
+    const itemsToPrint = isResend ? comandables : pendingItems;
+    if (comandables.length === 0) {
+      notify('ok', 'Estos productos no requieren comanda en cocina.');
+      activeMesaNumeroRef.current = null;
+      setActiveOrdenId(null);
+      return;
+    }
     const snapshotOrden = activeOrden;
     const waiterName = activeWaiter.nombre_cajero;
 
@@ -820,12 +857,11 @@ export default function ComanderoMobileApp() {
         canal: snapshotOrden.canal_venta,
         mesaNumero: snapshotOrden.mesa_numero,
         items: itemsToPrint.map((it) => ({
-          nombre: it.notas_comanda
-            ? `${it.nombre_producto} [${it.notas_comanda}]`
-            : it.nombre_producto,
+          nombre: it.nombre_producto,
           cantidad: it.cantidad,
           precioUnitario: it.precio_unitario,
           subtotal: it.subtotal,
+          notas: it.notas_comanda,
         })),
         subtotal: itemsToPrint.reduce((a, b) => a + Number(b.subtotal || 0), 0),
         total: itemsToPrint.reduce((a, b) => a + Number(b.subtotal || 0), 0),
@@ -857,16 +893,59 @@ export default function ComanderoMobileApp() {
   const handlePrintPrecuenta = () => {
     if (!activeOrden) return;
     const targetOrderId = activeOrden.id;
+    const snapshotOrden = activeOrden;
     const next = markOptimisticOrderPrecuenta(state.ordenes, state.mesas, targetOrderId);
     setState((prev) => ({ ...prev, ordenes: next.ordenes, mesas: next.mesas }));
     void triggerHaptic(ImpactStyle.Light);
     notify('ok', 'Precuenta enviada a impresora.');
 
+    const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+
+    if (transportMode === 'LAN_CONNECTED') {
+      const activos = (snapshotOrden.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
+      const waiterName = activeWaiter?.nombre_cajero || snapshotOrden.mesero_nombre || 'Mesero';
+      const ticket = formatThermalTicket({
+        titulo: 'PRECUENTA',
+        subtitulo: 'Documento informativo - No es factura',
+        consecutivo: snapshotOrden.consecutivo,
+        fecha: new Date().toLocaleString('es-CO'),
+        caja: lanConfig.boundCajaNombre || 'Comandero Móvil',
+        cajero: waiterName,
+        mesero: waiterName,
+        canal: snapshotOrden.canal_venta,
+        mesaNumero: snapshotOrden.mesa_numero,
+        clienteNombre: snapshotOrden.cliente_nombre,
+        clienteTelefono: snapshotOrden.cliente_telefono,
+        clienteDireccion: snapshotOrden.cliente_direccion,
+        domiciliarioNombre: snapshotOrden.domiciliario_nombre,
+        items: activos.map((it) => ({
+          nombre: it.nombre_producto,
+          cantidad: it.cantidad,
+          precioUnitario: it.precio_unitario,
+          subtotal: it.subtotal,
+          tarifaImpoconsumo: it.tarifa_impuesto ?? 8,
+          notas: it.notas_comanda,
+        })),
+        subtotal: snapshotOrden.subtotal_bruto,
+        descuento: snapshotOrden.descuento,
+        propina: 0,
+        costoDomicilio: snapshotOrden.costo_domicilio,
+        total: Math.max(
+          0,
+          Number(snapshotOrden.subtotal_bruto || 0) -
+            Number(snapshotOrden.descuento || 0) +
+            Number(snapshotOrden.costo_domicilio || 0)
+        ),
+        footer: `Solicitada desde ${lanConfig.boundCajaNombre || 'Comandero Móvil'}`,
+      });
+      void printComandaSmart(lanConfig, ticket, '', resolvedOrdId, 'PRECUENTA').catch(() => {});
+    }
+
     inFlightMutationsRef.current += 1;
     mutationChainRef.current = mutationChainRef.current.then(async () => {
       try {
         const res = await sendComanderoOpSmart(lanConfig, 'IMPRIMIR_PRECUENTA', {
-          orden_id: idMapRef.current[targetOrderId] || targetOrderId,
+          orden_id: resolvedOrdId,
           cajero_nombre: activeWaiter?.nombre_cajero,
         });
         if (!res.success) {
@@ -1041,6 +1120,14 @@ export default function ComanderoMobileApp() {
           boundCajaNombre={lanConfig.boundCajaNombre}
           transportMode={transportMode}
           themeMode={themeMode}
+          updateAvailableVersion={apkUpdateInfo?.version || null}
+          onTriggerUpdate={
+            apkUpdateInfo
+              ? () => {
+                  window.open(apkUpdateInfo.apkUrl, '_blank', 'noopener,noreferrer');
+                }
+              : undefined
+          }
           onToggleTheme={handleToggleTheme}
           onOpenLanSetup={() => setShowLanSetup(true)}
           onOpenKitchenKanban={() => setShowKitchenKanban(true)}
@@ -1106,6 +1193,14 @@ export default function ComanderoMobileApp() {
           transportMode={transportMode}
           nowMs={nowMs}
           themeMode={themeMode}
+          updateAvailableVersion={apkUpdateInfo?.version || null}
+          onTriggerUpdate={
+            apkUpdateInfo
+              ? () => {
+                  window.open(apkUpdateInfo.apkUrl, '_blank', 'noopener,noreferrer');
+                }
+              : undefined
+          }
           onToggleTheme={handleToggleTheme}
           onOpenKitchenKanban={() => setShowKitchenKanban(true)}
           onOpenMyMovements={() => setShowMyMovements(true)}

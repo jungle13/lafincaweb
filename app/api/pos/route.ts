@@ -8,7 +8,7 @@ import { createHash } from 'crypto';
 import { supabase } from '@/lib/supabase';
 import { invalidateVentasCache } from '@/lib/ventasCache';
 import { recalcularHojaDiaria } from '@/services/libroCajaService';
-import { AUTH_COOKIE_NAME, getAuthEnforcementMode, normalizeSystemRole, validateAdminCredentials, verifyAuthToken } from '@/lib/authServer';
+import { AUTH_COOKIE_NAME, getAuthEnforcementMode, normalizeSystemRole, signAuthToken, validateAdminCredentials, verifyAuthToken } from '@/lib/authServer';
 import { verifyStrictAnnulmentAuthorizerPin, verifySupervisorPin } from '@/lib/supervisorAuth';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import { createLogger } from '@/lib/logger';
@@ -373,7 +373,7 @@ export async function GET(request: Request) {
       ] = await Promise.all([
         supabase
           .from('productos_venta')
-          .select('id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos, paso_menu_dia, orden_menu_dia')
+          .select('id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos, paso_menu_dia, orden_menu_dia, requiere_comanda')
           .eq('activo', true)
           .order('nombre', { ascending: true }),
         supabase
@@ -393,7 +393,7 @@ export async function GET(request: Request) {
           .eq('activo', true)
           .order('nombre_cajero', { ascending: true }),
         supabase.from('pos_cargos').select('*').order('orden', { ascending: true }).order('nombre', { ascending: true }),
-        supabase.from('pos_categorias').select('id, nombre, es_inventariable, orden').eq('activa', true).order('orden', { ascending: true }),
+        supabase.from('pos_categorias').select('id, nombre, es_inventariable, requiere_comanda, orden').eq('activa', true).order('orden', { ascending: true }),
         supabase.from('pos_zonas').select('id, nombre, orden').eq('activa', true).order('orden', { ascending: true }),
         supabase.from('pos_clientes').select('id, nombre, telefono, direccion, barrio').eq('activo', true).order('nombre', { ascending: true }),
         supabase.from('pos_producto_grupos').select('*').order('orden', { ascending: true }),
@@ -1041,14 +1041,8 @@ export async function POST(request: NextRequest) {
       const deviceId = String(body.device_id || '').trim();
       const ipLocal = String(body.ip_local || '').trim();
       const rawPass = String(body.password || body.password_caja || body.password_pin || '').trim();
-      const rawUser = String(body.username || body.usuario_username || '').trim();
-
-      if (!rawPass) {
-        return NextResponse.json(
-          { success: false, error: 'Debes ingresar la contraseña de la caja para abrir turno.' },
-          { status: 400 }
-        );
-      }
+      const rawUser = String(body.cashier_username || body.username || body.usuario_username || '').trim();
+      const cashierPass = String(body.cashier_password || '').trim();
 
       // Resolver caja desde pos_cajas (por caja_id, device_id o nombre)
       let targetCajaRow: any = null;
@@ -1064,20 +1058,32 @@ export async function POST(request: NextRequest) {
       }
 
       const effectiveCajaNombre = targetCajaRow?.nombre || cajaNombre;
+      const isAlreadyBoundToThisDevice = Boolean(
+        targetCajaRow && deviceId && targetCajaRow.device_id && targetCajaRow.device_id === deviceId
+      );
+
+      if (!isAlreadyBoundToThisDevice && targetCajaRow) {
+        if (!rawPass) {
+          return NextResponse.json(
+            { success: false, error: 'Debes ingresar la contraseña de la caja para vincular este equipo.' },
+            { status: 400 }
+          );
+        }
+        if (String(targetCajaRow.password_caja) !== rawPass) {
+          return NextResponse.json(
+            { success: false, error: 'Contraseña de caja incorrecta.' },
+            { status: 401 }
+          );
+        }
+      }
 
       // Verificar si la jornada de hoy ya tuvo Cierre Total (Corte Z) para esta caja
-      const [{ data: prevSesiones }, { data: diarioHoy }] = await Promise.all([
+      const [{ data: prevSesiones }] = await Promise.all([
         supabase
           .from('libro_caja_sesiones')
           .select('*')
           .eq('fecha', todayStr)
           .order('numero_turno', { ascending: false }),
-        supabase
-          .from('libro_caja_diario')
-          .select('estado')
-          .eq('fecha', todayStr)
-          .eq('tipo_libro', 'CAJA_MENOR')
-          .maybeSingle(),
       ]);
 
       const sesionesCaja = (prevSesiones || []).filter(
@@ -1101,57 +1107,101 @@ export async function POST(request: NextRequest) {
 
       let resolvedCajeroNombre = effectiveCajaNombre;
       let resolvedUsername = effectiveCajaNombre.toLowerCase().replace(/\s+/g, '_');
+      let resolvedRole = normalizeSystemRole('OPERATIVO_POS', resolvedUsername);
+      let resolvedCargo = 'Servicio';
+      let resolvedPermissions: CargoPermissions | undefined;
+      let authToken: string | undefined;
 
-      if (targetCajaRow) {
-        if (String(targetCajaRow.password_caja) !== rawPass) {
-          return NextResponse.json(
-            { success: false, error: 'Contraseña de caja incorrecta.' },
-            { status: 401 }
-          );
-        }
-        // Vincular equipo si venía libre
-        if (deviceId && (!targetCajaRow.device_id || targetCajaRow.device_id === deviceId)) {
-          await supabase
-            .from('pos_cajas')
-            .update({
-              device_id: deviceId,
-              ip_local: ipLocal || targetCajaRow.ip_local || '',
-              ultima_conexion_at: new Date().toISOString(),
-            })
-            .eq('id', targetCajaRow.id);
-        }
-        const mainSession = reqSession;
-        resolvedCajeroNombre = mainSession?.name || effectiveCajaNombre;
-        resolvedUsername = mainSession?.username || resolvedUsername;
-      } else if (rawUser) {
-        // Fallback legacy por usuario
-        const { data: dbCandidates } = await supabase
-          .from('libro_caja_usuarios')
-          .select('*')
-          .ilike('username', rawUser)
-          .eq('activo', true)
-          .limit(1);
+      const effectiveCashierPass = cashierPass || (isAlreadyBoundToThisDevice ? '' : rawPass);
+
+      if (rawUser && effectiveCashierPass) {
+        const [{ data: dbCandidates }, { data: cargosData }] = await Promise.all([
+          supabase
+            .from('libro_caja_usuarios')
+            .select('*')
+            .ilike('username', rawUser)
+            .eq('activo', true)
+            .limit(1),
+          supabase.from('pos_cargos').select('*'),
+        ]);
 
         const cajaUser = dbCandidates?.[0];
-        if (cajaUser && String(cajaUser.pos_pin || cajaUser.password_pin || '').trim() === rawPass) {
+        if (cajaUser) {
+          const validPin = String(cajaUser.pos_pin || cajaUser.password_pin || '').trim();
+          const validSys = String(cajaUser.password_sistema || '').trim();
+          if (effectiveCashierPass !== validPin && effectiveCashierPass !== validSys) {
+            return NextResponse.json(
+              { success: false, error: 'Contraseña del cajero incorrecta.' },
+              { status: 401 }
+            );
+          }
+          const cargoName = String(cajaUser.cargo_area || 'Servicio').trim();
+          const cargoRec = (cargosData || []).find(
+            (c: any) => String(c.nombre || '').trim().toLowerCase() === cargoName.toLowerCase()
+          ) as Partial<CargoPermissions> | undefined;
+          const perms = resolveEffectivePermissions({
+            username: cajaUser.username,
+            role: cajaUser.rol_sistema,
+            cargoArea: cargoName,
+            cargoRecord: cargoRec,
+            override: (cajaUser.permisos_override as Partial<CargoPermissions> | null) || null,
+          });
+          if (!perms.acceso_pos_caja && !perms.acceso_admin_total) {
+            return NextResponse.json(
+              { success: false, error: 'Este usuario no tiene permisos de Cajero para abrir turno en caja.' },
+              { status: 403 }
+            );
+          }
           resolvedCajeroNombre = cajaUser.nombre_cajero || cajaUser.username;
           resolvedUsername = String(cajaUser.username).trim().toLowerCase();
+          resolvedRole = normalizeSystemRole(cajaUser.rol_sistema || cajaUser.rol, resolvedUsername);
+          resolvedCargo = cargoName;
+          resolvedPermissions = perms;
         } else {
-          const adminValid = validateAdminCredentials(rawUser, rawPass);
+          const adminValid = validateAdminCredentials(rawUser, effectiveCashierPass);
           if (!adminValid) {
             return NextResponse.json(
-              { success: false, error: 'Credenciales incorrectas para abrir turno.' },
+              { success: false, error: 'Usuario o contraseña del cajero incorrectos.' },
               { status: 401 }
             );
           }
           resolvedCajeroNombre = adminValid.name;
           resolvedUsername = adminValid.username.toLowerCase();
+          resolvedRole = 'ADMIN';
+          resolvedCargo = 'Administración';
+          resolvedPermissions = resolveEffectivePermissions({
+            username: resolvedUsername,
+            role: 'ADMIN',
+            cargoArea: 'Administración',
+          });
         }
+
+        authToken = await signAuthToken({
+          username: resolvedUsername,
+          name: resolvedCajeroNombre,
+          role: resolvedRole,
+          cargo: resolvedCargo,
+          permissions: resolvedPermissions,
+        });
+      } else if (targetCajaRow && reqSession) {
+        resolvedCajeroNombre = reqSession.name || effectiveCajaNombre;
+        resolvedUsername = reqSession.username || resolvedUsername;
       } else {
         return NextResponse.json(
-          { success: false, error: 'No se encontró la caja seleccionada.' },
-          { status: 404 }
+          { success: false, error: 'Ingresa usuario y contraseña del cajero para abrir el turno.' },
+          { status: 400 }
         );
+      }
+
+      if (targetCajaRow && deviceId && (!targetCajaRow.device_id || targetCajaRow.device_id === deviceId)) {
+        await supabase
+          .from('pos_cajas')
+          .update({
+            device_id: deviceId,
+            ip_local: ipLocal || targetCajaRow.ip_local || '',
+            ultima_conexion_at: new Date().toISOString(),
+          })
+          .eq('id', targetCajaRow.id);
       }
 
       const nextTurno = Number(prevSesiones?.[0]?.numero_turno || 0) + 1;
@@ -1173,7 +1223,31 @@ export async function POST(request: NextRequest) {
 
       if (error) throw error;
       await recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
-      return NextResponse.json({ success: true, sesion, caja: targetCajaRow });
+
+      const resp = NextResponse.json({
+        success: true,
+        sesion,
+        caja: targetCajaRow,
+        ...(authToken
+          ? {
+              authToken,
+              authUser: {
+                username: resolvedUsername,
+                name: resolvedCajeroNombre,
+                role: resolvedRole,
+              },
+            }
+          : {}),
+      });
+      if (authToken) {
+        resp.cookies.set(AUTH_COOKIE_NAME, authToken, {
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 60 * 60 * 24 * 30,
+        });
+      }
+      return resp;
     }
 
     // 2. Abrir o agregar ítems a una orden (RPC ACID con secuencia lock-free)
@@ -2866,6 +2940,7 @@ export async function POST(request: NextRequest) {
         inv_minimo = 0,
         inv_maximo = 0,
         controla_inventario,
+        requiere_comanda,
         paso_menu_dia,
         orden_menu_dia,
       } = body;
@@ -2890,6 +2965,9 @@ export async function POST(request: NextRequest) {
         controla_inventario: typeof controla_inventario === 'boolean'
           ? controla_inventario
           : Boolean(body.insumo_id) || ['BEBIDAS', 'DESECHABLES', 'INSUMOS'].includes(catUpper),
+        requiere_comanda: typeof requiere_comanda === 'boolean'
+          ? requiere_comanda
+          : !['BEBIDAS', 'DESECHABLES', 'INSUMOS'].includes(catUpper),
         ...(body.insumo_id !== undefined ? { insumo_id: body.insumo_id || null } : {}),
         ...(paso_menu_dia !== undefined ? { paso_menu_dia: validPaso } : {}),
         ...(orden_menu_dia !== undefined ? { orden_menu_dia: Number(orden_menu_dia || 100) } : {}),

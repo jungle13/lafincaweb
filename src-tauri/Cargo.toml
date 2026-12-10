@@ -1,6 +1,6 @@
 [package]
 name = "la-finca-pos"
-version = "2.2.0"
+version = "2.3.0"
 description = "ELIANA POS - Suite Operativa y Punto de Venta (Offline-First + Periféricos ESC/POS y Serial)"
 authors = ["ELIANA POS"]
 edition = "2021"

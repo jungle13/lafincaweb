@@ -174,8 +174,10 @@ export interface PosOrden {
   crm_usuario_nombre?: string | null;
   fecha_entrega_programada?: string | null;
   created_at?: string;
+  updated_at?: string | null;
   pagado_at?: string | null;
   closed_at?: string | null;
+  cancelado_motivo?: string | null;
   items: PosOrdenItem[];
   pagos_detalle?: PosOrdenPago[];
 }
@@ -222,12 +224,14 @@ export interface ProductoVenta {
   grupos_compuesto?: PosProductoGrupo[];
   paso_menu_dia?: 'PROTEINA' | 'PRINCIPIO' | 'SOPA' | null;
   orden_menu_dia?: number;
+  requiere_comanda?: boolean;
 }
 
 export interface PosCategoria {
   id: string;
   nombre: string;
   es_inventariable: boolean;
+  requiere_comanda?: boolean;
   orden?: number;
   activa?: boolean;
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { ChefHat, Lock, Moon, RefreshCw, Sun, UserCheck, X } from 'lucide-react';
+import { ChefHat, Download, Lock, Moon, RefreshCw, Sun, UserCheck, X } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero/comanderoTheme';
 import { hashWaiterPin } from '@/lib/posMultiTerminal';
@@ -14,6 +14,8 @@ interface ComanderoPinScreenProps {
   boundCajaNombre?: string;
   transportMode: ConnectionTransportMode;
   themeMode: 'LIGHT' | 'DARK';
+  updateAvailableVersion?: string | null;
+  onTriggerUpdate?: () => void;
   onToggleTheme: () => void;
   onOpenLanSetup?: () => void;
   onOpenKitchenKanban?: () => void;
@@ -27,6 +29,8 @@ export default function ComanderoPinScreen({
   boundCajaNombre,
   transportMode,
   themeMode,
+  updateAvailableVersion = null,
+  onTriggerUpdate,
   onToggleTheme,
   onOpenLanSetup,
   onOpenKitchenKanban,
@@ -127,6 +131,17 @@ export default function ComanderoPinScreen({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {updateAvailableVersion && onTriggerUpdate && (
+            <button
+              type="button"
+              onClick={onTriggerUpdate}
+              title={`Actualizar APK a v${updateAvailableVersion}`}
+              className="h-9 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>v{updateAvailableVersion}</span>
+            </button>
+          )}
           {onOpenKitchenKanban && (
             <button
               type="button"

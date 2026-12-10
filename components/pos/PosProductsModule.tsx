@@ -581,6 +581,20 @@ export default function PosProductsModule({
                   <option value="SOPA">3. SOPA</option>
                 </select>
               </div>
+              <div className="col-span-2 p-2.5 rounded-xl border border-zinc-200 bg-zinc-50 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-zinc-800 text-xs">Requiere comanda en cocina</div>
+                  <div className="text-[11px] text-zinc-500">
+                    Desactívalo para bebidas o productos de entrega directa que no deben pedir confirmación de comanda al cobrar.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={editingProd.requiere_comanda !== false}
+                  onChange={(e) => setEditingProd({ ...editingProd, requiere_comanda: e.target.checked })}
+                  className="w-4 h-4 accent-zinc-900 cursor-pointer shrink-0"
+                />
+              </div>
               {editingProd.controla_inventario && (
                 <>
                   <div>
