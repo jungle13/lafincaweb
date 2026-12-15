@@ -59,7 +59,11 @@ jobs:
       - name: Zipalign & Sign APK (V1 + V2)
         run: |
           BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ -f "android/app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+            UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          else
+            UNSIGNED_APK="android/app/build/outputs/apk/release/app-release.apk"
+          fi
           ALIGNED_APK="ELIANA-Comandero-aligned.apk"
           FINAL_APK="ELIANA-Comandero.apk"
 
