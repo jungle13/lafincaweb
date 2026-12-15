@@ -512,6 +512,62 @@ impl LanStore {
                 .and_then(|v| v.as_array())
                 .map(|arr| arr.iter().any(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == target_id))
                 .unwrap_or(false);
+            if already_exists {
+                if let Some(raw_items) = raw_op.get("items").and_then(|v| v.as_array()) {
+                    if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                        if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == target_id) {
+                            let mut changed = false;
+                            if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
+                                for incoming in raw_items {
+                                    let inc_id = incoming.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                                    if !inc_id.is_empty() && !items.iter().any(|x| x.get("id").and_then(|v| v.as_str()).unwrap_or("") == inc_id) {
+                                        let mut item_val = incoming.clone();
+                                        if let Some(obj) = item_val.as_object_mut() {
+                                            if !obj.contains_key("subtotal") {
+                                                let c = obj.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                                                let p = obj.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                                obj.insert("subtotal".to_string(), serde_json::json!((c * p).round()));
+                                            }
+                                            if !obj.contains_key("estado_comanda") {
+                                                obj.insert("estado_comanda".to_string(), serde_json::json!("PENDIENTE"));
+                                            }
+                                        }
+                                        items.push(item_val);
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            if changed {
+                                let sum: f64 = ord
+                                    .get("items")
+                                    .and_then(|i| i.as_array())
+                                    .map(|items| {
+                                        items
+                                            .iter()
+                                            .filter(|it| it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "ANULADO")
+                                            .map(|it| {
+                                                it.get("subtotal").and_then(|s| s.as_f64()).unwrap_or_else(|| {
+                                                    let c = it.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                                                    let p = it.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                                    (c * p).round()
+                                                })
+                                            })
+                                            .sum()
+                                    })
+                                    .unwrap_or(0.0);
+                                let desc = ord.get("descuento").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                let prop = ord.get("propina").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                let dom = ord.get("costo_domicilio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                if let Some(o_obj) = ord.as_object_mut() {
+                                    o_obj.insert("subtotal_bruto".to_string(), serde_json::json!(sum));
+                                    o_obj.insert("gran_total".to_string(), serde_json::json!((sum - desc + prop + dom).max(0.0)));
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            }
             if !already_exists && !temp_id.is_empty() && !id_map.contains_key(temp_id) {
                 let mesa_num = raw_op.get("mesa_numero").and_then(|v| v.as_i64());
                 let canal = raw_op.get("canal_venta").and_then(|v| v.as_str()).unwrap_or("SALON_MESA");
@@ -591,6 +647,84 @@ impl LanStore {
                 if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
                     if let Some(o_obj) = ord.as_object_mut() {
                         o_obj.insert("estado".to_string(), serde_json::json!("PRECUENTA"));
+                    }
+                }
+            }
+        } else if action == "ENVIAR_COMANDA" {
+            let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
+                    if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
+                        for it in items.iter_mut() {
+                            if it.get("estado_comanda").and_then(|s| s.as_str()) == Some("PENDIENTE") {
+                                if let Some(it_obj) = it.as_object_mut() {
+                                    it_obj.insert("estado_comanda".to_string(), serde_json::json!("COMANDADO"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if action == "ACTUALIZAR_CANTIDAD"
+            || action == "ACTUALIZAR_ITEM_PRECIO_CANTIDAD"
+            || action == "ACTUALIZAR_NOTA_ITEM"
+            || action == "ANULAR_ITEM_ORDEN"
+            || action == "ELIMINAR_ITEM_PENDIENTE"
+        {
+            let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
+            let item_id = raw_op.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
+                    if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
+                        for it in items.iter_mut() {
+                            if it.get("id").and_then(|i| i.as_str()).unwrap_or("") == item_id {
+                                if let Some(it_obj) = it.as_object_mut() {
+                                    if action == "ANULAR_ITEM_ORDEN" || action == "ELIMINAR_ITEM_PENDIENTE" {
+                                        it_obj.insert("estado_comanda".to_string(), serde_json::json!("ANULADO"));
+                                    } else if action == "ACTUALIZAR_NOTA_ITEM" {
+                                        if let Some(n) = raw_op.get("notas_comanda").cloned() {
+                                            it_obj.insert("notas_comanda".to_string(), n);
+                                        }
+                                    } else {
+                                        let c = raw_op.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                                        let existing_p = it_obj.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                        let p = raw_op.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(existing_p);
+                                        it_obj.insert("cantidad".to_string(), serde_json::json!(c));
+                                        it_obj.insert("precio_unitario".to_string(), serde_json::json!(p));
+                                        it_obj.insert("subtotal".to_string(), serde_json::json!((c * p).round()));
+                                    }
+                                }
+                            }
+                        }
+                        let sum: f64 = items
+                            .iter()
+                            .filter(|it| it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "ANULADO")
+                            .map(|it| it.get("subtotal").and_then(|s| s.as_f64()).unwrap_or(0.0))
+                            .sum();
+                        let desc = ord.get("descuento").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let prop = ord.get("propina").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let dom = ord.get("costo_domicilio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        if let Some(o_obj) = ord.as_object_mut() {
+                            o_obj.insert("subtotal_bruto".to_string(), serde_json::json!(sum));
+                            o_obj.insert("gran_total".to_string(), serde_json::json!((sum - desc + prop + dom).max(0.0)));
+                        }
+                    }
+                }
+            }
+        } else if action == "CAMBIAR_ESTADO_MANUAL_MESA" {
+            let mesa_num = raw_op.get("mesa_numero").and_then(|v| v.as_i64());
+            let mesa_id = raw_op.get("mesa_id").and_then(|v| v.as_str()).unwrap_or("");
+            let estado_manual = raw_op.get("estado_manual").cloned().unwrap_or(serde_json::Value::Null);
+            let motivo_estado = raw_op.get("motivo_estado").cloned().unwrap_or(serde_json::Value::Null);
+            if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
+                for m in mesas.iter_mut() {
+                    let match_num = mesa_num.is_some() && m.get("numero").and_then(|n| n.as_i64()) == mesa_num;
+                    let match_id = !mesa_id.is_empty() && m.get("id").and_then(|i| i.as_str()).unwrap_or("") == mesa_id;
+                    if match_num || match_id {
+                        if let Some(m_obj) = m.as_object_mut() {
+                            m_obj.insert("estado_manual".to_string(), estado_manual.clone());
+                            m_obj.insert("motivo_estado".to_string(), motivo_estado.clone());
+                        }
                     }
                 }
             }
@@ -996,22 +1130,33 @@ impl LanStore {
             let canal = op_json
                 .get("canal_venta")
                 .and_then(|v| v.as_str())
-                .unwrap_or("SALON_MESA");
+                .unwrap_or("SALON_MESA")
+                .to_string();
 
             let mut incoming_items: Vec<serde_json::Value> = Vec::new();
-            if let Some(arr) = op_json.get("items").and_then(|v| v.as_array()) {
-                for (idx, it) in arr.iter().enumerate() {
+            if let Some(arr) = op_json.get_mut("items").and_then(|v| v.as_array_mut()) {
+                for (idx, it) in arr.iter_mut().enumerate() {
+                    let item_id = it
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("off-item-{}-{}-{}", ts, seq, idx));
                     let prod_id = it.get("producto_id").cloned().unwrap_or(serde_json::Value::Null);
-                    let codigo = it.get("codigo_producto").and_then(|v| v.as_str()).unwrap_or("");
-                    let nombre = it.get("nombre_producto").and_then(|v| v.as_str()).unwrap_or("Producto");
-                    let cat = it.get("categoria").and_then(|v| v.as_str()).unwrap_or("General");
+                    let codigo = it.get("codigo_producto").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let nombre = it.get("nombre_producto").and_then(|v| v.as_str()).unwrap_or("Producto").to_string();
+                    let cat = it.get("categoria").and_then(|v| v.as_str()).unwrap_or("General").to_string();
                     let cant = it.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
                     let precio = it.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
                     let sub = (cant * precio).round();
                     let notas = it.get("notas_comanda").or_else(|| it.get("notas")).cloned().unwrap_or(serde_json::json!(""));
                     let comp = it.get("componentes_compuesto").cloned().unwrap_or(serde_json::Value::Null);
+                    if let Some(it_obj) = it.as_object_mut() {
+                        it_obj.insert("id".to_string(), serde_json::json!(item_id.clone()));
+                    }
                     incoming_items.push(serde_json::json!({
-                        "id": format!("off-item-{}-{}-{}", ts, seq, idx),
+                        "id": item_id,
                         "producto_id": prod_id,
                         "codigo_producto": codigo,
                         "nombre_producto": nombre,
@@ -1181,7 +1326,12 @@ impl LanStore {
             }
             extra_resp.insert("comandados".to_string(), serde_json::Value::Array(comandados));
             extra_resp.insert("porEstacion".to_string(), serde_json::Value::Object(por_estacion));
-        } else if action == "ANULAR_ITEM_ORDEN" || action == "ACTUALIZAR_ITEM_PRECIO_CANTIDAD" || action == "ACTUALIZAR_NOTA_ITEM" {
+        } else if action == "ANULAR_ITEM_ORDEN"
+            || action == "ELIMINAR_ITEM_PENDIENTE"
+            || action == "ACTUALIZAR_ITEM_PRECIO_CANTIDAD"
+            || action == "ACTUALIZAR_CANTIDAD"
+            || action == "ACTUALIZAR_NOTA_ITEM"
+        {
             let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
             let item_id = op_json.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
@@ -1193,7 +1343,7 @@ impl LanStore {
                         for it in items.iter_mut() {
                             if it.get("id").and_then(|i| i.as_str()).unwrap_or("") == item_id {
                                 if let Some(it_obj) = it.as_object_mut() {
-                                    if action == "ANULAR_ITEM_ORDEN" {
+                                    if action == "ANULAR_ITEM_ORDEN" || action == "ELIMINAR_ITEM_PENDIENTE" {
                                         it_obj.insert("estado_comanda".to_string(), serde_json::json!("ANULADO"));
                                     } else if action == "ACTUALIZAR_NOTA_ITEM" {
                                         if let Some(n) = op_json.get("notas_comanda").cloned() {
@@ -1201,7 +1351,8 @@ impl LanStore {
                                         }
                                     } else {
                                         let c = op_json.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
-                                        let p = op_json.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                        let existing_p = it_obj.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                        let p = op_json.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(existing_p);
                                         it_obj.insert("cantidad".to_string(), serde_json::json!(c));
                                         it_obj.insert("precio_unitario".to_string(), serde_json::json!(p));
                                         it_obj.insert("subtotal".to_string(), serde_json::json!((c * p).round()));
@@ -1254,6 +1405,23 @@ impl LanStore {
                             if let Some(d) = op_json.get("domiciliario_nombre").cloned() {
                                 o_obj.insert("domiciliario_nombre".to_string(), d);
                             }
+                        }
+                    }
+                }
+            }
+        } else if action == "CAMBIAR_ESTADO_MANUAL_MESA" {
+            let mesa_num = op_json.get("mesa_numero").and_then(|v| v.as_i64());
+            let mesa_id = op_json.get("mesa_id").and_then(|v| v.as_str()).unwrap_or("");
+            let estado_manual = op_json.get("estado_manual").cloned().unwrap_or(serde_json::Value::Null);
+            let motivo_estado = op_json.get("motivo_estado").cloned().unwrap_or(serde_json::Value::Null);
+            if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
+                for m in mesas.iter_mut() {
+                    let match_num = mesa_num.is_some() && m.get("numero").and_then(|n| n.as_i64()) == mesa_num;
+                    let match_id = !mesa_id.is_empty() && m.get("id").and_then(|i| i.as_str()).unwrap_or("") == mesa_id;
+                    if match_num || match_id {
+                        if let Some(m_obj) = m.as_object_mut() {
+                            m_obj.insert("estado_manual".to_string(), estado_manual.clone());
+                            m_obj.insert("motivo_estado".to_string(), motivo_estado.clone());
                         }
                     }
                 }
@@ -2434,6 +2602,8 @@ struct DesktopHttpProxyResponse {
     content_type: String,
 }
 
+static PROXY_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
 #[tauri::command]
 async fn desktop_http_proxy(req: DesktopHttpProxyRequest) -> Result<DesktopHttpProxyResponse, String> {
     let parsed = reqwest::Url::parse(&req.url).map_err(|e| format!("URL inválida: {}", e))?;
@@ -2442,10 +2612,11 @@ async fn desktop_http_proxy(req: DesktopHttpProxyRequest) -> Result<DesktopHttpP
         return Err("Esquema HTTP no permitido".to_string());
     }
     let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(8000).clamp(1000, 30000));
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|e| format!("Error creando cliente HTTP: {}", e))?;
+    let client = PROXY_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
     let method = req
         .method
         .as_deref()
@@ -2454,7 +2625,7 @@ async fn desktop_http_proxy(req: DesktopHttpProxyRequest) -> Result<DesktopHttpP
         .to_uppercase();
     let req_method = reqwest::Method::from_bytes(method.as_bytes())
         .map_err(|e| format!("Método HTTP inválido: {}", e))?;
-    let mut builder = client.request(req_method, parsed);
+    let mut builder = client.request(req_method, parsed).timeout(timeout);
     if let Some(hdrs) = req.headers {
         for (k, v) in hdrs {
             if !k.trim().is_empty() {
@@ -3146,6 +3317,97 @@ mod tests {
         let lite_val: serde_json::Value = serde_json::from_str(&lite_raw).unwrap();
         assert!(lite_val.get("productos").is_none());
         assert!(lite_val.get("mesas").is_some());
+
+        let _ = fs::remove_file(&tmp_file);
+    }
+
+    #[test]
+    fn test_comandero_uuid_preservation_and_item_mutations_on_lan() {
+        let tmp_file = std::env::temp_dir().join(format!(
+            "eliana_pos_uuid_test_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp_file);
+        let store = LanStore::new(tmp_file.clone(), None);
+        store.write_state(r#"{
+            "mesas":[{"numero":2,"estado":"OCUPADA","orden_activa_id":"ord-existing"}],
+            "ordenes":[{
+                "id":"ord-existing",
+                "estado":"ABIERTA",
+                "mesa_numero":2,
+                "subtotal_bruto":10000,
+                "gran_total":10000,
+                "descuento":0,
+                "propina":0,
+                "costo_domicilio":0,
+                "items":[{"id":"item-cloud-1","nombre_producto":"Sopa","cantidad":1,"precio_unitario":10000,"subtotal":10000,"estado_comanda":"COMANDADO"}]
+            }],
+            "pendingOps":[]
+        }"#);
+
+        let custom_uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let res_add = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": "ord-existing",
+            "mesa_numero": 2,
+            "items": [{
+                "id": custom_uuid,
+                "producto_id": "p-2",
+                "nombre_producto": "Churrasco",
+                "cantidad": 1,
+                "precio_unitario": 35000
+            }]
+        }));
+        assert_eq!(res_add["success"].as_bool(), Some(true));
+
+        let res_qty = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_CANTIDAD",
+            "orden_id": "ord-existing",
+            "item_id": custom_uuid,
+            "cantidad": 2
+        }));
+        assert_eq!(res_qty["success"].as_bool(), Some(true));
+
+        let res_nota = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_NOTA_ITEM",
+            "orden_id": "ord-existing",
+            "item_id": custom_uuid,
+            "notas_comanda": "Término medio"
+        }));
+        assert_eq!(res_nota["success"].as_bool(), Some(true));
+
+        let st_before: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_before["pendingOps"][0]["items"][0]["id"].as_str(), Some(custom_uuid));
+        let ord_before = &st_before["ordenes"][0];
+        assert_eq!(ord_before["items"][1]["id"].as_str(), Some(custom_uuid));
+        assert_eq!(ord_before["items"][1]["cantidad"].as_f64(), Some(2.0));
+        assert_eq!(ord_before["items"][1]["subtotal"].as_f64(), Some(70000.0));
+        assert_eq!(ord_before["items"][1]["notas_comanda"].as_str(), Some("Término medio"));
+        assert_eq!(ord_before["gran_total"].as_f64(), Some(80000.0));
+
+        // Simular re-hidratación desde la nube sin el nuevo ítem aún: el overlay debe re-aplicarlo sin duplicar
+        store.write_state(r#"{
+            "mesas":[{"numero":2,"estado":"OCUPADA","orden_activa_id":"ord-existing"}],
+            "ordenes":[{
+                "id":"ord-existing",
+                "estado":"ABIERTA",
+                "mesa_numero":2,
+                "subtotal_bruto":10000,
+                "gran_total":10000,
+                "descuento":0,
+                "propina":0,
+                "costo_domicilio":0,
+                "items":[{"id":"item-cloud-1","nombre_producto":"Sopa","cantidad":1,"precio_unitario":10000,"subtotal":10000,"estado_comanda":"COMANDADO"}]
+            }]
+        }"#);
+
+        let st_after: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let items_after = st_after["ordenes"][0]["items"].as_array().unwrap();
+        assert_eq!(items_after.len(), 2);
+        assert_eq!(items_after[1]["id"].as_str(), Some(custom_uuid));
+        assert_eq!(items_after[1]["cantidad"].as_f64(), Some(2.0));
+        assert_eq!(items_after[1]["notas_comanda"].as_str(), Some("Término medio"));
+        assert_eq!(st_after["ordenes"][0]["gran_total"].as_f64(), Some(80000.0));
 
         let _ = fs::remove_file(&tmp_file);
     }

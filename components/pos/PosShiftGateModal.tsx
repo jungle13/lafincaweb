@@ -12,6 +12,9 @@ interface PosOpenShiftGateProps {
   deviceId: string;
   ipLocal: string;
   jornadaCerradaTotal: boolean;
+  authenticatedUser?: { username: string; name: string; role: string } | null;
+  canReturnToHub?: boolean;
+  onLogoutUser?: () => void;
   defaultCashierUsername?: string;
   forceBlankCredentials?: boolean;
   errorMsg?: string | null;
@@ -41,6 +44,9 @@ export function PosOpenShiftGate({
   deviceId,
   ipLocal,
   jornadaCerradaTotal,
+  authenticatedUser = null,
+  canReturnToHub = true,
+  onLogoutUser,
   defaultCashierUsername = '',
   forceBlankCredentials = false,
   errorMsg,
@@ -78,10 +84,25 @@ export function PosOpenShiftGate({
 
   const activeCajaObj = boundCaja || cajasLibres.find((c) => c.id === selectedCajaId) || null;
 
+  const hasInheritedUser = Boolean(authenticatedUser?.username);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (jornadaCerradaTotal || !activeCajaObj) return;
     if (!boundCaja && !password.trim()) return;
+    if (hasInheritedUser) {
+      await onOpenShift({
+        caja_id: activeCajaObj.id,
+        caja_nombre: activeCajaObj.nombre,
+        password: password.trim(),
+        cashier_username: authenticatedUser!.username.trim(),
+        cashier_password: '',
+        efectivo_inicial: Number(baseInicial || 0),
+        device_id: deviceId,
+        ip_local: ipLocal,
+      });
+      return;
+    }
     if (!cashierUsername.trim() || !cashierPassword.trim()) return;
     await onOpenShift({
       caja_id: activeCajaObj.id,
@@ -225,35 +246,52 @@ export function PosOpenShiftGate({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="font-semibold text-zinc-700 block mb-1">Usuario del Cajero *</label>
-                <input
-                  autoFocus={Boolean(boundCaja)}
-                  type="text"
-                  required
-                  value={cashierUsername}
-                  onChange={(e) => setCashierUsername(e.target.value)}
-                  placeholder="Ej. eliana / cajero"
-                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-medium outline-none focus:border-blue-600"
-                />
+            {hasInheritedUser ? (
+              <div className="px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-mono uppercase tracking-[0.12em] text-zinc-500 block">
+                    Cajero autenticado
+                  </span>
+                  <div className="text-sm font-bold text-zinc-900">
+                    {authenticatedUser?.name || authenticatedUser?.username}
+                  </div>
+                </div>
+                <span className="font-mono text-xs font-semibold text-zinc-600">
+                  @{authenticatedUser?.username}
+                </span>
               </div>
-              <div>
-                <label className="font-semibold text-zinc-700 block mb-1">Contraseña del Cajero *</label>
-                <input
-                  type="password"
-                  required
-                  value={cashierPassword}
-                  onChange={(e) => setCashierPassword(e.target.value)}
-                  placeholder="••••"
-                  className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-medium outline-none focus:border-blue-600"
-                />
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="font-semibold text-zinc-700 block mb-1">Usuario del Cajero *</label>
+                  <input
+                    autoFocus={Boolean(boundCaja)}
+                    type="text"
+                    required
+                    value={cashierUsername}
+                    onChange={(e) => setCashierUsername(e.target.value)}
+                    placeholder="Ej. eliana / cajero"
+                    className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-medium outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-zinc-700 block mb-1">Contraseña del Cajero *</label>
+                  <input
+                    type="password"
+                    required
+                    value={cashierPassword}
+                    onChange={(e) => setCashierPassword(e.target.value)}
+                    placeholder="••••"
+                    className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-medium outline-none focus:border-blue-600"
+                  />
+                </div>
               </div>
-            </div>
+            )}
 
             <div>
               <label className="font-semibold text-zinc-700 block mb-1">Monto Inicial en Caja ($)</label>
               <input
+                autoFocus={hasInheritedUser && Boolean(boundCaja)}
                 type="number"
                 min={0}
                 required
@@ -266,13 +304,36 @@ export function PosOpenShiftGate({
         )}
 
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-zinc-200">
-          <button
-            type="button"
-            onClick={onExitWithoutOpen}
-            className="px-3.5 py-2.5 rounded-xl border border-zinc-300 hover:bg-zinc-100 text-xs font-semibold text-zinc-700 cursor-pointer"
-          >
-            Salir al Panel
-          </button>
+          <div className="flex items-center gap-2">
+            {canReturnToHub === false ? (
+              <button
+                type="button"
+                onClick={onLogoutUser || onExitWithoutOpen}
+                className="px-3.5 py-2.5 rounded-xl border border-zinc-300 hover:bg-zinc-100 text-xs font-semibold text-zinc-700 cursor-pointer"
+              >
+                Cambiar de Usuario / Cerrar Sesión
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onExitWithoutOpen}
+                  className="px-3.5 py-2.5 rounded-xl border border-zinc-300 hover:bg-zinc-100 text-xs font-semibold text-zinc-700 cursor-pointer"
+                >
+                  Volver al Hub
+                </button>
+                {onLogoutUser && (
+                  <button
+                    type="button"
+                    onClick={onLogoutUser}
+                    className="px-2.5 py-2.5 rounded-xl text-xs font-medium text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 cursor-pointer"
+                  >
+                    Cambiar usuario
+                  </button>
+                )}
+              </>
+            )}
+          </div>
 
           {!jornadaCerradaTotal && activeCajaObj && (
             <button
@@ -292,6 +353,7 @@ export function PosOpenShiftGate({
 
 interface PosExitConfirmModalProps {
   sesionActiva: SesionCaja | null;
+  canReturnToHub?: boolean;
   onClose: () => void;
   onGoToCutAndClose: () => void;
   onLeaveOpenAndExit: () => void;
@@ -300,6 +362,7 @@ interface PosExitConfirmModalProps {
 
 export function PosExitConfirmModal({
   sesionActiva,
+  canReturnToHub = true,
   onClose,
   onGoToCutAndClose,
   onLeaveOpenAndExit,
@@ -336,13 +399,15 @@ export function PosExitConfirmModal({
             </button>
           )}
 
-          <button
-            onClick={onLeaveOpenAndExit}
-            className="w-full py-2.5 px-3 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            {sesionActiva ? 'Dejar Turno Abierto y Salir al Panel' : 'Salir al Panel'}
-          </button>
+          {canReturnToHub !== false && (
+            <button
+              onClick={onLeaveOpenAndExit}
+              className="w-full py-2.5 px-3 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              {sesionActiva ? 'Dejar Turno Abierto y Salir al Panel' : 'Salir al Panel'}
+            </button>
+          )}
 
           {onLogoutUserWithoutClosingShift && (
             <button

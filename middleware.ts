@@ -15,6 +15,7 @@ const PUBLIC_API_PREFIXES = [
   '/api/auth/me',
   '/api/auth/sso',
   '/api/pos/version',
+  '/api/pos/download-apk',
   '/api/pos/cajas',
   '/api/pos/comandero-bridge',
   '/api/pos/distancia-domicilio',
@@ -35,6 +36,9 @@ const ADMIN_ONLY_API_PREFIXES = [
   '/api/recetas',
   '/api/crm',
   '/api/periodos',
+  '/api/informes',
+  '/api/notificaciones',
+  '/api/auditoria-cocina',
 ];
 
 function unauthorizedResponse(route: string, hint: string, status = 401) {
@@ -174,6 +178,24 @@ export async function middleware(req: NextRequest) {
             corsOrigin
           );
         }
+      }
+    }
+
+    if (
+      pathname.startsWith('/api/libros-apoyo') &&
+      !perms.acceso_admin_total &&
+      (!perms.acceso_libro_caja || normRole === 'BODEGA')
+    ) {
+      logSecurityAudit(pathname, req.method, 'FORBIDDEN_ROLE', `user=${adminSession.username}`);
+      if (mode === 'enforce') {
+        return applyCorsHeaders(
+          unauthorizedResponse(
+            pathname,
+            'Tu cargo no tiene permisos para acceder al Libro de Caja.',
+            403
+          ),
+          corsOrigin
+        );
       }
     }
     return applyCorsHeaders(NextResponse.next(), corsOrigin);

@@ -104,6 +104,136 @@ export function itemRow58(
   return out;
 }
 
+export interface ThermalTicketItemInput {
+  cantidad: number;
+  nombre: string;
+  subtotal: number;
+  notas?: string | null;
+  devuelto?: boolean;
+  componentesCompuesto?: Array<{ grupo: string; opcion: string }> | null;
+}
+
+type ThermalMenuRole = 'PROTEINA' | 'PRINCIPIO' | 'SOPA' | 'LLEVAR';
+
+const THERMAL_ROLE_ORDER: Record<ThermalMenuRole, number> = {
+  PROTEINA: 1,
+  PRINCIPIO: 2,
+  SOPA: 3,
+  LLEVAR: 4,
+};
+
+function parseThermalMenuMeta(it: ThermalTicketItemInput): {
+  isMenuDia: boolean;
+  menuGroupId: string | null;
+  menuRole: ThermalMenuRole | null;
+} {
+  const list = Array.isArray(it.componentesCompuesto) ? it.componentesCompuesto : [];
+  const hasOrigen = list.some((c) => c?.grupo === 'ORIGEN' && c?.opcion === 'MENU_DIA');
+  const legacyPrefix = String(it.nombre || '').startsWith('Menú del Día · ');
+  const groupId = list.find((c) => c?.grupo === 'MENU_GRUPO' && Boolean(c?.opcion))?.opcion || null;
+  const rawRole = String(
+    list.find((c) => c?.grupo === 'MENU_ROL' && Boolean(c?.opcion))?.opcion || ''
+  ).toUpperCase();
+  const menuRole: ThermalMenuRole | null =
+    rawRole === 'PROTEINA' || rawRole === 'PRINCIPIO' || rawRole === 'SOPA' || rawRole === 'LLEVAR'
+      ? (rawRole as ThermalMenuRole)
+      : null;
+
+  return {
+    isMenuDia: hasOrigen || legacyPrefix || Boolean(groupId),
+    menuGroupId: groupId,
+    menuRole,
+  };
+}
+
+/**
+ * Formatea los ítems del ticket o comanda agrupando bloques de Menú del Día
+ * con el TAG [MENÚ DEL DÍA] y omitiendo el valor en líneas $0 del menú.
+ */
+export function formatThermalItemsBlock58(
+  items: ThermalTicketItemInput[],
+  cols = 32,
+  opts?: { isComanda?: boolean }
+): string[] {
+  const isComanda = Boolean(opts?.isComanda);
+  const groupsById = new Map<string, ThermalTicketItemInput[]>();
+  const sequenceByGroup = new Map<string, number>();
+  let nextSeq = 1;
+
+  for (const it of items) {
+    const meta = parseThermalMenuMeta(it);
+    if (meta.menuGroupId) {
+      if (!groupsById.has(meta.menuGroupId)) {
+        groupsById.set(meta.menuGroupId, []);
+        sequenceByGroup.set(meta.menuGroupId, nextSeq++);
+      }
+      groupsById.get(meta.menuGroupId)!.push(it);
+    }
+  }
+
+  const totalGroups = sequenceByGroup.size;
+  const emittedGroups = new Set<string>();
+  const lines: string[] = [];
+
+  const renderSingleItem = (
+    it: ThermalTicketItemInput,
+    isMenuDia: boolean,
+    isMenuChild: boolean
+  ) => {
+    const displaySub = it.devuelto ? 0 : Math.round(Number(it.subtotal || 0));
+    const totalStr = `$${displaySub.toLocaleString('es-CO')}`;
+    const hidePrices = (isComanda && displaySub === 0) || (isMenuDia && displaySub === 0);
+    const cleanName = String(it.nombre || '').replace(/^Menú del Día · /, '');
+    const displayName = isMenuChild ? `+ ${cleanName}` : cleanName;
+
+    if (isMenuChild && hidePrices) {
+      lines.push(...wrapWords(`  + ${it.cantidad}x ${cleanName}`, cols));
+    } else {
+      lines.push(...itemRow58(it.cantidad, displayName, totalStr, cols, { hidePrices }));
+    }
+
+    if (it.devuelto) {
+      lines.push(...wrapWords('* (COMANDADO - DEVUELTO)', cols, '  '));
+    }
+    if (it.notas) {
+      lines.push(...wrapWords(`* ${it.notas}`, cols, '  '));
+    }
+  };
+
+  for (const it of items) {
+    const meta = parseThermalMenuMeta(it);
+    if (!meta.menuGroupId) {
+      if (meta.isMenuDia) {
+        lines.push('[MENÚ DEL DÍA]');
+      }
+      renderSingleItem(it, meta.isMenuDia, false);
+      continue;
+    }
+
+    if (emittedGroups.has(meta.menuGroupId)) continue;
+    emittedGroups.add(meta.menuGroupId);
+
+    const seq = sequenceByGroup.get(meta.menuGroupId) ?? 1;
+    lines.push(totalGroups > 1 ? `[MENÚ DEL DÍA #${seq}]` : '[MENÚ DEL DÍA]');
+
+    const groupItems = [...(groupsById.get(meta.menuGroupId) || [])].sort((a, b) => {
+      const ra = parseThermalMenuMeta(a).menuRole;
+      const rb = parseThermalMenuMeta(b).menuRole;
+      const wa = ra ? THERMAL_ROLE_ORDER[ra] : 99;
+      const wb = rb ? THERMAL_ROLE_ORDER[rb] : 99;
+      return wa - wb;
+    });
+
+    for (const git of groupItems) {
+      const gmeta = parseThermalMenuMeta(git);
+      const isChild = gmeta.menuRole !== null && gmeta.menuRole !== 'PROTEINA';
+      renderSingleItem(git, true, isChild);
+    }
+  }
+
+  return lines;
+}
+
 export function enforceCols(lines: string[], cols = 32): string {
   const fitted: string[] = [];
   for (const raw of lines) {

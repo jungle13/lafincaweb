@@ -324,8 +324,8 @@ export function isLanCurrentlyIsolated(nowMs = Date.now()): boolean {
 
 export function markLanFailureForCircuitBreaker(hasCloudToken: boolean, nowMs = Date.now()): void {
   consecutiveLanFailures += 1;
-  if (hasCloudToken && consecutiveLanFailures >= 2) {
-    lanIsolatedUntilMs = nowMs + 60_000;
+  if (hasCloudToken && consecutiveLanFailures >= 3) {
+    lanIsolatedUntilMs = nowMs + 25_000;
   }
 }
 
@@ -337,7 +337,7 @@ export function resetLanIsolationState(): void {
 function maybeTriggerSilentLanRecoveryProbe(cfg: ComanderoLanConfig): void {
   if (lanSilentProbeRunning || !cfg.hostIp) return;
   lanSilentProbeRunning = true;
-  void probeLanHost(cfg.hostIp, cfg.port, 500)
+  void probeLanHost(cfg.hostIp, cfg.port, 1200)
     .then((found) => {
       if (found) {
         resetLanIsolationState();
@@ -514,7 +514,7 @@ export async function fetchComanderoStateSmart(
       const res = await fetchWithTimeout(
         `${baseUrl}/lan/state${qs}`,
         { method: 'GET', headers: buildLanHeaders(cfg.lanKey), cache: 'no-store' },
-        hasCloudToken ? 550 : 1600
+        hasCloudToken ? 1500 : 2500
       );
       if (res.ok) {
         const data = await res.json();
@@ -648,7 +648,7 @@ export async function sendComanderoOpSmart(
           headers: buildLanHeaders(cfg.lanKey, true),
           body: JSON.stringify(bodyObj),
         },
-        hasCloudToken ? 650 : 2500
+        hasCloudToken ? 2200 : 3500
       );
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.success !== false) {

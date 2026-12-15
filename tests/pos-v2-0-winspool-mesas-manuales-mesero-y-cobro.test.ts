@@ -127,10 +127,13 @@ describe('ELIANA POS v2.0.0 — Winspool, Estados de Mesa sin Ticket, Mesero y C
     expect(isLanCurrentlyIsolated(t0)).toBe(false);
 
     markLanFailureForCircuitBreaker(true, t0 + 100);
-    expect(isLanCurrentlyIsolated(t0 + 200)).toBe(true);
+    expect(isLanCurrentlyIsolated(t0 + 150)).toBe(false);
 
-    // Pasados 60s permite re-probar silenciosamente
-    expect(isLanCurrentlyIsolated(t0 + 61_000)).toBe(false);
+    markLanFailureForCircuitBreaker(true, t0 + 200);
+    expect(isLanCurrentlyIsolated(t0 + 250)).toBe(true);
+
+    // Pasados 25s permite re-probar silenciosamente
+    expect(isLanCurrentlyIsolated(t0 + 26_000)).toBe(false);
     resetLanIsolationState();
   });
 

@@ -22,19 +22,19 @@ describe('ELIANA Suite Hub & Auto-Updater Manifest', () => {
   it('marca ACTUALIZACIÓN DISPONIBLE solo en los módulos web que cambiaron en el release remoto', () => {
     const remote: PosReleaseManifest = {
       ...BASE,
-      appVersion: '1.1.0',
+      appVersion: '9.9.0',
       publishedAt: '2026-12-01',
       releaseNotes: ['Mejoras en Costeo Diario y Libro de Caja'],
       modules: {
         ...BASE.modules,
         COSTEO_DIARIO: {
           ...BASE.modules.COSTEO_DIARIO,
-          version: '1.1.0',
+          version: '9.9.0',
           changelog: 'Nuevo cierre automático de cocina',
         },
         LIBRO_CAJA: {
           ...BASE.modules.LIBRO_CAJA,
-          version: '1.1.0',
+          version: '9.9.0',
           changelog: 'Conciliación instantánea de abonos',
         },
       },
@@ -42,7 +42,7 @@ describe('ELIANA Suite Hub & Auto-Updater Manifest', () => {
 
     const state = computeHubUpdateState(BASE, remote, null, '1.0.0');
     expect(state.hasAppUpdate).toBe(true);
-    expect(state.targetVersion).toBe('1.1.0');
+    expect(state.targetVersion).toBe('9.9.0');
     expect(state.updatedModulesCount).toBe(3);
     expect(state.modules.length).toBe(17);
 
@@ -51,23 +51,33 @@ describe('ELIANA Suite Hub & Auto-Updater Manifest', () => {
     const compras = state.modules.find((m) => m.key === 'COMPRAS');
 
     expect(costeo?.hasModuleUpdate).toBe(true);
-    expect(costeo?.remoteVersion).toBe('1.1.0');
+    expect(costeo?.remoteVersion).toBe('9.9.0');
     expect(libro?.hasModuleUpdate).toBe(true);
     expect(compras?.hasModuleUpdate).toBe(false);
     expect(compras?.remoteVersion).toBe(compras?.localVersion);
   });
 
-  it('otorga los 17 módulos a admin, eliana y arturo, y solo POS + Libro de Caja a cajeros', () => {
+  it('otorga los 17 módulos a admin/gestor, 3 módulos exactos a BODEGA y [] a OPERATIVO_POS en el Hub', () => {
     const state = computeHubUpdateState(BASE, null, null, '1.0.0');
 
     expect(filterSuiteModulesForUser(state.modules, { username: 'admin', role: 'ADMIN' })).toHaveLength(17);
     expect(filterSuiteModulesForUser(state.modules, { username: 'eliana', role: 'GESTOR' })).toHaveLength(17);
     expect(filterSuiteModulesForUser(state.modules, { username: 'arturo', role: 'GESTOR' })).toHaveLength(17);
 
+    const bodegaMods = filterSuiteModulesForUser(state.modules, {
+      username: 'juan',
+      role: 'BODEGA',
+    });
+    expect(bodegaMods.map((m) => m.key)).toEqual([
+      'POS',
+      'COSTEO_DIARIO',
+      'INVENTARIO_CONSOLIDADO',
+    ]);
+
     const cajeroMods = filterSuiteModulesForUser(state.modules, {
       username: 'maria',
       role: 'OPERATIVO_POS',
     });
-    expect(cajeroMods.map((m) => m.key)).toEqual(['POS', 'LIBRO_CAJA']);
+    expect(cajeroMods).toEqual([]);
   });
 });

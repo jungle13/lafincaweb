@@ -43,7 +43,7 @@ import {
 } from '@/lib/empresaConfig';
 import { syncEmpresaToPosConfig } from '@/lib/posConfig';
 import { getColombiaDateStr } from '@/lib/dateUtils';
-import { canUserAccessPath } from '@/lib/rbacPermissions';
+import { canUserAccessPath, isBodegaRestrictedUser } from '@/lib/rbacPermissions';
 import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 import {
   getLocalIpAddress,
@@ -393,6 +393,13 @@ export default function WelcomePage() {
 
   const permittedModules = useMemo(() => {
     if (isAdmin) return ALL_MODULES;
+    if (isBodegaRestrictedUser(user)) {
+      return ALL_MODULES.filter(
+        (m) =>
+          ['/pos', '/costeo-diario', '/inventario-consolidado'].includes(m.href) &&
+          canUserAccessPath(user, m.href)
+      );
+    }
     return ALL_MODULES.filter((m) => canUserAccessPath(user, m.href));
   }, [isAdmin, user]);
 

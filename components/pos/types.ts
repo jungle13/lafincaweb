@@ -163,7 +163,7 @@ export interface PosOrden {
   comision_tarjeta?: number;
   efectivo_recibido?: number;
   cambio_entregado?: number;
-  estado: 'ABIERTA' | 'PRECUENTA' | 'FACTURADA' | 'ANULADA';
+  estado: 'ABIERTA' | 'PRECUENTA' | 'FACTURADA' | 'ANULADA' | 'DEVUELTA';
   estado_cocina?: EstadoCocinaKds;
   cocina_updated_at?: string | null;
   precuenta_impresa_veces: number;
@@ -222,8 +222,10 @@ export interface ProductoVenta {
   es_compuesto?: boolean;
   precio_editable_pos?: boolean;
   grupos_compuesto?: PosProductoGrupo[];
-  paso_menu_dia?: 'PROTEINA' | 'PRINCIPIO' | 'SOPA' | null;
+  paso_menu_dia?: 'PROTEINA' | 'PRINCIPIO' | 'SOPA' | 'LLEVAR' | null;
   orden_menu_dia?: number;
+  recargo_menu_dia?: number;
+  producto_ref_id?: string | null;
   requiere_comanda?: boolean;
 }
 
@@ -334,6 +336,7 @@ export interface DevolucionDia {
   valor_devuelto: number;
   metodo_reembolso: string;
   motivo: string | null;
+  afecta_costo?: boolean;
   created_at: string;
 }
 

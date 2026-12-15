@@ -23,6 +23,7 @@ import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import { printDetailedSalesStrip, printSummarySalesStrip } from '@/lib/posHardwareBridge';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
+import { normalizeReturnManualAmount } from '@/lib/posReturnsEngine';
 import type { DevolucionDia, PosOrden, PosOrdenItem, SesionCajaResumenHoy } from './types';
 
 interface PosSalesHistoryViewProps {
@@ -35,6 +36,7 @@ interface PosSalesHistoryViewProps {
   sesionesHoy?: SesionCajaResumenHoy[];
   currentSesionId?: string | null;
   cajeroActualNombre?: string;
+  initialSelectedOrdenId?: string;
   busyAction: boolean;
   onReimprimirOrden: (orden: PosOrden) => Promise<void>;
   onDevolverItem: (payload: {
@@ -42,12 +44,14 @@ interface PosSalesHistoryViewProps {
     item_id: string;
     cantidad_devuelta: number;
     valor_devuelto_manual?: number;
+    afecta_costo: boolean;
     metodo_reembolso: 'EFECTIVO';
     motivo: string;
   }) => Promise<void>;
   onDevolverTicketCompleto: (payload: {
     orden_id: string;
     valor_devuelto_manual?: number;
+    afecta_costo: boolean;
     metodo_reembolso: 'EFECTIVO';
     motivo: string;
   }) => Promise<void>;
@@ -93,6 +97,28 @@ function getChannelBadge(o: PosOrden) {
   };
 }
 
+export function isPostPaymentAnnulledTicket(o: PosOrden): boolean {
+  return (
+    o.estado === 'ANULADA' &&
+    Boolean(o.pagado_at || o.pagos_detalle?.length || /\[ANULADO por /i.test(o.observaciones || ''))
+  );
+}
+
+export function getBilledTicketItems(o: PosOrden, devs: DevolucionDia[] = []): PosOrdenItem[] {
+  const devIds = new Set(devs.map((d) => d.item_id).filter(Boolean));
+  const items = o.items || [];
+  if (o.estado === 'ANULADA') {
+    if (!isPostPaymentAnnulledTicket(o)) return [];
+    return items.filter(
+      (it) =>
+        devIds.has(it.id) ||
+        it.estado_comanda !== 'ANULADO' ||
+        (!it.anulado_por && !it.motivo_anulacion && it.estado_kds !== 'CANCELADO')
+    );
+  }
+  return items.filter((it) => it.estado_comanda !== 'ANULADO' || devIds.has(it.id));
+}
+
 export default function PosSalesHistoryView({
   currentCajaNombre,
   cajasAbiertasHoy,
@@ -103,6 +129,7 @@ export default function PosSalesHistoryView({
   sesionesHoy = [],
   currentSesionId = null,
   cajeroActualNombre = 'Cajero',
+  initialSelectedOrdenId = '',
   busyAction,
   onReimprimirOrden,
   onDevolverItem,
@@ -116,7 +143,7 @@ export default function PosSalesHistoryView({
   const [metodoFilter, setMetodoFilter] = useState<string>('TODOS');
   const [meseroFilter, setMeseroFilter] = useState<string>('TODOS');
   const [mesaFilter, setMesaFilter] = useState<string>('TODOS');
-  const [selectedOrdenId, setSelectedOrdenId] = useState<string>('');
+  const [selectedOrdenId, setSelectedOrdenId] = useState<string>(initialSelectedOrdenId || '');
   const [showFilters, setShowFilters] = useState(false);
   const [salesNavZone, setSalesNavZone] = useState<'LIST' | 'DETAIL'>('LIST');
   const [focusedListIdx, setFocusedListIdx] = useState(0);
@@ -128,6 +155,8 @@ export default function PosSalesHistoryView({
   const [devFullTicket, setDevFullTicket] = useState(false);
   const [devCantidad, setDevCantidad] = useState(1);
   const [devValorManual, setDevValorManual] = useState(0);
+  const [manualAmountTouched, setManualAmountTouched] = useState(false);
+  const [devAfectaCosto, setDevAfectaCosto] = useState<boolean | null>(null);
   const [devMotivo, setDevMotivo] = useState('Devolución en caja');
   const [showAnularModal, setShowAnularModal] = useState(false);
   const [anularMotivo, setAnularMotivo] = useState('');
@@ -158,8 +187,9 @@ export default function PosSalesHistoryView({
   }, [consumosInternosHoy, cajaFilter, currentCajaNombre]);
 
   const anuladasPorCaja = useMemo(() => {
-    if (cajaFilter === 'TODAS') return ordenesAnuladas;
-    return ordenesAnuladas.filter((o) => (o.caja_nombre || currentCajaNombre) === cajaFilter);
+    const postPayAnuladas = ordenesAnuladas.filter(isPostPaymentAnnulledTicket);
+    if (cajaFilter === 'TODAS') return postPayAnuladas;
+    return postPayAnuladas.filter((o) => (o.caja_nombre || currentCajaNombre) === cajaFilter);
   }, [ordenesAnuladas, cajaFilter, currentCajaNombre]);
 
   const allTickets = useMemo(() => {
@@ -256,7 +286,9 @@ export default function PosSalesHistoryView({
         (o.cliente_nombre || '').toLowerCase().includes(q) ||
         meseroOrd.toLowerCase().includes(q) ||
         getChannelBadge(o).label.toLowerCase().includes(q) ||
-        (o.items || []).some((it) => it.nombre_producto.toLowerCase().includes(q))
+        getBilledTicketItems(o, devolucionesPorOrden.get(o.id) || []).some((it) =>
+          it.nombre_producto.toLowerCase().includes(q)
+        )
       );
     });
   }, [allTickets, allTicketsWithAnuladas, anuladasPorCaja, quickFilter, metodoFilter, meseroFilter, mesaFilter, search, devolucionesPorOrden]);
@@ -265,6 +297,50 @@ export default function PosSalesHistoryView({
     () => (selectedOrdenId ? allTicketsWithAnuladas.find((o) => o.id === selectedOrdenId) || null : null),
     [allTicketsWithAnuladas, selectedOrdenId]
   );
+
+  const ordenActivaBilledState = useMemo(() => {
+    if (!ordenActiva) {
+      return {
+        devsOrden: [] as DevolucionDia[],
+        billedItems: [] as PosOrdenItem[],
+        itemsInfo: [] as Array<{
+          it: PosOrdenItem;
+          matchedDevs: DevolucionDia[];
+          cantDevuelta: number;
+          valorDevuelto: number;
+          devueltoCompleto: boolean;
+          restanteDevolucion: number;
+        }>,
+        hasReturnableUnits: false,
+      };
+    }
+    const devsOrden = devolucionesPorOrden.get(ordenActiva.id) || [];
+    const billedItems = getBilledTicketItems(ordenActiva, devsOrden);
+    const unlinkedUsed = new Set<string>();
+    const itemsInfo = billedItems.map((it) => {
+      const linkedDevs = devsOrden.filter((d) => d.item_id === it.id);
+      const matchedDevs = [...linkedDevs];
+      let cantDevuelta = linkedDevs.reduce((a, d) => a + Number(d.cantidad_devuelta || 0), 0);
+      let valorDevuelto = linkedDevs.reduce((a, d) => a + Number(d.valor_devuelto || 0), 0);
+
+      if (cantDevuelta < it.cantidad) {
+        for (const d of devsOrden) {
+          if (!d.item_id && !unlinkedUsed.has(d.id) && d.nombre_producto === it.nombre_producto) {
+            unlinkedUsed.add(d.id);
+            matchedDevs.push(d);
+            cantDevuelta += Number(d.cantidad_devuelta || 0);
+            valorDevuelto += Number(d.valor_devuelto || 0);
+            if (cantDevuelta >= it.cantidad) break;
+          }
+        }
+      }
+      const devueltoCompleto = cantDevuelta >= Number(it.cantidad || 1);
+      const restanteDevolucion = Math.max(0, Number(it.cantidad || 1) - cantDevuelta);
+      return { it, matchedDevs, cantDevuelta, valorDevuelto, devueltoCompleto, restanteDevolucion };
+    });
+    const hasReturnableUnits = itemsInfo.some((x) => x.restanteDevolucion > 0);
+    return { devsOrden, billedItems, itemsInfo, hasReturnableUnits };
+  }, [ordenActiva, devolucionesPorOrden]);
 
   const activeFiltersCount = useMemo(() => {
     let count = 0;
@@ -373,17 +449,21 @@ export default function PosSalesHistoryView({
   const submittingReturnRef = useRef(false);
 
   const handleConfirmReturn = async () => {
-    if (!ordenActiva || submittingReturnRef.current) return;
+    if (!ordenActiva || submittingReturnRef.current || devAfectaCosto === null) return;
     submittingReturnRef.current = true;
     try {
+      const normalizedAmount = normalizeReturnManualAmount(devValorManual);
       if (devFullTicket) {
         await onDevolverTicketCompleto({
           orden_id: ordenActiva.id,
-          valor_devuelto_manual: Math.max(0, Math.round(devValorManual)),
+          valor_devuelto_manual: normalizedAmount,
+          afecta_costo: devAfectaCosto,
           metodo_reembolso: 'EFECTIVO',
           motivo: devMotivo,
         });
         setDevFullTicket(false);
+        setDevAfectaCosto(null);
+        setManualAmountTouched(false);
         return;
       }
       if (!devItem) return;
@@ -391,11 +471,14 @@ export default function PosSalesHistoryView({
         orden_id: ordenActiva.id,
         item_id: devItem.id,
         cantidad_devuelta: devCantidad,
-        valor_devuelto_manual: Math.max(0, Math.round(devValorManual)),
+        valor_devuelto_manual: normalizedAmount,
+        afecta_costo: devAfectaCosto,
         metodo_reembolso: 'EFECTIVO',
         motivo: devMotivo,
       });
       setDevItem(null);
+      setDevAfectaCosto(null);
+      setManualAmountTouched(false);
     } finally {
       submittingReturnRef.current = false;
     }
@@ -529,7 +612,13 @@ export default function PosSalesHistoryView({
                       scopeLabel,
                       impresoPor: cajeroActualNombre,
                       cajaActual: currentCajaNombre,
-                      ordenes: targetOrdenes,
+                      ordenes: targetOrdenes.map((o) => ({
+                        ...o,
+                        items: getBilledTicketItems(
+                          o,
+                          targetDevs.filter((d) => d.orden_id === o.id)
+                        ),
+                      })),
                       devoluciones: targetDevs,
                       sesiones: sesionesHoy,
                     };
@@ -793,6 +882,11 @@ export default function PosSalesHistoryView({
                       <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-zinc-900 text-white">
                         {ordenActiva.metodo_pago}
                       </span>
+                      {ordenActiva.estado === 'ANULADA' && (
+                        <span className="px-2.5 py-0.5 rounded-md text-xs font-extrabold bg-red-100 text-red-800 border border-red-300">
+                          ANULADO POST-PAGO
+                        </span>
+                      )}
                       {ordenActiva.origen_pedido === 'CRM' && (
                         <span className="px-2.5 py-0.5 rounded-md text-xs font-extrabold bg-indigo-100 text-indigo-900 border border-indigo-300">
                           CRM{ordenActiva.crm_usuario_nombre ? ` · Gestor: ${ordenActiva.crm_usuario_nombre}` : ''}
@@ -827,7 +921,7 @@ export default function PosSalesHistoryView({
                     <button
                       ref={detailReprintBtnRef}
                       type="button"
-                      onClick={() => void onReimprimirOrden(ordenActiva)}
+                      onClick={() => void onReimprimirOrden({ ...ordenActiva, items: ordenActivaBilledState.billedItems })}
                       className="px-3 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-bold text-zinc-800 flex items-center gap-1.5 cursor-pointer"
                     >
                       <Printer className="w-4 h-4" />
@@ -850,27 +944,36 @@ export default function PosSalesHistoryView({
                       </button>
                     )}
                     {ordenActiva.metodo_pago !== 'CONSUMO_INTERNO' && !isReadOnlyOtherCaja && ordenActiva.estado !== 'ANULADA' && (
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() => {
-                          const yaDev = (devolucionesPorOrden.get(ordenActiva.id) || []).reduce(
-                            (acc, d) => acc + Number(d.valor_devuelto || 0),
-                            0
-                          );
-                          const saldoDev = roundToColombianCash50(
-                            Math.max(0, Math.round(Number(ordenActiva.gran_total || 0) - yaDev))
-                          ).rounded;
-                          setDevItem(null);
-                          setDevFullTicket(true);
-                          setDevValorManual(saldoDev);
-                          setDevMotivo('Devolución completa de ticket');
-                        }}
-                        className="px-3 py-2 border border-rose-300 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-800 flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <RotateCcw className="w-4 h-4" />
-                        Devolver Ticket Completo
-                      </button>
+                      ordenActiva.estado === 'DEVUELTA' ||
+                      (ordenActivaBilledState.billedItems.length > 0 && !ordenActivaBilledState.hasReturnableUnits) ? (
+                        <span className="px-3 py-2 border border-rose-200 bg-rose-100 text-xs font-bold text-rose-800 flex items-center gap-1.5">
+                          ✓ Ticket Devuelto
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => {
+                            const yaDev = (devolucionesPorOrden.get(ordenActiva.id) || []).reduce(
+                              (acc, d) => acc + Number(d.valor_devuelto || 0),
+                              0
+                            );
+                            const saldoDev = roundToColombianCash50(
+                              Math.max(0, Math.round(Number(ordenActiva.gran_total || 0) - yaDev))
+                            ).rounded;
+                            setDevItem(null);
+                            setDevFullTicket(true);
+                            setDevValorManual(saldoDev);
+                            setManualAmountTouched(false);
+                            setDevAfectaCosto(null);
+                            setDevMotivo('Devolución completa de ticket');
+                          }}
+                          className="px-3 py-2 border border-rose-300 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-800 flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                          Devolver Ticket Completo
+                        </button>
+                      )
                     )}
                     <button
                       type="button"
@@ -932,35 +1035,18 @@ export default function PosSalesHistoryView({
                 {/* Tabla de Productos del Ticket */}
                 <div className="flex-1 overflow-y-auto p-3 space-y-2">
                   {(() => {
-                    const devsOrden = devolucionesDia.filter((d) => d.orden_id === ordenActiva.id);
-                    const unlinkedUsed = new Set<string>();
+                    const { devsOrden, itemsInfo } = ordenActivaBilledState;
                     return (
                       <>
-                        {(ordenActiva.items || []).map((it) => {
-                          const linkedDevs = devsOrden.filter((d) => d.item_id === it.id);
-                          const matchedDevs = [...linkedDevs];
-                          let cantDevuelta = linkedDevs.reduce((a, d) => a + Number(d.cantidad_devuelta || 0), 0);
-                          let valorDevuelto = linkedDevs.reduce((a, d) => a + Number(d.valor_devuelto || 0), 0);
-
-                          if (cantDevuelta < it.cantidad) {
-                            for (const d of devsOrden) {
-                              if (!d.item_id && !unlinkedUsed.has(d.id) && d.nombre_producto === it.nombre_producto) {
-                                unlinkedUsed.add(d.id);
-                                matchedDevs.push(d);
-                                cantDevuelta += Number(d.cantidad_devuelta || 0);
-                                valorDevuelto += Number(d.valor_devuelto || 0);
-                                if (cantDevuelta >= it.cantidad) break;
-                              }
-                            }
-                          }
-                          const devueltoCompleto = cantDevuelta >= Number(it.cantidad || 1);
-                          const restanteDevolucion = Math.max(0, Number(it.cantidad || 1) - cantDevuelta);
+                        {itemsInfo.map(({ it, matchedDevs, cantDevuelta, valorDevuelto, devueltoCompleto, restanteDevolucion }) => {
+                          const isTicketDevuelto = ordenActiva.estado === 'DEVUELTA';
+                          const isItemFullyReturned = devueltoCompleto || isTicketDevuelto;
 
                           return (
                             <div
                               key={it.id}
                               className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
-                                cantDevuelta > 0
+                                cantDevuelta > 0 || isTicketDevuelto
                                   ? 'border-rose-300 bg-rose-50/70'
                                   : 'border-zinc-200 bg-white'
                               }`}
@@ -970,9 +1056,16 @@ export default function PosSalesHistoryView({
                                   <span className="font-bold text-sm text-zinc-900">
                                     {it.cantidad}x {it.nombre_producto}
                                   </span>
-                                  {cantDevuelta > 0 && (
+                                  {(cantDevuelta > 0 || isTicketDevuelto) && (
                                     <span className="px-2 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-800 text-[10.5px] font-extrabold uppercase tabular-nums">
-                                      DEVUELTO ({cantDevuelta}x · -{formatMoney(valorDevuelto)})
+                                      {cantDevuelta > 0
+                                        ? `DEVUELTO (${cantDevuelta}x · -${formatMoney(valorDevuelto)})`
+                                        : 'DEVUELTO'}
+                                    </span>
+                                  )}
+                                  {ordenActiva.estado === 'ANULADA' && (
+                                    <span className="px-2 py-0.5 rounded bg-red-100 border border-red-300 text-red-800 text-[10.5px] font-extrabold uppercase">
+                                      ANULADO POST-PAGO
                                     </span>
                                   )}
                                 </div>
@@ -983,9 +1076,13 @@ export default function PosSalesHistoryView({
                                 {matchedDevs.length > 0 && (
                                   <div className="mt-1 text-[11px] font-semibold text-rose-700">
                                     {matchedDevs
-                                      .map((d) => `${d.motivo || 'Devolución'} (${d.metodo_reembolso})`)
-                                      .join(' · ')}{' '}
-                                    · Registrado en Mermas
+                                      .map(
+                                        (d) =>
+                                          `${d.motivo || 'Devolución'} (${d.metodo_reembolso}) · ${
+                                            d.afecta_costo === false ? 'Sin afectar costo' : 'Registrado en Mermas'
+                                          }`
+                                      )
+                                      .join(' · ')}
                                   </div>
                                 )}
                                 {it.notas_comanda && (
@@ -995,7 +1092,7 @@ export default function PosSalesHistoryView({
                                 )}
                               </div>
                               {ordenActiva.metodo_pago !== 'CONSUMO_INTERNO' && !isReadOnlyOtherCaja && ordenActiva.estado !== 'ANULADA' && (
-                                devueltoCompleto ? (
+                                isItemFullyReturned ? (
                                   <span className="px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-100 text-[11px] font-bold text-rose-800 shrink-0">
                                     ✓ Devuelto
                                   </span>
@@ -1009,6 +1106,8 @@ export default function PosSalesHistoryView({
                                       setDevValorManual(
                                         roundToColombianCash50(Math.round(restanteDevolucion * Number(it.precio_unitario || 0))).rounded
                                       );
+                                      setManualAmountTouched(false);
+                                      setDevAfectaCosto(null);
                                       setDevMotivo('Devolución de producto');
                                     }}
                                     className="px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 flex items-center gap-1.5 cursor-pointer shrink-0"
@@ -1025,7 +1124,7 @@ export default function PosSalesHistoryView({
                         {devsOrden.length > 0 && (
                           <div className="pt-2">
                             <div className="text-[11px] font-bold uppercase tracking-wider text-rose-700 mb-1.5">
-                              Insumos / Platos Devueltos ({devsOrden.length}) · Enviados a Mermas
+                              Insumos / Platos Devueltos ({devsOrden.length})
                             </div>
                             <div className="space-y-1.5">
                               {devsOrden.map((d) => (
@@ -1039,6 +1138,7 @@ export default function PosSalesHistoryView({
                                     </div>
                                     <div className="text-[11px] text-rose-700">
                                       {d.motivo || 'Devolución'} · Reembolso: {d.metodo_reembolso} ·{' '}
+                                      {d.afecta_costo === false ? 'Sin afectar costo' : 'Costo/Merma'} ·{' '}
                                       {formatColombiaTime(d.created_at)}
                                     </div>
                                   </div>
@@ -1181,7 +1281,9 @@ export default function PosSalesHistoryView({
                   </div>
                   {c.observaciones && <p className="text-xs text-zinc-600">{c.observaciones}</p>}
                   <p className="text-xs text-zinc-500">
-                    {(c.items || []).map((i) => `${i.cantidad}x ${i.nombre_producto}`).join(', ')}
+                    {getBilledTicketItems(c, devolucionesPorOrden.get(c.id) || [])
+                      .map((i) => `${i.cantidad}x ${i.nombre_producto}`)
+                      .join(', ')}
                   </p>
                 </div>
                 <div className="text-right shrink-0">
@@ -1326,6 +1428,8 @@ export default function PosSalesHistoryView({
                 onClick={() => {
                   setDevItem(null);
                   setDevFullTicket(false);
+                  setDevAfectaCosto(null);
+                  setManualAmountTouched(false);
                 }}
                 className="p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
               >
@@ -1344,7 +1448,10 @@ export default function PosSalesHistoryView({
               </div>
               <CurrencyInput
                 value={devValorManual}
-                onValueChange={(num) => setDevValorManual(num)}
+                onValueChange={(num) => {
+                  setManualAmountTouched(true);
+                  setDevValorManual(num);
+                }}
                 allowEmpty={false}
                 className="w-full px-3 py-2 border border-rose-300 focus:border-rose-700 rounded-xl text-xl font-black tabular-nums text-rose-950 bg-white outline-none"
               />
@@ -1363,14 +1470,48 @@ export default function PosSalesHistoryView({
                   onChange={(e) => {
                     const nextCant = Math.max(1, Math.min(Number(devItem.cantidad || 1), Number(e.target.value || 1)));
                     setDevCantidad(nextCant);
-                    setDevValorManual(
-                      roundToColombianCash50(Math.round(nextCant * Number(devItem.precio_unitario || 0))).rounded
-                    );
+                    if (!manualAmountTouched) {
+                      setDevValorManual(
+                        roundToColombianCash50(Math.round(nextCant * Number(devItem.precio_unitario || 0))).rounded
+                      );
+                    }
                   }}
                   className="w-full px-3 py-2 border border-zinc-300 rounded-xl text-sm font-bold"
                 />
               </div>
             )}
+
+            <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200 space-y-2">
+              <div className="text-xs font-extrabold text-zinc-900">
+                ¿Registrar esta devolución en el costo (merma)? *
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  aria-pressed={devAfectaCosto === true}
+                  onClick={() => setDevAfectaCosto(true)}
+                  className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                    devAfectaCosto === true
+                      ? 'bg-rose-600 border-rose-700 text-white'
+                      : 'bg-white border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                  }`}
+                >
+                  Sí, llevar a costo/merma
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={devAfectaCosto === false}
+                  onClick={() => setDevAfectaCosto(false)}
+                  className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                    devAfectaCosto === false
+                      ? 'bg-emerald-600 border-emerald-700 text-white'
+                      : 'bg-white border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                  }`}
+                >
+                  No, no afectar costo
+                </button>
+              </div>
+            </div>
 
             <div>
               <label className="block text-xs font-bold text-zinc-700 mb-1">Motivo de Devolución</label>
@@ -1388,6 +1529,8 @@ export default function PosSalesHistoryView({
                 onClick={() => {
                   setDevItem(null);
                   setDevFullTicket(false);
+                  setDevAfectaCosto(null);
+                  setManualAmountTouched(false);
                 }}
                 className="px-4 py-2.5 rounded-xl border border-zinc-300 text-xs font-bold text-zinc-700 cursor-pointer"
               >
@@ -1395,9 +1538,9 @@ export default function PosSalesHistoryView({
               </button>
               <button
                 type="button"
-                disabled={busyAction}
+                disabled={busyAction || devAfectaCosto === null}
                 onClick={() => void handleConfirmReturn()}
-                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 Confirmar Devolución

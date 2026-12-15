@@ -16,9 +16,15 @@ import { getContiguousTableAnalysis, getOrdenMesaNumeros } from '@/lib/posContig
 import { evaluateCheckoutLock, hashWaiterPin, isComanderoActionAllowed } from '@/lib/posMultiTerminal';
 import { resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
 import {
+  normalizeEmpresaConfig,
+  normalizeOpcionesPrincipioDetalle,
+  normalizeOpcionesSopaMenu,
+} from '@/lib/empresaConfig';
+import {
   applyPurchaseToCatalogAndKardex,
   registrarMermaPorCancelacionComandada,
 } from '@/services/kardexService';
+import { buildPosReturnRpcPayload } from '@/lib/posReturnsEngine';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -470,15 +476,26 @@ export async function GET(request: Request) {
       creditosMovs = credHoy || [];
     }
 
-    const ordenesEnriquecidas = ordenesFinal.map((o: any) => ({
-      ...o,
-      items: Array.isArray(o.items)
+    const devItemIds = new Set(
+      (devolucionesDia || []).map((d: any) => d?.item_id).filter(Boolean)
+    );
+
+    const ordenesEnriquecidas = ordenesFinal.map((o: any) => {
+      const sortedItems = Array.isArray(o.items)
         ? [...o.items].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
-        : [],
-      pagos_detalle: Array.isArray(o.pagos_detalle)
-        ? [...o.pagos_detalle].sort((a, b) => Number(a.numero_pago || 0) - Number(b.numero_pago || 0))
-        : [],
-    }));
+        : [];
+      const items =
+        o.estado === 'FACTURADA' || o.estado === 'DEVUELTA'
+          ? sortedItems.filter((it: any) => it.estado_comanda !== 'ANULADO' || devItemIds.has(it.id))
+          : sortedItems;
+      return {
+        ...o,
+        items,
+        pagos_detalle: Array.isArray(o.pagos_detalle)
+          ? [...o.pagos_detalle].sort((a, b) => Number(a.numero_pago || 0) - Number(b.numero_pago || 0))
+          : [],
+      };
+    });
 
     const ordenById = new Map<string, any>();
     for (const o of ordenesEnriquecidas) {
@@ -1002,6 +1019,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+
     if (action === 'LIBERAR_ORDEN_COBRO') {
       const { orden_id } = body;
       if (orden_id) {
@@ -1013,6 +1031,7 @@ export async function POST(request: NextRequest) {
       }
       return NextResponse.json({ success: true });
     }
+
 
     if (action === 'CAMBIAR_ESTADO_MANUAL_MESA') {
       const { data: rpcRes, error: rpcErr } = await supabase.rpc(
@@ -1112,7 +1131,8 @@ export async function POST(request: NextRequest) {
       let resolvedPermissions: CargoPermissions | undefined;
       let authToken: string | undefined;
 
-      const effectiveCashierPass = cashierPass || (isAlreadyBoundToThisDevice ? '' : rawPass);
+      const effectiveCashierPass =
+        cashierPass || (isAlreadyBoundToThisDevice || Boolean(reqSession) ? '' : rawPass);
 
       if (rawUser && effectiveCashierPass) {
         const [{ data: dbCandidates }, { data: cargosData }] = await Promise.all([
@@ -1184,8 +1204,23 @@ export async function POST(request: NextRequest) {
           permissions: resolvedPermissions,
         });
       } else if (targetCajaRow && reqSession) {
+        const sessionPerms = resolveEffectivePermissions({
+          username: reqSession.username,
+          role: reqRole,
+          cargoArea: reqSession.cargo,
+          cargoRecord: reqSession.permissions,
+        });
+        if (!sessionPerms.acceso_pos_caja && !sessionPerms.acceso_admin_total) {
+          return NextResponse.json(
+            { success: false, error: 'Tu cargo no tiene permiso para abrir turno en Caja POS.' },
+            { status: 403 }
+          );
+        }
         resolvedCajeroNombre = reqSession.name || effectiveCajaNombre;
         resolvedUsername = reqSession.username || resolvedUsername;
+        resolvedRole = reqRole ?? normalizeSystemRole(reqSession.role, reqSession.username);
+        resolvedCargo = reqSession.cargo || resolvedCargo;
+        resolvedPermissions = sessionPerms;
       } else {
         return NextResponse.json(
           { success: false, error: 'Ingresa usuario y contraseña del cajero para abrir el turno.' },
@@ -1278,10 +1313,40 @@ export async function POST(request: NextRequest) {
           });
         } catch {}
       }
+      const rpcItems = Array.isArray(rpcRes?.items) ? (rpcRes.items as Array<Record<string, unknown>>) : [];
+      const payloadItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
+      const zeroMenuItemIds = payloadItems
+        .filter((pi) => {
+          if (Number(pi.precio_unitario ?? 0) !== 0) return false;
+          const comps = Array.isArray(pi.componentes_compuesto)
+            ? (pi.componentes_compuesto as Array<{ grupo?: string; opcion?: string }>)
+            : [];
+          return comps.some(
+            (c) => c?.grupo === 'MENU_ROL' && (c?.opcion === 'PRINCIPIO' || c?.opcion === 'SOPA')
+          );
+        })
+        .map((pi) => String(pi.id || '').trim())
+        .filter(Boolean);
+
+      let finalOrden = rpcRes?.orden || null;
+      let finalItems = rpcItems;
+      if (zeroMenuItemIds.length > 0 && rpcRes?.orden?.id) {
+        await supabase
+          .from('pos_orden_items')
+          .update({ precio_unitario: 0, subtotal: 0, impuesto_valor: 0 })
+          .in('id', zeroMenuItemIds)
+          .eq('orden_id', rpcRes.orden.id);
+        const updated = await recalcularTotalesOrden(String(rpcRes.orden.id));
+        if (updated) {
+          finalOrden = updated.orden || finalOrden;
+          finalItems = updated.items || finalItems;
+        }
+      }
+
       return NextResponse.json({
         success: true,
-        orden: rpcRes?.orden || null,
-        items: rpcRes?.items || [],
+        orden: finalOrden,
+        items: finalItems,
       });
     }
 
@@ -1639,6 +1704,7 @@ export async function POST(request: NextRequest) {
       if (errDel) throw errDel;
       return NextResponse.json({ success: true });
     }
+
 
     // 7. Facturar / Cobrar Orden (RPC ACID + Idempotente + Stock Atómico + Impuestos Reales)
     if (action === 'FACTURAR_ORDEN') {
@@ -2305,6 +2371,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+
     // 12. Registrar Abono a Crédito de Cliente (Libro Mayor)
     if (action === 'REGISTRAR_ABONO_CREDITO') {
       const { cliente_nombre, cliente_telefono = '', monto, metodo_pago = 'EFECTIVO', observaciones = '' } = body;
@@ -2333,69 +2400,40 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, abono });
     }
 
-    // 13. Devolución Post-Factura (RPC ACID + Anti sobre-devolución + reintegro stock + PIN supervisor)
+    // 13. Devolución Post-Factura (RPC ACID + Anti sobre-devolución + Costo/Merma vs Reintegro Stock + PIN supervisor)
     if (action === 'DEVOLVER_ITEM_FACTURADO') {
       const auth = await requireSupervisor();
       if (!auth.ok) return auth.response;
-      const { orden_id, item_id, cantidad_devuelta = 1, motivo = '' } = body;
+      const { orden_id, item_id } = body;
       if (!orden_id || !item_id) {
         return NextResponse.json({ success: false, error: 'orden_id e item_id son requeridos' }, { status: 400 });
       }
+      const rpcPayload = buildPosReturnRpcPayload(body, {
+        es_ticket_completo: false,
+        fecha: todayStr,
+        caja_nombre: cajaNombre,
+        cajero_nombre: cajeroNombre,
+      });
       const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_devolver_item_o_ticket', {
-        p_payload: {
-          ...body,
-          metodo_reembolso: 'EFECTIVO',
-          es_ticket_completo: false,
-          fecha: todayStr,
-          caja_nombre: cajaNombre,
-          cajero_nombre: cajeroNombre,
-        },
+        p_payload: rpcPayload,
       });
       if (rpcErr) throw rpcErr;
 
-      // Registrar automáticamente el ítem devuelto como MERMA en la Hoja de Costeo Diario de la misma fecha
-      try {
-        const [{ data: ordRow }, { data: itemRow }] = await Promise.all([
-          supabase.from('pos_ordenes').select('consecutivo').eq('id', orden_id).maybeSingle(),
-          supabase
-            .from('pos_orden_items')
-            .select('producto_id, nombre_producto, categoria, unidad, precio_unitario')
-            .eq('id', item_id)
-            .maybeSingle(),
-        ]);
-        if (itemRow) {
-          let costoUnit = Math.max(0, Math.round(Number(itemRow.precio_unitario || 0)));
-          if (itemRow.producto_id) {
-            const { data: prodRow } = await supabase
-              .from('productos_venta')
-              .select('costo_unitario')
-              .eq('id', itemRow.producto_id)
-              .maybeSingle();
-            if (prodRow && Number(prodRow.costo_unitario || 0) > 0) {
-              costoUnit = Math.round(Number(prodRow.costo_unitario));
-            }
-          }
-          const cantNum = Math.max(0.01, Number(cantidad_devuelta || 1));
-          const consec = ordRow?.consecutivo || String(orden_id).slice(0, 8);
-          await supabase.from('registros_costeo_cocina').insert({
-            fecha: todayStr,
-            tipo: 'MERMA',
-            nombre_insumo: itemRow.nombre_producto,
-            categoria: itemRow.categoria || 'Mermas por Devolución POS',
-            cantidad: cantNum,
-            unidad: itemRow.unidad || 'Und',
-            costo_unitario: costoUnit,
-            valor_total: Math.round(cantNum * costoUnit),
-            observaciones: `Devolución POS (${consec}) · ${String(motivo || '').trim() || 'Devolución en caja'}`,
-          });
+      if (rpcPayload.afecta_costo === true) {
+        try {
           await supabase.rpc('rpc_sync_costeo_diario', { p_fecha: todayStr });
+        } catch (mermaErr) {
+          console.warn('[POS->Costeo] Error sincronizando costeo diario tras devolución:', mermaErr);
         }
-      } catch (mermaErr) {
-        console.warn('[POS->Costeo] Error registrando merma por devolución:', mermaErr);
       }
 
       invalidateVentasCache();
-      return NextResponse.json({ success: true, devolucion: rpcRes?.devolucion || null });
+      return NextResponse.json({
+        success: true,
+        totalDevuelto: Number(rpcRes?.totalDevuelto ?? 0),
+        afectaCosto: Boolean(rpcRes?.afectaCosto ?? rpcPayload.afecta_costo),
+        devolucion: rpcRes?.devolucion || null,
+      });
     }
 
     // 14. Actualizar Cantidad / Precio Especial / Mayoreo (F11) sobre ítem abierto
@@ -2511,92 +2549,111 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+
+    // 15C-bis. Aplicar recargo automático de Menú del Día (ej. Sancocho domingo) sobre la proteína
+    if (action === 'APLICAR_RECARGO_MENU_DIA') {
+      const { orden_id, item_id, menu_group_id, recargo } = body;
+      const recargoNum = Math.round(Number(recargo || 0));
+      if (!orden_id || recargoNum <= 0 || recargoNum > 20000) {
+        return NextResponse.json({ success: false, error: 'Parámetros de recargo inválidos' }, { status: 400 });
+      }
+
+      let targetItem: Record<string, unknown> | null = null;
+      if (item_id) {
+        const { data } = await supabase
+          .from('pos_orden_items')
+          .select('id, orden_id, cantidad, precio_unitario, tarifa_impuesto, componentes_compuesto')
+          .eq('id', item_id)
+          .eq('orden_id', orden_id)
+          .maybeSingle();
+        if (data) targetItem = data as Record<string, unknown>;
+      }
+      if (!targetItem && menu_group_id) {
+        const { data: ordItems } = await supabase
+          .from('pos_orden_items')
+          .select('id, orden_id, cantidad, precio_unitario, tarifa_impuesto, componentes_compuesto')
+          .eq('orden_id', orden_id)
+          .neq('estado_comanda', 'ANULADO');
+        targetItem =
+          (ordItems || []).find((it: Record<string, unknown>) => {
+            const comps = Array.isArray(it.componentes_compuesto)
+              ? (it.componentes_compuesto as Array<{ grupo?: string; opcion?: string }>)
+              : [];
+            return (
+              comps.some((c) => c?.grupo === 'MENU_GRUPO' && c?.opcion === menu_group_id) &&
+              comps.some((c) => c?.grupo === 'MENU_ROL' && c?.opcion === 'PROTEINA')
+            );
+          }) || null;
+      }
+
+      if (!targetItem) {
+        return NextResponse.json({ success: false, error: 'Ítem proteína de Menú del Día no encontrado' }, { status: 404 });
+      }
+
+      const comps = Array.isArray(targetItem.componentes_compuesto)
+        ? (targetItem.componentes_compuesto as Array<{ grupo?: string; opcion?: string }>)
+        : [];
+      const isMenuDia = comps.some((c) => c?.grupo === 'ORIGEN' && c?.opcion === 'MENU_DIA');
+      if (!isMenuDia) {
+        return NextResponse.json({ success: false, error: 'El ítem no pertenece al flujo Menú del Día' }, { status: 403 });
+      }
+
+      const cantidadNum = Math.max(0.01, Number(targetItem.cantidad || 1));
+      const nuevoPrecio = Math.max(0, Math.round(Number(targetItem.precio_unitario || 0)) + recargoNum);
+      const nuevoSubtotal = Math.round(cantidadNum * nuevoPrecio);
+      const tarifa = Number(targetItem.tarifa_impuesto ?? 8);
+      const nuevoImpuesto =
+        tarifa > 0 ? Math.max(0, nuevoSubtotal - Math.round(nuevoSubtotal / (1 + tarifa / 100))) : 0;
+
+      const { error: updErr } = await supabase
+        .from('pos_orden_items')
+        .update({
+          precio_unitario: nuevoPrecio,
+          subtotal: nuevoSubtotal,
+          impuesto_valor: nuevoImpuesto,
+        })
+        .eq('id', String(targetItem.id));
+      if (updErr) throw updErr;
+
+      const updated = await recalcularTotalesOrden(orden_id);
+      return NextResponse.json({ success: true, ...(updated || {}) });
+    }
+
     // 15D. Devolución completa de un ticket facturado (RPC ACID + PIN supervisor)
     if (action === 'DEVOLVER_TICKET_COMPLETO') {
       const auth = await requireSupervisor();
       if (!auth.ok) return auth.response;
-      const { orden_id, motivo = '' } = body;
+      const { orden_id } = body;
       if (!orden_id) {
         return NextResponse.json({ success: false, error: 'orden_id requerido' }, { status: 400 });
       }
-      const [{ data: ordRow }, { data: itemsActivosOrd }, { data: devsPrevias }] = await Promise.all([
-        supabase.from('pos_ordenes').select('consecutivo').eq('id', orden_id).maybeSingle(),
-        supabase
-          .from('pos_orden_items')
-          .select('id, producto_id, nombre_producto, categoria, unidad, cantidad, precio_unitario')
-          .eq('orden_id', orden_id)
-          .neq('estado_comanda', 'ANULADO'),
-        supabase
-          .from('pos_devoluciones')
-          .select('item_id, nombre_producto, cantidad_devuelta')
-          .eq('orden_id', orden_id),
-      ]);
+      const rpcPayload = buildPosReturnRpcPayload(body, {
+        es_ticket_completo: true,
+        fecha: todayStr,
+        caja_nombre: cajaNombre,
+        cajero_nombre: cajeroNombre,
+      });
 
       const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_devolver_item_o_ticket', {
-        p_payload: {
-          ...body,
-          metodo_reembolso: 'EFECTIVO',
-          es_ticket_completo: true,
-          fecha: todayStr,
-          caja_nombre: cajaNombre,
-          cajero_nombre: cajeroNombre,
-        },
+        p_payload: rpcPayload,
       });
       if (rpcErr) throw rpcErr;
 
-      // Registrar todos los ítems restantes devueltos como MERMA en Hoja de Costeo Diario
-      try {
-        const itemsList = itemsActivosOrd || [];
-        if (itemsList.length > 0) {
-          const prodIds = Array.from(new Set(itemsList.map((i: any) => i.producto_id).filter(Boolean)));
-          const costoMap = new Map<string, number>();
-          if (prodIds.length > 0) {
-            const { data: prods } = await supabase
-              .from('productos_venta')
-              .select('id, costo_unitario')
-              .in('id', prodIds);
-            for (const p of prods || []) {
-              if (Number(p.costo_unitario || 0) > 0) costoMap.set(p.id, Math.round(Number(p.costo_unitario)));
-            }
-          }
-          const devByItemId = new Map<string, number>();
-          for (const d of devsPrevias || []) {
-            if (d.item_id) {
-              devByItemId.set(d.item_id, (devByItemId.get(d.item_id) || 0) + Number(d.cantidad_devuelta || 0));
-            }
-          }
-          const consec = ordRow?.consecutivo || String(orden_id).slice(0, 8);
-          const mermaRows = itemsList
-            .map((it: any) => {
-              const yaDev = devByItemId.get(it.id) || 0;
-              const restante = Math.max(0, Number(it.cantidad || 0) - yaDev);
-              if (restante <= 0) return null;
-              const costoUnit = (it.producto_id && costoMap.get(it.producto_id)) || Math.max(0, Math.round(Number(it.precio_unitario || 0)));
-              return {
-                fecha: todayStr,
-                tipo: 'MERMA',
-                nombre_insumo: it.nombre_producto,
-                categoria: it.categoria || 'Mermas por Devolución POS',
-                cantidad: restante,
-                unidad: it.unidad || 'Und',
-                costo_unitario: costoUnit,
-                valor_total: Math.round(restante * costoUnit),
-                observaciones: `Devolución total POS (${consec}) · ${String(motivo || '').trim() || 'Ticket devuelto'}`,
-              };
-            })
-            .filter((r): r is NonNullable<typeof r> => r !== null);
-          if (mermaRows.length > 0) {
-            await supabase.from('registros_costeo_cocina').insert(mermaRows);
-            await supabase.rpc('rpc_sync_costeo_diario', { p_fecha: todayStr });
-          }
+      if (rpcPayload.afecta_costo === true) {
+        try {
+          await supabase.rpc('rpc_sync_costeo_diario', { p_fecha: todayStr });
+        } catch (mermaErr) {
+          console.warn('[POS->Costeo] Error sincronizando costeo diario tras devolución total:', mermaErr);
         }
-      } catch (mermaErr) {
-        console.warn('[POS->Costeo] Error registrando merma por devolución total:', mermaErr);
       }
 
       invalidateVentasCache();
       await recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
-      return NextResponse.json({ success: true, totalDevuelto: Number(rpcRes?.totalDevuelto || 0) });
+      return NextResponse.json({
+        success: true,
+        totalDevuelto: Number(rpcRes?.totalDevuelto ?? 0),
+        afectaCosto: Boolean(rpcRes?.afectaCosto ?? rpcPayload.afecta_costo),
+      });
     }
 
     // 15D-bis. Anulación directa de ticket facturado (exclusivo Eliana/Arturo/Jackeline, sin merma, sin costeo, sin reembolso efectivo ni apertura de cajón)
@@ -2989,6 +3046,7 @@ export async function POST(request: NextRequest) {
       if (error) throw error;
       return NextResponse.json({ success: true });
     }
+
 
     // 17. Entradas, Mermas y Conteo Físico de Inventario desde F4 Inventario (Solo ADMIN / GESTOR)
     if (action === 'AJUSTAR_INVENTARIO_POS') {
@@ -3413,6 +3471,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+
     // 20B. Configurar sugerencias del Menú del Día en productos_venta (Proteína, Principio, Sopa)
     if (action === 'GUARDAR_SUGERENCIA_MENU_DIA') {
       const denied = requireManagerRole();
@@ -3441,6 +3500,55 @@ export async function POST(request: NextRequest) {
       }
       return NextResponse.json({ success: true });
     }
+
+    // 20C. Guardar opciones rápidas de Menú del Día (Principios con recargo y Sopas con recargo) en empresa_config
+    if (action === 'GUARDAR_OPCIONES_MENU_DIA') {
+      const denied = requireManagerRole();
+      if (denied) return denied;
+      const hasPrincipioDetalles = Object.prototype.hasOwnProperty.call(body, 'opciones_principio_detalles');
+      const hasPrincipio = Object.prototype.hasOwnProperty.call(body, 'opciones_principio_menu');
+      const hasSopa = Object.prototype.hasOwnProperty.call(body, 'opciones_sopa_menu');
+
+      if (!hasPrincipioDetalles && !hasPrincipio && !hasSopa) {
+        return NextResponse.json(
+          { success: false, error: 'Se requiere opciones_principio_detalles, opciones_principio_menu u opciones_sopa_menu.' },
+          { status: 400 }
+        );
+      }
+
+      const patch: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      };
+      if (hasPrincipioDetalles) {
+        const detalles = normalizeOpcionesPrincipioDetalle(body.opciones_principio_detalles);
+        patch.opciones_principio_detalles = detalles;
+        patch.opciones_principio_menu = detalles.map((d) => d.nombre);
+      } else if (hasPrincipio) {
+        const detalles = normalizeOpcionesPrincipioDetalle(null, body.opciones_principio_menu);
+        patch.opciones_principio_detalles = detalles;
+        patch.opciones_principio_menu = detalles.map((d) => d.nombre);
+      }
+      if (hasSopa) {
+        patch.opciones_sopa_menu = normalizeOpcionesSopaMenu(body.opciones_sopa_menu);
+      }
+
+      const { data: updatedEmpresa, error: empErr } = await supabase
+        .from('empresa_config')
+        .update(patch)
+        .eq('id', 1)
+        .select('*')
+        .single();
+
+      if (empErr) {
+        return NextResponse.json({ success: false, error: empErr.message }, { status: 500 });
+      }
+
+      return NextResponse.json({
+        success: true,
+        empresa: normalizeEmpresaConfig(updatedEmpresa),
+      });
+    }
+
 
     // 21. Cola de Impresión Remota (para Comanderos vía 4G / Nube)
     if (action === 'ENCOLAR_IMPRESION_COMANDA') {
@@ -3493,7 +3601,7 @@ export async function POST(request: NextRequest) {
     if (action === 'SYNC_OUTBOX_BATCH') {
       const ops = Array.isArray(body.ops) ? body.ops.slice(0, 25) : [];
       const ackedOpIds: string[] = [];
-      const failedOps: Array<{ op_id: string; error: string }> = [];
+      const failedOps: Array<{ op_id: string; status?: number; error: string }> = [];
       const idMap: Record<string, string> = {};
 
       const internalUrl = request.url;
@@ -3531,7 +3639,11 @@ export async function POST(request: NextRequest) {
               }
             }
           } else {
-            failedOps.push({ op_id: opId, error: String(subData?.error || `HTTP ${subRes.status}`) });
+            failedOps.push({
+              op_id: opId,
+              status: subRes.status,
+              error: String(subData?.error || `HTTP ${subRes.status}`),
+            });
           }
         } catch (batchErr: any) {
           failedOps.push({ op_id: opId, error: batchErr?.message || 'Error en lote outbox' });

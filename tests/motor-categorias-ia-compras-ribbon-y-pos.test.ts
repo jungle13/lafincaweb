@@ -27,6 +27,10 @@ const MOCK_FLAT: HierarchyFlatOption[] = [
     visible_en_pos: false,
     grupo_pos: null,
     categoria_par_caja_id: 'prin-costo-caja',
+    display_label: 'COSTO DIRECTO FACTURA PROVEEDOR -> Carnes y Proteínas',
+    activa: true,
+    tipo_control_inventario_sugerido: 'KARDEX_POS',
+    medida_sistema_sugerida: 'KGS',
   },
   {
     subcategoria_id: 'sub-carnes-caja',
@@ -41,6 +45,10 @@ const MOCK_FLAT: HierarchyFlatOption[] = [
     visible_en_pos: true,
     grupo_pos: 'INSUMOS_COSTOS',
     categoria_par_caja_id: null,
+    display_label: 'COSTO DIRECTO PAGADO EN CAJA -> Carnes y Proteínas',
+    activa: true,
+    tipo_control_inventario_sugerido: 'KARDEX_POS',
+    medida_sistema_sugerida: 'KGS',
   },
   {
     subcategoria_id: 'sub-aseo-fac',
@@ -55,6 +63,10 @@ const MOCK_FLAT: HierarchyFlatOption[] = [
     visible_en_pos: false,
     grupo_pos: null,
     categoria_par_caja_id: 'prin-gasto-caja',
+    display_label: 'GASTOS OPERATIVOS DEL RESTAURANTE FACTURA PROVEEDOR -> Limpieza y Aseo',
+    activa: true,
+    tipo_control_inventario_sugerido: 'SOLO_COSTO',
+    medida_sistema_sugerida: 'UNIDADES',
   },
   {
     subcategoria_id: 'sub-prestamo-caja',
@@ -69,6 +81,10 @@ const MOCK_FLAT: HierarchyFlatOption[] = [
     visible_en_pos: true,
     grupo_pos: 'PRESTAMOS_VALES',
     categoria_par_caja_id: null,
+    display_label: 'PRESTAMOS Y ANTICIPOS PAGADOS EN CAJA -> Vales y Préstamos a Empleados',
+    activa: true,
+    tipo_control_inventario_sugerido: 'SOLO_COSTO',
+    medida_sistema_sugerida: 'UNIDADES',
   },
 ];
 

@@ -1,5 +1,6 @@
 {
-  "appVersion": "2.3.1",
+  "appVersion": "2.3.2",
+  "androidApkUrl": "https://lafincaweb.vercel.app/api/pos/download-apk",
   "publishedAt": "2026-12-10",
   "releaseNotes": [
     "Menú del Día: 13 opciones rápidas de principio configurables por chips sin reinicios, selección fluida desde catálogo derecho y buscador inteligente sin doble cobro",
@@ -16,7 +17,7 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.3.1",
+      "version": "2.3.2",
       "updatedAt": "2026-12-10",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
       "changelog": "Menú del Día + modal 2D principio, pago mixto detallado, paridad puente comanderas, Probar Ticket por terminal y Mis Ventas + PDF."

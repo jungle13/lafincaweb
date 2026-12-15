@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import type { SystemRole } from '@/lib/authServer';
+import { clearDesktopAuthSession } from '@/lib/posApiClient';
 import { resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
 
 export interface AuthUser {
@@ -146,6 +147,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = async () => {
     setUser(null);
     try {
+      clearDesktopAuthSession();
       localStorage.removeItem(STORAGE_KEY);
       localStorage.removeItem('la_finca_auth_session');
       document.cookie = 'la_finca_session=; path=/; max-age=0; SameSite=Lax';

@@ -34,8 +34,8 @@ import type { PosMesa } from '@/components/pos/types';
 
 describe('ELIANA POS v1.9 — Motor Optimista <1ms, Escala Adaptativa y Navegación LIFO', () => {
   const sampleMesas: PosMesa[] = [
-    { id: 'm1', numero: 1, nombre: 'Mesa 1', zona: 'Salón', estado: 'LIBRE', orden_activa_id: null },
-    { id: 'm2', numero: 2, nombre: 'Mesa 2', zona: 'Salón', estado: 'LIBRE', orden_activa_id: null },
+    { id: 'm1', numero: 1, nombre: 'Mesa 1', zona: 'Salón', capacidad: 4, estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null },
+    { id: 'm2', numero: 2, nombre: 'Mesa 2', zona: 'Salón', capacidad: 4, estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null },
   ];
 
   test('1. generatePosUuid produce UUID v4 canónicos RFC4122 únicos', () => {
@@ -85,6 +85,7 @@ describe('ELIANA POS v1.9 — Motor Optimista <1ms, Escala Adaptativa y Navegaci
       cantidad: 1,
       unidad: 'Und',
       precio_unitario: 45000,
+      notas_comanda: null,
     });
     expect(added.ordenes[0].gran_total).toBe(45000);
 
@@ -112,6 +113,7 @@ describe('ELIANA POS v1.9 — Motor Optimista <1ms, Escala Adaptativa y Navegaci
       cantidad: 1,
       unidad: 'Und',
       precio_unitario: 12000,
+      notas_comanda: null,
     });
     const commanded = markOptimisticOrderCommanded(readded.ordenes, ord.id, 'Sin cilantro');
     expect(commanded[0].items?.[0].estado_comanda).toBe('COMANDADO');
@@ -139,6 +141,7 @@ describe('ELIANA POS v1.9 — Motor Optimista <1ms, Escala Adaptativa y Navegaci
       cantidad: 1,
       unidad: 'Und',
       precio_unitario: 38000,
+      notas_comanda: null,
     });
 
     const moved = moveOrChangeOptimisticOrderChannel({
@@ -169,6 +172,7 @@ describe('ELIANA POS v1.9 — Motor Optimista <1ms, Escala Adaptativa y Navegaci
       cantidad: 1,
       unidad: 'Und',
       precio_unitario: 8000,
+      notas_comanda: null,
     });
     const merged = mergeOptimisticOrders({
       ordenes: withItem2.ordenes,

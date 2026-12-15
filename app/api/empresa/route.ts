@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
-import { DEFAULT_EMPRESA_CONFIG, normalizeEmpresaConfig } from '@/lib/empresaConfig';
+import {
+  DEFAULT_EMPRESA_CONFIG,
+  normalizeEmpresaConfig,
+  normalizeOpcionesPrincipioDetalle,
+  normalizeOpcionesSopaMenu,
+} from '@/lib/empresaConfig';
 import { computeNitCheckDigit } from '@/lib/colombianTaxEngine';
 
 export const dynamic = 'force-dynamic';
@@ -34,13 +39,61 @@ export async function GET() {
   }
 }
 
-export async function PUT(req: NextRequest) {
+async function authenticateSession(req: NextRequest) {
+  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
+  const authHeader = req.headers.get('authorization');
+  const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
+  return verifyAuthToken(cookieToken || bearer || elianaHeader);
+}
+
+function normalizePrincipiosList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(raw.map((item: unknown) => String(item || '').trim()).filter(Boolean))
+  );
+}
+
+function buildMenuOptionsPatch(body: Record<string, unknown>): {
+  hasPrincipio: boolean;
+  hasSopa: boolean;
+  patch: Record<string, unknown>;
+} | null {
+  const hasPrincipioDetalles = Object.prototype.hasOwnProperty.call(body, 'opciones_principio_detalles');
+  const hasPrincipio = Object.prototype.hasOwnProperty.call(body, 'opciones_principio_menu');
+  const hasSopa = Object.prototype.hasOwnProperty.call(body, 'opciones_sopa_menu');
+  if (!hasPrincipioDetalles && !hasPrincipio && !hasSopa) return null;
+
+  const patch: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+  if (hasPrincipioDetalles) {
+    if (!Array.isArray(body.opciones_principio_detalles)) {
+      throw new Error('opciones_principio_detalles debe ser un arreglo.');
+    }
+    const detalles = normalizeOpcionesPrincipioDetalle(body.opciones_principio_detalles);
+    patch.opciones_principio_detalles = detalles;
+    patch.opciones_principio_menu = detalles.map((d) => d.nombre);
+  } else if (hasPrincipio) {
+    if (!Array.isArray(body.opciones_principio_menu)) {
+      throw new Error('opciones_principio_menu debe ser un arreglo.');
+    }
+    const detalles = normalizeOpcionesPrincipioDetalle(null, body.opciones_principio_menu);
+    patch.opciones_principio_detalles = detalles;
+    patch.opciones_principio_menu = detalles.map((d) => d.nombre);
+  }
+  if (hasSopa) {
+    if (!Array.isArray(body.opciones_sopa_menu)) {
+      throw new Error('opciones_sopa_menu debe ser un arreglo.');
+    }
+    patch.opciones_sopa_menu = normalizeOpcionesSopaMenu(body.opciones_sopa_menu);
+  }
+  return { hasPrincipio: hasPrincipio || hasPrincipioDetalles, hasSopa, patch };
+}
+
+export async function PATCH(req: NextRequest) {
   try {
-    const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-    const authHeader = req.headers.get('authorization');
-    const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-    const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
-    const session = await verifyAuthToken(cookieToken || bearer || elianaHeader);
+    const session = await authenticateSession(req);
     if (!session) {
       return NextResponse.json(
         { success: false, error: 'Sesión no autorizada para modificar la configuración.' },
@@ -48,41 +101,95 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    const body = await req.json();
-    const principiosList = Array.isArray(body?.opciones_principio_menu)
-      ? Array.from(
-          new Set(
-            body.opciones_principio_menu
-              .map((item: unknown) => String(item || '').trim())
-              .filter(Boolean)
-          )
-        )
-      : [];
+    const body = (await req.json()) as Record<string, unknown>;
+    let built: ReturnType<typeof buildMenuOptionsPatch>;
+    try {
+      built = buildMenuOptionsPatch(body);
+    } catch (validationErr: unknown) {
+      const msg = validationErr instanceof Error ? validationErr.message : 'Payload inválido';
+      return NextResponse.json({ success: false, error: msg }, { status: 400 });
+    }
+
+    if (!built) {
+      return NextResponse.json(
+        { success: false, error: 'Se requiere opciones_principio_menu u opciones_sopa_menu para PATCH parcial.' },
+        { status: 400 }
+      );
+    }
+
+    const supabase = getSupabase();
+    const { data, error } = await supabase
+      .from('empresa_config')
+      .update(built.patch)
+      .eq('id', 1)
+      .select('*')
+      .single();
+
+    if (error) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({
+      success: true,
+      empresa: normalizeEmpresaConfig(data),
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Error actualizando opciones del menú';
+    return NextResponse.json({ success: false, error: message }, { status: 500 });
+  }
+}
+
+export async function PUT(req: NextRequest) {
+  try {
+    const session = await authenticateSession(req);
+    if (!session) {
+      return NextResponse.json(
+        { success: false, error: 'Sesión no autorizada para modificar la configuración.' },
+        { status: 403 }
+      );
+    }
+
+    const body = (await req.json()) as Record<string, unknown>;
+    const hasPrincipioDetalles = Object.prototype.hasOwnProperty.call(body, 'opciones_principio_detalles');
+    const hasPrincipio = Object.prototype.hasOwnProperty.call(body, 'opciones_principio_menu') || hasPrincipioDetalles;
+    const hasSopa = Object.prototype.hasOwnProperty.call(body, 'opciones_sopa_menu');
+    const principioDetalles = hasPrincipioDetalles
+      ? normalizeOpcionesPrincipioDetalle(body?.opciones_principio_detalles)
+      : normalizeOpcionesPrincipioDetalle(null, body?.opciones_principio_menu);
+    const principiosList = principioDetalles.map((d) => d.nombre);
+    const sopasList = normalizeOpcionesSopaMenu(body?.opciones_sopa_menu);
 
     const supabase = getSupabase();
     const isAdmin = normalizeSystemRole(session.role, session.username) === 'ADMIN';
+    const hasFiscalFields =
+      Object.prototype.hasOwnProperty.call(body, 'nombre_comercial') ||
+      Object.prototype.hasOwnProperty.call(body, 'nit');
 
-    if (!isAdmin) {
-      if (principiosList.length === 0) {
+    if (!isAdmin || ((hasPrincipio || hasSopa) && !hasFiscalFields)) {
+      let built: ReturnType<typeof buildMenuOptionsPatch>;
+      try {
+        built = buildMenuOptionsPatch(body);
+      } catch (validationErr: unknown) {
+        const msg = validationErr instanceof Error ? validationErr.message : 'Payload inválido';
+        return NextResponse.json({ success: false, error: msg }, { status: 400 });
+      }
+      if (!built) {
         return NextResponse.json(
           { success: false, error: 'Solo el administrador puede modificar los datos fiscales de empresa.' },
           { status: 403 }
         );
       }
-      const { data: updatedPrincipios, error: errPrincipios } = await supabase
+      const { data: updatedPartial, error: errPartial } = await supabase
         .from('empresa_config')
-        .update({
-          opciones_principio_menu: principiosList,
-          updated_at: new Date().toISOString(),
-        })
+        .update(built.patch)
         .eq('id', 1)
-        .select()
+        .select('*')
         .single();
 
-      if (errPrincipios) {
-        return NextResponse.json({ success: false, error: errPrincipios.message }, { status: 500 });
+      if (errPartial) {
+        return NextResponse.json({ success: false, error: errPartial.message }, { status: 500 });
       }
-      return NextResponse.json({ success: true, empresa: updatedPrincipios });
+      return NextResponse.json({ success: true, empresa: normalizeEmpresaConfig(updatedPartial) });
     }
 
     const { data: existingRow } = await supabase
@@ -139,7 +246,13 @@ export async function PUT(req: NextRequest) {
       mensaje_pie_ticket: String(body?.mensaje_pie_ticket || 'Gracias por su compra').trim(),
       saludo_whatsapp_crm: String(body?.saludo_whatsapp_crm || '').trim(),
       habilitar_menu_compuesto: body?.habilitar_menu_compuesto !== false,
-      ...(principiosList.length > 0 ? { opciones_principio_menu: principiosList } : {}),
+      ...(hasPrincipio
+        ? {
+            opciones_principio_menu: principiosList,
+            opciones_principio_detalles: principioDetalles,
+          }
+        : {}),
+      ...(hasSopa ? { opciones_sopa_menu: sopasList } : {}),
       updated_at: new Date().toISOString(),
     };
 

@@ -12,21 +12,28 @@ describe('rbacPermissions', () => {
     }
   });
 
-  it('grants Juan David (Bodega) access to POS, Libro de Caja, Costeo and Ingreso Rápido only', () => {
+  it('grants Juan David (Bodega) access to Hub (POS, Costeo, Inventario/Kardex) and blocks Libro de Caja and Admin', () => {
     const perms = resolveEffectivePermissions({ username: 'juan', role: 'BODEGA', cargoArea: 'Bodega' });
     const u = { username: 'juan', role: 'BODEGA', permissions: perms };
+    expect(canUserAccessPath(u, '/')).toBe(true);
     expect(canUserAccessPath(u, '/pos')).toBe(true);
-    expect(canUserAccessPath(u, '/comandero')).toBe(true);
-    expect(canUserAccessPath(u, '/libros-apoyo')).toBe(true);
     expect(canUserAccessPath(u, '/costeo-diario')).toBe(true);
     expect(canUserAccessPath(u, '/costeo-diario/pos')).toBe(true);
+    expect(canUserAccessPath(u, '/inventario-consolidado')).toBe(true);
+    expect(canUserAccessPath(u, '/kardex')).toBe(true);
+    expect(canUserAccessPath(u, '/libros-apoyo')).toBe(false);
+    expect(canUserAccessPath(u, '/informes')).toBe(false);
     expect(canUserAccessPath(u, '/admin-pos')).toBe(false);
     expect(canUserAccessPath(u, '/compras')).toBe(false);
+    expect(canUserAccessPath(u, '/ventas')).toBe(false);
+    expect(canUserAccessPath(u, '/crm')).toBe(false);
+    expect(canUserAccessPath(u, '/notificaciones')).toBe(false);
   });
 
-  it('restricts Servicio to POS, Comandas and Libro de Caja', () => {
+  it('restricts Servicio (OPERATIVO_POS) to POS/Comandas/Libro de Caja without Hub access', () => {
     const perms = resolveEffectivePermissions({ username: 'maria', role: 'OPERATIVO_POS', cargoArea: 'Servicio' });
     const u = { username: 'maria', role: 'OPERATIVO_POS', permissions: perms };
+    expect(canUserAccessPath(u, '/')).toBe(false);
     expect(canUserAccessPath(u, '/pos')).toBe(true);
     expect(canUserAccessPath(u, '/comandero')).toBe(true);
     expect(canUserAccessPath(u, '/libros-apoyo')).toBe(true);

@@ -57,6 +57,7 @@ import {
   type ComputedModuleCardState,
   type PosReleaseManifest,
 } from '@/lib/posUpdater';
+import { canUserAccessHub } from '@/lib/rbacPermissions';
 
 const LOCAL_MANIFEST = localManifestJson as PosReleaseManifest;
 
@@ -83,6 +84,15 @@ function DesktopAuthGate() {
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [isOnline, setIsOnline] = useState(true);
+
+  const performUnifiedDesktopLogout = useCallback(() => {
+    clearDesktopAuthSession();
+    void posFetch('/api/auth/logout', { method: 'POST', timeoutMs: 3000 }).catch(() => {});
+    setViewMode('HUB');
+    setSession(null);
+    setPassword('');
+    setIsStandby(true);
+  }, []);
   const [showLauncherSettings, setShowLauncherSettings] = useState(false);
   const [showHardwareSettings, setShowHardwareSettings] = useState(false);
   const [syncedWebMap, setSyncedWebMap] = useState(() => getSyncedWebModuleVersions());
@@ -170,7 +180,13 @@ function DesktopAuthGate() {
       const token = getStoredDesktopToken();
         if (cached && token) {
           setSession(cached);
-          setViewMode(finalCfg.startupScreen === 'POS_VENTAS' ? 'POS' : 'HUB');
+          setViewMode(
+            !canUserAccessHub(cached)
+              ? 'POS'
+              : finalCfg.startupScreen === 'POS_VENTAS'
+                ? 'POS'
+                : 'HUB'
+          );
         }
         void getDesktopAppVersion().then((v) => {
           if (v) setInstalledVersion(v);
@@ -400,7 +416,11 @@ function DesktopAuthGate() {
             openShiftOwner.usuario_username.toLowerCase() === loggedUser.username.toLowerCase()) ||
           openShiftOwner.cajero_nombre.toLowerCase() === loggedUser.name.toLowerCase();
         setViewMode(
-          loadedCfg.startupScreen === 'POS_VENTAS' && isSameShiftOwner ? 'POS' : 'HUB'
+          !canUserAccessHub(loggedUser)
+            ? 'POS'
+            : loadedCfg.startupScreen === 'POS_VENTAS' && isSameShiftOwner
+              ? 'POS'
+              : 'HUB'
         );
         setIsStandby(false);
         setSession(loggedUser);
@@ -426,7 +446,11 @@ function DesktopAuthGate() {
             openShiftOwner.usuario_username.toLowerCase() === offlineUser.username.toLowerCase()) ||
           openShiftOwner.cajero_nombre.toLowerCase() === offlineUser.name.toLowerCase();
         setViewMode(
-          loadedCfg.startupScreen === 'POS_VENTAS' && isSameShiftOwner ? 'POS' : 'HUB'
+          !canUserAccessHub(offlineUser)
+            ? 'POS'
+            : loadedCfg.startupScreen === 'POS_VENTAS' && isSameShiftOwner
+              ? 'POS'
+              : 'HUB'
         );
         setIsStandby(false);
         setSession(offlineUser);
@@ -482,7 +506,8 @@ function DesktopAuthGate() {
   }
 
   if (session) {
-    if (viewMode === 'HUB') {
+    const effectiveViewMode = !canUserAccessHub(session) ? 'POS' : viewMode;
+    if (effectiveViewMode === 'HUB') {
       return (
         <>
           <ElianaDesktopHub
@@ -503,12 +528,7 @@ function DesktopAuthGate() {
             onToggleTheme={handleToggleTheme}
             onOpenSettings={() => setShowLauncherSettings(true)}
             onMinimize={() => void minimizeDesktopApp()}
-            onLogout={() => {
-              clearDesktopAuthSession();
-              setViewMode('HUB');
-              setSession(null);
-              setIsStandby(true);
-            }}
+            onLogout={performUnifiedDesktopLogout}
             onCloseApp={() => void closeDesktopApp()}
           />
 
@@ -552,17 +572,14 @@ function DesktopAuthGate() {
         updateProgress={updateProgress}
         onInstallAndRestart={handleInstallAndRestart}
         isStandaloneDesktop={true}
-        onOpenAdminPanel={() => setViewMode('HUB')}
+        onOpenAdminPanel={() =>
+          canUserAccessHub(session) ? setViewMode('HUB') : performUnifiedDesktopLogout()
+        }
         onSwitchDesktopSession={(newUser, newToken) => {
           saveDesktopAuthSession(newUser, newToken);
           setSession(getCachedOfflineSession());
         }}
-        onDesktopLogout={() => {
-          clearDesktopAuthSession();
-          setViewMode('HUB');
-          setSession(null);
-          setIsStandby(true);
-        }}
+        onDesktopLogout={performUnifiedDesktopLogout}
       />
     );
   }

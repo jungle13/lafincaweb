@@ -1,4 +1,9 @@
-import { canUserAccessPath, type CargoPermissions } from '@/lib/rbacPermissions';
+import {
+  canUserAccessHub,
+  canUserAccessPath,
+  isBodegaRestrictedUser,
+  type CargoPermissions,
+} from '@/lib/rbacPermissions';
 import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 
 export type PosModuleKey =
@@ -242,8 +247,21 @@ export function filterSuiteModulesForUser(
     permissions?: Partial<CargoPermissions> | null;
   } | null
 ): ComputedModuleCardState[] {
+  if (!user) {
+    return [];
+  }
   if (hasFullSuiteAccess(user)) {
     return modules;
+  }
+  if (!canUserAccessHub(user)) {
+    return [];
+  }
+  if (isBodegaRestrictedUser(user)) {
+    return modules.filter(
+      (m) =>
+        (m.key === 'POS' || m.key === 'COSTEO_DIARIO' || m.key === 'INVENTARIO_CONSOLIDADO') &&
+        canUserAccessPath(user, m.href)
+    );
   }
   return modules.filter((m) => canUserAccessPath(user, m.href));
 }

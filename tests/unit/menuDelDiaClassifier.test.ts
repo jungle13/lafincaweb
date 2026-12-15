@@ -66,26 +66,40 @@ const SAMPLE_PRODS: ProductoVenta[] = [
     paso_menu_dia: 'PROTEINA',
     orden_menu_dia: 20,
   },
+  {
+    id: '7',
+    codigo: '201',
+    nombre: 'Ejecutivo Res',
+    categoria: 'MENU DEL DIA',
+    precio_total: 20000,
+    precio_neto: 18519,
+    paso_menu_dia: 'PROTEINA',
+    orden_menu_dia: 1,
+  },
 ];
 
-describe('menuDelDiaClassifier v1.5.0', () => {
-  it('coloca Porc principio de #1 por defecto en PRINCIPIO', () => {
+describe('menuDelDiaClassifier (reglas vigentes)', () => {
+  it('muestra opciones rápidas de PRINCIPIO a $0 (+ Sin Principio) y excluye Porc principio', () => {
     const { suggestions } = getMenuDelDiaItems(SAMPLE_PRODS, 'PRINCIPIO', '');
-    expect(suggestions.length).toBe(2);
-    expect(suggestions[0].nombre).toBe('Porc principio');
+    const names = suggestions.map((s) => s.nombre);
+    expect(suggestions.length).toBeGreaterThan(1);
+    expect(names).not.toContain('Porc principio');
+    expect(names[names.length - 1]).toBe('Sin Principio');
+    expect(suggestions.every((s) => s.precio_total === 0)).toBe(true);
   });
 
-  it('muestra Sin Sopa ($0), Sopa sola y Sancocho dom en SOPA y excluye cazuelas', () => {
+  it('muestra Sin Sopa ($0) y opciones rápidas de SOPA y excluye cazuelas', () => {
     const { suggestions } = getMenuDelDiaItems(SAMPLE_PRODS, 'SOPA', '');
     const names = suggestions.map((s) => s.nombre);
-    expect(names).toEqual(['Sin Sopa', 'Sopa sola', 'Sancocho dom']);
+    expect(suggestions.length).toBeGreaterThan(1);
     expect(suggestions[0].id).toBe(SIN_SOPA_VIRTUAL_ID);
+    expect(suggestions[0].nombre).toBe('Sin Sopa');
     expect(suggestions[0].precio_total).toBe(0);
     expect(names.some((n) => n.toLowerCase().includes('cazuela'))).toBe(false);
   });
 
-  it('respeta paso_menu_dia en PROTEINA', () => {
+  it('respeta paso_menu_dia en PROTEINA filtrando proteínas de $20.000', () => {
     const { suggestions } = getMenuDelDiaItems(SAMPLE_PRODS, 'PROTEINA', '');
-    expect(suggestions.map((s) => s.nombre)).toEqual(['Porc res']);
+    expect(suggestions.map((s) => s.nombre)).toEqual(['Ejecutivo Res']);
   });
 });

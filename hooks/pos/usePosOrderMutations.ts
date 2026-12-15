@@ -1,0 +1,2127 @@
+import { useCallback, useEffect, useMemo, useRef } from 'react';
+import type React from 'react';
+import {
+  appendOptimisticItemToOrder,
+  cancelOptimisticUncommandedOrder,
+  createOptimisticOrderBase,
+  generatePosUuid,
+  markOptimisticOrderCommanded,
+  markOptimisticOrderPrecuenta,
+  mergeOptimisticOrders,
+  moveOrChangeOptimisticOrderChannel,
+  recalculateOrderTotals,
+  removeOptimisticPendingItem,
+  updateOptimisticItemQtyOrPrice,
+} from '@/lib/posOptimisticEngine';
+import { evaluateCheckoutLock } from '@/lib/posMultiTerminal';
+import { formatOrdenMesasLabel, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
+import { enqueueThermalPrintJob, type ThermalTicketData } from '@/lib/posHardwareBridge';
+import {
+  shouldTriggerPrincipioModal,
+  formatMenuDiaNote,
+  type AppendMenuDiaNotePayload,
+  type ApplyMenuDiaSurchargePayload,
+} from '@/hooks/pos/useMenuDelDiaFlow';
+import { extractMenuDiaMeta, isUuidString } from '@/lib/menuDelDiaClassifier';
+import type {
+  ComponenteCompuestoElegido,
+  PosCategoria,
+  PosMesa,
+  PosOrden,
+  PosOrdenItem,
+  PosOrdenPago,
+  PosTab,
+  ProductoVenta,
+} from '@/components/pos/types';
+
+export interface LastPaymentMemory {
+  total: number;
+  pagoCon: number;
+  cambio: number;
+  consecutivo: string;
+  ticketData?: ThermalTicketData;
+}
+
+export interface ConfirmarCobroPayload {
+  metodo_pago: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO' | 'MIXTO' | 'CONSUMO_INTERNO';
+  propina: number;
+  descuento: number;
+  pago_efectivo: number;
+  pago_datafono: number;
+  pago_transferencia: number;
+  pago_credito: number;
+  efectivo_recibido: number;
+  comision_tarjeta: number;
+  cliente_nombre: string;
+  cliente_telefono: string;
+  area_consumo: string;
+  pagos_detalle: PosOrdenPago[];
+  mantener_mesa_ocupada?: boolean;
+  motivo_ocupacion_post_pago?: string;
+}
+
+export type PosNavZone = 'SEARCH' | 'CATEGORIES' | 'PRODUCTS' | 'TICKET' | 'MENU_STEPS';
+
+export interface UsePosOrderMutationsParams {
+  ordenes: PosOrden[];
+  setOrdenes: React.Dispatch<React.SetStateAction<PosOrden[]>>;
+  mesas: PosMesa[];
+  setMesas: React.Dispatch<React.SetStateAction<PosMesa[]>>;
+  productos: ProductoVenta[];
+  categorias: PosCategoria[];
+  prodTarifaMap: Map<string, number>;
+  ordenActiva: PosOrden | null;
+  itemsActivos: PosOrdenItem[];
+  setOrdenActivaId: React.Dispatch<React.SetStateAction<string | null>>;
+  selectedItemId: string | null;
+  setSelectedItemId: React.Dispatch<React.SetStateAction<string | null>>;
+  cajaNombre: string;
+  cajeroNombre: string;
+  isComanderoMode: boolean;
+  isForeignComanderoOrder: boolean;
+  busyAction: boolean;
+  setBusyAction: React.Dispatch<React.SetStateAction<boolean>>;
+  setMandatoryWaitLabel: React.Dispatch<React.SetStateAction<string | null>>;
+  setActiveTab: React.Dispatch<React.SetStateAction<PosTab>>;
+  setCaptureInput: React.Dispatch<React.SetStateAction<string>>;
+  focusCapture: () => void;
+  notify: (type: 'ok' | 'err', text: string) => void;
+  executePosAction: (action: string, payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  fetchPosState: (scope?: 'live' | 'full') => Promise<void>;
+  scheduleDebouncedLiveSync: () => void;
+  safePrintTicket: (
+    ticketData: ThermalTicketData,
+    target?: 'CAJA' | 'COCINA' | 'PRECUENTA',
+    opts?: { allowDuplicate?: boolean }
+  ) => Promise<void | { ok: boolean; error?: string }>;
+  inFlightPosMutationsRef: React.MutableRefObject<number>;
+  inFlightOrderIdsRef: React.MutableRefObject<Set<string>>;
+  activeOrdenIdSyncRef: React.MutableRefObject<string | null>;
+  optimisticOrderIdMapRef: React.MutableRefObject<Record<string, string>>;
+  optimisticItemIdMapRef: React.MutableRefObject<Record<string, string>>;
+  setLastPayment: React.Dispatch<React.SetStateAction<LastPaymentMemory>>;
+  lastPaymentStorageKey?: string;
+  showCobroModal: boolean;
+  setShowCobroModal: React.Dispatch<React.SetStateAction<boolean>>;
+  setManualStateMesaTarget: React.Dispatch<React.SetStateAction<PosMesa | null>>;
+  setCompoundWizardProd: React.Dispatch<React.SetStateAction<ProductoVenta | null>>;
+  setShowVariosModal: React.Dispatch<React.SetStateAction<boolean>>;
+  variosNombre: string;
+  variosCantidad: number;
+  variosPrecio: number;
+  setShowMayoreoModal: React.Dispatch<React.SetStateAction<boolean>>;
+  mayoreoCantidad: number;
+  setMayoreoCantidad: React.Dispatch<React.SetStateAction<number>>;
+  mayoreoPrecio: number;
+  setMayoreoPrecio: React.Dispatch<React.SetStateAction<number>>;
+  mayoreoNotas: string;
+  setMayoreoNotas: React.Dispatch<React.SetStateAction<string>>;
+  cancelCommandedTarget: PosOrdenItem | null;
+  setCancelCommandedTarget: React.Dispatch<React.SetStateAction<PosOrdenItem | null>>;
+  setCancelCommandedError: React.Dispatch<React.SetStateAction<string | null>>;
+  setShowCancelarTicketModal: React.Dispatch<React.SetStateAction<boolean>>;
+  setShowReenviarComandaModal: React.Dispatch<React.SetStateAction<boolean>>;
+  setShowAsignarMesaModal: React.Dispatch<React.SetStateAction<boolean>>;
+  setShowAsignarClienteModal: React.Dispatch<React.SetStateAction<boolean>>;
+  setShowTableTransferModal: React.Dispatch<React.SetStateAction<boolean>>;
+  domNombre: string;
+  setDomNombre: React.Dispatch<React.SetStateAction<string>>;
+  domTelefono: string;
+  setDomTelefono: React.Dispatch<React.SetStateAction<string>>;
+  domDireccion: string;
+  setDomDireccion: React.Dispatch<React.SetStateAction<string>>;
+  domCostoEnvio: number;
+  domRepartidor: string;
+  setDomRepartidor: React.Dispatch<React.SetStateAction<string>>;
+  setDomDistanciaInfo: React.Dispatch<React.SetStateAction<string>>;
+  domModoConversion: boolean;
+  setDomModoConversion: React.Dispatch<React.SetStateAction<boolean>>;
+  setShowDomicilioModal: React.Dispatch<React.SetStateAction<boolean>>;
+  onSetNavZone?: (zone: PosNavZone) => void;
+  onOpenPrincipioModal?: (target: { itemId: string; ordenId: string; productName: string }) => void;
+  onSetReenviarComandaFocusBtn?: (btn: 'CONFIRM' | 'CANCEL') => void;
+  onSetFocusedAsignarMesaIdx?: (idx: number) => void;
+}
+
+export function getOrdenTabLabel(orden: PosOrden): string {
+  if (orden.canal_venta === 'SALON_MESA' && (orden.mesa_numero || (orden.mesas_unidas?.length || 0) > 0)) {
+    return formatOrdenMesasLabel(orden);
+  }
+  if (orden.canal_venta === 'DOMICILIO') {
+    return `Dom. ${orden.cliente_nombre?.split(' ')[0] || orden.consecutivo}`;
+  }
+  return `Mostrador ${orden.consecutivo.split('-').pop() || ''}`;
+}
+
+export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
+  const {
+    ordenes,
+    setOrdenes,
+    mesas,
+    setMesas,
+    productos,
+    categorias,
+    prodTarifaMap,
+    ordenActiva,
+    itemsActivos,
+    setOrdenActivaId,
+    selectedItemId,
+    setSelectedItemId,
+    cajaNombre,
+    cajeroNombre,
+    isComanderoMode,
+    isForeignComanderoOrder,
+    busyAction,
+    setBusyAction,
+    setMandatoryWaitLabel,
+    setActiveTab,
+    setCaptureInput,
+    focusCapture,
+    notify,
+    executePosAction,
+    fetchPosState,
+    scheduleDebouncedLiveSync,
+    safePrintTicket,
+    inFlightPosMutationsRef,
+    inFlightOrderIdsRef,
+    activeOrdenIdSyncRef,
+    optimisticOrderIdMapRef,
+    optimisticItemIdMapRef,
+    setLastPayment,
+    lastPaymentStorageKey = 'eliana_pos_last_payment_v1',
+    showCobroModal,
+    setShowCobroModal,
+    setManualStateMesaTarget,
+    setCompoundWizardProd,
+    setShowVariosModal,
+    variosNombre,
+    variosCantidad,
+    variosPrecio,
+    setShowMayoreoModal,
+    mayoreoCantidad,
+    setMayoreoCantidad,
+    mayoreoPrecio,
+    setMayoreoPrecio,
+    mayoreoNotas,
+    setMayoreoNotas,
+    cancelCommandedTarget,
+    setCancelCommandedTarget,
+    setCancelCommandedError,
+    setShowCancelarTicketModal,
+    setShowReenviarComandaModal,
+    setShowAsignarMesaModal,
+    setShowAsignarClienteModal,
+    setShowTableTransferModal,
+    domNombre,
+    setDomNombre,
+    domTelefono,
+    setDomTelefono,
+    domDireccion,
+    setDomDireccion,
+    domCostoEnvio,
+    domRepartidor,
+    setDomRepartidor,
+    setDomDistanciaInfo,
+    domModoConversion,
+    setDomModoConversion,
+    setShowDomicilioModal,
+    onSetNavZone,
+    onOpenPrincipioModal,
+    onSetReenviarComandaFocusBtn,
+    onSetFocusedAsignarMesaIdx,
+  } = params;
+
+  const orderMutationChainRef = useRef<Promise<void>>(Promise.resolve());
+  const creatingTicketLockRef = useRef(false);
+
+  const enqueueOrderMutation = useCallback(
+    (orderKey: string | null, task: () => Promise<void>) => {
+      inFlightPosMutationsRef.current += 1;
+      if (orderKey) {
+        inFlightOrderIdsRef.current.add(orderKey);
+      }
+      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
+        try {
+          await task();
+        } finally {
+          if (orderKey) {
+            inFlightOrderIdsRef.current.delete(orderKey);
+          }
+          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+          scheduleDebouncedLiveSync();
+        }
+      });
+    },
+    [inFlightPosMutationsRef, inFlightOrderIdsRef, scheduleDebouncedLiveSync]
+  );
+
+  const doesOrderItemRequireComanda = useCallback(
+    (it: PosOrdenItem) => {
+      const meta = extractMenuDiaMeta(it.componentes_compuesto, it.nombre_producto);
+      if (meta.menuRole === 'LLEVAR') return false;
+      if (meta.menuRole === 'PRINCIPIO' || meta.menuRole === 'SOPA') return true;
+      const prod = it.producto_id ? productos.find((p) => p.id === it.producto_id) : undefined;
+      if (prod?.requiere_comanda !== undefined) return Boolean(prod.requiere_comanda);
+      const catUpper = String(it.categoria || '').trim().toUpperCase();
+      const cat = categorias.find((c) => String(c.nombre || '').trim().toUpperCase() === catUpper);
+      if (cat?.requiere_comanda !== undefined) return Boolean(cat.requiere_comanda);
+      return !['BEBIDAS', 'DESECHABLES', 'INSUMOS'].includes(catUpper);
+    },
+    [productos, categorias]
+  );
+
+  const pendingKitchenItems = useMemo(
+    () => itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE' && doesOrderItemRequireComanda(it)),
+    [itemsActivos, doesOrderItemRequireComanda]
+  );
+
+  const handleAbrirMesa = useCallback(
+    (mesa: PosMesa, forceOpenNew = false) => {
+      if (mesa.orden_activa_id && mesa.orden_activa) {
+        activeOrdenIdSyncRef.current = mesa.orden_activa.id;
+        setOrdenActivaId(mesa.orden_activa.id);
+        setActiveTab('VENTAS');
+        focusCapture();
+        return;
+      }
+
+      if (!forceOpenNew && mesa.estado_manual) {
+        setManualStateMesaTarget(mesa);
+        return;
+      }
+
+      const newUuid = generatePosUuid();
+      let openedOrdenId = newUuid;
+      setOrdenes((prevOrdenes) => {
+        const opt = createOptimisticOrderBase({
+          id: newUuid,
+          cajaNombre,
+          cajeroNombre,
+          meseroNombre: cajeroNombre,
+          canalVenta: 'SALON_MESA',
+          mesaNumero: mesa.numero,
+        });
+        const existing = prevOrdenes.find(
+          (o) =>
+            (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA') &&
+            (o.mesa_numero === mesa.numero ||
+              (Array.isArray(o.mesas_unidas) && o.mesas_unidas.includes(mesa.numero)))
+        );
+        if (existing) {
+          openedOrdenId = existing.id;
+          return prevOrdenes;
+        }
+        setMesas((prevMesas) =>
+          prevMesas.map((m) =>
+            m.numero === mesa.numero
+              ? {
+                  ...m,
+                  estado: 'OCUPADA' as const,
+                  orden_activa_id: opt.id,
+                  mesero_actual: opt.mesero_nombre || cajeroNombre,
+                  estado_manual: null,
+                  motivo_estado: null,
+                  estado_manual_por: null,
+                  estado_manual_at: null,
+                  orden_activa: opt,
+                }
+              : m
+          )
+        );
+        return [opt, ...prevOrdenes];
+      });
+
+      activeOrdenIdSyncRef.current = openedOrdenId;
+      setOrdenActivaId(openedOrdenId);
+      setActiveTab('VENTAS');
+      focusCapture();
+
+      if (openedOrdenId !== newUuid) {
+        return;
+      }
+
+      enqueueOrderMutation(newUuid, async () => {
+        try {
+          const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+            orden_id: newUuid,
+            canal_venta: 'SALON_MESA',
+            mesa_numero: mesa.numero,
+            mesero_nombre: cajeroNombre,
+            items: [],
+          });
+          const resOrden = res.orden as PosOrden | undefined;
+          if (resOrden?.id && resOrden.id !== newUuid) {
+            optimisticOrderIdMapRef.current[newUuid] = String(resOrden.id);
+            if (activeOrdenIdSyncRef.current === newUuid) {
+              activeOrdenIdSyncRef.current = String(resOrden.id);
+              setOrdenActivaId(String(resOrden.id));
+            }
+          }
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error abriendo mesa');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      activeOrdenIdSyncRef,
+      cajaNombre,
+      cajeroNombre,
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      focusCapture,
+      notify,
+      optimisticOrderIdMapRef,
+      setActiveTab,
+      setManualStateMesaTarget,
+      setMesas,
+      setOrdenActivaId,
+      setOrdenes,
+    ]
+  );
+
+  const handleNuevaVentaMostrador = useCallback(() => {
+    if (creatingTicketLockRef.current) return;
+    creatingTicketLockRef.current = true;
+    const newUuid = generatePosUuid();
+    const nuevaOrd = createOptimisticOrderBase({
+      id: newUuid,
+      cajaNombre,
+      cajeroNombre,
+      canalVenta: 'MOSTRADOR_LLEVAR',
+    });
+
+    activeOrdenIdSyncRef.current = newUuid;
+    setOrdenes((prev) => [nuevaOrd, ...prev]);
+    setOrdenActivaId(newUuid);
+    setActiveTab('VENTAS');
+    focusCapture();
+    creatingTicketLockRef.current = false;
+
+    enqueueOrderMutation(newUuid, async () => {
+      try {
+        const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+          orden_id: newUuid,
+          canal_venta: 'MOSTRADOR_LLEVAR',
+          items: [],
+        });
+        const resOrden = res.orden as PosOrden | undefined;
+        if (resOrden?.id && resOrden.id !== newUuid) {
+          optimisticOrderIdMapRef.current[newUuid] = String(resOrden.id);
+          if (activeOrdenIdSyncRef.current === newUuid) {
+            activeOrdenIdSyncRef.current = String(resOrden.id);
+            setOrdenActivaId(String(resOrden.id));
+          }
+        }
+      } catch (e: unknown) {
+        notify('err', e instanceof Error ? e.message : 'Error creando ticket');
+        await fetchPosState('live');
+      }
+    });
+  }, [
+    activeOrdenIdSyncRef,
+    cajaNombre,
+    cajeroNombre,
+    enqueueOrderMutation,
+    executePosAction,
+    fetchPosState,
+    focusCapture,
+    notify,
+    optimisticOrderIdMapRef,
+    setActiveTab,
+    setOrdenActivaId,
+    setOrdenes,
+  ]);
+
+  const handleAgregarProducto = useCallback(
+    async (
+      prod: ProductoVenta,
+      cantidad = 1,
+      extraOpts?: {
+        itemId?: string;
+        notas_comanda?: string | null;
+        componentes_compuesto?: Array<{ grupo: string; opcion: string; precio_adicional?: number }>;
+        viaMenuDiaPanel?: boolean;
+      }
+    ) => {
+      if (isForeignComanderoOrder) {
+        notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre}. Puedes imprimir precuenta.`);
+        return;
+      }
+      if (prod.es_compuesto && prod.grupos_compuesto && prod.grupos_compuesto.length > 0) {
+        setCompoundWizardProd(prod);
+        return;
+      }
+
+      const unitPrice = Number(prod.precio_total || 0);
+      let targetOrdenId = activeOrdenIdSyncRef.current || ordenActiva?.id || null;
+      const targetCanal = ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR';
+      const targetMesaNum = ordenActiva?.mesa_numero || null;
+      const tempItemId = extraOpts?.itemId || generatePosUuid();
+      const safeProductoId = isUuidString(prod.id) ? prod.id : null;
+
+      setCaptureInput('');
+      focusCapture();
+
+      const itemBase: Omit<PosOrdenItem, 'id' | 'orden_id' | 'subtotal' | 'estado_comanda'> & {
+        id: string;
+        componentes_compuesto?: ComponenteCompuestoElegido[];
+      } = {
+        id: tempItemId,
+        producto_id: safeProductoId,
+        codigo_producto: prod.codigo,
+        nombre_producto: prod.nombre,
+        categoria: prod.categoria,
+        estacion_comanda: 'COCINA_PARRILLA',
+        cantidad,
+        unidad: 'Und',
+        precio_unitario: unitPrice,
+        tarifa_impuesto: prod.tarifa_impoconsumo ?? 8,
+        notas_comanda: extraOpts?.notas_comanda || null,
+        componentes_compuesto: extraOpts?.componentes_compuesto,
+      };
+
+      if (!targetOrdenId) {
+        const tempOrdId = `opt-ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        targetOrdenId = tempOrdId;
+        activeOrdenIdSyncRef.current = tempOrdId;
+        setOrdenActivaId(tempOrdId);
+        const optimisticOrder = createOptimisticOrderBase({
+          id: tempOrdId,
+          cajaNombre,
+          cajeroNombre,
+          canalVenta: targetCanal,
+          mesaNumero: targetMesaNum,
+          items: [
+            {
+              ...itemBase,
+              orden_id: tempOrdId,
+              subtotal: Math.round(cantidad * unitPrice),
+              estado_comanda: 'PENDIENTE',
+            },
+          ],
+        });
+        optimisticOrder.consecutivo = 'Abriendo...';
+        setOrdenes((prev) => [optimisticOrder, ...prev]);
+      } else {
+        const existingId = targetOrdenId;
+        setOrdenes((prev) => appendOptimisticItemToOrder(prev, existingId, itemBase).ordenes);
+      }
+
+      if (shouldTriggerPrincipioModal(prod, extraOpts)) {
+        onOpenPrincipioModal?.({
+          itemId: tempItemId,
+          ordenId: targetOrdenId,
+          productName: prod.nombre,
+        });
+      }
+
+      const capturedOrdKey = targetOrdenId;
+      enqueueOrderMutation(capturedOrdKey, async () => {
+        try {
+          const resolvedOrdenId =
+            optimisticOrderIdMapRef.current[capturedOrdKey] ||
+            (capturedOrdKey.startsWith('opt-ord-') ? undefined : capturedOrdKey);
+
+          const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+            orden_id: resolvedOrdenId,
+            canal_venta: targetCanal,
+            mesa_numero: targetMesaNum,
+            items: [
+              {
+                id: tempItemId,
+                producto_id: safeProductoId,
+                codigo_producto: prod.codigo,
+                nombre_producto: prod.nombre,
+                categoria: prod.categoria,
+                cantidad,
+                unidad: 'Und',
+                precio_unitario: unitPrice,
+                ...(extraOpts?.notas_comanda ? { notas_comanda: extraOpts.notas_comanda } : {}),
+                ...(extraOpts?.componentes_compuesto ? { componentes_compuesto: extraOpts.componentes_compuesto } : {}),
+              },
+            ],
+          });
+
+          const realOrd = res.orden as PosOrden | undefined;
+          const realItems = Array.isArray(res.items) ? (res.items as PosOrdenItem[]) : [];
+          const matchedRealItem =
+            realItems.find((ri) => ri.id === tempItemId) ||
+            [...realItems]
+              .reverse()
+              .find((ri) => (ri.producto_id || '') === prod.id && ri.estado_comanda !== 'ANULADO');
+          if (matchedRealItem?.id) {
+            optimisticItemIdMapRef.current[tempItemId] = matchedRealItem.id;
+          }
+          if (realOrd?.id) {
+            if (capturedOrdKey.startsWith('opt-ord-') && !optimisticOrderIdMapRef.current[capturedOrdKey]) {
+              optimisticOrderIdMapRef.current[capturedOrdKey] = realOrd.id;
+              if (activeOrdenIdSyncRef.current === capturedOrdKey) {
+                activeOrdenIdSyncRef.current = realOrd.id;
+                setOrdenActivaId(realOrd.id);
+              }
+              setOrdenes((prev) =>
+                prev.map((ord) =>
+                  ord.id === capturedOrdKey
+                    ? {
+                        ...ord,
+                        id: realOrd.id,
+                        consecutivo: realOrd.consecutivo || ord.consecutivo,
+                        items: (ord.items || []).map((it) => ({ ...it, orden_id: realOrd.id })),
+                      }
+                    : ord
+                )
+              );
+            } else if (!resolvedOrdenId) {
+              activeOrdenIdSyncRef.current = realOrd.id;
+              setOrdenActivaId(realOrd.id);
+            }
+          }
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error agregando producto');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      activeOrdenIdSyncRef,
+      cajaNombre,
+      cajeroNombre,
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      focusCapture,
+      isForeignComanderoOrder,
+      notify,
+      onOpenPrincipioModal,
+      optimisticItemIdMapRef,
+      optimisticOrderIdMapRef,
+      ordenActiva?.canal_venta,
+      ordenActiva?.id,
+      ordenActiva?.mesa_numero,
+      ordenActiva?.mesero_nombre,
+      setCaptureInput,
+      setCompoundWizardProd,
+      setOrdenActivaId,
+      setOrdenes,
+    ]
+  );
+
+  const handleConfirmCompoundProduct = useCallback(
+    async (payload: {
+      producto: ProductoVenta;
+      cantidad: number;
+      precioUnitario: number;
+      notasComanda: string;
+      componentes: ComponenteCompuestoElegido[];
+    }) => {
+      setBusyAction(true);
+      try {
+        await orderMutationChainRef.current;
+        const currentOrdId = activeOrdenIdSyncRef.current || ordenActiva?.id || undefined;
+        const resolvedOrdId = currentOrdId
+          ? optimisticOrderIdMapRef.current[currentOrdId] || (currentOrdId.startsWith('opt-ord-') ? undefined : currentOrdId)
+          : undefined;
+        const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+          orden_id: resolvedOrdId,
+          canal_venta: ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR',
+          mesa_numero: ordenActiva?.mesa_numero || null,
+          items: [
+            {
+              producto_id: payload.producto.id,
+              codigo_producto: payload.producto.codigo,
+              nombre_producto: payload.producto.nombre,
+              categoria: payload.producto.categoria,
+              cantidad: payload.cantidad,
+              unidad: 'Und',
+              precio_unitario: payload.precioUnitario,
+              notas_comanda: payload.notasComanda,
+              componentes_compuesto: payload.componentes,
+            },
+          ],
+        });
+        await fetchPosState();
+        const resOrden = res.orden as PosOrden | undefined;
+        if (resOrden?.id) setOrdenActivaId(resOrden.id);
+        setCompoundWizardProd(null);
+        setCaptureInput('');
+        focusCapture();
+      } catch (e: unknown) {
+        notify('err', e instanceof Error ? e.message : 'Error agregando plato compuesto');
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [
+      activeOrdenIdSyncRef,
+      executePosAction,
+      fetchPosState,
+      focusCapture,
+      notify,
+      optimisticOrderIdMapRef,
+      ordenActiva?.canal_venta,
+      ordenActiva?.id,
+      ordenActiva?.mesa_numero,
+      setBusyAction,
+      setCaptureInput,
+      setCompoundWizardProd,
+      setOrdenActivaId,
+    ]
+  );
+
+  const handleAgregarVarios = useCallback(async () => {
+    if (!variosNombre.trim() || variosPrecio <= 0 || variosCantidad <= 0) {
+      notify('err', 'Completa descripción, cantidad y precio.');
+      return;
+    }
+    setBusyAction(true);
+    try {
+      await orderMutationChainRef.current;
+      const currentOrdId = activeOrdenIdSyncRef.current || ordenActiva?.id || undefined;
+      const resolvedOrdId = currentOrdId
+        ? optimisticOrderIdMapRef.current[currentOrdId] || (currentOrdId.startsWith('opt-ord-') ? undefined : currentOrdId)
+        : undefined;
+      const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+        orden_id: resolvedOrdId,
+        canal_venta: ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR',
+        mesa_numero: ordenActiva?.mesa_numero || null,
+        items: [
+          {
+            producto_id: null,
+            codigo_producto: 'VAR-001',
+            nombre_producto: variosNombre.trim(),
+            categoria: 'Varios',
+            cantidad: variosCantidad,
+            unidad: 'Und',
+            precio_unitario: variosPrecio,
+          },
+        ],
+      });
+      await fetchPosState();
+      const resOrden = res.orden as PosOrden | undefined;
+      if (resOrden?.id) setOrdenActivaId(resOrden.id);
+      setShowVariosModal(false);
+      focusCapture();
+      notify('ok', `"${variosNombre.trim()}" agregado.`);
+    } catch (e: unknown) {
+      notify('err', e instanceof Error ? e.message : 'Error agregando ítem');
+    } finally {
+      setBusyAction(false);
+    }
+  }, [
+    activeOrdenIdSyncRef,
+    executePosAction,
+    fetchPosState,
+    focusCapture,
+    notify,
+    optimisticOrderIdMapRef,
+    ordenActiva?.canal_venta,
+    ordenActiva?.id,
+    ordenActiva?.mesa_numero,
+    setBusyAction,
+    setOrdenActivaId,
+    setShowVariosModal,
+    variosCantidad,
+    variosNombre,
+    variosPrecio,
+  ]);
+
+  const handleAbrirMayoreo = useCallback(() => {
+    const sel = itemsActivos.find((i) => i.id === selectedItemId);
+    if (!sel) {
+      notify('err', 'Selecciona una línea de la tabla para ajustar precio o cantidad.');
+      return;
+    }
+    setMayoreoCantidad(sel.cantidad);
+    setMayoreoPrecio(sel.precio_unitario);
+    setMayoreoNotas(sel.notas_comanda || '');
+    setShowMayoreoModal(true);
+  }, [itemsActivos, notify, selectedItemId, setMayoreoCantidad, setMayoreoNotas, setMayoreoPrecio, setShowMayoreoModal]);
+
+  const handleGuardarMayoreo = useCallback(() => {
+    const sel = itemsActivos.find((i) => i.id === selectedItemId);
+    if (!sel || !ordenActiva) return;
+    const targetOrdenId = ordenActiva.id;
+    const nextNotas = mayoreoNotas.trim() || undefined;
+    setOrdenes((prev) =>
+      updateOptimisticItemQtyOrPrice(prev, targetOrdenId, sel.id, mayoreoCantidad, mayoreoPrecio, nextNotas)
+    );
+    setShowMayoreoModal(false);
+    focusCapture();
+    notify('ok', 'Precio y cantidad actualizados.');
+
+    enqueueOrderMutation(targetOrdenId, async () => {
+      try {
+        await executePosAction('ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
+          orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+          item_id: optimisticItemIdMapRef.current[sel.id] || sel.id,
+          cantidad: mayoreoCantidad,
+          precio_unitario: mayoreoPrecio,
+          notas_comanda: mayoreoNotas.trim() || null,
+        });
+      } catch (e: unknown) {
+        notify('err', e instanceof Error ? e.message : 'Error actualizando línea');
+        await fetchPosState('live');
+      }
+    });
+  }, [
+    enqueueOrderMutation,
+    executePosAction,
+    fetchPosState,
+    focusCapture,
+    itemsActivos,
+    mayoreoCantidad,
+    mayoreoNotas,
+    mayoreoPrecio,
+    notify,
+    optimisticItemIdMapRef,
+    optimisticOrderIdMapRef,
+    ordenActiva,
+    selectedItemId,
+    setOrdenes,
+    setShowMayoreoModal,
+  ]);
+
+  const handleAnularItem = useCallback(
+    (item: PosOrdenItem) => {
+      if (!ordenActiva) return;
+      if (item.estado_comanda !== 'PENDIENTE' || Boolean(item.comandado_at)) {
+        setCancelCommandedError(null);
+        setCancelCommandedTarget(item);
+        return;
+      }
+      const targetOrdenId = ordenActiva.id;
+      const currentIdx = itemsActivos.findIndex((i) => i.id === item.id);
+      const remaining = itemsActivos.filter((i) => i.id !== item.id);
+      const nextSelected =
+        remaining.length > 0
+          ? remaining[Math.min(currentIdx, remaining.length - 1)].id
+          : null;
+
+      setOrdenes((prev) => removeOptimisticPendingItem(prev, targetOrdenId, item.id));
+      setSelectedItemId(nextSelected);
+      if (!nextSelected) onSetNavZone?.('SEARCH');
+      focusCapture();
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          await executePosAction('ANULAR_ITEM_ORDEN', {
+            item_id: optimisticItemIdMapRef.current[item.id] || item.id,
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            motivo: 'Ajuste antes de comandar',
+            usuario: cajeroNombre,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error anulando producto');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      cajeroNombre,
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      focusCapture,
+      itemsActivos,
+      notify,
+      onSetNavZone,
+      optimisticItemIdMapRef,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      setCancelCommandedError,
+      setCancelCommandedTarget,
+      setOrdenes,
+      setSelectedItemId,
+    ]
+  );
+
+  const handleConfirmCancelCommanded = useCallback(
+    async ({
+      motivo,
+      supervisorPin,
+      reenviarComanda,
+    }: {
+      motivo: string;
+      supervisorPin: string;
+      reenviarComanda: boolean;
+    }) => {
+      if (!ordenActiva || !cancelCommandedTarget) return;
+      const cleanMotivo = motivo.trim();
+      const cleanPin = supervisorPin.trim();
+      if (!cleanMotivo || !cleanPin) {
+        setCancelCommandedError('Motivo y PIN de supervisor son obligatorios para anular ítems comandados.');
+        return;
+      }
+
+      const targetItem = cancelCommandedTarget;
+      const targetOrdenId = optimisticOrderIdMapRef.current[ordenActiva.id] || ordenActiva.id;
+      setCancelCommandedError(null);
+      setBusyAction(true);
+      try {
+        await executePosAction('ANULAR_ITEM_ORDEN', {
+          item_id: optimisticItemIdMapRef.current[targetItem.id] || targetItem.id,
+          orden_id: targetOrdenId,
+          motivo: cleanMotivo,
+          supervisor_pin: cleanPin,
+          usuario: cajeroNombre,
+        });
+
+        if (reenviarComanda) {
+          await safePrintTicket(
+            {
+              titulo: 'CANCELACION EN COCINA',
+              subtitulo: 'NO PREPARAR / ITEM DEVUELTO',
+              consecutivo: ordenActiva.consecutivo,
+              fecha: new Date().toLocaleString('es-CO'),
+              caja: cajaNombre,
+              cajero: cajeroNombre,
+              mesero: ordenActiva.mesero_nombre || cajeroNombre,
+              canal: ordenActiva.canal_venta,
+              mesaNumero: ordenActiva.mesa_numero,
+              clienteNombre: ordenActiva.cliente_nombre,
+              items: [
+                {
+                  nombre: `CANCELADO: ${targetItem.nombre_producto}`,
+                  cantidad: targetItem.cantidad,
+                  precioUnitario: 0,
+                  subtotal: 0,
+                  notas: `Motivo: ${cleanMotivo}`,
+                },
+              ],
+              subtotal: 0,
+              total: 0,
+            },
+            'COCINA'
+          );
+        }
+
+        setCancelCommandedTarget(null);
+        await fetchPosState();
+        focusCapture();
+        notify('ok', `"${targetItem.nombre_producto}" anulado y actualizado en Cocina.`);
+      } catch (e: unknown) {
+        setCancelCommandedError(
+          e instanceof Error ? e.message : 'Clave administrativa incorrecta o error anulando.'
+        );
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [
+      cajaNombre,
+      cajeroNombre,
+      cancelCommandedTarget,
+      executePosAction,
+      fetchPosState,
+      focusCapture,
+      notify,
+      optimisticItemIdMapRef,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      safePrintTicket,
+      setBusyAction,
+      setCancelCommandedError,
+      setCancelCommandedTarget,
+    ]
+  );
+
+  const handleCambiarCantidadItem = useCallback(
+    async (item: PosOrdenItem, delta: number) => {
+      if (!ordenActiva || delta === 0) return;
+      const nextQty = Number(item.cantidad || 0) + delta;
+      if (nextQty <= 0) {
+        handleAnularItem(item);
+        return;
+      }
+      if (delta > 0) {
+        await handleAgregarProducto(
+          {
+            id: item.producto_id || '',
+            codigo: item.codigo_producto,
+            nombre: item.nombre_producto,
+            categoria: item.categoria,
+            precio_total: item.precio_unitario,
+            precio_neto: item.precio_unitario,
+          },
+          delta
+        );
+        return;
+      }
+
+      const targetOrdenId = ordenActiva.id;
+      setOrdenes((prev) => updateOptimisticItemQtyOrPrice(prev, targetOrdenId, item.id, nextQty));
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          await executePosAction('ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            item_id: optimisticItemIdMapRef.current[item.id] || item.id,
+            cantidad: nextQty,
+            precio_unitario: item.precio_unitario,
+            notas_comanda: item.notas_comanda || null,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error actualizando cantidad');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      handleAgregarProducto,
+      handleAnularItem,
+      notify,
+      optimisticItemIdMapRef,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      setOrdenes,
+    ]
+  );
+
+  const handleConfirmarCancelarTicket = useCallback(async () => {
+    if (!ordenActiva) return;
+    const hasCommanded = (ordenActiva.items || []).some(
+      (i) => i.estado_comanda !== 'PENDIENTE' && i.estado_comanda !== 'ANULADO'
+    );
+    const targetOrden = ordenActiva;
+    const targetId = optimisticOrderIdMapRef.current[targetOrden.id] || targetOrden.id;
+
+    if (!hasCommanded) {
+      const next = cancelOptimisticUncommandedOrder(ordenes, mesas, targetOrden.id);
+      setOrdenes(next.ordenes);
+      setMesas(next.mesas);
+      setShowCancelarTicketModal(false);
+      activeOrdenIdSyncRef.current = null;
+      setOrdenActivaId(null);
+      setSelectedItemId(null);
+      onSetNavZone?.('SEARCH');
+      focusCapture();
+      notify('ok', `Ticket ${getOrdenTabLabel(targetOrden)} cancelado.`);
+
+      enqueueOrderMutation(targetOrden.id, async () => {
+        try {
+          await executePosAction('ANULAR_ORDEN_COMPLETA', {
+            orden_id: targetId,
+            motivo: 'Ticket cancelado en caja',
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error cancelando ticket');
+          await fetchPosState('live');
+        }
+      });
+      return;
+    }
+
+    setBusyAction(true);
+    setMandatoryWaitLabel('Validando autorización de Supervisor y anulando ticket en cocina...');
+    try {
+      await orderMutationChainRef.current;
+      await executePosAction('ANULAR_ORDEN_COMPLETA', {
+        orden_id: targetId,
+        motivo: 'Ticket cancelado en caja',
+      });
+      setShowCancelarTicketModal(false);
+      activeOrdenIdSyncRef.current = null;
+      setOrdenActivaId(null);
+      setSelectedItemId(null);
+      onSetNavZone?.('SEARCH');
+      await fetchPosState('live');
+      focusCapture();
+      notify('ok', `Ticket ${getOrdenTabLabel(targetOrden)} cancelado.`);
+    } catch (e: unknown) {
+      notify('err', e instanceof Error ? e.message : 'Error cancelando ticket');
+    } finally {
+      setMandatoryWaitLabel(null);
+      setBusyAction(false);
+    }
+  }, [
+    activeOrdenIdSyncRef,
+    enqueueOrderMutation,
+    executePosAction,
+    fetchPosState,
+    focusCapture,
+    mesas,
+    notify,
+    onSetNavZone,
+    optimisticOrderIdMapRef,
+    ordenActiva,
+    ordenes,
+    setBusyAction,
+    setMandatoryWaitLabel,
+    setMesas,
+    setOrdenActivaId,
+    setOrdenes,
+    setSelectedItemId,
+    setShowCancelarTicketModal,
+  ]);
+
+  const handleEliminarTicket = useCallback(() => {
+    if (!ordenActiva) return;
+    setShowCancelarTicketModal(true);
+  }, [ordenActiva, setShowCancelarTicketModal]);
+
+  const handleEnviarComanda = useCallback(
+    (forceResend = false) => {
+      if (!ordenActiva) return;
+      const pendientes = itemsActivos.filter(
+        (i) => i.estado_comanda === 'PENDIENTE' && doesOrderItemRequireComanda(i)
+      );
+      const allComandables = itemsActivos.filter((i) => doesOrderItemRequireComanda(i));
+      if (pendientes.length === 0 && !forceResend) {
+        if (itemsActivos.length === 0) {
+          notify('err', 'No hay productos en este ticket para enviar a cocina.');
+          return;
+        }
+        if (allComandables.length === 0) {
+          notify('ok', 'Estos productos no requieren comanda en cocina.');
+          return;
+        }
+        onSetReenviarComandaFocusBtn?.('CONFIRM');
+        setShowReenviarComandaModal(true);
+        return;
+      }
+
+      const snapshotOrden = ordenActiva;
+      const targetOrdenId = snapshotOrden.id;
+
+      if (pendientes.length > 0) {
+        setOrdenes((prev) => markOptimisticOrderCommanded(prev, targetOrdenId));
+        focusCapture();
+        notify('ok', `Comanda enviada (${pendientes.length} ítems).`);
+
+        enqueueThermalPrintJob(`Comanda ${snapshotOrden.consecutivo}`, () =>
+          safePrintTicket(
+            {
+              titulo: 'COMANDA COCINA',
+              consecutivo: snapshotOrden.consecutivo,
+              fecha: new Date().toLocaleString('es-CO'),
+              caja: cajaNombre,
+              cajero: cajeroNombre,
+              mesero: snapshotOrden.mesero_nombre || cajeroNombre,
+              canal: snapshotOrden.canal_venta,
+              mesaNumero: snapshotOrden.mesa_numero,
+              clienteNombre: snapshotOrden.cliente_nombre,
+              clienteTelefono: snapshotOrden.cliente_telefono,
+              clienteDireccion: snapshotOrden.cliente_direccion,
+              domiciliarioNombre: snapshotOrden.domiciliario_nombre,
+              items: pendientes.map((x) => ({
+                nombre: x.nombre_producto,
+                cantidad: x.cantidad,
+                precioUnitario: x.precio_unitario,
+                subtotal: x.subtotal,
+                notas: x.notas_comanda,
+                componentesCompuesto: x.componentes_compuesto,
+              })),
+              subtotal: pendientes.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+              total: pendientes.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+            },
+            'COCINA'
+          )
+        );
+
+        enqueueOrderMutation(targetOrdenId, async () => {
+          try {
+            await executePosAction('ENVIAR_COMANDA', {
+              orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            });
+          } catch (e: unknown) {
+            notify('err', e instanceof Error ? e.message : 'Error enviando comanda');
+            await fetchPosState('live');
+          }
+        });
+      } else {
+        setShowReenviarComandaModal(false);
+        focusCapture();
+        notify('ok', `Comanda reenviada a cocina (${itemsActivos.length} ítems).`);
+        enqueueThermalPrintJob(`Reenvío ${snapshotOrden.consecutivo}`, () =>
+          safePrintTicket(
+            {
+              titulo: 'REENVÍO COMANDA COCINA',
+              consecutivo: snapshotOrden.consecutivo,
+              fecha: new Date().toLocaleString('es-CO'),
+              caja: cajaNombre,
+              cajero: cajeroNombre,
+              mesero: snapshotOrden.mesero_nombre || cajeroNombre,
+              canal: snapshotOrden.canal_venta,
+              mesaNumero: snapshotOrden.mesa_numero,
+              clienteNombre: snapshotOrden.cliente_nombre,
+              clienteTelefono: snapshotOrden.cliente_telefono,
+              clienteDireccion: snapshotOrden.cliente_direccion,
+              domiciliarioNombre: snapshotOrden.domiciliario_nombre,
+              items: allComandables.map((x) => ({
+                nombre: x.nombre_producto,
+                cantidad: x.cantidad,
+                precioUnitario: x.precio_unitario,
+                subtotal: x.subtotal,
+                notas: x.notas_comanda,
+                componentesCompuesto: x.componentes_compuesto,
+              })),
+              subtotal: allComandables.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+              total: allComandables.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+            },
+            'COCINA'
+          )
+        );
+      }
+    },
+    [
+      cajaNombre,
+      cajeroNombre,
+      doesOrderItemRequireComanda,
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      focusCapture,
+      itemsActivos,
+      notify,
+      onSetReenviarComandaFocusBtn,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      safePrintTicket,
+      setOrdenes,
+      setShowReenviarComandaModal,
+    ]
+  );
+
+  const handleImprimirPrecuenta = useCallback(() => {
+    if (!ordenActiva) return;
+    const snapshotOrden = ordenActiva;
+    const targetOrdenId = snapshotOrden.id;
+    const next = markOptimisticOrderPrecuenta(ordenes, mesas, targetOrdenId);
+    setOrdenes(next.ordenes);
+    setMesas(next.mesas);
+    focusCapture();
+    notify('ok', 'Precuenta enviada a impresora (sin propina).');
+
+    const devueltosComandados = (snapshotOrden.items || []).filter(
+      (it) =>
+        it.estado_comanda === 'ANULADO' &&
+        (Boolean(it.comandado_at) || it.estado_kds === 'CANCELADO')
+    );
+    const precuentaItems = [
+      ...itemsActivos.map((it) => ({
+        nombre: it.nombre_producto,
+        cantidad: it.cantidad,
+        precioUnitario: it.precio_unitario,
+        subtotal: it.subtotal,
+        tarifaImpoconsumo: it.tarifa_impuesto ?? (it.producto_id ? prodTarifaMap.get(it.producto_id) : undefined) ?? 8,
+        notas: it.notas_comanda,
+        componentesCompuesto: it.componentes_compuesto,
+        devuelto: false,
+      })),
+      ...devueltosComandados.map((it) => ({
+        nombre: it.nombre_producto,
+        cantidad: it.cantidad,
+        precioUnitario: 0,
+        subtotal: 0,
+        notas: it.motivo_anulacion || undefined,
+        devuelto: true,
+      })),
+    ];
+
+    enqueueThermalPrintJob(`Precuenta ${snapshotOrden.consecutivo}`, () =>
+      safePrintTicket(
+        {
+          titulo: 'PRECUENTA',
+          subtitulo: 'Documento informativo - No es factura',
+          consecutivo: snapshotOrden.consecutivo,
+          fecha: new Date().toLocaleString('es-CO'),
+          caja: cajaNombre,
+          cajero: cajeroNombre,
+          mesero: snapshotOrden.mesero_nombre || cajeroNombre,
+          canal: snapshotOrden.canal_venta,
+          mesaNumero: snapshotOrden.mesa_numero,
+          clienteNombre: snapshotOrden.cliente_nombre,
+          clienteTelefono: snapshotOrden.cliente_telefono,
+          clienteDireccion: snapshotOrden.cliente_direccion,
+          domiciliarioNombre: snapshotOrden.domiciliario_nombre,
+          items: precuentaItems,
+          subtotal: snapshotOrden.subtotal_bruto,
+          propina: 0,
+          costoDomicilio: snapshotOrden.costo_domicilio,
+          total: snapshotOrden.subtotal_bruto + Number(snapshotOrden.costo_domicilio || 0),
+        },
+        'PRECUENTA'
+      )
+    );
+
+    enqueueOrderMutation(targetOrdenId, async () => {
+      try {
+        await executePosAction('IMPRIMIR_PRECUENTA', {
+          orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+        });
+      } catch (e: unknown) {
+        notify('err', e instanceof Error ? e.message : 'Error registrando precuenta');
+        await fetchPosState('live');
+      }
+    });
+  }, [
+    cajaNombre,
+    cajeroNombre,
+    enqueueOrderMutation,
+    executePosAction,
+    fetchPosState,
+    focusCapture,
+    itemsActivos,
+    mesas,
+    notify,
+    optimisticOrderIdMapRef,
+    ordenActiva,
+    ordenes,
+    prodTarifaMap,
+    safePrintTicket,
+    setMesas,
+    setOrdenes,
+  ]);
+
+  const abrirModalCobro = useCallback(() => {
+    if (isComanderoMode) {
+      notify('err', 'Esta terminal es Comandero de Salón y no puede cobrar cuentas.');
+      return;
+    }
+    if (!ordenActiva || itemsActivos.length === 0) {
+      notify('err', 'Agrega al menos un artículo antes de cobrar.');
+      return;
+    }
+    const localLock = evaluateCheckoutLock(ordenActiva, cajaNombre);
+    if (!localLock.ok) {
+      notify('err', localLock.error || 'Esta cuenta está siendo cobrada en otra caja.');
+      return;
+    }
+    setShowCobroModal(true);
+    const targetOrdenId = optimisticOrderIdMapRef.current[ordenActiva.id] || ordenActiva.id;
+    void executePosAction('BLOQUEAR_ORDEN_COBRO', { orden_id: targetOrdenId }).catch((e: unknown) => {
+      setShowCobroModal(false);
+      notify('err', e instanceof Error ? e.message : 'Cuenta bloqueada por otra caja.');
+      void fetchPosState('live');
+    });
+  }, [
+    cajaNombre,
+    executePosAction,
+    fetchPosState,
+    isComanderoMode,
+    itemsActivos.length,
+    notify,
+    optimisticOrderIdMapRef,
+    ordenActiva,
+    setShowCobroModal,
+  ]);
+
+  const cerrarModalCobro = useCallback(() => {
+    setShowCobroModal(false);
+    if (ordenActiva?.id && !isComanderoMode) {
+      const targetOrdenId = optimisticOrderIdMapRef.current[ordenActiva.id] || ordenActiva.id;
+      void executePosAction('LIBERAR_ORDEN_COBRO', { orden_id: targetOrdenId }).catch(() => {});
+    }
+  }, [executePosAction, isComanderoMode, optimisticOrderIdMapRef, ordenActiva?.id, setShowCobroModal]);
+
+  useEffect(() => {
+    if (!showCobroModal || !ordenActiva?.id || isComanderoMode) return;
+    const targetOrdenId = optimisticOrderIdMapRef.current[ordenActiva.id] || ordenActiva.id;
+    const t = setInterval(() => {
+      void executePosAction('BLOQUEAR_ORDEN_COBRO', { orden_id: targetOrdenId }).catch(() => {});
+    }, 30000);
+    return () => clearInterval(t);
+  }, [executePosAction, isComanderoMode, optimisticOrderIdMapRef, ordenActiva?.id, showCobroModal]);
+
+  const executeConfirmarCobro = useCallback(
+    async (payload: ConfirmarCobroPayload) => {
+      if (!ordenActiva) return;
+      const isConsumo = payload.metodo_pago === 'CONSUMO_INTERNO';
+      const totalFinal = isConsumo
+        ? Number(ordenActiva.subtotal_bruto || 0)
+        : Math.max(
+            0,
+            Number(ordenActiva.subtotal_bruto || 0) +
+              Number(ordenActiva.costo_domicilio || 0) -
+              payload.descuento +
+              payload.propina
+          );
+      const cambioEntregado = isConsumo
+        ? 0
+        : Math.max(0, payload.efectivo_recibido - payload.pago_efectivo);
+
+      const resolvedOrdenId = optimisticOrderIdMapRef.current[ordenActiva.id] || ordenActiva.id;
+
+      setBusyAction(true);
+      setMandatoryWaitLabel('Registrando cobro atómico y liberando mesa...');
+      try {
+        await executePosAction('FACTURAR_ORDEN', {
+          orden_id: resolvedOrdenId,
+          metodo_pago: payload.metodo_pago,
+          pago_efectivo: payload.pago_efectivo,
+          pago_datafono: payload.pago_datafono,
+          pago_transferencia: payload.pago_transferencia,
+          pago_credito: payload.pago_credito,
+          comision_tarjeta: payload.comision_tarjeta,
+          cliente_nombre: payload.cliente_nombre || ordenActiva.cliente_nombre,
+          cliente_telefono: payload.cliente_telefono || ordenActiva.cliente_telefono,
+          area_consumo: payload.area_consumo,
+          propina: isConsumo ? 0 : payload.propina,
+          descuento: isConsumo ? 0 : payload.descuento,
+          efectivo_recibido: payload.efectivo_recibido,
+          pagos_detalle: payload.pagos_detalle,
+          mantener_mesa_ocupada: payload.mantener_mesa_ocupada,
+          motivo_ocupacion_post_pago: payload.motivo_ocupacion_post_pago,
+        });
+
+        const ticketData: ThermalTicketData = {
+          titulo: isConsumo ? 'VALE DE CONSUMO INTERNO' : 'FACTURA DE VENTA POS',
+          subtitulo: isConsumo ? `SIN COBRO EN CAJA (${payload.area_consumo})` : undefined,
+          consecutivo: ordenActiva.consecutivo,
+          fecha: new Date().toLocaleString('es-CO'),
+          caja: cajaNombre,
+          cajero: cajeroNombre,
+          mesero: ordenActiva.mesero_nombre || (ordenActiva.canal_venta === 'SALON_MESA' ? cajeroNombre : null),
+          canal: ordenActiva.canal_venta,
+          mesaNumero: ordenActiva.mesa_numero,
+          clienteNombre: payload.cliente_nombre || ordenActiva.cliente_nombre,
+          clienteTelefono: payload.cliente_telefono || ordenActiva.cliente_telefono,
+          clienteDireccion: ordenActiva.cliente_direccion,
+          domiciliarioNombre: ordenActiva.domiciliario_nombre,
+          items: itemsActivos.map((it) => ({
+            nombre: it.nombre_producto,
+            cantidad: it.cantidad,
+            precioUnitario: it.precio_unitario,
+            subtotal: it.subtotal,
+            tarifaImpoconsumo: it.tarifa_impuesto ?? (it.producto_id ? prodTarifaMap.get(it.producto_id) : undefined) ?? 8,
+            notas: it.notas_comanda,
+            componentesCompuesto: it.componentes_compuesto,
+          })),
+          subtotal: ordenActiva.subtotal_bruto,
+          descuento: isConsumo ? 0 : payload.descuento,
+          propina: isConsumo ? 0 : payload.propina,
+          costoDomicilio: ordenActiva.costo_domicilio,
+          total: totalFinal,
+          metodoPago: isConsumo ? 'CONSUMO INTERNO ($0 EN CAJA)' : payload.metodo_pago,
+          pagoEfectivo: isConsumo ? 0 : payload.pago_efectivo,
+          pagoDatafono: isConsumo ? 0 : payload.pago_datafono,
+          pagoTransferencia: isConsumo ? 0 : payload.pago_transferencia,
+          pagoCredito: isConsumo ? 0 : payload.pago_credito,
+          efectivoRecibido: payload.pago_efectivo > 0 ? payload.efectivo_recibido : undefined,
+          cambio: payload.pago_efectivo > 0 ? cambioEntregado : undefined,
+          footer: isConsumo ? 'Firma Beneficiario: ___________________' : undefined,
+        };
+
+        if (!isConsumo) {
+          const memory: LastPaymentMemory = {
+            total: totalFinal,
+            pagoCon: payload.efectivo_recibido || totalFinal,
+            cambio: cambioEntregado,
+            consecutivo: ordenActiva.consecutivo,
+            ticketData,
+          };
+          setLastPayment(memory);
+          setTimeout(() => {
+            try {
+              localStorage.setItem(lastPaymentStorageKey, JSON.stringify(memory));
+            } catch {}
+          }, 0);
+        }
+
+        const closedOrderId = ordenActiva.id;
+        const closedConsecutivo = ordenActiva.consecutivo;
+        const snapshotOrdenForTables = ordenActiva;
+        setShowCobroModal(false);
+        activeOrdenIdSyncRef.current = null;
+        setOrdenActivaId(null);
+        setOrdenes((prev) =>
+          prev.map((o) =>
+            o.id === closedOrderId
+              ? { ...o, estado: 'FACTURADA', metodo_pago: payload.metodo_pago, gran_total: totalFinal }
+              : o
+          )
+        );
+        setMesas((prev) => {
+          const boundTableNums = new Set(getOrdenMesaNumeros(snapshotOrdenForTables, prev));
+          return prev.map((m) =>
+            m.orden_activa_id === closedOrderId || boundTableNums.has(m.numero)
+              ? payload.mantener_mesa_ocupada
+                ? {
+                    ...m,
+                    estado: 'LIBRE',
+                    orden_activa_id: null,
+                    abierta_at: null,
+                    orden_activa: null,
+                    estado_manual: 'OCUPADA_PAGADA',
+                    motivo_estado:
+                      payload.motivo_ocupacion_post_pago ||
+                      'Pagó por adelantado — consumiendo en mesa',
+                    estado_manual_por: cajeroNombre,
+                    estado_manual_at: new Date().toISOString(),
+                    mesero_actual: snapshotOrdenForTables.mesero_nombre || m.mesero_actual || cajeroNombre,
+                  }
+                : {
+                    ...m,
+                    estado: 'LIBRE',
+                    orden_activa_id: null,
+                    mesero_actual: null,
+                    abierta_at: null,
+                    estado_manual: null,
+                    motivo_estado: null,
+                    estado_manual_por: null,
+                    estado_manual_at: null,
+                    orden_activa: null,
+                  }
+              : m
+          );
+        });
+        focusCapture();
+        notify(
+          'ok',
+          isConsumo
+            ? `Consumo interno registrado (${totalFinal}) sin cobro en caja.`
+            : `Factura ${closedConsecutivo} cobrada.`
+        );
+
+        enqueueThermalPrintJob(`Factura ${closedConsecutivo}`, () => safePrintTicket(ticketData));
+        scheduleDebouncedLiveSync();
+      } catch (e: unknown) {
+        notify('err', e instanceof Error ? e.message : 'Error procesando orden');
+      } finally {
+        setMandatoryWaitLabel(null);
+        setBusyAction(false);
+      }
+    },
+    [
+      activeOrdenIdSyncRef,
+      cajaNombre,
+      cajeroNombre,
+      executePosAction,
+      focusCapture,
+      itemsActivos,
+      lastPaymentStorageKey,
+      notify,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      prodTarifaMap,
+      safePrintTicket,
+      scheduleDebouncedLiveSync,
+      setBusyAction,
+      setLastPayment,
+      setMandatoryWaitLabel,
+      setMesas,
+      setOrdenActivaId,
+      setOrdenes,
+      setShowCobroModal,
+    ]
+  );
+
+  const handleConfirmarCobro = useCallback(
+    async (payload: ConfirmarCobroPayload) => {
+      await executeConfirmarCobro(payload);
+    },
+    [executeConfirmarCobro]
+  );
+
+  const openAsignarMesaModal = useCallback(() => {
+    const firstLibre = mesas.findIndex(
+      (m) => m.estado === 'LIBRE' || (ordenActiva && m.orden_activa_id === ordenActiva.id)
+    );
+    onSetFocusedAsignarMesaIdx?.(firstLibre >= 0 ? firstLibre : 0);
+    setShowAsignarMesaModal(true);
+  }, [mesas, onSetFocusedAsignarMesaIdx, ordenActiva, setShowAsignarMesaModal]);
+
+  const handleAsignarMesaSeleccionada = useCallback(
+    (m: PosMesa) => {
+      if (!ordenActiva) return;
+      const libre = m.estado === 'LIBRE' || m.orden_activa_id === ordenActiva.id;
+      if (!libre || busyAction) return;
+      const targetOrdenId = ordenActiva.id;
+      const next = moveOrChangeOptimisticOrderChannel({
+        ordenes,
+        mesas,
+        ordenId: targetOrdenId,
+        canalVenta: 'SALON_MESA',
+        mesaNumero: m.numero,
+        cajeroNombre,
+      });
+      setOrdenes(next.ordenes);
+      setMesas(next.mesas);
+      setShowAsignarMesaModal(false);
+      focusCapture();
+      notify('ok', `Ticket asignado a ${m.nombre}.`);
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          await executePosAction('CAMBIAR_CANAL_ORDEN', {
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            canal_venta: 'SALON_MESA',
+            mesa_numero: m.numero,
+          });
+        } catch (err: unknown) {
+          notify('err', err instanceof Error ? err.message : 'Error asignando mesa');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      busyAction,
+      cajeroNombre,
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      focusCapture,
+      mesas,
+      notify,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      ordenes,
+      setMesas,
+      setOrdenes,
+      setShowAsignarMesaModal,
+    ]
+  );
+
+  const handleDesasignarAMostrador = useCallback(() => {
+    if (!ordenActiva || busyAction) return;
+    if (ordenActiva.canal_venta === 'MOSTRADOR_LLEVAR') {
+      notify('ok', 'El ticket ya se encuentra en Mostrador.');
+      return;
+    }
+    const eraDom = ordenActiva.canal_venta === 'DOMICILIO';
+    const targetOrdenId = ordenActiva.id;
+    const next = moveOrChangeOptimisticOrderChannel({
+      ordenes,
+      mesas,
+      ordenId: targetOrdenId,
+      canalVenta: 'MOSTRADOR_LLEVAR',
+      cajeroNombre,
+    });
+    setOrdenes(next.ordenes);
+    setMesas(next.mesas);
+    focusCapture();
+    notify(
+      'ok',
+      eraDom
+        ? 'Domicilio desasignado: el ticket pasó a Mostrador.'
+        : 'Mesa desasignada: el ticket pasó a Mostrador.'
+    );
+
+    enqueueOrderMutation(targetOrdenId, async () => {
+      try {
+        await executePosAction('CAMBIAR_CANAL_ORDEN', {
+          orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+          canal_venta: 'MOSTRADOR_LLEVAR',
+        });
+      } catch (err: unknown) {
+        notify('err', err instanceof Error ? err.message : 'Error desasignando a Mostrador');
+        await fetchPosState('live');
+      }
+    });
+  }, [
+    busyAction,
+    cajeroNombre,
+    enqueueOrderMutation,
+    executePosAction,
+    fetchPosState,
+    focusCapture,
+    mesas,
+    notify,
+    optimisticOrderIdMapRef,
+    ordenActiva,
+    ordenes,
+    setMesas,
+    setOrdenes,
+  ]);
+
+  const handleAsignarClienteValores = useCallback(
+    (rawNombre: string, rawTel: string) => {
+      if (!ordenActiva) return;
+      const targetOrdenId = ordenActiva.id;
+      const nombre = rawNombre.trim();
+      const tel = rawTel.trim();
+      setOrdenes((prev) =>
+        prev.map((o) =>
+          o.id === targetOrdenId ? { ...o, cliente_nombre: nombre || null, cliente_telefono: tel || null } : o
+        )
+      );
+      setShowAsignarClienteModal(false);
+      focusCapture();
+      notify('ok', `Cliente "${nombre || 'Sin asignar'}" actualizado.`);
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          await executePosAction('ASIGNAR_CLIENTE_ORDEN', {
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            cliente_nombre: nombre,
+            cliente_telefono: tel,
+          });
+        } catch (err: unknown) {
+          notify('err', err instanceof Error ? err.message : 'Error asignando cliente');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      focusCapture,
+      notify,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      setOrdenes,
+      setShowAsignarClienteModal,
+    ]
+  );
+
+  const handleCrearDomicilio = useCallback(() => {
+    if (!domNombre.trim() || !domTelefono.trim() || !domDireccion.trim()) {
+      notify('err', 'Nombre, teléfono y dirección son obligatorios.');
+      return;
+    }
+    const cleanNombre = domNombre.trim();
+    const cleanTel = domTelefono.trim();
+    const cleanDir = domDireccion.trim();
+    const cleanRep = domRepartidor.trim() || null;
+    const cleanEnvio = domCostoEnvio;
+    const isConv = Boolean(domModoConversion && ordenActiva);
+
+    setShowDomicilioModal(false);
+    setDomModoConversion(false);
+    setDomNombre('');
+    setDomTelefono('');
+    setDomDireccion('');
+    setDomRepartidor('');
+    setDomDistanciaInfo('');
+    focusCapture();
+
+    if (isConv && ordenActiva) {
+      const targetOrdenId = ordenActiva.id;
+      const next = moveOrChangeOptimisticOrderChannel({
+        ordenes,
+        mesas,
+        ordenId: targetOrdenId,
+        canalVenta: 'DOMICILIO',
+        clienteNombre: cleanNombre,
+        clienteTelefono: cleanTel,
+        clienteDireccion: cleanDir,
+        costoDomicilio: cleanEnvio,
+        domiciliarioNombre: cleanRep,
+        cajeroNombre,
+      });
+      setOrdenes(next.ordenes);
+      setMesas(next.mesas);
+      notify('ok', 'Ticket convertido a Domicilio conservando sus productos.');
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          await executePosAction('CAMBIAR_CANAL_ORDEN', {
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            canal_venta: 'DOMICILIO',
+            cliente_nombre: cleanNombre,
+            cliente_telefono: cleanTel,
+            cliente_direccion: cleanDir,
+            costo_domicilio: cleanEnvio,
+            domiciliario_nombre: cleanRep,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error convirtiendo a domicilio');
+          await fetchPosState('live');
+        }
+      });
+    } else {
+      const newUuid = generatePosUuid();
+      const domOrd = createOptimisticOrderBase({
+        id: newUuid,
+        cajaNombre,
+        cajeroNombre,
+        canalVenta: 'DOMICILIO',
+        clienteNombre: cleanNombre,
+        clienteTelefono: cleanTel,
+        clienteDireccion: cleanDir,
+        domiciliarioNombre: cleanRep,
+        costoDomicilio: cleanEnvio,
+      });
+      activeOrdenIdSyncRef.current = newUuid;
+      setOrdenes((prev) => [domOrd, ...prev]);
+      setOrdenActivaId(newUuid);
+      setActiveTab('VENTAS');
+      notify('ok', 'Domicilio creado.');
+
+      enqueueOrderMutation(newUuid, async () => {
+        try {
+          const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+            orden_id: newUuid,
+            canal_venta: 'DOMICILIO',
+            cliente_nombre: cleanNombre,
+            cliente_telefono: cleanTel,
+            cliente_direccion: cleanDir,
+            costo_domicilio: cleanEnvio,
+            domiciliario_nombre: cleanRep,
+            items: [],
+          });
+          const resOrden = res.orden as PosOrden | undefined;
+          if (resOrden?.id && resOrden.id !== newUuid) {
+            optimisticOrderIdMapRef.current[newUuid] = String(resOrden.id);
+            if (activeOrdenIdSyncRef.current === newUuid) {
+              activeOrdenIdSyncRef.current = String(resOrden.id);
+              setOrdenActivaId(String(resOrden.id));
+            }
+          }
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error creando domicilio');
+          await fetchPosState('live');
+        }
+      });
+    }
+  }, [
+    activeOrdenIdSyncRef,
+    cajaNombre,
+    cajeroNombre,
+    domCostoEnvio,
+    domDireccion,
+    domModoConversion,
+    domNombre,
+    domRepartidor,
+    domTelefono,
+    enqueueOrderMutation,
+    executePosAction,
+    fetchPosState,
+    focusCapture,
+    mesas,
+    notify,
+    optimisticOrderIdMapRef,
+    ordenActiva,
+    ordenes,
+    setActiveTab,
+    setDomDireccion,
+    setDomDistanciaInfo,
+    setDomModoConversion,
+    setDomNombre,
+    setDomRepartidor,
+    setDomTelefono,
+    setMesas,
+    setOrdenActivaId,
+    setOrdenes,
+    setShowDomicilioModal,
+  ]);
+
+  const handleMoverMesa = useCallback(
+    async (mesaDestino: PosMesa) => {
+      if (!ordenActiva) return;
+      const targetOrdenId = ordenActiva.id;
+      const next = moveOrChangeOptimisticOrderChannel({
+        ordenes,
+        mesas,
+        ordenId: targetOrdenId,
+        canalVenta: 'SALON_MESA',
+        mesaNumero: mesaDestino.numero,
+        cajeroNombre,
+      });
+      setOrdenes(next.ordenes);
+      setMesas(next.mesas);
+      setShowTableTransferModal(false);
+      focusCapture();
+      notify('ok', `Pedido movido a ${mesaDestino.nombre}.`);
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          await executePosAction('CAMBIAR_CANAL_ORDEN', {
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            canal_venta: 'SALON_MESA',
+            mesa_id: mesaDestino.id,
+            mesa_numero: mesaDestino.numero,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error moviendo mesa');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      cajeroNombre,
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      focusCapture,
+      mesas,
+      notify,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      ordenes,
+      setMesas,
+      setOrdenes,
+      setShowTableTransferModal,
+    ]
+  );
+
+  const handleUnirMesaContigua = useCallback(
+    async (mesaContigua: PosMesa) => {
+      if (!ordenActiva) return;
+      const targetOrdenId = ordenActiva.id;
+      setShowTableTransferModal(false);
+      if (mesaContigua.orden_activa_id && mesaContigua.orden_activa_id !== targetOrdenId) {
+        const merged = mergeOptimisticOrders({
+          ordenes,
+          mesas,
+          ordenOrigenId: mesaContigua.orden_activa_id,
+          ordenDestinoId: targetOrdenId,
+        });
+        setOrdenes(merged.ordenes);
+        setMesas(merged.mesas);
+      } else {
+        const curNums = Array.from(
+          new Set([
+            ...(Array.isArray(ordenActiva.mesas_unidas) ? ordenActiva.mesas_unidas : []),
+            ...(ordenActiva.mesa_numero ? [ordenActiva.mesa_numero] : []),
+            mesaContigua.numero,
+          ])
+        ).sort((a, b) => a - b);
+        setOrdenes((prev) =>
+          prev.map((o) =>
+            o.id === targetOrdenId ? recalculateOrderTotals({ ...o, mesa_numero: curNums[0], mesas_unidas: curNums }) : o
+          )
+        );
+        setMesas((prev) =>
+          prev.map((m) =>
+            m.numero === mesaContigua.numero
+              ? { ...m, estado: 'OCUPADA', orden_activa_id: targetOrdenId }
+              : m
+          )
+        );
+      }
+      focusCapture();
+      notify('ok', `Mesa ${mesaContigua.numero} unida al ticket.`);
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          await executePosAction('UNIR_MESA_CONTIGUA', {
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            mesa_contigua_numero: mesaContigua.numero,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error uniendo mesa contigua');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      focusCapture,
+      mesas,
+      notify,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      ordenes,
+      setMesas,
+      setOrdenes,
+      setShowTableTransferModal,
+    ]
+  );
+
+  const handleSepararMesaContigua = useCallback(
+    async (mesaSeparar: PosMesa) => {
+      if (!ordenActiva) return;
+      const targetOrdenId = ordenActiva.id;
+      const curNums = (
+        Array.isArray(ordenActiva.mesas_unidas) && ordenActiva.mesas_unidas.length > 0
+          ? ordenActiva.mesas_unidas
+          : ordenActiva.mesa_numero
+            ? [ordenActiva.mesa_numero]
+            : []
+      ).filter((n) => n !== mesaSeparar.numero);
+      setOrdenes((prev) =>
+        prev.map((o) =>
+          o.id === targetOrdenId
+            ? { ...o, mesa_numero: curNums[0] || o.mesa_numero, mesas_unidas: curNums }
+            : o
+        )
+      );
+      setMesas((prev) =>
+        prev.map((m) =>
+          m.numero === mesaSeparar.numero
+            ? { ...m, estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, orden_activa: null }
+            : m
+        )
+      );
+      notify('ok', `${mesaSeparar.nombre} separada y liberada.`);
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          await executePosAction('SEPARAR_MESA_CONTIGUA', {
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            mesa_numero_separar: mesaSeparar.numero,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error separando mesa');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      notify,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      setMesas,
+      setOrdenes,
+    ]
+  );
+
+  const handleAppendMenuDiaNote = useCallback(
+    ({ itemId, ordenId, noteFragment }: AppendMenuDiaNotePayload) => {
+      const targetOrdenId = ordenId || ordenActiva?.id;
+      const existingItem = itemsActivos.find(
+        (it) => it.id === itemId || optimisticItemIdMapRef.current[itemId] === it.id
+      );
+      const nextNoteForServer = formatMenuDiaNote(existingItem?.notas_comanda, noteFragment);
+
+      setOrdenes((prev) =>
+        prev.map((o) => {
+          const matchesOrden =
+            o.id === targetOrdenId ||
+            Boolean(
+              targetOrdenId &&
+                optimisticOrderIdMapRef.current[targetOrdenId] &&
+                o.id === optimisticOrderIdMapRef.current[targetOrdenId]
+            );
+          if (!matchesOrden) return o;
+          return {
+            ...o,
+            items: (o.items || []).map((it) => {
+              if (it.id !== itemId && optimisticItemIdMapRef.current[itemId] !== it.id) {
+                return it;
+              }
+              return { ...it, notas_comanda: formatMenuDiaNote(it.notas_comanda, noteFragment) };
+            }),
+          };
+        })
+      );
+
+      enqueueOrderMutation(null, async () => {
+        try {
+          const realItemId = optimisticItemIdMapRef.current[itemId] || itemId;
+          await executePosAction('ACTUALIZAR_NOTA_ITEM', {
+            item_id: realItemId,
+            notas_comanda: nextNoteForServer,
+          });
+        } catch {
+          // ignore transient error
+        }
+      });
+    },
+    [
+      enqueueOrderMutation,
+      executePosAction,
+      itemsActivos,
+      optimisticItemIdMapRef,
+      optimisticOrderIdMapRef,
+      ordenActiva?.id,
+      setOrdenes,
+    ]
+  );
+
+  const handleApplyMenuDiaSurcharge = useCallback(
+    ({ itemId, menuGroupId, ordenId, surcharge }: ApplyMenuDiaSurchargePayload) => {
+      const cleanSurcharge = Math.max(0, Math.round(Number(surcharge || 0)));
+      if (cleanSurcharge <= 0) return;
+
+      const targetOrdenId = ordenId || activeOrdenIdSyncRef.current || ordenActiva?.id;
+      if (!targetOrdenId) return;
+
+      const isTargetItem = (it: PosOrdenItem) => {
+        if (itemId && (it.id === itemId || optimisticItemIdMapRef.current[itemId] === it.id)) {
+          return true;
+        }
+        const meta = extractMenuDiaMeta(it.componentes_compuesto, it.nombre_producto);
+        return meta.menuGroupId === menuGroupId && meta.menuRole === 'PROTEINA';
+      };
+
+      setOrdenes((prev) =>
+        prev.map((o) => {
+          const matchesOrden =
+            o.id === targetOrdenId ||
+            Boolean(
+              optimisticOrderIdMapRef.current[targetOrdenId] &&
+                o.id === optimisticOrderIdMapRef.current[targetOrdenId]
+            );
+          if (!matchesOrden) return o;
+          let updatedAny = false;
+          const nextItems = (o.items || []).map((it) => {
+            if (updatedAny || !isTargetItem(it)) return it;
+            updatedAny = true;
+            const nextPrecio = Math.max(0, Math.round(Number(it.precio_unitario || 0)) + cleanSurcharge);
+            return {
+              ...it,
+              precio_unitario: nextPrecio,
+              subtotal: Math.round(Number(it.cantidad || 1) * nextPrecio),
+            };
+          });
+          return updatedAny ? recalculateOrderTotals({ ...o, items: nextItems }) : o;
+        })
+      );
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          const resolvedOrdenId = optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId;
+          const resolvedItemId = itemId ? optimisticItemIdMapRef.current[itemId] || itemId : undefined;
+          await executePosAction('APLICAR_RECARGO_MENU_DIA', {
+            orden_id: resolvedOrdenId,
+            item_id: resolvedItemId,
+            menu_group_id: menuGroupId,
+            recargo: cleanSurcharge,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error aplicando recargo de Menú del Día');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      activeOrdenIdSyncRef,
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      notify,
+      optimisticItemIdMapRef,
+      optimisticOrderIdMapRef,
+      ordenActiva?.id,
+      setOrdenes,
+    ]
+  );
+
+  return {
+    orderMutationChainRef,
+    creatingTicketLockRef,
+    doesOrderItemRequireComanda,
+    pendingKitchenItems,
+    handleAbrirMesa,
+    handleNuevaVentaMostrador,
+    handleAgregarProducto,
+    handleConfirmCompoundProduct,
+    handleAgregarVarios,
+    handleAbrirMayoreo,
+    handleGuardarMayoreo,
+    handleAnularItem,
+    handleConfirmCancelCommanded,
+    handleCambiarCantidadItem,
+    handleConfirmarCancelarTicket,
+    handleEliminarTicket,
+    handleEnviarComanda,
+    handleImprimirPrecuenta,
+    abrirModalCobro,
+    cerrarModalCobro,
+    executeConfirmarCobro,
+    handleConfirmarCobro,
+    openAsignarMesaModal,
+    handleAsignarMesaSeleccionada,
+    handleDesasignarAMostrador,
+    handleAsignarClienteValores,
+    handleCrearDomicilio,
+    handleMoverMesa,
+    handleUnirMesaContigua,
+    handleSepararMesaContigua,
+    handleAppendMenuDiaNote,
+    handleApplyMenuDiaSurcharge,
+  };
+}

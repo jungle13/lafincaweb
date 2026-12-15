@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { getAuthEnforcementMode } from '@/lib/authServer';
 import { createLogger } from '@/lib/logger';
@@ -8,17 +8,27 @@ export const revalidate = 0;
 
 const logger = createLogger('api.health');
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
-};
-
-export async function OPTIONS() {
-  return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+function buildCorsHeaders(req: NextRequest): Record<string, string> {
+  const origin = req.headers.get('origin')?.trim();
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers':
+      'Content-Type, Authorization, X-Eliana-Token, X-Eliana-Lan-Key, X-Eliana-Device-Id, X-Eliana-Device-Token, Cache-Control, Pragma',
+    Vary: 'Origin',
+  };
+  if (origin) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    headers['Access-Control-Allow-Credentials'] = 'true';
+  }
+  return headers;
 }
 
-export async function GET() {
+export async function OPTIONS(req: NextRequest) {
+  return new NextResponse(null, { status: 204, headers: buildCorsHeaders(req) });
+}
+
+export async function GET(req: NextRequest) {
+  const corsHeaders = buildCorsHeaders(req);
   const startedAt = Date.now();
   const checks = {
     hasServiceRole: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
@@ -44,7 +54,7 @@ export async function GET() {
           checks,
           timestamp: new Date().toISOString(),
         },
-        { status: 503, headers: CORS_HEADERS }
+        { status: 503, headers: corsHeaders }
       );
     }
 
@@ -56,7 +66,7 @@ export async function GET() {
         checks,
         timestamp: new Date().toISOString(),
       },
-      { status: 200, headers: CORS_HEADERS }
+      { status: 200, headers: corsHeaders }
     );
   } catch (err: unknown) {
     const dbLatencyMs = Date.now() - startedAt;
@@ -70,7 +80,7 @@ export async function GET() {
         checks,
         timestamp: new Date().toISOString(),
       },
-      { status: 503, headers: CORS_HEADERS }
+      { status: 503, headers: corsHeaders }
     );
   }
 }

@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
-import { canUserAccessPath } from '@/lib/rbacPermissions';
+import { canUserAccessHub, canUserAccessPath } from '@/lib/rbacPermissions';
 import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScreen';
 import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
 import LoginForm from './LoginForm';
@@ -25,6 +25,12 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
       setStandbyWake(false);
     }
   }, [pathname, isAuthenticated]);
+
+  useEffect(() => {
+    if (isAuthenticated && user && !canUserAccessHub(user) && (pathname === '/' || !pathname)) {
+      router.replace('/pos');
+    }
+  }, [isAuthenticated, user, pathname, router]);
 
   // El Portal Cajero (/libros-apoyo/acceso y /libros-apoyo/cajero) es una interfaz hermética
   // con autenticación propia de PIN para cajeros, no debe requerir login administrativo.
@@ -62,7 +68,11 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   }
 
   const currentPath = pathname || '/';
+  if (currentPath === '/' && !canUserAccessHub(user)) {
+    return null;
+  }
   if (!canUserAccessPath(user, currentPath)) {
+    const canHub = canUserAccessHub(user);
     return (
       <div className="min-h-[70vh] flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white border border-[#E4E4E7] p-6 text-center space-y-3">
@@ -77,10 +87,10 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
           </p>
           <div className="pt-2">
             <Link
-              href="/"
+              href={canHub ? '/' : '/pos'}
               className="inline-flex items-center justify-center px-4 h-10 bg-[#111111] text-white font-mono text-xs font-bold uppercase tracking-[0.08em]"
             >
-              Volver al Hub Principal
+              {canHub ? 'Volver al Hub Principal' : 'Ir a Caja POS'}
             </Link>
           </div>
         </div>

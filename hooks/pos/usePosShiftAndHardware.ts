@@ -1,0 +1,550 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type React from 'react';
+import type { OperarioPos, PosCaja, PosDispositivo } from '@/components/pos/types';
+import { BOUND_CAJA_CACHE_KEY, posFetch } from '@/lib/posApiClient';
+import {
+  DEFAULT_ELIANA_POS_CONFIG,
+  loadElianaPosConfig,
+  saveElianaPosConfig,
+  type ElianaPosConfig,
+} from '@/lib/posConfig';
+import {
+  isTauriDesktop,
+  printThermalTicket,
+  readScaleWeightOnce,
+  setDesktopFullscreen,
+  subscribeThermalPrintQueue,
+  syncLanNodeConfigToRust,
+  toggleDesktopFullscreen,
+  type ThermalPrintQueueStatus,
+  type ThermalTicketData,
+} from '@/lib/posHardwareBridge';
+import {
+  autoDiscoverAndRegisterPeripherals,
+  resolvePrinterForAction,
+  type PrintPurpose,
+} from '@/lib/posPeripheralManager';
+import {
+  applyPosUiScale,
+  applyShortcutsVisibilityAttr,
+  resolveEffectiveUiScale,
+  stepUiScalePct,
+} from '@/lib/posUiScaleEngine';
+import {
+  getLocalIpAddress,
+  getOrCreateDeviceId,
+  setBoundTerminalCajaNombre,
+} from '@/lib/terminalIdentity';
+
+export const POS_THEME_STORAGE_KEY = 'eliana_costeo_pos_theme_v1';
+const CAJAS_CATALOGO_CACHE_KEY = 'eliana_cajas_catalogo_v1';
+
+export type PrinterTargetKind = 'CAJA' | 'COCINA' | 'PRECUENTA';
+
+export interface FailedPrintItem {
+  id: string;
+  ticket: ThermalTicketData;
+  error: string;
+}
+
+export interface UsePosShiftAndHardwareParams {
+  dispositivos: PosDispositivo[];
+  loading: boolean;
+  sesionActiva: { estado?: string | null } | null | undefined;
+  activeWaiter: OperarioPos | null;
+  setActiveWaiter: React.Dispatch<React.SetStateAction<OperarioPos | null>>;
+  isStandaloneDesktop: boolean;
+  notify: (type: 'ok' | 'err', text: string) => void;
+  onPeripheralsFound: () => void;
+  onForceCloseTab?: () => void;
+  onForceCloseWebExit: () => void;
+}
+
+/** Deriva el rol de terminal a partir del registro `boundCaja`. */
+export function deriveTerminalRoleFromCaja(
+  caja: Pick<PosCaja, 'tipo_terminal' | 'es_principal'>
+): ElianaPosConfig['rolTerminal'] {
+  if (caja.tipo_terminal === 'COMANDERO_SALON') return 'COMANDERO';
+  return caja.es_principal ? 'PRINCIPAL' : 'SECUNDARIA';
+}
+
+/** Restaura la caja vinculada desde `BOUND_CAJA_CACHE_KEY` sin depender de red. */
+export function restoreBoundCajaFromStorage(
+  storage?: Pick<Storage, 'getItem'> | null
+): PosCaja | null {
+  const targetStorage = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+  if (!targetStorage) return null;
+  try {
+    const raw = targetStorage.getItem(BOUND_CAJA_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PosCaja;
+    return parsed?.id ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Mapea el destino operativo POS hacia el propósito de `resolvePrinterForAction`. */
+export function mapPrinterTargetToPurpose(kind: PrinterTargetKind): PrintPurpose {
+  if (kind === 'COCINA') return 'COMANDA';
+  if (kind === 'PRECUENTA') return 'PRECUENTA';
+  return 'RECIBO';
+}
+
+/**
+ * Sincroniza el estado de turno abierto con Tauri (`eliana-shift-state-changed`)
+ * y ejecuta `allow_close_app` cuando `forceCloseMode` detecta que el turno cerró.
+ */
+export function syncShiftStateWithTauri(params: {
+  loading: boolean;
+  isComanderoMode: boolean;
+  sesionEstado?: string | null;
+  forceCloseMode: boolean;
+  onForceCloseWebExit: () => void;
+  win?: Window;
+}): { emittedIsOpen: boolean | null; invokedAllowClose: boolean } {
+  const { loading, isComanderoMode, sesionEstado, forceCloseMode, onForceCloseWebExit } = params;
+  if (loading) return { emittedIsOpen: null, invokedAllowClose: false };
+
+  const targetWin = params.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const isOpen = !isComanderoMode && sesionEstado === 'ABIERTA';
+
+  if (targetWin) {
+    targetWin.dispatchEvent(new CustomEvent('eliana-shift-state-changed', { detail: { isOpen } }));
+  }
+
+  let invokedAllowClose = false;
+  if (forceCloseMode && !isOpen) {
+    const w = targetWin as unknown as
+      | {
+          __TAURI__?: { core?: { invoke?: (cmd: string) => Promise<unknown> } };
+          __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<unknown> };
+        }
+      | undefined;
+    const invokeFn = w?.__TAURI__?.core?.invoke || w?.__TAURI_INTERNALS__?.invoke;
+    if (invokeFn && (params.win ? Boolean(w?.__TAURI__ || w?.__TAURI_INTERNALS__) : isTauriDesktop())) {
+      void invokeFn('allow_close_app');
+      invokedAllowClose = true;
+    } else {
+      onForceCloseWebExit();
+    }
+  }
+
+  return { emittedIsOpen: isOpen, invokedAllowClose };
+}
+
+export function usePosShiftAndHardware({
+  dispositivos,
+  loading,
+  sesionActiva,
+  activeWaiter,
+  setActiveWaiter,
+  isStandaloneDesktop,
+  notify,
+  onPeripheralsFound,
+  onForceCloseTab,
+  onForceCloseWebExit,
+}: UsePosShiftAndHardwareParams) {
+  const [posConfig, setPosConfig] = useState<ElianaPosConfig>(DEFAULT_ELIANA_POS_CONFIG);
+  const [deviceId, setDeviceId] = useState('');
+  const [ipLocal, setIpLocal] = useState('127.0.0.1');
+  const [boundCaja, setBoundCaja] = useState<PosCaja | null>(() => restoreBoundCajaFromStorage());
+  const [cajasLibres, setCajasLibres] = useState<PosCaja[]>([]);
+  const [cajasCatalogo, setCajasCatalogo] = useState<PosCaja[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem(CAJAS_CATALOGO_CACHE_KEY);
+      return raw ? (JSON.parse(raw) as PosCaja[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [themeMode, setThemeMode] = useState<'LIGHT' | 'DARK'>('LIGHT');
+  const [forceCloseMode, setForceCloseMode] = useState(false);
+  const [printQueueStatus, setPrintQueueStatus] = useState<ThermalPrintQueueStatus>({
+    pendingCount: 0,
+    activeLabel: null,
+    lastError: null,
+  });
+  const [failedPrints, setFailedPrints] = useState<FailedPrintItem[]>([]);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1366
+  );
+
+  const peripheralAutoScanDoneRef = useRef(false);
+
+  const effectiveLanHost =
+    posConfig.rolTerminal === 'PRINCIPAL' ? '127.0.0.1:4545' : posConfig.ipCajaPrincipal;
+
+  const isLanHostedWeb =
+    typeof window !== 'undefined' &&
+    !isTauriDesktop() &&
+    window.location.port === '4545';
+
+  const isComanderoMode =
+    posConfig.rolTerminal === 'COMANDERO' ||
+    boundCaja?.tipo_terminal === 'COMANDERO_SALON' ||
+    isLanHostedWeb ||
+    (typeof window !== 'undefined' && window.location.pathname.startsWith('/comandero'));
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(POS_THEME_STORAGE_KEY);
+      if (saved === 'DARK' || saved === 'LIGHT') {
+        setThemeMode(saved);
+      } else {
+        const cfg = loadElianaPosConfig();
+        if (cfg.themeDesktop === 'DARK') setThemeMode('DARK');
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleThemeMode = useCallback(() => {
+    setThemeMode((prev) => {
+      const next = prev === 'DARK' ? 'LIGHT' : 'DARK';
+      try {
+        localStorage.setItem(POS_THEME_STORAGE_KEY, next);
+        const cfg = loadElianaPosConfig();
+        saveElianaPosConfig({ ...cfg, themeDesktop: next });
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const resolvePrinterTarget = useCallback(
+    (kind: PrinterTargetKind) => {
+      const route = resolvePrinterForAction({
+        purpose: mapPrinterTargetToPurpose(kind),
+        currentCaja: boundCaja,
+        cajasCatalogo,
+        dispositivos,
+        fallbackConfig: posConfig,
+      });
+      return route.direccion;
+    },
+    [dispositivos, boundCaja, cajasCatalogo, posConfig]
+  );
+
+  const safePrintTicket = useCallback(
+    async (
+      ticket: ThermalTicketData,
+      targetKind: PrinterTargetKind = 'CAJA',
+      options?: { allowDuplicate?: boolean }
+    ) => {
+      const route = resolvePrinterForAction({
+        purpose: mapPrinterTargetToPurpose(targetKind),
+        currentCaja: boundCaja,
+        cajasCatalogo,
+        dispositivos,
+        fallbackConfig: posConfig,
+      });
+      const res = await printThermalTicket(ticket, route.direccion, {
+        ...options,
+        targetLanHost: route.targetLanHost,
+      });
+      if (!res.ok) {
+        const errMsg = res.error || 'Error de conexión con impresora térmica';
+        setFailedPrints((prev) => [
+          ...prev,
+          { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ticket, error: errMsg },
+        ]);
+        notify('err', `Error imprimiendo (${targetKind}): ${errMsg}`);
+      }
+      return res;
+    },
+    [notify, boundCaja, cajasCatalogo, dispositivos, posConfig]
+  );
+
+  useEffect(() => {
+    if (peripheralAutoScanDoneRef.current) return;
+    if (!boundCaja?.id || posConfig.rolTerminal === 'COMANDERO') return;
+    peripheralAutoScanDoneRef.current = true;
+    void autoDiscoverAndRegisterPeripherals({
+      cajaId: boundCaja.id,
+      rolTerminal: posConfig.rolTerminal,
+    }).then((found) => {
+      if (found.length > 0) {
+        onPeripheralsFound();
+      }
+    });
+  }, [boundCaja?.id, posConfig.rolTerminal, onPeripheralsFound]);
+
+  const toggleBrowserFullscreen = useCallback(() => {
+    if (isTauriDesktop()) {
+      void toggleDesktopFullscreen();
+      return;
+    }
+    if (typeof document === 'undefined') return;
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isComanderoMode && isStandaloneDesktop) {
+      void setDesktopFullscreen(true);
+    }
+  }, [isComanderoMode, isStandaloneDesktop]);
+
+  const refreshTerminalCajas = useCallback(
+    async (devId: string, ip: string) => {
+      if (isLanHostedWeb) return;
+      try {
+        const res = await posFetch(
+          `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}`
+        );
+        const data = await res.json();
+        if (data.success) {
+          const bound = ((data.boundCaja || data.caja) as PosCaja | null) || null;
+          setBoundCaja(bound);
+          setCajasLibres((data.cajasLibres as PosCaja[]) || []);
+          if (Array.isArray(data.cajasCatalogo)) {
+            const cat = data.cajasCatalogo as PosCaja[];
+            setCajasCatalogo(cat);
+            try {
+              localStorage.setItem(CAJAS_CATALOGO_CACHE_KEY, JSON.stringify(cat));
+            } catch {
+              // ignore
+            }
+            const principalRow = cat.find((c) => c.es_principal && c.ip_local);
+            if (principalRow?.ip_local && !bound?.es_principal) {
+              const nextHost = principalRow.ip_local.includes(':')
+                ? principalRow.ip_local
+                : `${principalRow.ip_local}:4545`;
+              setPosConfig((prev) => {
+                if (prev.rolTerminal === 'PRINCIPAL' || prev.ipCajaPrincipal === nextHost) return prev;
+                const updated = { ...prev, ipCajaPrincipal: nextHost };
+                saveElianaPosConfig(updated);
+                return updated;
+              });
+            }
+          }
+          if (bound?.nombre) {
+            setBoundTerminalCajaNombre(bound.nombre);
+            const derivedRole = deriveTerminalRoleFromCaja(bound);
+            setPosConfig((prev) => {
+              if (prev.rolTerminal === derivedRole && prev.nombreCaja === bound.nombre) return prev;
+              const next = { ...prev, rolTerminal: derivedRole, nombreCaja: bound.nombre };
+              saveElianaPosConfig(next);
+              void syncLanNodeConfigToRust(next, devId);
+              return next;
+            });
+            try {
+              localStorage.setItem(BOUND_CAJA_CACHE_KEY, JSON.stringify(bound));
+            } catch {
+              // ignore storage error
+            }
+          }
+        }
+      } catch {
+        const restored = restoreBoundCajaFromStorage();
+        if (restored) {
+          setBoundCaja(restored);
+          setBoundTerminalCajaNombre(restored.nombre);
+        }
+      }
+    },
+    [isLanHostedWeb]
+  );
+
+  useEffect(() => {
+    const cfg = loadElianaPosConfig();
+    if (isLanHostedWeb && typeof window !== 'undefined' && window.location.host) {
+      cfg.rolTerminal = 'COMANDERO';
+      cfg.ipCajaPrincipal = window.location.host;
+      saveElianaPosConfig(cfg);
+    } else {
+      const boundCaja = restoreBoundCajaFromStorage();
+      if (boundCaja) {
+        cfg.rolTerminal = deriveTerminalRoleFromCaja(boundCaja);
+        cfg.nombreCaja = boundCaja.nombre;
+        saveElianaPosConfig(cfg);
+      }
+    }
+    setPosConfig(cfg);
+    const dId = getOrCreateDeviceId();
+    setDeviceId(dId);
+    void syncLanNodeConfigToRust(cfg, dId);
+    getLocalIpAddress().then((ip) => {
+      setIpLocal(ip);
+      void refreshTerminalCajas(dId, ip);
+    });
+  }, [refreshTerminalCajas, isLanHostedWeb]);
+
+  const effectiveScaleDecimal = useMemo(
+    () => resolveEffectiveUiScale(posConfig, viewportWidth),
+    [posConfig, viewportWidth]
+  );
+  const effectiveScalePct = Math.round(effectiveScaleDecimal * 100);
+
+  useEffect(() => {
+    void applyPosUiScale(effectiveScaleDecimal);
+  }, [effectiveScaleDecimal]);
+
+  const showShortcuts = posConfig.mostrarAtajosTeclado !== false;
+
+  useEffect(() => {
+    applyShortcutsVisibilityAttr(showShortcuts);
+  }, [showShortcuts]);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    return subscribeThermalPrintQueue((st) => setPrintQueueStatus(st));
+  }, []);
+
+  const handleAdjustUiScale = useCallback((deltaSteps: number | 'AUTO') => {
+    setPosConfig((prev) => {
+      const next: ElianaPosConfig =
+        deltaSteps === 'AUTO'
+          ? { ...prev, escalaInterfazModo: 'AUTO', escalaInterfazPct: 100 }
+          : {
+              ...prev,
+              escalaInterfazModo: 'MANUAL',
+              escalaInterfazPct: stepUiScalePct(
+                prev.escalaInterfazModo === 'MANUAL' && typeof prev.escalaInterfazPct === 'number'
+                  ? prev.escalaInterfazPct
+                  : Math.round(resolveEffectiveUiScale(prev, window.innerWidth) * 100),
+                deltaSteps
+              ),
+            };
+      saveElianaPosConfig(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleShowShortcuts = useCallback(() => {
+    setPosConfig((prev) => {
+      const next: ElianaPosConfig = {
+        ...prev,
+        mostrarAtajosTeclado: prev.mostrarAtajosTeclado === false ? true : false,
+      };
+      saveElianaPosConfig(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onZoomKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey) return;
+      if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        handleAdjustUiScale(1);
+      } else if (e.key === '-' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        handleAdjustUiScale(-1);
+      } else if (e.key === '0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        handleAdjustUiScale('AUTO');
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      handleAdjustUiScale(e.deltaY < 0 ? 1 : -1);
+    };
+    window.addEventListener('keydown', onZoomKey);
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      window.removeEventListener('keydown', onZoomKey);
+      window.removeEventListener('wheel', onWheel);
+    };
+  }, [handleAdjustUiScale]);
+
+  useEffect(() => {
+    if (!isComanderoMode || !activeWaiter) return;
+    const sec = Math.max(10, Number(posConfig.autoBloqueoMeseroSegundos ?? 45));
+    let timer = setTimeout(() => setActiveWaiter(null), sec * 1000);
+    let lastReset = Date.now();
+    const reset = () => {
+      const now = Date.now();
+      if (now - lastReset < 10000) return;
+      lastReset = now;
+      clearTimeout(timer);
+      timer = setTimeout(() => setActiveWaiter(null), sec * 1000);
+    };
+    window.addEventListener('pointerdown', reset, { passive: true });
+    window.addEventListener('keydown', reset, { passive: true });
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pointerdown', reset);
+      window.removeEventListener('keydown', reset);
+    };
+  }, [isComanderoMode, activeWaiter, posConfig.autoBloqueoMeseroSegundos, setActiveWaiter]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('forceClose') === '1' && !isComanderoMode) {
+      setForceCloseMode(true);
+      onForceCloseTab?.();
+    }
+  }, [isComanderoMode, onForceCloseTab]);
+
+  useEffect(() => {
+    syncShiftStateWithTauri({
+      loading,
+      isComanderoMode,
+      sesionEstado: sesionActiva?.estado,
+      forceCloseMode,
+      onForceCloseWebExit: () => {
+        setForceCloseMode(false);
+        onForceCloseWebExit();
+      },
+    });
+  }, [loading, isComanderoMode, sesionActiva, forceCloseMode, onForceCloseWebExit]);
+
+  const handlePesarGramera = useCallback(async () => {
+    try {
+      const kg = await readScaleWeightOnce();
+      if (kg === null) notify('err', 'Gramera no conectada o sin lectura disponible.');
+      else notify('ok', `Gramera: ${Math.round(kg * 1000)} g (${kg.toFixed(3)} kg)`);
+    } catch (e: unknown) {
+      notify('err', e instanceof Error ? e.message : 'Gramera no conectada');
+    }
+  }, [notify]);
+
+  return {
+    posConfig,
+    setPosConfig,
+    deviceId,
+    ipLocal,
+    setIpLocal,
+    boundCaja,
+    setBoundCaja,
+    cajasLibres,
+    setCajasLibres,
+    cajasCatalogo,
+    setCajasCatalogo,
+    effectiveLanHost,
+    isLanHostedWeb,
+    isComanderoMode,
+    themeMode,
+    toggleThemeMode,
+    forceCloseMode,
+    setForceCloseMode,
+    printQueueStatus,
+    failedPrints,
+    setFailedPrints,
+    effectiveScaleDecimal,
+    effectiveScalePct,
+    showShortcuts,
+    handleAdjustUiScale,
+    handleToggleShowShortcuts,
+    resolvePrinterTarget,
+    safePrintTicket,
+    refreshTerminalCajas,
+    handlePesarGramera,
+    toggleBrowserFullscreen,
+  };
+}

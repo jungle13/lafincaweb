@@ -95,6 +95,8 @@ export function clearDesktopAuthSession() {
   if (typeof window === 'undefined') return;
   localStorage.removeItem(DESKTOP_TOKEN_KEY);
   localStorage.removeItem(OFFLINE_SESSION_KEY);
+  localStorage.removeItem('eliana_auth_session');
+  localStorage.removeItem('la_finca_auth_session');
 }
 
 export async function sha256Hex(input: string): Promise<string> {

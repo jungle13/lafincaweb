@@ -54,7 +54,6 @@ import { formatMoney } from '@/lib/formatters';
 import PosTableActionsDropdown, { type TableActionOption } from './PosTableActionsDropdown';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import {
-  DEFAULT_ELIANA_POS_CONFIG,
   loadElianaPosConfig,
   saveElianaPosConfig,
   syncEmpresaToPosConfig,
@@ -62,7 +61,6 @@ import {
 } from '@/lib/posConfig';
 import { saveCachedEmpresaConfig } from '@/lib/empresaConfig';
 import {
-  enqueueThermalPrintJob,
   lanAckPendingOps,
   lanGetIdMap,
   lanGetPendingOps,
@@ -76,44 +74,26 @@ import {
   openCashDrawer,
   printThermalTicket,
   printRawEscPosRemote,
-  readScaleWeightOnce,
-  setDesktopFullscreen,
-  subscribeThermalPrintQueue,
   syncLanNodeConfigToRust,
-  toggleDesktopFullscreen,
-  type ThermalPrintQueueStatus,
   type ThermalTicketData,
   useBarcodeScanner,
 } from '@/lib/posHardwareBridge';
 import {
-  applyPosUiScale,
-  applyShortcutsVisibilityAttr,
-  resolveEffectiveUiScale,
-  stepUiScalePct,
-} from '@/lib/posUiScaleEngine';
-import {
-  appendOptimisticItemToOrder,
-  applyOptimisticManualTableState,
-  applyOptimisticOpenTable,
-  cancelOptimisticUncommandedOrder,
-  createOptimisticOrderBase,
-  generatePosUuid,
-  markOptimisticOrderCommanded,
-  markOptimisticOrderPrecuenta,
-  mergeOptimisticOrders,
-  mergeServerSnapshotRespectingInFlight,
-  moveOrChangeOptimisticOrderChannel,
-  removeOptimisticPendingItem,
-  updateOptimisticItemQtyOrPrice,
-} from '@/lib/posOptimisticEngine';
-import ElianaModalScope from '@/components/ui/ElianaModalScope';
-import { hasActiveModalNavLayer } from '@/lib/elianaKeyboardNavEngine';
-import {
-  autoDiscoverAndRegisterPeripherals,
   executeOpenTargetDrawer,
   getAccessibleDrawersForTerminal,
-  resolvePrinterForAction,
 } from '@/lib/posPeripheralManager';
+import {
+  applyOptimisticManualTableState,
+  mergeServerSnapshotRespectingInFlight,
+} from '@/lib/posOptimisticEngine';
+import ElianaModalScope from '@/components/ui/ElianaModalScope';
+import { usePosKeyboardNavigation } from '@/hooks/pos/usePosKeyboardNavigation';
+import {
+  authenticateOffline,
+  clearDesktopAuthSession,
+  posFetch,
+  verifySupervisorPinOffline,
+} from '@/lib/posApiClient';
 import PosBusyIndicator from '@/components/ui/PosBusyIndicator';
 import PosTableTransferModal from '@/components/pos/PosTableTransferModal';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
@@ -122,14 +102,13 @@ import {
   getOrdenMesaNumeros,
 } from '@/lib/posContiguousTables';
 import {
-  authenticateOffline,
-  BOUND_CAJA_CACHE_KEY,
-  posFetch,
-  verifySupervisorPinOffline,
-} from '@/lib/posApiClient';
+  getLocalIpAddress,
+  setBoundTerminalCajaNombre,
+} from '@/lib/terminalIdentity';
+import { usePosShiftAndHardware } from '@/hooks/pos/usePosShiftAndHardware';
 import PosCashCutView from '@/components/pos/PosCashCutView';
 import PosCreditsModal from '@/components/pos/PosCreditsModal';
-import PosSalesHistoryView from '@/components/pos/PosSalesHistoryView';
+import PosSalesHistoryView, { getBilledTicketItems } from '@/components/pos/PosSalesHistoryView';
 import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
 import PosProductsModule from '@/components/pos/PosProductsModule';
 import PosCashFlowModal from '@/components/pos/PosCashFlowModal';
@@ -139,6 +118,7 @@ import PosTableManualStateModal from '@/components/pos/PosTableManualStateModal'
 import PosSupervisorPinModal from '@/components/pos/PosSupervisorPinModal';
 import PosAssignClientModal from '@/components/pos/PosAssignClientModal';
 import PosCancelCommandedItemModal from '@/components/pos/PosCancelCommandedItemModal';
+import { shouldOpenDrawerOnReturn } from '@/lib/posReturnsEngine';
 import PosManualDrawerModal from '@/components/pos/PosManualDrawerModal';
 import PosUncommandedKitchenModal from '@/components/pos/PosUncommandedKitchenModal';
 import PosLiveDuration from '@/components/pos/PosLiveDuration';
@@ -152,26 +132,32 @@ import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
 import PosPrincipioSelectorModal from '@/components/pos/PosPrincipioSelectorModal';
 import ComanderoMyMovementsModal from '@/components/comandero/ComanderoMyMovementsModal';
 import {
-  getMenuDelDiaItems,
+  buildMenuDiaComponentes,
   isPorcPrincipioProduct,
   MENU_DEL_DIA_STEPS,
   PRINCIPIO_TAG_PREFIX,
-  SIN_PRINCIPIO_VIRTUAL_ID,
-  SIN_PRINCIPIO_VIRTUAL_PRODUCT,
-  SIN_SOPA_VIRTUAL_ID,
-  type MenuDelDiaStep,
+  sortAndGroupMenuDelDiaItems,
 } from '@/lib/menuDelDiaClassifier';
+import {
+  formatMenuDiaNote,
+  useMenuDelDiaFlow,
+  type AppendMenuDiaProductMeta,
+} from '@/hooks/pos/useMenuDelDiaFlow';
+import { generatePosUuid } from '@/lib/posOptimisticEngine';
+import {
+  getOrdenTabLabel,
+  usePosOrderMutations,
+  type LastPaymentMemory,
+  type PosNavZone,
+} from '@/hooks/pos/usePosOrderMutations';
 import { PosExitConfirmModal, PosOpenShiftGate } from '@/components/pos/PosShiftGateModal';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScreen';
 import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
-import { evaluateCheckoutLock, isComanderoActionAllowed } from '@/lib/posMultiTerminal';
+import { isComanderoActionAllowed } from '@/lib/posMultiTerminal';
 import { formatDurationHMS, isTauriDesktop } from '@/lib/empresaConfig';
-import {
-  getLocalIpAddress,
-  getOrCreateDeviceId,
-  setBoundTerminalCajaNombre,
-} from '@/lib/terminalIdentity';
+import { canUserAccessHub } from '@/lib/rbacPermissions';
+
 import type {
   CierreResumen,
   ClienteCreditoResumen,
@@ -203,27 +189,8 @@ interface OfflineOp {
   payload: Record<string, unknown>;
 }
 
-interface LastPaymentMemory {
-  total: number;
-  pagoCon: number;
-  cambio: number;
-  consecutivo: string;
-  ticketData?: ThermalTicketData;
-}
-
 const OFFLINE_QUEUE_KEY = 'eliana_pos_offline_queue_v1';
 const LAST_PAYMENT_KEY = 'eliana_pos_last_payment_v1';
-const POS_THEME_STORAGE_KEY = 'eliana_costeo_pos_theme_v1';
-
-function getOrdenTabLabel(orden: PosOrden): string {
-  if (orden.canal_venta === 'SALON_MESA' && (orden.mesa_numero || (orden.mesas_unidas?.length || 0) > 0)) {
-    return formatOrdenMesasLabel(orden);
-  }
-  if (orden.canal_venta === 'DOMICILIO') {
-    return `Dom. ${orden.cliente_nombre?.split(' ')[0] || orden.consecutivo}`;
-  }
-  return `Mostrador ${orden.consecutivo.split('-').pop() || ''}`;
-}
 
 export interface PosAppShellProps {
   user?: { username: string; name: string; role: string } | null;
@@ -258,7 +225,19 @@ export default function PosAppShell({
   onSwitchDesktopSession,
 }: PosAppShellProps = {}) {
   const user = propUser;
+  const userCanAccessHub = canUserAccessHub(user);
   const goDashboard = useCallback(() => {
+    if (!userCanAccessHub) {
+      clearDesktopAuthSession();
+      if (onDesktopLogout) {
+        onDesktopLogout();
+      } else if (typeof window !== 'undefined') {
+        void fetch('/api/auth/logout', { method: 'POST' }).finally(() => {
+          window.location.href = '/?standby=1';
+        });
+      }
+      return;
+    }
     if (onNavigateDashboard) {
       onNavigateDashboard();
     } else if (onOpenAdminPanel) {
@@ -268,20 +247,23 @@ export default function PosAppShell({
     } else if (typeof window !== 'undefined') {
       window.location.href = '/';
     }
-  }, [onNavigateDashboard, onOpenAdminPanel, onDesktopLogout]);
+  }, [userCanAccessHub, onNavigateDashboard, onOpenAdminPanel, onDesktopLogout]);
   const fallbackUser = user?.name || user?.username || 'Cajero Principal';
   const canEditProducts = user?.role !== 'OPERATIVO_POS';
 
-  const [posConfig, setPosConfig] = useState<ElianaPosConfig>(DEFAULT_ELIANA_POS_CONFIG);
-  const effectiveLanHost = posConfig.rolTerminal === 'PRINCIPAL' ? '127.0.0.1:4545' : posConfig.ipCajaPrincipal;
   const failedLanOpRetriesRef = useRef<Map<string, number>>(new Map());
-  const orderMutationChainRef = useRef<Promise<void>>(Promise.resolve());
+  const fetchPosInFlightRef = useRef(false);
   const inFlightPosMutationsRef = useRef(0);
   const debouncedPosSyncRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeOrdenIdSyncRef = useRef<string | null>(null);
   const optimisticOrderIdMapRef = useRef<Record<string, string>>({});
   const optimisticItemIdMapRef = useRef<Record<string, string>>({});
-  const creatingTicketLockRef = useRef(false);
+  const navZoneSetterRef = useRef<(z: PosNavZone) => void>(() => {});
+  const principioModalSetterRef = useRef<
+    (target: { itemId: string; ordenId: string; productName: string } | null) => void
+  >(() => {});
+  const reenviarComandaFocusSetterRef = useRef<(btn: 'CONFIRM' | 'CANCEL') => void>(() => {});
+  const focusedAsignarMesaIdxSetterRef = useRef<(idx: number) => void>(() => {});
   const ticketStripRef = useRef<HTMLDivElement | null>(null);
   const ticketTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [activeTab, setActiveTab] = useState<PosTab>(initialTab);
@@ -335,7 +317,6 @@ export default function PosAppShell({
   const [jornadaCerradaTotal, setJornadaCerradaTotal] = useState(false);
   const [shiftError, setShiftError] = useState<string | null>(null);
   const [offlineQueue, setOfflineQueue] = useState<OfflineOp[]>([]);
-  const [forceCloseMode, setForceCloseMode] = useState(false);
 
   // Blindaje de velocidad, idempotencia y circuit breaker
   const inFlightActionKeysRef = useRef<Set<string>>(new Set());
@@ -345,14 +326,6 @@ export default function PosAppShell({
   const cloudFailureStreakRef = useRef(0);
   const lastLanHealAtRef = useRef(0);
   const [mandatoryWaitLabel, setMandatoryWaitLabel] = useState<string | null>(null);
-  const [printQueueStatus, setPrintQueueStatus] = useState<ThermalPrintQueueStatus>({
-    pendingCount: 0,
-    activeLabel: null,
-    lastError: null,
-  });
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1366
-  );
 
   // Navegación / selección
   const [zonaFiltro, setZonaFiltro] = useState('Todas');
@@ -360,21 +333,7 @@ export default function PosAppShell({
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [captureInput, setCaptureInput] = useState('');
   const [catFiltro, setCatFiltro] = useState('TODAS');
-  const [navZone, setNavZone] = useState<'SEARCH' | 'CATEGORIES' | 'MENU_STEPS' | 'PRODUCTS' | 'TICKET'>('SEARCH');
-  const [focusedProductIndex, setFocusedProductIndex] = useState(0);
-  const [menuDiaStep, setMenuDiaStep] = useState<MenuDelDiaStep>('PROTEINA');
-  const [menuDiaPrincipioUnfolded, setMenuDiaPrincipioUnfolded] = useState(false);
-  const [principioModalTarget, setPrincipioModalTarget] = useState<{
-    itemId: string;
-    ordenId: string;
-    productName: string;
-  } | null>(null);
-  const [menuDiaCompleted, setMenuDiaCompleted] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
-  const [menuDiaBanner, setMenuDiaBanner] = useState<string | null>(null);
-  const menuDiaBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const menuDiaCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const [mesasNavZone, setMesasNavZone] = useState<'NONE' | 'ZONES' | 'TABLES' | 'MOSTRADOR'>('NONE');
-  const [focusedMesaIndex, setFocusedMesaIndex] = useState(0);
   const [mobilePosPane, setMobilePosPane] = useState<'CATALOG' | 'TICKET'>('CATALOG');
   const [showMobileTicketActions, setShowMobileTicketActions] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -399,31 +358,8 @@ export default function PosAppShell({
   const [showCobroModal, setShowCobroModal] = useState(false);
   const [showMyMovementsModal, setShowMyMovementsModal] = useState(false);
   const [manualStateMesaTarget, setManualStateMesaTarget] = useState<PosMesa | null>(null);
-  const [deviceId, setDeviceId] = useState('');
-  const [ipLocal, setIpLocal] = useState('127.0.0.1');
-  const [boundCaja, setBoundCaja] = useState<PosCaja | null>(() => {
-    if (typeof window === 'undefined') return null;
-    try {
-      const raw = localStorage.getItem(BOUND_CAJA_CACHE_KEY);
-      return raw ? (JSON.parse(raw) as PosCaja) : null;
-    } catch {
-      return null;
-    }
-  });
-  const [cajasLibres, setCajasLibres] = useState<PosCaja[]>([]);
-  const [cajasCatalogo, setCajasCatalogo] = useState<PosCaja[]>(() => {
-    if (typeof window === 'undefined') return [];
-    try {
-      const raw = localStorage.getItem('eliana_cajas_catalogo_v1');
-      return raw ? (JSON.parse(raw) as PosCaja[]) : [];
-    } catch {
-      return [];
-    }
-  });
   const [cajasAbiertasHoy, setCajasAbiertasHoy] = useState<string[]>([]);
   const [pedidosCrm, setPedidosCrm] = useState<CrmPedidoRecord[]>([]);
-  const [domNavMode, setDomNavMode] = useState<'NEW_BTN' | 'CARDS'>('NEW_BTN');
-  const [focusedDomIdx, setFocusedDomIdx] = useState(0);
   const domCardRefs = useRef<Array<HTMLDivElement | null>>([]);
   const prevCrmPendientesRef = useRef<number>(0);
 
@@ -471,50 +407,99 @@ export default function PosAppShell({
   const [cancelCommandedError, setCancelCommandedError] = useState<string | null>(null);
   const [showMoreToolsMenu, setShowMoreToolsMenu] = useState(false);
   const [showAsignarMesaModal, setShowAsignarMesaModal] = useState(false);
-  const [focusedAsignarMesaIdx, setFocusedAsignarMesaIdx] = useState(0);
   const asignarMesaBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [domModoConversion, setDomModoConversion] = useState(false);
   const [showAsignarMeseroModal, setShowAsignarMeseroModal] = useState(false);
-  const [focusedMeseroIdx, setFocusedMeseroIdx] = useState(0);
   const [showReenviarComandaModal, setShowReenviarComandaModal] = useState(false);
-  const [reenviarComandaFocusBtn, setReenviarComandaFocusBtn] = useState<'CANCEL' | 'CONFIRM'>('CONFIRM');
   const [domDistanciaInfo, setDomDistanciaInfo] = useState<string>('');
   const [calcDomLoading, setCalcDomLoading] = useState(false);
   const [notaItemTarget, setNotaItemTarget] = useState<PosOrdenItem | null>(null);
   const [notaItemText, setNotaItemText] = useState('');
   const [showTableTransferModal, setShowTableTransferModal] = useState(false);
   const [tableTransferInitialTab, setTableTransferInitialTab] = useState<'MOVER' | 'UNIR'>('MOVER');
-  const [themeMode, setThemeMode] = useState<'LIGHT' | 'DARK'>('LIGHT');
   const [compoundWizardProd, setCompoundWizardProd] = useState<ProductoVenta | null>(null);
-
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(POS_THEME_STORAGE_KEY);
-      if (saved === 'DARK' || saved === 'LIGHT') {
-        setThemeMode(saved);
-      } else {
-        const cfg = loadElianaPosConfig();
-        if (cfg.themeDesktop === 'DARK') setThemeMode('DARK');
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const toggleThemeMode = useCallback(() => {
-    setThemeMode((prev) => {
-      const next = prev === 'DARK' ? 'LIGHT' : 'DARK';
-      try {
-        localStorage.setItem(POS_THEME_STORAGE_KEY, next);
-        const cfg = loadElianaPosConfig();
-        saveElianaPosConfig({ ...cfg, themeDesktop: next });
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
   const [domiciliarioTargetOrden, setDomiciliarioTargetOrden] = useState<PosOrden | null>(null);
+  const [domiciliarioDraftName, setDomiciliarioDraftName] = useState('');
+
+  const [cashFlowModal, setCashFlowModal] = useState<'ENTRADA' | 'SALIDA' | null>(null);
+
+  const captureInputRef = useRef<HTMLInputElement | null>(null);
+  const domTelefonoInputRef = useRef<HTMLInputElement | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [supervisorPrompt, setSupervisorPrompt] = useState<{
+    actionLabel: string;
+    resolve: (pin: string | null) => void;
+  } | null>(null);
+
+  const [activeWaiter, setActiveWaiter] = useState<OperarioPos | null>(null);
+  const noSpinnerClass =
+    '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none';
+
+  const notify = useCallback((type: 'ok' | 'err', text: string) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ type, text });
+    toastTimerRef.current = setTimeout(() => setToast(null), 3500);
+  }, []);
+
+  const fetchPosStateRef = useRef<((scope?: 'live' | 'full') => Promise<void>) | null>(null);
+  const handlePeripheralsFound = useCallback(() => {
+    void fetchPosStateRef.current?.('live');
+  }, []);
+  const handleForceCloseTab = useCallback(() => {
+    setActiveTab('CORTE');
+  }, []);
+
+  const {
+    posConfig,
+    setPosConfig,
+    deviceId,
+    ipLocal,
+    setIpLocal,
+    boundCaja,
+    setBoundCaja,
+    cajasLibres,
+    setCajasLibres,
+    cajasCatalogo,
+    setCajasCatalogo,
+    effectiveLanHost,
+    isLanHostedWeb,
+    isComanderoMode,
+    themeMode,
+    toggleThemeMode,
+    forceCloseMode,
+    setForceCloseMode,
+    printQueueStatus,
+    failedPrints,
+    setFailedPrints,
+    effectiveScaleDecimal,
+    effectiveScalePct,
+    showShortcuts,
+    handleAdjustUiScale,
+    handleToggleShowShortcuts,
+    resolvePrinterTarget,
+    safePrintTicket,
+    refreshTerminalCajas,
+    handlePesarGramera,
+    toggleBrowserFullscreen,
+  } = usePosShiftAndHardware({
+    dispositivos,
+    loading,
+    sesionActiva,
+    activeWaiter,
+    setActiveWaiter,
+    isStandaloneDesktop,
+    notify,
+    onPeripheralsFound: handlePeripheralsFound,
+    onForceCloseTab: handleForceCloseTab,
+    onForceCloseWebExit: goDashboard,
+  });
+
+  const cajaNombre = boundCaja?.nombre || posConfig.nombreCaja || 'CAJA PRINCIPAL';
+  const cajeroNombre =
+    isComanderoMode && activeWaiter
+      ? activeWaiter.nombre_cajero
+      : sesionActiva?.cajero_nombre || fallbackUser;
+
   useEffect(() => {
     let active = true;
     posFetch('/api/empresa', { cache: 'no-store', timeoutMs: 4500 })
@@ -526,46 +511,17 @@ export default function PosAppShell({
         setPosConfig(synced);
       })
       .catch(() => {});
+
+    const onMenuOptionsUpdated = () => {
+      setPosConfig(loadElianaPosConfig());
+    };
+    window.addEventListener('eliana-principios-updated', onMenuOptionsUpdated);
+
     return () => {
       active = false;
+      window.removeEventListener('eliana-principios-updated', onMenuOptionsUpdated);
     };
-  }, []);
-  const [domiciliarioDraftName, setDomiciliarioDraftName] = useState('');
-
-  const [cashFlowModal, setCashFlowModal] = useState<'ENTRADA' | 'SALIDA' | null>(null);
-
-  const captureInputRef = useRef<HTMLInputElement | null>(null);
-  const domTelefonoInputRef = useRef<HTMLInputElement | null>(null);
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [failedPrints, setFailedPrints] = useState<Array<{ id: string; ticket: ThermalTicketData; error: string }>>([]);
-  const [supervisorPrompt, setSupervisorPrompt] = useState<{
-    actionLabel: string;
-    resolve: (pin: string | null) => void;
-  } | null>(null);
-
-  const [activeWaiter, setActiveWaiter] = useState<OperarioPos | null>(null);
-  const isLanHostedWeb =
-    typeof window !== 'undefined' &&
-    !isTauriDesktop() &&
-    window.location.port === '4545';
-  const isComanderoMode =
-    posConfig.rolTerminal === 'COMANDERO' ||
-    boundCaja?.tipo_terminal === 'COMANDERO_SALON' ||
-    isLanHostedWeb ||
-    (typeof window !== 'undefined' && window.location.pathname.startsWith('/comandero'));
-  const cajaNombre = boundCaja?.nombre || posConfig.nombreCaja || 'CAJA PRINCIPAL';
-  const cajeroNombre =
-    isComanderoMode && activeWaiter
-      ? activeWaiter.nombre_cajero
-      : sesionActiva?.cajero_nombre || fallbackUser;
-  const noSpinnerClass =
-    '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none';
-
-  const notify = useCallback((type: 'ok' | 'err', text: string) => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ type, text });
-    toastTimerRef.current = setTimeout(() => setToast(null), 3500);
-  }, []);
+  }, [setPosConfig]);
 
   const requestSupervisorPin = useCallback((actionLabel: string): Promise<string | null> => {
     return new Promise((resolve) => {
@@ -573,172 +529,11 @@ export default function PosAppShell({
     });
   }, []);
 
-  const resolvePrinterTarget = useCallback(
-    (kind: 'CAJA' | 'COCINA' | 'PRECUENTA') => {
-      const route = resolvePrinterForAction({
-        purpose: kind === 'COCINA' ? 'COMANDA' : kind === 'PRECUENTA' ? 'PRECUENTA' : 'RECIBO',
-        currentCaja: boundCaja,
-        cajasCatalogo,
-        dispositivos,
-        fallbackConfig: posConfig,
-      });
-      return route.direccion;
-    },
-    [dispositivos, boundCaja, cajasCatalogo, posConfig]
-  );
-
-  const safePrintTicket = useCallback(
-    async (
-      ticket: ThermalTicketData,
-      targetKind: 'CAJA' | 'COCINA' | 'PRECUENTA' = 'CAJA',
-      options?: { allowDuplicate?: boolean }
-    ) => {
-      const route = resolvePrinterForAction({
-        purpose: targetKind === 'COCINA' ? 'COMANDA' : targetKind === 'PRECUENTA' ? 'PRECUENTA' : 'RECIBO',
-        currentCaja: boundCaja,
-        cajasCatalogo,
-        dispositivos,
-        fallbackConfig: posConfig,
-      });
-      const res = await printThermalTicket(ticket, route.direccion, {
-        ...options,
-        targetLanHost: route.targetLanHost,
-      });
-      if (!res.ok) {
-        const errMsg = res.error || 'Error de conexión con impresora térmica';
-        setFailedPrints((prev) => [
-          ...prev,
-          { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ticket, error: errMsg },
-        ]);
-        notify('err', `Error imprimiendo (${targetKind}): ${errMsg}`);
-      }
-      return res;
-    },
-    [notify, boundCaja, cajasCatalogo, dispositivos, posConfig]
-  );
-
-  const peripheralAutoScanDoneRef = useRef(false);
-  useEffect(() => {
-    if (peripheralAutoScanDoneRef.current) return;
-    if (!boundCaja?.id || posConfig.rolTerminal === 'COMANDERO') return;
-    peripheralAutoScanDoneRef.current = true;
-    void autoDiscoverAndRegisterPeripherals({
-      cajaId: boundCaja.id,
-      rolTerminal: posConfig.rolTerminal,
-    }).then((found) => {
-      if (found.length > 0) {
-        void fetchPosState('live');
-      }
-    });
-  }, [boundCaja?.id, posConfig.rolTerminal]);
-
   const focusCapture = useCallback(() => {
     setTimeout(() => captureInputRef.current?.focus(), 40);
   }, []);
 
-  const toggleBrowserFullscreen = useCallback(() => {
-    if (isTauriDesktop()) {
-      void toggleDesktopFullscreen();
-      return;
-    }
-    if (typeof document === 'undefined') return;
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {});
-    } else {
-      document.exitFullscreen?.().catch(() => {});
-    }
-  }, []);
-
   useEffect(() => {
-    if (isComanderoMode && isStandaloneDesktop) {
-      void setDesktopFullscreen(true);
-    }
-  }, [isComanderoMode, isStandaloneDesktop]);
-
-  const refreshTerminalCajas = useCallback(async (devId: string, ip: string) => {
-    if (isLanHostedWeb) return;
-    try {
-      const res = await posFetch(`/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}`);
-      const data = await res.json();
-      if (data.success) {
-        const bound = ((data.boundCaja || data.caja) as PosCaja | null) || null;
-        setBoundCaja(bound);
-        setCajasLibres((data.cajasLibres as PosCaja[]) || []);
-        if (Array.isArray(data.cajasCatalogo)) {
-          const cat = data.cajasCatalogo as PosCaja[];
-          setCajasCatalogo(cat);
-          try {
-            localStorage.setItem('eliana_cajas_catalogo_v1', JSON.stringify(cat));
-          } catch {
-            // ignore
-          }
-          const principalRow = cat.find((c) => c.es_principal && c.ip_local);
-          if (principalRow?.ip_local && !bound?.es_principal) {
-            const nextHost = principalRow.ip_local.includes(':')
-              ? principalRow.ip_local
-              : `${principalRow.ip_local}:4545`;
-            setPosConfig((prev) => {
-              if (prev.rolTerminal === 'PRINCIPAL' || prev.ipCajaPrincipal === nextHost) return prev;
-              const updated = { ...prev, ipCajaPrincipal: nextHost };
-              saveElianaPosConfig(updated);
-              return updated;
-            });
-          }
-        }
-        if (bound?.nombre) {
-          setBoundTerminalCajaNombre(bound.nombre);
-          const derivedRole: ElianaPosConfig['rolTerminal'] =
-            bound.tipo_terminal === 'COMANDERO_SALON'
-              ? 'COMANDERO'
-              : bound.es_principal
-                ? 'PRINCIPAL'
-                : 'SECUNDARIA';
-          setPosConfig((prev) => {
-            if (prev.rolTerminal === derivedRole && prev.nombreCaja === bound.nombre) return prev;
-            const next = { ...prev, rolTerminal: derivedRole, nombreCaja: bound.nombre };
-            saveElianaPosConfig(next);
-            void syncLanNodeConfigToRust(next, devId);
-            return next;
-          });
-          try {
-            localStorage.setItem(BOUND_CAJA_CACHE_KEY, JSON.stringify(bound));
-          } catch {
-            // ignore storage error
-          }
-        }
-      }
-    } catch {
-      // Sin internet: restaurar caja vinculada previamente en este equipo
-      try {
-        const cached = localStorage.getItem(BOUND_CAJA_CACHE_KEY);
-        if (cached) {
-          const parsed = JSON.parse(cached) as PosCaja;
-          if (parsed?.id) {
-            setBoundCaja(parsed);
-            setBoundTerminalCajaNombre(parsed.nombre);
-          }
-        }
-      } catch {
-        // ignore storage error
-      }
-    }
-  }, [isLanHostedWeb]);
-
-  useEffect(() => {
-    const cfg = loadElianaPosConfig();
-    if (isLanHostedWeb && typeof window !== 'undefined' && window.location.host) {
-      cfg.rolTerminal = 'COMANDERO';
-      cfg.ipCajaPrincipal = window.location.host;
-      saveElianaPosConfig(cfg);
-    }
-    setPosConfig(cfg);
-    const dId = getOrCreateDeviceId();
-    setDeviceId(dId);
-    void syncLanNodeConfigToRust(cfg, dId);
-    getLocalIpAddress().then((ip) => {
-      setIpLocal(ip);
-      void refreshTerminalCajas(dId, ip);
-    });
     try {
       const savedQ = localStorage.getItem(OFFLINE_QUEUE_KEY);
       if (savedQ) setOfflineQueue(JSON.parse(savedQ));
@@ -747,7 +542,7 @@ export default function PosAppShell({
     } catch {
       // ignore storage errors
     }
-  }, [refreshTerminalCajas, isLanHostedWeb]);
+  }, []);
 
   const applyPosPayload = useCallback((data: Record<string, unknown>) => {
     if (typeof data.lanVersion === 'number' && data.lanVersion > 0) {
@@ -823,6 +618,11 @@ export default function PosAppShell({
       return;
     }
 
+    if (scope === 'live' && fetchPosInFlightRef.current) {
+      return;
+    }
+    fetchPosInFlightRef.current = true;
+
     const fechaHoy = getColombiaDateStr();
     try {
       const res = await posFetch(
@@ -836,6 +636,7 @@ export default function PosAppShell({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (data.success) {
+        cloudFailureStreakRef.current = 0;
         applyPosPayload(data);
         setIsOnline(true);
         setLanConnected(false);
@@ -877,6 +678,10 @@ export default function PosAppShell({
         return;
       }
     } catch {
+      cloudFailureStreakRef.current += 1;
+      if (cloudFailureStreakRef.current < 2 && navigator.onLine) {
+        return;
+      }
       setIsOnline(false);
       let lanData = await lanGetState(effectiveLanHost, cajaNombre);
       if (!lanData && posConfig.rolTerminal !== 'PRINCIPAL' && Date.now() - lastLanHealAtRef.current > 15000) {
@@ -915,95 +720,12 @@ export default function PosAppShell({
         }
       }
     } finally {
+      fetchPosInFlightRef.current = false;
       setLoading(false);
     }
   }, [isLanHostedWeb, cajaNombre, posConfig.rolTerminal, effectiveLanHost, applyPosPayload, notify]);
 
-  // Motor de Escala UI (Zoom 70%-140% / Auto-Ajuste) y Visibilidad de Insignias (.eliana-kbd)
-  const effectiveScaleDecimal = useMemo(
-    () => resolveEffectiveUiScale(posConfig, viewportWidth),
-    [posConfig, viewportWidth]
-  );
-  const effectiveScalePct = Math.round(effectiveScaleDecimal * 100);
-
-  useEffect(() => {
-    void applyPosUiScale(effectiveScaleDecimal);
-  }, [effectiveScaleDecimal]);
-
-  const showShortcuts = posConfig.mostrarAtajosTeclado !== false;
-
-  useEffect(() => {
-    applyShortcutsVisibilityAttr(showShortcuts);
-  }, [showShortcuts]);
-
-  useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
-    window.addEventListener('resize', onResize, { passive: true });
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  useEffect(() => {
-    return subscribeThermalPrintQueue((st) => setPrintQueueStatus(st));
-  }, []);
-
-  const handleAdjustUiScale = useCallback((deltaSteps: number | 'AUTO') => {
-    setPosConfig((prev) => {
-      const next: ElianaPosConfig =
-        deltaSteps === 'AUTO'
-          ? { ...prev, escalaInterfazModo: 'AUTO', escalaInterfazPct: 100 }
-          : {
-              ...prev,
-              escalaInterfazModo: 'MANUAL',
-              escalaInterfazPct: stepUiScalePct(
-                prev.escalaInterfazModo === 'MANUAL' && typeof prev.escalaInterfazPct === 'number'
-                  ? prev.escalaInterfazPct
-                  : Math.round(resolveEffectiveUiScale(prev, window.innerWidth) * 100),
-                deltaSteps
-              ),
-            };
-      saveElianaPosConfig(next);
-      return next;
-    });
-  }, []);
-
-  const handleToggleShowShortcuts = useCallback(() => {
-    setPosConfig((prev) => {
-      const next: ElianaPosConfig = {
-        ...prev,
-        mostrarAtajosTeclado: prev.mostrarAtajosTeclado === false ? true : false,
-      };
-      saveElianaPosConfig(next);
-      return next;
-    });
-  }, []);
-
-  // Atajos de Zoom rápido (Ctrl + + / Ctrl + - / Ctrl + 0 y Ctrl + Rueda)
-  useEffect(() => {
-    const onZoomKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey) return;
-      if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
-        e.preventDefault();
-        handleAdjustUiScale(1);
-      } else if (e.key === '-' || e.code === 'NumpadSubtract') {
-        e.preventDefault();
-        handleAdjustUiScale(-1);
-      } else if (e.key === '0' || e.code === 'Numpad0') {
-        e.preventDefault();
-        handleAdjustUiScale('AUTO');
-      }
-    };
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey) return;
-      e.preventDefault();
-      handleAdjustUiScale(e.deltaY < 0 ? 1 : -1);
-    };
-    window.addEventListener('keydown', onZoomKey);
-    window.addEventListener('wheel', onWheel, { passive: false });
-    return () => {
-      window.removeEventListener('keydown', onZoomKey);
-      window.removeEventListener('wheel', onWheel);
-    };
-  }, [handleAdjustUiScale]);
+  fetchPosStateRef.current = fetchPosState;
 
   useEffect(() => {
     void fetchPosState('full');
@@ -1040,7 +762,12 @@ export default function PosAppShell({
   }, [isOnline, lanConnected, isLanHostedWeb, effectiveLanHost, cajaNombre, applyPosPayload]);
 
   useEffect(() => {
-    const intervalMs = lanConnected || isLanHostedWeb ? 12000 : 5000;
+    const intervalMs =
+      lanConnected || isLanHostedWeb
+        ? 12000
+        : posConfig.rolTerminal === 'PRINCIPAL' && isOnline
+        ? 3500
+        : 6000;
     const timer = setInterval(() => {
       if (lanConnected || isLanHostedWeb) {
         if (isOnline && !isLanHostedWeb) {
@@ -1051,31 +778,9 @@ export default function PosAppShell({
       }
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [isOnline, lanConnected, isLanHostedWeb, fetchPosState]);
+  }, [isOnline, lanConnected, isLanHostedWeb, posConfig.rolTerminal, fetchPosState]);
 
-  // Auto-bloqueo de seguridad con throttle de 10s (cero overhead por tecla)
-  useEffect(() => {
-    if (!isComanderoMode || !activeWaiter) return;
-    const sec = Math.max(10, Number(posConfig.autoBloqueoMeseroSegundos ?? 45));
-    let timer = setTimeout(() => setActiveWaiter(null), sec * 1000);
-    let lastReset = Date.now();
-    const reset = () => {
-      const now = Date.now();
-      if (now - lastReset < 10000) return;
-      lastReset = now;
-      clearTimeout(timer);
-      timer = setTimeout(() => setActiveWaiter(null), sec * 1000);
-    };
-    window.addEventListener('pointerdown', reset, { passive: true });
-    window.addEventListener('keydown', reset, { passive: true });
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('pointerdown', reset);
-      window.removeEventListener('keydown', reset);
-    };
-  }, [isComanderoMode, activeWaiter, posConfig.autoBloqueoMeseroSegundos]);
-
-  // Sincronización periódica multi-caja en vistas compartidas (Mesas, Domicilios, Ventas) y al recuperar foco
+  // Sincronización periódica multi-caja al recuperar foco
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
@@ -1089,16 +794,6 @@ export default function PosAppShell({
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [fetchPosState]);
-
-  useEffect(() => {
-    if (activeTab !== 'MESAS' && activeTab !== 'DOMICILIOS' && activeTab !== 'CRM_PEDIDOS' && activeTab !== 'VENTAS_DIA') return;
-    const timer = setInterval(() => {
-      if (navigator.onLine) {
-        void fetchPosState('live');
-      }
-    }, 10000);
-    return () => clearInterval(timer);
-  }, [activeTab, fetchPosState]);
 
   const executePosAction = useCallback(
     async (action: string, payload: Record<string, unknown>) => {
@@ -1166,8 +861,10 @@ export default function PosAppShell({
             throw new Error(String(lanRes.error || 'Operación rechazada por Caja Principal LAN.'));
           }
           if (lanRes?.success) {
-            setIsOnline(false);
-            setLanConnected(true);
+            if (posConfig.rolTerminal !== 'PRINCIPAL') {
+              setIsOnline(false);
+              setLanConnected(true);
+            }
             setPendingLanCount((c) => c + 1);
             const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
             if (freshLan) applyPosPayload(freshLan);
@@ -1194,7 +891,7 @@ export default function PosAppShell({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(bodyObj),
-            timeoutMs: 3200,
+            timeoutMs: 7500,
           });
           return res.json();
         };
@@ -1325,6 +1022,37 @@ export default function PosAppShell({
             for (const aid of batchAcked) {
               if (aid) ackedIds.push(aid);
             }
+            if (Array.isArray(batchData.failedOps)) {
+              const deadLetters: Array<{ op_id: string; status: number; error?: string; at: string }> = [];
+              for (const fop of batchData.failedOps as Array<{ op_id?: string; status?: number; error?: string }>) {
+                const opId = typeof fop?.op_id === 'string' ? fop.op_id : '';
+                const status = typeof fop?.status === 'number' ? fop.status : 0;
+                if (opId && status >= 400 && status < 500) {
+                  const nextTries = (failedLanOpRetriesRef.current.get(opId) ?? 0) + 1;
+                  failedLanOpRetriesRef.current.set(opId, nextTries);
+                  if (nextTries >= 3) {
+                    ackedIds.push(opId);
+                    failedLanOpRetriesRef.current.delete(opId);
+                    deadLetters.push({
+                      op_id: opId,
+                      status,
+                      error: fop?.error,
+                      at: new Date().toISOString(),
+                    });
+                  }
+                }
+              }
+              if (deadLetters.length > 0) {
+                try {
+                  const prevRaw = localStorage.getItem('eliana_pos_dead_letter_v1');
+                  const prevArr = prevRaw ? (JSON.parse(prevRaw) as unknown[]) : [];
+                  const merged = [...(Array.isArray(prevArr) ? prevArr : []), ...deadLetters].slice(-100);
+                  localStorage.setItem('eliana_pos_dead_letter_v1', JSON.stringify(merged));
+                } catch {
+                  // ignore storage errors
+                }
+              }
+            }
             if (batchData.idMap && typeof batchData.idMap === 'object') {
               for (const [k, v] of Object.entries(batchData.idMap as Record<string, string>)) {
                 if (k && v) {
@@ -1437,16 +1165,6 @@ export default function PosAppShell({
     return () => clearInterval(ipTimer);
   }, [isLanHostedWeb, posConfig.rolTerminal, deviceId, ipLocal, isOnline, refreshTerminalCajas]);
 
-  // Drenador rápido cada 2.5s de comandas remotas (Comandero Móvil 4G/AP-Isolation -> Impresora local de Caja Principal)
-  useEffect(() => {
-    if (isLanHostedWeb || posConfig.rolTerminal !== 'PRINCIPAL') return;
-    const remotePrintTimer = setInterval(() => {
-      if (!isOnline) return;
-      void fetchPosState('live');
-    }, 2500);
-    return () => clearInterval(remotePrintTimer);
-  }, [isLanHostedWeb, posConfig.rolTerminal, isOnline, fetchPosState]);
-
   const prodStockMap = useMemo(() => {
     const m = new Map<string, number>();
     productos.forEach((p) => m.set(p.id, Number(p.existencia ?? 0)));
@@ -1499,23 +1217,6 @@ export default function PosAppShell({
     [ordenActiva]
   );
 
-  const doesOrderItemRequireComanda = useCallback(
-    (it: PosOrdenItem) => {
-      const prod = it.producto_id ? productos.find((p) => p.id === it.producto_id) : undefined;
-      if (prod?.requiere_comanda !== undefined) return Boolean(prod.requiere_comanda);
-      const catUpper = String(it.categoria || '').trim().toUpperCase();
-      const cat = categorias.find((c) => String(c.nombre || '').trim().toUpperCase() === catUpper);
-      if (cat?.requiere_comanda !== undefined) return Boolean(cat.requiere_comanda);
-      return !['BEBIDAS', 'DESECHABLES', 'INSUMOS'].includes(catUpper);
-    },
-    [productos, categorias]
-  );
-
-  const pendingKitchenItems = useMemo(
-    () => itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE' && doesOrderItemRequireComanda(it)),
-    [itemsActivos, doesOrderItemRequireComanda]
-  );
-
   useEffect(() => {
     if (itemsActivos.length === 0) setSelectedItemId(null);
     else if (!selectedItemId || !itemsActivos.some((i) => i.id === selectedItemId)) {
@@ -1562,13 +1263,6 @@ export default function PosAppShell({
     });
   }, [productos, catFiltro, captureInput]);
 
-  const menuDiaFlatItems = useMemo(() => {
-    const { suggestions, extraMatches } = getMenuDelDiaItems(productos, menuDiaStep, captureInput, {
-      includePrincipioTags: menuDiaPrincipioUnfolded,
-      customPrincipioTags: posConfig.opcionesPrincipioMenu,
-    });
-    return [...suggestions, ...extraMatches];
-  }, [productos, menuDiaStep, captureInput, menuDiaPrincipioUnfolded, posConfig.opcionesPrincipioMenu]);
 
   const productosComunes = useMemo(() => productos.slice(0, 12), [productos]);
 
@@ -1624,119 +1318,6 @@ export default function PosAppShell({
     };
   }, [resumenTurnoCaja, isOnline, lanConnected, ordenesFacturadasHoy, sesionActiva?.id, cajaNombre]);
 
-  const handleAbrirMesa = useCallback(
-    (mesa: PosMesa, forceOpenNew = false) => {
-      if (mesa.orden_activa_id && mesa.orden_activa) {
-        activeOrdenIdSyncRef.current = mesa.orden_activa.id;
-        setOrdenActivaId(mesa.orden_activa.id);
-        setActiveTab('VENTAS');
-        focusCapture();
-        return;
-      }
-
-      if (!forceOpenNew && mesa.estado_manual) {
-        setManualStateMesaTarget(mesa);
-        return;
-      }
-
-      const newUuid = generatePosUuid();
-      const opt = applyOptimisticOpenTable({
-        ordenes,
-        mesas,
-        mesaNumero: mesa.numero,
-        cajaNombre,
-        cajeroNombre,
-        meseroNombre: cajeroNombre,
-        ordenId: newUuid,
-      });
-
-      activeOrdenIdSyncRef.current = opt.orden.id;
-      setOrdenes(opt.ordenes);
-      setMesas(opt.mesas);
-      setOrdenActivaId(opt.orden.id);
-      setActiveTab('VENTAS');
-      focusCapture();
-
-      if (opt.orden.id !== newUuid) {
-        return;
-      }
-
-      inFlightPosMutationsRef.current += 1;
-      inFlightOrderIdsRef.current.add(newUuid);
-      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-        try {
-          const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-            orden_id: newUuid,
-            canal_venta: 'SALON_MESA',
-            mesa_numero: mesa.numero,
-            mesero_nombre: cajeroNombre,
-            items: [],
-          });
-          if (res.orden?.id && res.orden.id !== newUuid) {
-            optimisticOrderIdMapRef.current[newUuid] = String(res.orden.id);
-            if (activeOrdenIdSyncRef.current === newUuid) {
-              activeOrdenIdSyncRef.current = String(res.orden.id);
-              setOrdenActivaId(String(res.orden.id));
-            }
-          }
-        } catch (e: unknown) {
-          notify('err', e instanceof Error ? e.message : 'Error abriendo mesa');
-          await fetchPosState('live');
-        } finally {
-          inFlightOrderIdsRef.current.delete(newUuid);
-          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-          scheduleDebouncedLiveSync();
-        }
-      });
-    },
-    [ordenes, mesas, cajaNombre, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify]
-  );
-
-  const handleNuevaVentaMostrador = useCallback(() => {
-    if (creatingTicketLockRef.current) return;
-    creatingTicketLockRef.current = true;
-    const newUuid = generatePosUuid();
-    const nuevaOrd = createOptimisticOrderBase({
-      id: newUuid,
-      cajaNombre,
-      cajeroNombre,
-      canalVenta: 'MOSTRADOR_LLEVAR',
-    });
-
-    activeOrdenIdSyncRef.current = newUuid;
-    setOrdenes((prev) => [nuevaOrd, ...prev]);
-    setOrdenActivaId(newUuid);
-    setActiveTab('VENTAS');
-    focusCapture();
-    creatingTicketLockRef.current = false;
-
-    inFlightPosMutationsRef.current += 1;
-    inFlightOrderIdsRef.current.add(newUuid);
-    orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-      try {
-        const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-          orden_id: newUuid,
-          canal_venta: 'MOSTRADOR_LLEVAR',
-          items: [],
-        });
-        if (res.orden?.id && res.orden.id !== newUuid) {
-          optimisticOrderIdMapRef.current[newUuid] = String(res.orden.id);
-          if (activeOrdenIdSyncRef.current === newUuid) {
-            activeOrdenIdSyncRef.current = String(res.orden.id);
-            setOrdenActivaId(String(res.orden.id));
-          }
-        }
-      } catch (e: unknown) {
-        notify('err', e instanceof Error ? e.message : 'Error creando ticket');
-        await fetchPosState('live');
-      } finally {
-        inFlightOrderIdsRef.current.delete(newUuid);
-        inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-        scheduleDebouncedLiveSync();
-      }
-    });
-  }, [cajaNombre, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify]);
-
   const scheduleDebouncedLiveSync = useCallback(() => {
     if (debouncedPosSyncRef.current) clearTimeout(debouncedPosSyncRef.current);
     debouncedPosSyncRef.current = setTimeout(() => {
@@ -1788,1106 +1369,111 @@ export default function PosAppShell({
       !activeWaiter.acceso_admin_total
   );
 
-  const handleAgregarProducto = useCallback(
-    async (
-      prod: ProductoVenta,
-      cantidad = 1,
-      extraOpts?: {
-        notas_comanda?: string | null;
-        componentes_compuesto?: Array<{ grupo: string; opcion: string; precio_adicional?: number }>;
-        viaMenuDiaPanel?: boolean;
-      }
-    ) => {
-      if (isForeignComanderoOrder) {
-        notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre}. Puedes imprimir precuenta.`);
-        return;
-      }
-      if (prod.es_compuesto && prod.grupos_compuesto && prod.grupos_compuesto.length > 0) {
-        setCompoundWizardProd(prod);
-        return;
-      }
-
-      const unitPrice = Number(prod.precio_total || 0);
-      let targetOrdenId = activeOrdenIdSyncRef.current || ordenActiva?.id || null;
-      const targetCanal = ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR';
-      const targetMesaNum = ordenActiva?.mesa_numero || null;
-      const tempItemId = generatePosUuid();
-
-      setCaptureInput('');
-      focusCapture();
-
-      const optimisticItem: PosOrdenItem = {
-        id: tempItemId,
-        orden_id: targetOrdenId || '',
-        producto_id: prod.id,
-        codigo_producto: prod.codigo,
-        nombre_producto: prod.nombre,
-        categoria: prod.categoria,
-        estacion_comanda: 'COCINA_PARRILLA',
-        cantidad,
-        unidad: 'Und',
-        precio_unitario: unitPrice,
-        subtotal: Math.round(cantidad * unitPrice),
-        notas_comanda: extraOpts?.notas_comanda || null,
-        componentes_compuesto: extraOpts?.componentes_compuesto,
-        estado_comanda: 'PENDIENTE',
-      };
-
-      // 1. Si no hay ticket abierto, crear ticket optimista SÍNCRONO (<1ms) para absorber ráfagas de clics sin duplicar
-      if (!targetOrdenId) {
-        const tempOrdId = `opt-ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        targetOrdenId = tempOrdId;
-        optimisticItem.orden_id = tempOrdId;
-        activeOrdenIdSyncRef.current = tempOrdId;
-        setOrdenActivaId(tempOrdId);
-        const nowIso = new Date().toISOString();
-        const optimisticOrder: PosOrden = {
-          id: tempOrdId,
-          consecutivo: 'Abriendo...',
-          fecha: nowIso.slice(0, 10),
-          caja_nombre: cajaNombre,
-          cajero_nombre: cajeroNombre,
-          mesero_nombre: null,
-          canal_venta: targetCanal,
-          mesa_numero: targetMesaNum,
-          cliente_nombre: null,
-          cliente_telefono: null,
-          cliente_direccion: null,
-          domiciliario_nombre: null,
-          costo_domicilio: 0,
-          estado_domicilio: null,
-          subtotal_bruto: optimisticItem.subtotal,
-          descuento: 0,
-          propina: 0,
-          gran_total: optimisticItem.subtotal,
-          metodo_pago: 'EFECTIVO',
-          pago_efectivo: 0,
-          pago_datafono: 0,
-          pago_transferencia: 0,
-          estado: 'ABIERTA',
-          precuenta_impresa_veces: 0,
-          created_at: nowIso,
-          items: [optimisticItem],
-        };
-        setOrdenes((prev) => [optimisticOrder, ...prev]);
-      } else {
-        setOrdenes((prev) =>
-          prev.map((ord) => {
-            if (ord.id !== targetOrdenId) return ord;
-            const nextItems: PosOrdenItem[] = [...(ord.items || []), optimisticItem];
-            const nextSub = nextItems
-              .filter((i) => i.estado_comanda !== 'ANULADO')
-              .reduce((a, b) => a + Number(b.subtotal || 0), 0);
-            return {
-              ...ord,
-              items: nextItems,
-              subtotal_bruto: nextSub,
-              gran_total: Math.max(
-                0,
-                nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)
-              ),
-            };
-          })
-        );
-      }
-
-      // 2. Cola secuencial atómica resolviendo UUID real si el ticket nació optimista
-      const shouldOpenPrincipioModal =
-        isPorcPrincipioProduct(prod) &&
-        !extraOpts?.notas_comanda &&
-        !extraOpts?.viaMenuDiaPanel;
-      if (shouldOpenPrincipioModal) {
-        setPrincipioModalTarget({
-          itemId: tempItemId,
-          ordenId: targetOrdenId,
-          productName: prod.nombre,
-        });
-      }
-
-      const capturedOrdKey = targetOrdenId;
-      inFlightPosMutationsRef.current += 1;
-      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-        try {
-          const resolvedOrdenId =
-            optimisticOrderIdMapRef.current[capturedOrdKey] ||
-            (capturedOrdKey.startsWith('opt-ord-') ? undefined : capturedOrdKey);
-
-          const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-            orden_id: resolvedOrdenId,
-            canal_venta: targetCanal,
-            mesa_numero: targetMesaNum,
-            items: [
-              {
-                id: tempItemId,
-                producto_id: prod.id,
-                codigo_producto: prod.codigo,
-                nombre_producto: prod.nombre,
-                categoria: prod.categoria,
-                cantidad,
-                unidad: 'Und',
-                precio_unitario: unitPrice,
-                ...(extraOpts?.notas_comanda ? { notas_comanda: extraOpts.notas_comanda } : {}),
-                ...(extraOpts?.componentes_compuesto ? { componentes_compuesto: extraOpts.componentes_compuesto } : {}),
-              },
-            ],
-          });
-
-          const realOrd = res.orden as PosOrden | undefined;
-          const realItems = Array.isArray(res.items) ? (res.items as PosOrdenItem[]) : [];
-          const matchedRealItem =
-            realItems.find((ri) => ri.id === tempItemId) ||
-            [...realItems]
-              .reverse()
-              .find((ri) => (ri.producto_id || '') === prod.id && ri.estado_comanda !== 'ANULADO');
-          if (matchedRealItem?.id) {
-            optimisticItemIdMapRef.current[optimisticItem.id] = matchedRealItem.id;
-          }
-          if (realOrd?.id) {
-            if (capturedOrdKey.startsWith('opt-ord-') && !optimisticOrderIdMapRef.current[capturedOrdKey]) {
-              optimisticOrderIdMapRef.current[capturedOrdKey] = realOrd.id;
-              if (activeOrdenIdSyncRef.current === capturedOrdKey) {
-                activeOrdenIdSyncRef.current = realOrd.id;
-                setOrdenActivaId(realOrd.id);
-              }
-              setOrdenes((prev) =>
-                prev.map((ord) =>
-                  ord.id === capturedOrdKey
-                    ? {
-                        ...ord,
-                        id: realOrd.id,
-                        consecutivo: realOrd.consecutivo || ord.consecutivo,
-                        items: (ord.items || []).map((it) => ({ ...it, orden_id: realOrd.id })),
-                      }
-                    : ord
-                )
-              );
-            } else if (!resolvedOrdenId) {
-              activeOrdenIdSyncRef.current = realOrd.id;
-              setOrdenActivaId(realOrd.id);
-            }
-          }
-        } catch (e: unknown) {
-          notify('err', e instanceof Error ? e.message : 'Error agregando producto');
-          await fetchPosState('live');
-        } finally {
-          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-          scheduleDebouncedLiveSync();
-        }
-      });
-    },
-    [ordenActiva, cajaNombre, cajeroNombre, executePosAction, fetchPosState, scheduleDebouncedLiveSync, focusCapture, notify]
-  );
-
-  const handleConfirmCompoundProduct = useCallback(
-    async (payload: {
-      producto: ProductoVenta;
-      cantidad: number;
-      precioUnitario: number;
-      notasComanda: string;
-      componentes: import('./types').ComponenteCompuestoElegido[];
-    }) => {
-      setBusyAction(true);
-      try {
-        await orderMutationChainRef.current;
-        const currentOrdId = activeOrdenIdSyncRef.current || ordenActiva?.id || undefined;
-        const resolvedOrdId = currentOrdId
-          ? optimisticOrderIdMapRef.current[currentOrdId] || (currentOrdId.startsWith('opt-ord-') ? undefined : currentOrdId)
-          : undefined;
-        const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-          orden_id: resolvedOrdId,
-          canal_venta: ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR',
-          mesa_numero: ordenActiva?.mesa_numero || null,
-          items: [
-            {
-              producto_id: payload.producto.id,
-              codigo_producto: payload.producto.codigo,
-              nombre_producto: payload.producto.nombre,
-              categoria: payload.producto.categoria,
-              cantidad: payload.cantidad,
-              unidad: 'Und',
-              precio_unitario: payload.precioUnitario,
-              notas_comanda: payload.notasComanda,
-              componentes_compuesto: payload.componentes,
-            },
-          ],
-        });
-        await fetchPosState();
-        if (res.orden?.id) setOrdenActivaId(res.orden.id);
-        setCompoundWizardProd(null);
-        setCaptureInput('');
-        focusCapture();
-      } catch (e: unknown) {
-        notify('err', e instanceof Error ? e.message : 'Error agregando plato compuesto');
-      } finally {
-        setBusyAction(false);
-      }
-    },
-    [ordenActiva, executePosAction, fetchPosState, focusCapture, notify]
-  );
-
-  const handleAgregarVarios = async () => {
-    if (!variosNombre.trim() || variosPrecio <= 0 || variosCantidad <= 0) {
-      return notify('err', 'Completa descripción, cantidad y precio.');
-    }
-    setBusyAction(true);
-    try {
-      await orderMutationChainRef.current;
-      const currentOrdId = activeOrdenIdSyncRef.current || ordenActiva?.id || undefined;
-      const resolvedOrdId = currentOrdId
-        ? optimisticOrderIdMapRef.current[currentOrdId] || (currentOrdId.startsWith('opt-ord-') ? undefined : currentOrdId)
-        : undefined;
-      const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-        orden_id: resolvedOrdId,
-        canal_venta: ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR',
-        mesa_numero: ordenActiva?.mesa_numero || null,
-        items: [
-          {
-            producto_id: null,
-            codigo_producto: 'VAR-001',
-            nombre_producto: variosNombre.trim(),
-            categoria: 'Varios',
-            cantidad: variosCantidad,
-            unidad: 'Und',
-            precio_unitario: variosPrecio,
-          },
-        ],
-      });
-      await fetchPosState();
-      if (res.orden?.id) setOrdenActivaId(res.orden.id);
-      setShowVariosModal(false);
-      focusCapture();
-      notify('ok', `"${variosNombre.trim()}" agregado.`);
-    } catch (e: unknown) {
-      notify('err', e instanceof Error ? e.message : 'Error agregando ítem');
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleAbrirMayoreo = useCallback(() => {
-    const sel = itemsActivos.find((i) => i.id === selectedItemId);
-    if (!sel) {
-      notify('err', 'Selecciona una línea de la tabla para ajustar precio o cantidad.');
-      return;
-    }
-    setMayoreoCantidad(sel.cantidad);
-    setMayoreoPrecio(sel.precio_unitario);
-    setMayoreoNotas(sel.notas_comanda || '');
-    setShowMayoreoModal(true);
-  }, [itemsActivos, selectedItemId, notify]);
-
-  const handleGuardarMayoreo = () => {
-    const sel = itemsActivos.find((i) => i.id === selectedItemId);
-    if (!sel || !ordenActiva) return;
-    const targetOrdenId = ordenActiva.id;
-    const nextNotas = mayoreoNotas.trim() || undefined;
-    setOrdenes((prev) =>
-      updateOptimisticItemQtyOrPrice(prev, targetOrdenId, sel.id, mayoreoCantidad, mayoreoPrecio, nextNotas)
-    );
-    setShowMayoreoModal(false);
-    focusCapture();
-    notify('ok', 'Precio y cantidad actualizados.');
-
-    inFlightPosMutationsRef.current += 1;
-    inFlightOrderIdsRef.current.add(targetOrdenId);
-    orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-      try {
-        await executePosAction('ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
-          orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-          item_id: sel.id,
-          cantidad: mayoreoCantidad,
-          precio_unitario: mayoreoPrecio,
-          notas_comanda: mayoreoNotas.trim() || null,
-        });
-      } catch (e: unknown) {
-        notify('err', e instanceof Error ? e.message : 'Error actualizando línea');
-        await fetchPosState('live');
-      } finally {
-        inFlightOrderIdsRef.current.delete(targetOrdenId);
-        inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-        scheduleDebouncedLiveSync();
-      }
-    });
-  };
-
-  const handleAnularItem = useCallback(
-    (item: PosOrdenItem) => {
-      if (!ordenActiva) return;
-      if (item.estado_comanda !== 'PENDIENTE' || Boolean(item.comandado_at)) {
-        setCancelCommandedError(null);
-        setCancelCommandedTarget(item);
-        return;
-      }
-      const targetOrdenId = ordenActiva.id;
-      const currentIdx = itemsActivos.findIndex((i) => i.id === item.id);
-      const remaining = itemsActivos.filter((i) => i.id !== item.id);
-      const nextSelected =
-        remaining.length > 0
-          ? remaining[Math.min(currentIdx, remaining.length - 1)].id
-          : null;
-
-      setOrdenes((prev) => removeOptimisticPendingItem(prev, targetOrdenId, item.id));
-      setSelectedItemId(nextSelected);
-      if (!nextSelected) setNavZone('SEARCH');
-      focusCapture();
-
-      inFlightPosMutationsRef.current += 1;
-      inFlightOrderIdsRef.current.add(targetOrdenId);
-      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-        try {
-          await executePosAction('ANULAR_ITEM_ORDEN', {
-            item_id: item.id,
-            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-            motivo: 'Ajuste antes de comandar',
-            usuario: cajeroNombre,
-          });
-        } catch (e: unknown) {
-          notify('err', e instanceof Error ? e.message : 'Error anulando producto');
-          await fetchPosState('live');
-        } finally {
-          inFlightOrderIdsRef.current.delete(targetOrdenId);
-          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-          scheduleDebouncedLiveSync();
-        }
-      });
-    },
-    [ordenActiva, itemsActivos, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, scheduleDebouncedLiveSync]
-  );
-
-  const handleConfirmCancelCommanded = async ({
-    motivo,
-    supervisorPin,
-    reenviarComanda,
-  }: {
-    motivo: string;
-    supervisorPin: string;
-    reenviarComanda: boolean;
-  }) => {
-    if (!ordenActiva || !cancelCommandedTarget) return;
-    const targetItem = cancelCommandedTarget;
-    setCancelCommandedError(null);
-    setBusyAction(true);
-    try {
-      await executePosAction('ANULAR_ITEM_ORDEN', {
-        item_id: targetItem.id,
-        orden_id: ordenActiva.id,
-        motivo,
-        supervisor_pin: supervisorPin,
-        usuario: cajeroNombre,
-      });
-
-      if (reenviarComanda) {
-        await safePrintTicket(
-          {
-            titulo: 'CANCELACION EN COCINA',
-            subtitulo: 'NO PREPARAR / ITEM DEVUELTO',
-            consecutivo: ordenActiva.consecutivo,
-            fecha: new Date().toLocaleString('es-CO'),
-            caja: cajaNombre,
-            cajero: cajeroNombre,
-            mesero: ordenActiva.mesero_nombre || cajeroNombre,
-            canal: ordenActiva.canal_venta,
-            mesaNumero: ordenActiva.mesa_numero,
-            clienteNombre: ordenActiva.cliente_nombre,
-            items: [
-              {
-                nombre: `CANCELADO: ${targetItem.nombre_producto}`,
-                cantidad: targetItem.cantidad,
-                precioUnitario: 0,
-                subtotal: 0,
-                notas: `Motivo: ${motivo}`,
-              },
-            ],
-            subtotal: 0,
-            total: 0,
-          },
-          'COCINA'
-        );
-      }
-
-      setCancelCommandedTarget(null);
-      await fetchPosState();
-      focusCapture();
-      notify('ok', `"${targetItem.nombre_producto}" anulado y actualizado en Cocina.`);
-    } catch (e: unknown) {
-      setCancelCommandedError(
-        e instanceof Error ? e.message : 'Clave administrativa incorrecta o error anulando.'
-      );
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handleCambiarCantidadItem = useCallback(
-    async (item: PosOrdenItem, delta: number) => {
-      if (!ordenActiva || delta === 0) return;
-      const nextQty = Number(item.cantidad || 0) + delta;
-      if (nextQty <= 0) {
-        await handleAnularItem(item);
-        return;
-      }
-      if (delta > 0) {
-        await handleAgregarProducto(
-          {
-            id: item.producto_id || '',
-            codigo: item.codigo_producto,
-            nombre: item.nombre_producto,
-            categoria: item.categoria,
-            precio_total: item.precio_unitario,
-            precio_neto: item.precio_unitario,
-          },
-          delta
-        );
-        return;
-      }
-
-      const targetOrdenId = ordenActiva.id;
-      setOrdenes((prev) =>
-        prev.map((ord) => {
-          if (ord.id !== targetOrdenId) return ord;
-          const nextItems = (ord.items || []).map((it) =>
-            it.id === item.id
-              ? { ...it, cantidad: nextQty, subtotal: Math.round(nextQty * Number(item.precio_unitario || 0)) }
-              : it
-          );
-          const nextSub = nextItems
-            .filter((i) => i.estado_comanda !== 'ANULADO')
-            .reduce((a, b) => a + Number(b.subtotal || 0), 0);
-          return {
-            ...ord,
-            items: nextItems,
-            subtotal_bruto: nextSub,
-            gran_total: Math.max(
-              0,
-              nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)
-            ),
-          };
-        })
-      );
-
-      inFlightPosMutationsRef.current += 1;
-      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-        try {
-          await executePosAction('ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
-            orden_id: targetOrdenId,
-            item_id: item.id,
-            cantidad: nextQty,
-            precio_unitario: item.precio_unitario,
-            notas_comanda: item.notas_comanda || null,
-          });
-        } catch (e: unknown) {
-          notify('err', e instanceof Error ? e.message : 'Error actualizando cantidad');
-          await fetchPosState('live');
-        } finally {
-          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-          scheduleDebouncedLiveSync();
-        }
-      });
-    },
-    [ordenActiva, handleAnularItem, handleAgregarProducto, executePosAction, fetchPosState, scheduleDebouncedLiveSync, notify]
-  );
-
-  const handleConfirmarCancelarTicket = useCallback(async () => {
-    if (!ordenActiva) return;
-    const hasCommanded = (ordenActiva.items || []).some(
-      (i) => i.estado_comanda !== 'PENDIENTE' && i.estado_comanda !== 'ANULADO'
-    );
-    const targetOrden = ordenActiva;
-    const targetId = optimisticOrderIdMapRef.current[targetOrden.id] || targetOrden.id;
-
-    if (!hasCommanded) {
-      const next = cancelOptimisticUncommandedOrder(ordenes, mesas, targetOrden.id);
-      setOrdenes(next.ordenes);
-      setMesas(next.mesas);
-      setShowCancelarTicketModal(false);
-      activeOrdenIdSyncRef.current = null;
-      setOrdenActivaId(null);
-      setSelectedItemId(null);
-      setNavZone('SEARCH');
-      focusCapture();
-      notify('ok', `Ticket ${getOrdenTabLabel(targetOrden)} cancelado.`);
-
-      inFlightPosMutationsRef.current += 1;
-      inFlightOrderIdsRef.current.add(targetOrden.id);
-      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-        try {
-          await executePosAction('ANULAR_ORDEN_COMPLETA', {
-            orden_id: targetId,
-            motivo: 'Ticket cancelado en caja',
-          });
-        } catch (e: unknown) {
-          notify('err', e instanceof Error ? e.message : 'Error cancelando ticket');
-          await fetchPosState('live');
-        } finally {
-          inFlightOrderIdsRef.current.delete(targetOrden.id);
-          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-          scheduleDebouncedLiveSync();
-        }
-      });
-      return;
-    }
-
-    setBusyAction(true);
-    setMandatoryWaitLabel('Validando autorización de Supervisor y anulando ticket en cocina...');
-    try {
-      await orderMutationChainRef.current;
-      await executePosAction('ANULAR_ORDEN_COMPLETA', {
-        orden_id: targetId,
-        motivo: 'Ticket cancelado en caja',
-      });
-      setShowCancelarTicketModal(false);
-      activeOrdenIdSyncRef.current = null;
-      setOrdenActivaId(null);
-      setSelectedItemId(null);
-      setNavZone('SEARCH');
-      await fetchPosState('live');
-      focusCapture();
-      notify('ok', `Ticket ${getOrdenTabLabel(targetOrden)} cancelado.`);
-    } catch (e: unknown) {
-      notify('err', e instanceof Error ? e.message : 'Error cancelando ticket');
-    } finally {
-      setMandatoryWaitLabel(null);
-      setBusyAction(false);
-    }
-  }, [ordenActiva, ordenes, mesas, executePosAction, fetchPosState, focusCapture, notify, scheduleDebouncedLiveSync]);
-
-  const handleEliminarTicket = () => {
-    if (!ordenActiva) return;
-    setShowCancelarTicketModal(true);
-  };
-
-  const handleEnviarComanda = useCallback(
-    (forceResend = false) => {
-      if (!ordenActiva) return;
-      const pendientes = itemsActivos.filter(
-        (i) => i.estado_comanda === 'PENDIENTE' && doesOrderItemRequireComanda(i)
-      );
-      const allComandables = itemsActivos.filter((i) => doesOrderItemRequireComanda(i));
-      if (pendientes.length === 0 && !forceResend) {
-        if (itemsActivos.length === 0) {
-          notify('err', 'No hay productos en este ticket para enviar a cocina.');
-          return;
-        }
-        if (allComandables.length === 0) {
-          notify('ok', 'Estos productos no requieren comanda en cocina.');
-          return;
-        }
-        setReenviarComandaFocusBtn('CONFIRM');
-        setShowReenviarComandaModal(true);
-        return;
-      }
-
-      const snapshotOrden = ordenActiva;
-      const targetOrdenId = snapshotOrden.id;
-
-      if (pendientes.length > 0) {
-        setOrdenes((prev) => markOptimisticOrderCommanded(prev, targetOrdenId));
-        focusCapture();
-        notify('ok', `Comanda enviada (${pendientes.length} ítems).`);
-
-        enqueueThermalPrintJob(`Comanda ${snapshotOrden.consecutivo}`, () =>
-          safePrintTicket(
-            {
-              titulo: 'COMANDA COCINA',
-              consecutivo: snapshotOrden.consecutivo,
-              fecha: new Date().toLocaleString('es-CO'),
-              caja: cajaNombre,
-              cajero: cajeroNombre,
-              mesero: snapshotOrden.mesero_nombre || cajeroNombre,
-              canal: snapshotOrden.canal_venta,
-              mesaNumero: snapshotOrden.mesa_numero,
-              clienteNombre: snapshotOrden.cliente_nombre,
-              clienteTelefono: snapshotOrden.cliente_telefono,
-              clienteDireccion: snapshotOrden.cliente_direccion,
-              domiciliarioNombre: snapshotOrden.domiciliario_nombre,
-              items: pendientes.map((x) => ({
-                nombre: x.nombre_producto,
-                cantidad: x.cantidad,
-                precioUnitario: x.precio_unitario,
-                subtotal: x.subtotal,
-                notas: x.notas_comanda,
-              })),
-              subtotal: pendientes.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-              total: pendientes.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-            },
-            'COCINA'
-          )
-        );
-
-        inFlightPosMutationsRef.current += 1;
-        inFlightOrderIdsRef.current.add(targetOrdenId);
-        orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-          try {
-            await executePosAction('ENVIAR_COMANDA', {
-              orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-            });
-          } catch (e: unknown) {
-            notify('err', e instanceof Error ? e.message : 'Error enviando comanda');
-            await fetchPosState('live');
-          } finally {
-            inFlightOrderIdsRef.current.delete(targetOrdenId);
-            inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-            scheduleDebouncedLiveSync();
-          }
-        });
-      } else {
-        setShowReenviarComandaModal(false);
-        focusCapture();
-        notify('ok', `Comanda reenviada a cocina (${itemsActivos.length} ítems).`);
-        enqueueThermalPrintJob(`Reenvío ${snapshotOrden.consecutivo}`, () =>
-          safePrintTicket(
-            {
-              titulo: 'REENVÍO COMANDA COCINA',
-              consecutivo: snapshotOrden.consecutivo,
-              fecha: new Date().toLocaleString('es-CO'),
-              caja: cajaNombre,
-              cajero: cajeroNombre,
-              mesero: snapshotOrden.mesero_nombre || cajeroNombre,
-              canal: snapshotOrden.canal_venta,
-              mesaNumero: snapshotOrden.mesa_numero,
-              clienteNombre: snapshotOrden.cliente_nombre,
-              clienteTelefono: snapshotOrden.cliente_telefono,
-              clienteDireccion: snapshotOrden.cliente_direccion,
-              domiciliarioNombre: snapshotOrden.domiciliario_nombre,
-              items: itemsActivos.map((x) => ({
-                nombre: x.nombre_producto,
-                cantidad: x.cantidad,
-                precioUnitario: x.precio_unitario,
-                subtotal: x.subtotal,
-                notas: x.notas_comanda,
-              })),
-              subtotal: itemsActivos.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-              total: itemsActivos.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-            },
-            'COCINA'
-          )
-        );
-      }
-    },
-    [ordenActiva, itemsActivos, cajaNombre, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, safePrintTicket, scheduleDebouncedLiveSync]
-  );
-
-  const handleImprimirPrecuenta = useCallback(() => {
-    if (!ordenActiva) return;
-    const snapshotOrden = ordenActiva;
-    const targetOrdenId = snapshotOrden.id;
-    const next = markOptimisticOrderPrecuenta(ordenes, mesas, targetOrdenId);
-    setOrdenes(next.ordenes);
-    setMesas(next.mesas);
-    focusCapture();
-    notify('ok', 'Precuenta enviada a impresora (sin propina).');
-
-    const devueltosComandados = (snapshotOrden.items || []).filter(
-      (it) =>
-        it.estado_comanda === 'ANULADO' &&
-        (Boolean(it.comandado_at) || it.estado_kds === 'CANCELADO')
-    );
-    const precuentaItems = [
-      ...itemsActivos.map((it) => ({
-        nombre: it.nombre_producto,
-        cantidad: it.cantidad,
-        precioUnitario: it.precio_unitario,
-        subtotal: it.subtotal,
-        tarifaImpoconsumo: it.tarifa_impuesto ?? (it.producto_id ? prodTarifaMap.get(it.producto_id) : undefined) ?? 8,
-        notas: it.notas_comanda,
-        devuelto: false,
-      })),
-      ...devueltosComandados.map((it) => ({
-        nombre: it.nombre_producto,
-        cantidad: it.cantidad,
-        precioUnitario: 0,
-        subtotal: 0,
-        notas: it.motivo_anulacion || undefined,
-        devuelto: true,
-      })),
-    ];
-
-    enqueueThermalPrintJob(`Precuenta ${snapshotOrden.consecutivo}`, () =>
-      safePrintTicket(
-        {
-          titulo: 'PRECUENTA',
-          subtitulo: 'Documento informativo - No es factura',
-          consecutivo: snapshotOrden.consecutivo,
-          fecha: new Date().toLocaleString('es-CO'),
-          caja: cajaNombre,
-          cajero: cajeroNombre,
-          mesero: snapshotOrden.mesero_nombre || cajeroNombre,
-          canal: snapshotOrden.canal_venta,
-          mesaNumero: snapshotOrden.mesa_numero,
-          clienteNombre: snapshotOrden.cliente_nombre,
-          clienteTelefono: snapshotOrden.cliente_telefono,
-          clienteDireccion: snapshotOrden.cliente_direccion,
-          domiciliarioNombre: snapshotOrden.domiciliario_nombre,
-          items: precuentaItems,
-          subtotal: snapshotOrden.subtotal_bruto,
-          propina: 0,
-          costoDomicilio: snapshotOrden.costo_domicilio,
-          total: snapshotOrden.subtotal_bruto + Number(snapshotOrden.costo_domicilio || 0),
-        },
-        'PRECUENTA'
-      )
-    );
-
-    inFlightPosMutationsRef.current += 1;
-    inFlightOrderIdsRef.current.add(targetOrdenId);
-    orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-      try {
-        await executePosAction('IMPRIMIR_PRECUENTA', {
-          orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-        });
-      } catch (e: unknown) {
-        notify('err', e instanceof Error ? e.message : 'Error registrando precuenta');
-        await fetchPosState('live');
-      } finally {
-        inFlightOrderIdsRef.current.delete(targetOrdenId);
-        inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-        scheduleDebouncedLiveSync();
-      }
-    });
-  }, [ordenActiva, ordenes, mesas, itemsActivos, cajaNombre, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, safePrintTicket, scheduleDebouncedLiveSync]);
-
-  const abrirModalCobro = useCallback(() => {
-    if (isComanderoMode) {
-      notify('err', 'Esta terminal es Comandero de Salón y no puede cobrar cuentas.');
-      return;
-    }
-    if (!ordenActiva || itemsActivos.length === 0) {
-      notify('err', 'Agrega al menos un artículo antes de cobrar.');
-      return;
-    }
-    const localLock = evaluateCheckoutLock(ordenActiva, cajaNombre);
-    if (!localLock.ok) {
-      notify('err', localLock.error || 'Esta cuenta está siendo cobrada en otra caja.');
-      return;
-    }
-    // Apertura en 0ms; adquiere candado distribuido en paralelo y revierte si otra caja la tomó
-    setShowCobroModal(true);
-    const targetOrdenId = ordenActiva.id;
-    void executePosAction('BLOQUEAR_ORDEN_COBRO', { orden_id: targetOrdenId }).catch((e: unknown) => {
-      setShowCobroModal(false);
-      notify('err', e instanceof Error ? e.message : 'Cuenta bloqueada por otra caja.');
-      void fetchPosState('live');
-    });
-  }, [isComanderoMode, ordenActiva, itemsActivos.length, cajaNombre, executePosAction, fetchPosState, notify]);
-
-  const cerrarModalCobro = useCallback(() => {
-    setShowCobroModal(false);
-    if (ordenActiva?.id && !isComanderoMode) {
-      void executePosAction('LIBERAR_ORDEN_COBRO', { orden_id: ordenActiva.id }).catch(() => {});
-    }
-  }, [ordenActiva?.id, isComanderoMode, executePosAction]);
-
-  // Renovar candado anti-doble-cobro cada 30s mientras F12 está abierto
-  useEffect(() => {
-    if (!showCobroModal || !ordenActiva?.id || isComanderoMode) return;
-    const t = setInterval(() => {
-      void executePosAction('BLOQUEAR_ORDEN_COBRO', { orden_id: ordenActiva.id }).catch(() => {});
-    }, 30000);
-    return () => clearInterval(t);
-  }, [showCobroModal, ordenActiva?.id, isComanderoMode, executePosAction]);
-
-  const executeConfirmarCobro = async (payload: {
-    metodo_pago: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO' | 'MIXTO' | 'CONSUMO_INTERNO';
-    propina: number;
-    descuento: number;
-    pago_efectivo: number;
-    pago_datafono: number;
-    pago_transferencia: number;
-    pago_credito: number;
-    efectivo_recibido: number;
-    comision_tarjeta: number;
-    cliente_nombre: string;
-    cliente_telefono: string;
-    area_consumo: string;
-    pagos_detalle: PosOrdenPago[];
-    mantener_mesa_ocupada?: boolean;
-    motivo_ocupacion_post_pago?: string;
-  }) => {
-    if (!ordenActiva) return;
-    const isConsumo = payload.metodo_pago === 'CONSUMO_INTERNO';
-    const totalFinal = isConsumo
-      ? Number(ordenActiva.subtotal_bruto || 0)
-      : Math.max(
-          0,
-          Number(ordenActiva.subtotal_bruto || 0) +
-            Number(ordenActiva.costo_domicilio || 0) -
-            payload.descuento +
-            payload.propina
-        );
-    const cambioEntregado = isConsumo
-      ? 0
-      : Math.max(0, payload.efectivo_recibido - payload.pago_efectivo);
-
-    setBusyAction(true);
-    setMandatoryWaitLabel('Registrando cobro atómico y liberando mesa...');
-    try {
-      await executePosAction('FACTURAR_ORDEN', {
-        orden_id: ordenActiva.id,
-        metodo_pago: payload.metodo_pago,
-        pago_efectivo: payload.pago_efectivo,
-        pago_datafono: payload.pago_datafono,
-        pago_transferencia: payload.pago_transferencia,
-        pago_credito: payload.pago_credito,
-        comision_tarjeta: payload.comision_tarjeta,
-        cliente_nombre: payload.cliente_nombre || ordenActiva.cliente_nombre,
-        cliente_telefono: payload.cliente_telefono || ordenActiva.cliente_telefono,
-        area_consumo: payload.area_consumo,
-        propina: isConsumo ? 0 : payload.propina,
-        descuento: isConsumo ? 0 : payload.descuento,
-        efectivo_recibido: payload.efectivo_recibido,
-        pagos_detalle: payload.pagos_detalle,
-        mantener_mesa_ocupada: payload.mantener_mesa_ocupada,
-        motivo_ocupacion_post_pago: payload.motivo_ocupacion_post_pago,
-      });
-
-      const ticketData: ThermalTicketData = {
-        titulo: isConsumo ? 'VALE DE CONSUMO INTERNO' : 'FACTURA DE VENTA POS',
-        subtitulo: isConsumo ? `SIN COBRO EN CAJA (${payload.area_consumo})` : undefined,
-        consecutivo: ordenActiva.consecutivo,
-        fecha: new Date().toLocaleString('es-CO'),
-        caja: cajaNombre,
-        cajero: cajeroNombre,
-        mesero: ordenActiva.mesero_nombre || (ordenActiva.canal_venta === 'SALON_MESA' ? cajeroNombre : null),
-        canal: ordenActiva.canal_venta,
-        mesaNumero: ordenActiva.mesa_numero,
-        clienteNombre: payload.cliente_nombre || ordenActiva.cliente_nombre,
-        clienteTelefono: payload.cliente_telefono || ordenActiva.cliente_telefono,
-        clienteDireccion: ordenActiva.cliente_direccion,
-        domiciliarioNombre: ordenActiva.domiciliario_nombre,
-        items: itemsActivos.map((it) => ({
-          nombre: it.nombre_producto,
-          cantidad: it.cantidad,
-          precioUnitario: it.precio_unitario,
-          subtotal: it.subtotal,
-          tarifaImpoconsumo: it.tarifa_impuesto ?? (it.producto_id ? prodTarifaMap.get(it.producto_id) : undefined) ?? 8,
-          notas: it.notas_comanda,
-        })),
-        subtotal: ordenActiva.subtotal_bruto,
-        descuento: isConsumo ? 0 : payload.descuento,
-        propina: isConsumo ? 0 : payload.propina,
-        costoDomicilio: ordenActiva.costo_domicilio,
-        total: totalFinal,
-        metodoPago: isConsumo ? 'CONSUMO INTERNO ($0 EN CAJA)' : payload.metodo_pago,
-        pagoEfectivo: isConsumo ? 0 : payload.pago_efectivo,
-        pagoDatafono: isConsumo ? 0 : payload.pago_datafono,
-        pagoTransferencia: isConsumo ? 0 : payload.pago_transferencia,
-        pagoCredito: isConsumo ? 0 : payload.pago_credito,
-        efectivoRecibido: payload.pago_efectivo > 0 ? payload.efectivo_recibido : undefined,
-        cambio: payload.pago_efectivo > 0 ? cambioEntregado : undefined,
-        footer: isConsumo ? 'Firma Beneficiario: ___________________' : undefined,
-      };
-
-      if (!isConsumo) {
-        const memory: LastPaymentMemory = {
-          total: totalFinal,
-          pagoCon: payload.efectivo_recibido || totalFinal,
-          cambio: cambioEntregado,
-          consecutivo: ordenActiva.consecutivo,
-          ticketData,
-        };
-        setLastPayment(memory);
-        setTimeout(() => {
-          try {
-            localStorage.setItem(LAST_PAYMENT_KEY, JSON.stringify(memory));
-          } catch {}
-        }, 0);
-      }
-
-      // Cerrar modal y liberar mesa en memoria local al instante (<10ms)
-      const closedOrderId = ordenActiva.id;
-      const closedConsecutivo = ordenActiva.consecutivo;
-      setShowCobroModal(false);
-      setOrdenActivaId(null);
-      setOrdenes((prev) =>
-        prev.map((o) =>
-          o.id === closedOrderId
-            ? { ...o, estado: 'FACTURADA', metodo_pago: payload.metodo_pago, gran_total: totalFinal }
-            : o
-        )
-      );
-      setMesas((prev) =>
-        prev.map((m) =>
-          m.orden_activa_id === closedOrderId
-            ? payload.mantener_mesa_ocupada
-              ? {
-                  ...m,
-                  estado: 'LIBRE',
-                  orden_activa_id: null,
-                  abierta_at: null,
-                  orden_activa: null,
-                  estado_manual: 'OCUPADA_PAGADA',
-                  motivo_estado:
-                    payload.motivo_ocupacion_post_pago ||
-                    'Pagó por adelantado — consumiendo en mesa',
-                  estado_manual_por: cajeroNombre,
-                  estado_manual_at: new Date().toISOString(),
-                  mesero_actual: ordenActiva.mesero_nombre || m.mesero_actual || cajeroNombre,
-                }
-              : {
-                  ...m,
-                  estado: 'LIBRE',
-                  orden_activa_id: null,
-                  mesero_actual: null,
-                  abierta_at: null,
-                  estado_manual: null,
-                  motivo_estado: null,
-                  estado_manual_por: null,
-                  estado_manual_at: null,
-                  orden_activa: null,
-                }
-            : m
-        )
-      );
-      focusCapture();
-      notify(
-        'ok',
-        isConsumo
-          ? `Consumo interno registrado (${formatMoney(totalFinal)}) sin cobro en caja.`
-          : `Factura ${closedConsecutivo} cobrada.`
-      );
-
-      // Impresión térmica y sincronización en segundo plano no bloqueante
-      enqueueThermalPrintJob(`Factura ${closedConsecutivo}`, () => safePrintTicket(ticketData));
-      scheduleDebouncedLiveSync();
-    } catch (e: unknown) {
-      notify('err', e instanceof Error ? e.message : 'Error procesando orden');
-    } finally {
-      setMandatoryWaitLabel(null);
-      setBusyAction(false);
-    }
-  };
-
-  const handleConfirmarCobro = async (payload: Parameters<typeof executeConfirmarCobro>[0]) => {
-    await executeConfirmarCobro(payload);
-  };
-
-  const openAsignarMesaModal = useCallback(() => {
-    const firstLibre = mesas.findIndex(
-      (m) => m.estado === 'LIBRE' || (ordenActiva && m.orden_activa_id === ordenActiva.id)
-    );
-    setFocusedAsignarMesaIdx(firstLibre >= 0 ? firstLibre : 0);
-    setShowAsignarMesaModal(true);
-  }, [mesas, ordenActiva]);
-
-  const handleAsignarMesaSeleccionada = useCallback(
-    (m: PosMesa) => {
-      if (!ordenActiva) return;
-      const libre = m.estado === 'LIBRE' || m.orden_activa_id === ordenActiva.id;
-      if (!libre || busyAction) return;
-      const targetOrdenId = ordenActiva.id;
-      const next = moveOrChangeOptimisticOrderChannel({
-        ordenes,
-        mesas,
-        ordenId: targetOrdenId,
-        canalVenta: 'SALON_MESA',
-        mesaNumero: m.numero,
-        cajeroNombre,
-      });
-      setOrdenes(next.ordenes);
-      setMesas(next.mesas);
-      setShowAsignarMesaModal(false);
-      focusCapture();
-      notify('ok', `Ticket asignado a ${m.nombre}.`);
-
-      inFlightPosMutationsRef.current += 1;
-      inFlightOrderIdsRef.current.add(targetOrdenId);
-      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-        try {
-          await executePosAction('CAMBIAR_CANAL_ORDEN', {
-            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-            canal_venta: 'SALON_MESA',
-            mesa_numero: m.numero,
-          });
-        } catch (err: unknown) {
-          notify('err', err instanceof Error ? err.message : 'Error asignando mesa');
-          await fetchPosState('live');
-        } finally {
-          inFlightOrderIdsRef.current.delete(targetOrdenId);
-          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-          scheduleDebouncedLiveSync();
-        }
-      });
-    },
-    [ordenActiva, ordenes, mesas, busyAction, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, scheduleDebouncedLiveSync]
-  );
-
-  const handleDesasignarAMostrador = useCallback(() => {
-    if (!ordenActiva || busyAction) return;
-    if (ordenActiva.canal_venta === 'MOSTRADOR_LLEVAR') {
-      notify('ok', 'El ticket ya se encuentra en Mostrador.');
-      return;
-    }
-    const eraDom = ordenActiva.canal_venta === 'DOMICILIO';
-    const targetOrdenId = ordenActiva.id;
-    const next = moveOrChangeOptimisticOrderChannel({
-      ordenes,
-      mesas,
-      ordenId: targetOrdenId,
-      canalVenta: 'MOSTRADOR_LLEVAR',
-      cajeroNombre,
-    });
-    setOrdenes(next.ordenes);
-    setMesas(next.mesas);
-    focusCapture();
-    notify(
-      'ok',
-      eraDom
-        ? 'Domicilio desasignado: el ticket pasó a Mostrador.'
-        : 'Mesa desasignada: el ticket pasó a Mostrador.'
-    );
-
-    inFlightPosMutationsRef.current += 1;
-    inFlightOrderIdsRef.current.add(targetOrdenId);
-    orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-      try {
-        await executePosAction('CAMBIAR_CANAL_ORDEN', {
-          orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-          canal_venta: 'MOSTRADOR_LLEVAR',
-        });
-      } catch (err: unknown) {
-        notify('err', err instanceof Error ? err.message : 'Error desasignando a Mostrador');
-        await fetchPosState('live');
-      } finally {
-        inFlightOrderIdsRef.current.delete(targetOrdenId);
-        inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-        scheduleDebouncedLiveSync();
-      }
-    });
-  }, [ordenActiva, ordenes, mesas, busyAction, cajeroNombre, executePosAction, fetchPosState, focusCapture, notify, scheduleDebouncedLiveSync]);
-
-  const handleAsignarClienteValores = (rawNombre: string, rawTel: string) => {
-    if (!ordenActiva) return;
-    const targetOrdenId = ordenActiva.id;
-    const nombre = rawNombre.trim();
-    const tel = rawTel.trim();
-    setOrdenes((prev) =>
-      prev.map((o) =>
-        o.id === targetOrdenId ? { ...o, cliente_nombre: nombre || null, cliente_telefono: tel || null } : o
-      )
-    );
-    setShowAsignarClienteModal(false);
-    focusCapture();
-    notify('ok', `Cliente "${nombre || 'Sin asignar'}" actualizado.`);
-
-    inFlightPosMutationsRef.current += 1;
-    inFlightOrderIdsRef.current.add(targetOrdenId);
-    orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-      try {
-        await executePosAction('ASIGNAR_CLIENTE_ORDEN', {
-          orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-          cliente_nombre: nombre,
-          cliente_telefono: tel,
-        });
-      } catch (err: unknown) {
-        notify('err', err instanceof Error ? err.message : 'Error asignando cliente');
-        await fetchPosState('live');
-      } finally {
-        inFlightOrderIdsRef.current.delete(targetOrdenId);
-        inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-        scheduleDebouncedLiveSync();
-      }
-    });
-  };
+  const {
+    pendingKitchenItems,
+    handleAbrirMesa,
+    handleNuevaVentaMostrador,
+    handleAgregarProducto,
+    handleConfirmCompoundProduct,
+    handleAgregarVarios,
+    handleAbrirMayoreo,
+    handleGuardarMayoreo,
+    handleAnularItem,
+    handleConfirmCancelCommanded,
+    handleCambiarCantidadItem,
+    handleConfirmarCancelarTicket,
+    handleEliminarTicket,
+    handleEnviarComanda,
+    handleImprimirPrecuenta,
+    abrirModalCobro,
+    cerrarModalCobro,
+    handleConfirmarCobro,
+    openAsignarMesaModal,
+    handleAsignarMesaSeleccionada,
+    handleDesasignarAMostrador,
+    handleAsignarClienteValores,
+    handleCrearDomicilio,
+    handleMoverMesa,
+    handleUnirMesaContigua,
+    handleSepararMesaContigua,
+    handleAppendMenuDiaNote,
+    handleApplyMenuDiaSurcharge,
+  } = usePosOrderMutations({
+    ordenes,
+    setOrdenes,
+    mesas,
+    setMesas,
+    productos,
+    categorias,
+    prodTarifaMap,
+    ordenActiva,
+    itemsActivos,
+    setOrdenActivaId,
+    selectedItemId,
+    setSelectedItemId,
+    cajaNombre,
+    cajeroNombre,
+    isComanderoMode,
+    isForeignComanderoOrder,
+    busyAction,
+    setBusyAction,
+    setMandatoryWaitLabel,
+    setActiveTab,
+    setCaptureInput,
+    focusCapture,
+    notify,
+    executePosAction,
+    fetchPosState,
+    scheduleDebouncedLiveSync,
+    safePrintTicket,
+    inFlightPosMutationsRef,
+    inFlightOrderIdsRef,
+    activeOrdenIdSyncRef,
+    optimisticOrderIdMapRef,
+    optimisticItemIdMapRef,
+    setLastPayment,
+    lastPaymentStorageKey: LAST_PAYMENT_KEY,
+    showCobroModal,
+    setShowCobroModal,
+    setManualStateMesaTarget,
+    setCompoundWizardProd,
+    setShowVariosModal,
+    variosNombre,
+    variosCantidad,
+    variosPrecio,
+    setShowMayoreoModal,
+    mayoreoCantidad,
+    setMayoreoCantidad,
+    mayoreoPrecio,
+    setMayoreoPrecio,
+    mayoreoNotas,
+    setMayoreoNotas,
+    cancelCommandedTarget,
+    setCancelCommandedTarget,
+    setCancelCommandedError,
+    setShowCancelarTicketModal,
+    setShowReenviarComandaModal,
+    setShowAsignarMesaModal,
+    setShowAsignarClienteModal,
+    setShowTableTransferModal,
+    domNombre,
+    setDomNombre,
+    domTelefono,
+    setDomTelefono,
+    domDireccion,
+    setDomDireccion,
+    domCostoEnvio,
+    domRepartidor,
+    setDomRepartidor,
+    setDomDistanciaInfo,
+    domModoConversion,
+    setDomModoConversion,
+    setShowDomicilioModal,
+    onSetNavZone: (zone) => navZoneSetterRef.current(zone),
+    onOpenPrincipioModal: (target) => principioModalSetterRef.current(target),
+    onSetReenviarComandaFocusBtn: (btn) => reenviarComandaFocusSetterRef.current(btn),
+    onSetFocusedAsignarMesaIdx: (idx) => focusedAsignarMesaIdxSetterRef.current(idx),
+  });
 
   const handleReimprimirUltimo = async () => {
     if (!lastPayment.ticketData) {
@@ -2954,128 +1540,6 @@ export default function PosAppShell({
     [clientesDomicilioCache]
   );
 
-  const handleCrearDomicilio = () => {
-    if (!domNombre.trim() || !domTelefono.trim() || !domDireccion.trim()) {
-      return notify('err', 'Nombre, teléfono y dirección son obligatorios.');
-    }
-    const cleanNombre = domNombre.trim();
-    const cleanTel = domTelefono.trim();
-    const cleanDir = domDireccion.trim();
-    const cleanRep = domRepartidor.trim() || null;
-    const cleanEnvio = domCostoEnvio;
-    const isConv = Boolean(domModoConversion && ordenActiva);
-
-    setShowDomicilioModal(false);
-    setDomModoConversion(false);
-    setDomNombre('');
-    setDomTelefono('');
-    setDomDireccion('');
-    setDomRepartidor('');
-    setDomDistanciaInfo('');
-    focusCapture();
-
-    if (isConv && ordenActiva) {
-      const targetOrdenId = ordenActiva.id;
-      const next = moveOrChangeOptimisticOrderChannel({
-        ordenes,
-        mesas,
-        ordenId: targetOrdenId,
-        canalVenta: 'DOMICILIO',
-        clienteNombre: cleanNombre,
-        clienteTelefono: cleanTel,
-        clienteDireccion: cleanDir,
-        costoDomicilio: cleanEnvio,
-        domiciliarioNombre: cleanRep,
-        cajeroNombre,
-      });
-      setOrdenes(next.ordenes);
-      setMesas(next.mesas);
-      notify('ok', 'Ticket convertido a Domicilio conservando sus productos.');
-
-      inFlightPosMutationsRef.current += 1;
-      inFlightOrderIdsRef.current.add(targetOrdenId);
-      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-        try {
-          await executePosAction('CAMBIAR_CANAL_ORDEN', {
-            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-            canal_venta: 'DOMICILIO',
-            cliente_nombre: cleanNombre,
-            cliente_telefono: cleanTel,
-            cliente_direccion: cleanDir,
-            costo_domicilio: cleanEnvio,
-            domiciliario_nombre: cleanRep,
-          });
-        } catch (e: unknown) {
-          notify('err', e instanceof Error ? e.message : 'Error convirtiendo a domicilio');
-          await fetchPosState('live');
-        } finally {
-          inFlightOrderIdsRef.current.delete(targetOrdenId);
-          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-          scheduleDebouncedLiveSync();
-        }
-      });
-    } else {
-      const newUuid = generatePosUuid();
-      const domOrd = createOptimisticOrderBase({
-        id: newUuid,
-        cajaNombre,
-        cajeroNombre,
-        canalVenta: 'DOMICILIO',
-        clienteNombre: cleanNombre,
-        clienteTelefono: cleanTel,
-        clienteDireccion: cleanDir,
-        domiciliarioNombre: cleanRep,
-        costoDomicilio: cleanEnvio,
-      });
-      activeOrdenIdSyncRef.current = newUuid;
-      setOrdenes((prev) => [domOrd, ...prev]);
-      setOrdenActivaId(newUuid);
-      setActiveTab('VENTAS');
-      notify('ok', 'Domicilio creado.');
-
-      inFlightPosMutationsRef.current += 1;
-      inFlightOrderIdsRef.current.add(newUuid);
-      orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-        try {
-          const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-            orden_id: newUuid,
-            canal_venta: 'DOMICILIO',
-            cliente_nombre: cleanNombre,
-            cliente_telefono: cleanTel,
-            cliente_direccion: cleanDir,
-            costo_domicilio: cleanEnvio,
-            domiciliario_nombre: cleanRep,
-            items: [],
-          });
-          if (res.orden?.id && res.orden.id !== newUuid) {
-            optimisticOrderIdMapRef.current[newUuid] = String(res.orden.id);
-            if (activeOrdenIdSyncRef.current === newUuid) {
-              activeOrdenIdSyncRef.current = String(res.orden.id);
-              setOrdenActivaId(String(res.orden.id));
-            }
-          }
-        } catch (e: unknown) {
-          notify('err', e instanceof Error ? e.message : 'Error creando domicilio');
-          await fetchPosState('live');
-        } finally {
-          inFlightOrderIdsRef.current.delete(newUuid);
-          inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-          scheduleDebouncedLiveSync();
-        }
-      });
-    }
-  };
-
-  const handlePesarGramera = async () => {
-    try {
-      const kg = await readScaleWeightOnce();
-      if (kg === null) notify('err', 'Gramera no conectada o sin lectura disponible.');
-      else notify('ok', `Gramera: ${Math.round(kg * 1000)} g (${kg.toFixed(3)} kg)`);
-    } catch (e: unknown) {
-      notify('err', e instanceof Error ? e.message : 'Gramera no conectada');
-    }
-  };
-
   const handleCambiarTicketDireccion = useCallback(
     (delta: 1 | -1) => {
       if (ordenesAbiertas.length <= 1) {
@@ -3089,7 +1553,7 @@ export default function PosAppShell({
       setOrdenActivaId(next.id);
       setSelectedItemId(null);
       setActiveTab('VENTAS');
-      setNavZone('SEARCH');
+      navZoneSetterRef.current('SEARCH');
       focusCapture();
     },
     [ordenesAbiertas, ordenActiva, focusCapture, notify]
@@ -3110,1053 +1574,57 @@ export default function PosAppShell({
     }
   });
 
-  const handlePickMenuDiaProduct = useCallback(
-    (prod: ProductoVenta) => {
-      if (prod.id === SIN_SOPA_VIRTUAL_ID || prod.id === SIN_PRINCIPIO_VIRTUAL_ID) {
-        const tagLabel = prod.id === SIN_PRINCIPIO_VIRTUAL_ID ? 'Sin Principio' : 'SIN SOPA';
-        const ultimoItem = itemsActivos[itemsActivos.length - 1];
-        if (ultimoItem) {
-          const prevNote = (ultimoItem.notas_comanda || '').trim();
-          const nextNote = prevNote.toUpperCase().includes(tagLabel.toUpperCase())
-            ? prevNote
-            : prevNote
-              ? `${prevNote} · ${tagLabel}`
-              : tagLabel;
-          setOrdenes((prev) =>
-            prev.map((o) =>
-              o.id === ordenActiva?.id
-                ? {
-                    ...o,
-                    items: (o.items || []).map((it) =>
-                      it.id === ultimoItem.id ? { ...it, notas_comanda: nextNote } : it
-                    ),
-                  }
-                : o
-            )
-          );
-          const targetItemId = ultimoItem.id;
-          inFlightPosMutationsRef.current += 1;
-          orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-            try {
-              const realItemId = optimisticItemIdMapRef.current[targetItemId] || targetItemId;
-              await executePosAction('ACTUALIZAR_NOTA_ITEM', {
-                item_id: realItemId,
-                notas_comanda: nextNote,
-              });
-            } catch {
-              // ignore transient error
-            } finally {
-              inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-              scheduleDebouncedLiveSync();
-            }
-          });
-        }
-        setCaptureInput('');
-        setFocusedProductIndex(0);
-        if (prod.id === SIN_PRINCIPIO_VIRTUAL_ID) {
-          setMenuDiaPrincipioUnfolded(false);
-          setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: 'Sin Principio' }));
-          setMenuDiaStep('SOPA');
-          return;
-        }
-        setMenuDiaBanner('Menú del Día armado (SIN SOPA · $0). Listo para otro menú.');
-        if (menuDiaBannerTimerRef.current) clearTimeout(menuDiaBannerTimerRef.current);
-        menuDiaBannerTimerRef.current = setTimeout(() => setMenuDiaBanner(null), 3200);
-        setMenuDiaStep('PROTEINA');
-        setMenuDiaCompleted({});
-        return;
-      }
+  const handleAppendMenuDiaProduct = useCallback(
+    (prod: ProductoVenta, meta: AppendMenuDiaProductMeta) => {
+      const itemId = generatePosUuid();
       void handleAgregarProducto(prod, 1, {
-        componentes_compuesto: [{ grupo: 'ORIGEN', opcion: 'MENU_DIA' }],
+        itemId,
+        componentes_compuesto: buildMenuDiaComponentes(meta.menuGroupId, meta.menuRole),
         viaMenuDiaPanel: true,
       });
-      setCaptureInput('');
-      setMenuDiaCompleted((prev) => ({ ...prev, [menuDiaStep]: prod.nombre }));
-      if (menuDiaStep === 'PROTEINA') {
-        setFocusedProductIndex(0);
-        setMenuDiaPrincipioUnfolded(false);
-        setMenuDiaStep('PRINCIPIO');
-      } else if (menuDiaStep === 'PRINCIPIO') {
-        // Al seleccionar Porc principio ($7.500), desplegar y enfocar la primera opción amarilla
-        setMenuDiaPrincipioUnfolded(true);
-        setFocusedProductIndex(0);
-      } else {
-        setFocusedProductIndex(0);
-        setMenuDiaPrincipioUnfolded(false);
-        setMenuDiaBanner(`Menú del Día armado (+ ${prod.nombre}). Listo para otro menú.`);
-        if (menuDiaBannerTimerRef.current) clearTimeout(menuDiaBannerTimerRef.current);
-        menuDiaBannerTimerRef.current = setTimeout(() => setMenuDiaBanner(null), 3200);
-        setMenuDiaStep('PROTEINA');
-        setMenuDiaCompleted({});
-      }
+      return itemId;
     },
-    [handleAgregarProducto, menuDiaStep, itemsActivos, ordenActiva?.id, executePosAction]
+    [handleAgregarProducto]
   );
 
-  const handlePickPrincipioTag = useCallback(
-    (tag: string) => {
-      if (tag === 'Sin Principio') {
-        handlePickMenuDiaProduct(SIN_PRINCIPIO_VIRTUAL_PRODUCT);
-        return;
-      }
-      const ultimoItem =
-        [...itemsActivos]
-          .reverse()
-          .find((it) => it.estado_comanda === 'PENDIENTE' && it.nombre_producto.toLowerCase().includes('principio')) ||
-        itemsActivos[itemsActivos.length - 1];
-      if (ultimoItem) {
-        const prevNote = (ultimoItem.notas_comanda || '').trim();
-        const nextNote = prevNote ? `${prevNote} · Principio: ${tag}` : `Principio: ${tag}`;
-        setOrdenes((prev) =>
-          prev.map((o) =>
-            o.id === ordenActiva?.id
-              ? {
-                  ...o,
-                  items: (o.items || []).map((it) =>
-                    it.id === ultimoItem.id ? { ...it, notas_comanda: nextNote } : it
-                  ),
-                }
-              : o
-          )
-        );
-        const targetItemId = ultimoItem.id;
-        inFlightPosMutationsRef.current += 1;
-        orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-          try {
-            const realItemId = optimisticItemIdMapRef.current[targetItemId] || targetItemId;
-            await executePosAction('ACTUALIZAR_NOTA_ITEM', {
-              item_id: realItemId,
-              notas_comanda: nextNote,
-            });
-          } catch {
-            // ignore transient error
-          } finally {
-            inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-            scheduleDebouncedLiveSync();
-          }
-        });
-      }
-      setCaptureInput('');
-      setFocusedProductIndex(0);
-      setMenuDiaPrincipioUnfolded(false);
-      setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: tag }));
-      setMenuDiaStep('SOPA');
-    },
-    [handlePickMenuDiaProduct, itemsActivos, ordenActiva?.id, executePosAction, scheduleDebouncedLiveSync]
-  );
-  const handleResetMenuDia = useCallback(() => {
-    setMenuDiaStep('PROTEINA');
-    setMenuDiaPrincipioUnfolded(false);
-    setMenuDiaCompleted({});
-    setMenuDiaBanner(null);
+  const handleClearMenuDiaCaptureAndFocus = useCallback(() => {
     setCaptureInput('');
     setFocusedProductIndex(0);
   }, []);
 
-  useEffect(() => {
-    const activeLen = catFiltro === 'MENÚ DEL DÍA' ? menuDiaFlatItems.length : productosFiltrados.length;
-    setFocusedProductIndex((prev) => {
-      if (activeLen === 0) return 0;
-      return Math.min(prev, activeLen - 1);
-    });
-  }, [catFiltro, menuDiaFlatItems.length, productosFiltrados.length]);
+  const {
+    menuDiaStep,
+    setMenuDiaStep,
+    menuDiaPrincipioUnfolded,
+    setMenuDiaPrincipioUnfolded,
+    principioModalTarget,
+    setPrincipioModalTarget,
+    menuDiaCompleted,
+    menuDiaBanner,
+    menuDiaFlatItems,
+    handlePickMenuDiaProduct,
+    handlePickPrincipioTag,
+    handleResetMenuDia,
+    handleSelectPrincipioModal,
+  } = useMenuDelDiaFlow({
+    productos,
+    captureInput,
+    opcionesPrincipioMenu: posConfig.opcionesPrincipioMenu,
+    opcionesPrincipioDetalleMenu: posConfig.opcionesPrincipioDetalleMenu,
+    opcionesSopaMenu: posConfig.opcionesSopaMenu,
+    itemsActivos,
+    ordenActivaId: ordenActiva?.id,
+    onAppendMenuProduct: handleAppendMenuDiaProduct,
+    onAddSurchargeToMenuProteina: handleApplyMenuDiaSurcharge,
+    onAppendNoteToItem: handleAppendMenuDiaNote,
+    onClearCaptureAndFocus: handleClearMenuDiaCaptureAndFocus,
+    onFocusCapture: focusCapture,
+  });
 
-  useEffect(() => {
-    if (itemsActivos.length === 0 && navZone === 'TICKET') {
-      setNavZone('SEARCH');
-    }
-  }, [itemsActivos.length, navZone]);
-
-  useEffect(() => {
-    setFocusedMesaIndex((prev) => {
-      if (mesasFiltradas.length === 0) return 0;
-      return Math.min(prev, mesasFiltradas.length - 1);
-    });
-  }, [mesasFiltradas.length]);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (isComanderoMode ? !activeWaiter : !sesionActiva) return;
-      const target = e.target as HTMLElement | null;
-      const isTextArea = target?.tagName === 'TEXTAREA';
-      const isOtherInput = target?.tagName === 'INPUT' && target !== captureInputRef.current;
-      const isAnyModalOpen =
-        showCobroModal ||
-        showAsignarClienteModal ||
-        showVariosModal ||
-        showMayoreoModal ||
-        showArtComunModal ||
-        showDomicilioModal ||
-        showVentasDiaModal ||
-        showCreditosModal ||
-        showSettingsModal ||
-        showManualDrawerModal ||
-        showExitModal ||
-        showCancelarTicketModal ||
-        showAsignarMeseroModal ||
-        showAsignarMesaModal ||
-        showReenviarComandaModal ||
-        Boolean(principioModalTarget) ||
-        notaItemTarget !== null ||
-        cashFlowModal !== null;
-
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        if (showCobroModal) {
-          cerrarModalCobro();
-        }
-        setShowAsignarClienteModal(false);
-        setShowTableActionsMenu(false);
-        setShowManualDrawerModal(false);
-        setShowVariosModal(false);
-        setShowMayoreoModal(false);
-        setShowArtComunModal(false);
-        setShowDomicilioModal(false);
-        setDomModoConversion(false);
-        setShowVentasDiaModal(false);
-        setShowCreditosModal(false);
-        setShowSettingsModal(false);
-        setShowExitModal(false);
-        setShowCancelarTicketModal(false);
-        setShowAsignarMeseroModal(false);
-        setShowAsignarMesaModal(false);
-        setShowMoreToolsMenu(false);
-        setShowReenviarComandaModal(false);
-        setPrincipioModalTarget(null);
-        setNotaItemTarget(null);
-        setCashFlowModal(null);
-        setNavZone('SEARCH');
-        focusCapture();
-        return;
-      }
-
-      // Navegación 2D por teclado dentro del modal Asignar Mesa (Alt+S)
-      if (showAsignarMesaModal && ordenActiva) {
-        if (mesas.length === 0) return;
-        const cols = typeof window !== 'undefined' && window.innerWidth >= 640 ? 4 : 3;
-        if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          const next = Math.min(mesas.length - 1, focusedAsignarMesaIdx + 1);
-          setFocusedAsignarMesaIdx(next);
-          asignarMesaBtnRefs.current[next]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
-        if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          const prev = Math.max(0, focusedAsignarMesaIdx - 1);
-          setFocusedAsignarMesaIdx(prev);
-          asignarMesaBtnRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          const next = Math.min(mesas.length - 1, focusedAsignarMesaIdx + cols);
-          setFocusedAsignarMesaIdx(next);
-          asignarMesaBtnRefs.current[next]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
-        if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          const prev = Math.max(0, focusedAsignarMesaIdx - cols);
-          setFocusedAsignarMesaIdx(prev);
-          asignarMesaBtnRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          const m = mesas[focusedAsignarMesaIdx];
-          if (m) void handleAsignarMesaSeleccionada(m);
-          return;
-        }
-        return;
-      }
-
-      // Navegación por teclado dentro del modal Reenviar Comanda
-      if (showReenviarComandaModal) {
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Tab') {
-          e.preventDefault();
-          setReenviarComandaFocusBtn((p) => (p === 'CONFIRM' ? 'CANCEL' : 'CONFIRM'));
-          return;
-        }
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          if (reenviarComandaFocusBtn === 'CONFIRM') {
-            void handleEnviarComanda(true);
-          } else {
-            setShowReenviarComandaModal(false);
-            focusCapture();
-          }
-          return;
-        }
-        return;
-      }
-
-      // Navegación por teclado dentro del modal Asignar Personal / Mesero (Alt+M)
-      if (showAsignarMeseroModal && meserosServicio.length > 0) {
-        const cols = typeof window !== 'undefined' && window.innerWidth >= 640 ? 3 : 2;
-        if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          setFocusedMeseroIdx((i) => Math.min(meserosServicio.length - 1, i + 1));
-          return;
-        }
-        if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          setFocusedMeseroIdx((i) => Math.max(0, i - 1));
-          return;
-        }
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          setFocusedMeseroIdx((i) => Math.min(meserosServicio.length - 1, i + cols));
-          return;
-        }
-        if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          setFocusedMeseroIdx((i) => Math.max(0, i - cols));
-          return;
-        }
-        if (e.key === 'Enter' && ordenActiva) {
-          const op = meserosServicio[focusedMeseroIdx];
-          if (op) {
-            e.preventDefault();
-            const targetOrdenId = ordenActiva.id;
-            const targetMesaNum = ordenActiva.mesa_numero;
-            setShowAsignarMeseroModal(false);
-            setOrdenes((prev) =>
-              prev.map((o) => (o.id === targetOrdenId ? { ...o, mesero_nombre: op.nombre_cajero } : o))
-            );
-            if (targetMesaNum) {
-              setMesas((prev) =>
-                prev.map((m) => (m.numero === targetMesaNum ? { ...m, mesero_actual: op.nombre_cajero } : m))
-              );
-            }
-            focusCapture();
-            notify('ok', `Mesero asignado: ${op.nombre_cajero}`);
-            void executePosAction('ASIGNAR_MESERO_ORDEN', {
-              orden_id: targetOrdenId,
-              mesero_nombre: op.nombre_cajero,
-            }).catch((err: unknown) => {
-              notify('err', err instanceof Error ? err.message : 'Error asignando mesero');
-              void fetchPosState('live');
-            });
-          }
-          return;
-        }
-        return;
-      }
-
-      // Aislar estrictamente el teclado cuando cualquier modal esté abierto (nada debajo se mueve)
-      if (
-        showCobroModal ||
-        showAsignarClienteModal ||
-        Boolean(cashFlowModal) ||
-        showTableTransferModal ||
-        Boolean(compoundWizardProd) ||
-        Boolean(domiciliarioTargetOrden) ||
-        Boolean(supervisorPrompt) ||
-        Boolean(cancelCommandedTarget) ||
-        showCreditosModal ||
-        showSettingsModal ||
-        showManualDrawerModal ||
-        Boolean(notaItemTarget) ||
-        Boolean(principioModalTarget) ||
-        showCancelarTicketModal ||
-        showExitModal ||
-        (typeof document !== 'undefined' && Boolean(document.querySelector('[data-pos-modal="true"]')))
-      ) {
-        return;
-      }
-
-      if (hasActiveModalNavLayer()) return;
-
-      // Atajo rápido global en Comandero: F4, Alt+L o Ctrl+L -> Cerrar sesión de mesero y pasar a pantalla de descanso
-      if (
-        isComanderoMode &&
-        ((e.key === 'F4' && !e.shiftKey) ||
-          (e.altKey && !e.ctrlKey && e.key.toLowerCase() === 'l') ||
-          (e.ctrlKey && e.key.toLowerCase() === 'l'))
-      ) {
-        e.preventDefault();
-        setShowMoreToolsMenu(false);
-        setShowTableActionsMenu(false);
-        setActiveWaiter(null);
-        setStandbyMode(true);
-        return;
-      }
-
-      if (e.key === 'F1') { e.preventDefault(); setActiveTab('VENTAS'); setNavZone('SEARCH'); focusCapture(); return; }
-      if (e.key === 'F2' && e.shiftKey && posConfig.habilitaDomicilios) {
-        e.preventDefault();
-        setActiveTab('DOMICILIOS');
-        setDomNavMode('NEW_BTN');
-        setFocusedDomIdx(0);
-        return;
-      }
-      if (e.key === 'F2' && !e.shiftKey && posConfig.habilitaMesas) {
-        e.preventDefault();
-        setActiveTab('MESAS');
-        setMesasNavZone('NONE');
-        setFocusedMesaIndex(0);
-        return;
-      }
-      if (e.key === 'F3' && e.shiftKey && posConfig.habilitaComandasCocina) {
-        e.preventDefault();
-        setActiveTab('COCINA');
-        return;
-      }
-      if (e.key === 'F3') { e.preventDefault(); if (!isComanderoMode) setActiveTab('PRODUCTOS'); return; }
-      if (e.key === 'F4' && e.shiftKey) {
-        e.preventDefault();
-        if (!isComanderoMode) setActiveTab('CORTE');
-        return;
-      }
-      if (e.altKey && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (!isComanderoMode) setActiveTab('CORTE');
-        return;
-      }
-      if (e.key === 'F4' && !e.shiftKey) { e.preventDefault(); if (!isComanderoMode) setActiveTab('INVENTARIO'); return; }
-      if (e.key === 'F5') { e.preventDefault(); if (!isComanderoMode) setActiveTab('VENTAS_DIA'); return; }
-      if (e.key === 'F6') {
-        e.preventDefault();
-        if (posConfig.habilitaComandasCocina && ordenActiva && itemsActivos.length > 0) {
-          void handleEnviarComanda(false);
-        } else {
-          handleNuevaVentaMostrador();
-        }
-        return;
-      }
-      if (e.key === 'F7') { e.preventDefault(); if (!isComanderoMode) setCashFlowModal('ENTRADA'); return; }
-      if (e.key === 'F8') { e.preventDefault(); if (!isComanderoMode) setCashFlowModal('SALIDA'); return; }
-      if (e.key === 'F9') { e.preventDefault(); if (!isComanderoMode) setActiveTab('CRM_PEDIDOS'); return; }
-      if (e.key === 'F10') {
-        e.preventDefault();
-        if (!isComanderoMode) {
-          if (activeTab === 'CORTE') {
-            void openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
-            notify('ok', 'Cajón monedero abierto para conteo.');
-          } else {
-            setShowManualDrawerModal(true);
-          }
-        }
-        return;
-      }
-      if (e.key === 'F12') { e.preventDefault(); if (!isComanderoMode) void abrirModalCobro(); return; }
-
-      // Shift + Enter: Nuevo Ticket rápido en Ventas
-      if (!isAnyModalOpen && activeTab === 'VENTAS' && e.key === 'Enter' && e.shiftKey) {
-        e.preventDefault();
-        handleNuevaVentaMostrador();
-        return;
-      }
-
-      // Alt + A: Abrir/cerrar dropdown de Acciones de Mesa
-      if (!isAnyModalOpen && activeTab === 'VENTAS' && ordenActiva && e.altKey && e.key.toLowerCase() === 'a') {
-        e.preventDefault();
-        setShowTableActionsMenu((v) => !v);
-        return;
-      }
-
-      // Atajo rápido: Alt+P o Shift+F6 (Imprimir Precuenta)
-      if (
-        !isAnyModalOpen &&
-        ordenActiva &&
-        itemsActivos.length > 0 &&
-        ((e.altKey && e.key.toLowerCase() === 'p') || (e.shiftKey && e.key === 'F6'))
-      ) {
-        e.preventDefault();
-        void handleImprimirPrecuenta();
-        return;
-      }
-
-      // Atajo fácil para Asignar Cliente / Personal: Alt+C o Ctrl+B
-      if (
-        !isAnyModalOpen &&
-        ordenActiva &&
-        ((e.altKey && e.key.toLowerCase() === 'c') || (e.ctrlKey && e.key.toLowerCase() === 'b'))
-      ) {
-        e.preventDefault();
-        setAsignarNombre(ordenActiva.cliente_nombre || '');
-        setAsignarTel(ordenActiva.cliente_telefono || '');
-        setShowAsignarClienteModal(true);
-        return;
-      }
-
-      // Atajo fácil para Asignar Personal / Mesero: Alt+M
-      if (!isAnyModalOpen && ordenActiva && e.altKey && e.key.toLowerCase() === 'm') {
-        e.preventDefault();
-        const curIdx = operarios.findIndex((o) => o.nombre_cajero === ordenActiva.mesero_nombre);
-        setFocusedMeseroIdx(curIdx >= 0 ? curIdx : 0);
-        setShowAsignarMeseroModal(true);
-        return;
-      }
-
-      // Atajo rápido: Alt+S (Asignar Mesa) / Alt+D (Pasar a Domicilio)
-      if (!isAnyModalOpen && ordenActiva && e.altKey && e.key.toLowerCase() === 's' && posConfig.habilitaMesas) {
-        e.preventDefault();
-        openAsignarMesaModal();
-        return;
-      }
-      if (!isAnyModalOpen && ordenActiva && e.altKey && e.key.toLowerCase() === 'd' && posConfig.habilitaDomicilios) {
-        e.preventDefault();
-        setDomNombre(ordenActiva.cliente_nombre || '');
-        setDomTelefono(ordenActiva.cliente_telefono || '');
-        setDomDireccion(ordenActiva.cliente_direccion || '');
-        setDomModoConversion(true);
-        setShowDomicilioModal(true);
-        return;
-      }
-
-      // Alt+Q: Desasignar Mesa o Domicilio -> vuelve por defecto a Mostrador
-      if (!isAnyModalOpen && ordenActiva && e.altKey && e.key.toLowerCase() === 'q') {
-        e.preventDefault();
-        void handleDesasignarAMostrador();
-        return;
-      }
-
-      // Alt+V: Mover de Mesa un ticket
-      if (!isAnyModalOpen && ordenActiva && e.altKey && e.key.toLowerCase() === 'v' && posConfig.habilitaMesas) {
-        e.preventDefault();
-        setTableTransferInitialTab('MOVER');
-        setShowTableTransferModal(true);
-        return;
-      }
-
-      // Alt+U: Unir con Mesa contigua
-      if (!isAnyModalOpen && ordenActiva && e.altKey && e.key.toLowerCase() === 'u' && posConfig.habilitaMesas) {
-        e.preventDefault();
-        setTableTransferInitialTab('UNIR');
-        setShowTableTransferModal(true);
-        return;
-      }
-
-      // Navegación por teclado en Despacho de Domicilios (Shift+F2)
-      if (activeTab === 'DOMICILIOS' && posConfig.habilitaDomicilios && !isAnyModalOpen && !isTextArea && !isOtherInput) {
-        const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
-        const domCols = w >= 1024 ? 3 : w >= 768 ? 2 : 1;
-        if (domNavMode === 'NEW_BTN') {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            setShowDomicilioModal(true);
-            return;
-          }
-          if ((e.key === 'ArrowDown' || e.key === 'ArrowRight') && ordenesDomicilio.length > 0) {
-            e.preventDefault();
-            setDomNavMode('CARDS');
-            setFocusedDomIdx(0);
-            domCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
-            return;
-          }
-        } else if (domNavMode === 'CARDS') {
-          if (e.key === 'ArrowRight' && ordenesDomicilio.length > 0) {
-            e.preventDefault();
-            const next = Math.min(ordenesDomicilio.length - 1, focusedDomIdx + 1);
-            setFocusedDomIdx(next);
-            domCardRefs.current[next]?.scrollIntoView({ block: 'nearest' });
-            return;
-          }
-          if (e.key === 'ArrowLeft' && ordenesDomicilio.length > 0) {
-            e.preventDefault();
-            const prev = Math.max(0, focusedDomIdx - 1);
-            setFocusedDomIdx(prev);
-            domCardRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
-            return;
-          }
-          if (e.key === 'ArrowDown' && ordenesDomicilio.length > 0) {
-            e.preventDefault();
-            const next = Math.min(ordenesDomicilio.length - 1, focusedDomIdx + domCols);
-            setFocusedDomIdx(next);
-            domCardRefs.current[next]?.scrollIntoView({ block: 'nearest' });
-            return;
-          }
-          if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            if (focusedDomIdx - domCols < 0) {
-              setDomNavMode('NEW_BTN');
-            } else {
-              const prev = focusedDomIdx - domCols;
-              setFocusedDomIdx(prev);
-              domCardRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
-            }
-            return;
-          }
-          if (e.key === 'Enter') {
-            const dom = ordenesDomicilio[focusedDomIdx];
-            if (dom) {
-              e.preventDefault();
-              activeOrdenIdSyncRef.current = dom.id;
-              setOrdenActivaId(dom.id);
-              setActiveTab('VENTAS');
-              focusCapture();
-            }
-            return;
-          }
-        }
-      }
-
-      // Navegación por teclado exclusiva en módulo F2: MESAS
-      if (activeTab === 'MESAS' && posConfig.habilitaMesas && !isAnyModalOpen && !isTextArea && !isOtherInput) {
-        const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
-        const mesaCols = w >= 1280 ? 6 : w >= 768 ? 5 : w >= 640 ? 4 : 2;
-        const zonaIdx = Math.max(0, zonasDisponibles.indexOf(zonaFiltro));
-
-        if (e.key === 'Tab') {
-          e.preventDefault();
-          if (mesasNavZone !== 'MOSTRADOR') {
-            setMesasNavZone('MOSTRADOR');
-            ventaMostradorBtnRef.current?.focus();
-          } else {
-            setMesasNavZone('NONE');
-            ventaMostradorBtnRef.current?.blur();
-          }
-          return;
-        }
-        if (e.key === 'Enter' && mesasNavZone === 'MOSTRADOR') {
-          e.preventDefault();
-          handleNuevaVentaMostrador();
-          return;
-        }
-        if (e.key === 'Enter' && mesasNavZone === 'TABLES') {
-          const m = mesasFiltradas[focusedMesaIndex];
-          if (m) {
-            e.preventDefault();
-            void handleAbrirMesa(m);
-          }
-          return;
-        }
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          if (mesasNavZone === 'NONE' || mesasNavZone === 'MOSTRADOR') {
-            ventaMostradorBtnRef.current?.blur();
-            setMesasNavZone('ZONES');
-            zonaBtnRefs.current[zonaIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-          } else if (mesasNavZone === 'ZONES' && mesasFiltradas.length > 0) {
-            setMesasNavZone('TABLES');
-            setFocusedMesaIndex(0);
-            mesaCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
-          } else if (mesasNavZone === 'TABLES' && mesasFiltradas.length > 0) {
-            const nextIdx = Math.min(mesasFiltradas.length - 1, focusedMesaIndex + mesaCols);
-            setFocusedMesaIndex(nextIdx);
-            mesaCardRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
-          }
-          return;
-        }
-        if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          if (mesasNavZone === 'TABLES') {
-            if (focusedMesaIndex < mesaCols) {
-              setMesasNavZone('ZONES');
-              zonaBtnRefs.current[zonaIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-            } else {
-              const prevIdx = focusedMesaIndex - mesaCols;
-              setFocusedMesaIndex(prevIdx);
-              mesaCardRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
-            }
-          }
-          return;
-        }
-        if (e.key === 'ArrowRight') {
-          if (mesasNavZone === 'ZONES' && zonasDisponibles.length > 0) {
-            e.preventDefault();
-            const nextZ = Math.min(zonasDisponibles.length - 1, zonaIdx + 1);
-            setZonaFiltro(zonasDisponibles[nextZ]);
-            setFocusedMesaIndex(0);
-            zonaBtnRefs.current[nextZ]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-            return;
-          }
-          if (mesasNavZone === 'TABLES' && mesasFiltradas.length > 0) {
-            e.preventDefault();
-            const nextIdx = Math.min(mesasFiltradas.length - 1, focusedMesaIndex + 1);
-            setFocusedMesaIndex(nextIdx);
-            mesaCardRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
-            return;
-          }
-        }
-        if (e.key === 'ArrowLeft') {
-          if (mesasNavZone === 'ZONES' && zonasDisponibles.length > 0) {
-            e.preventDefault();
-            const prevZ = Math.max(0, zonaIdx - 1);
-            setZonaFiltro(zonasDisponibles[prevZ]);
-            setFocusedMesaIndex(0);
-            zonaBtnRefs.current[prevZ]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-            return;
-          }
-          if (mesasNavZone === 'TABLES' && mesasFiltradas.length > 0) {
-            e.preventDefault();
-            const prevIdx = Math.max(0, focusedMesaIndex - 1);
-            setFocusedMesaIndex(prevIdx);
-            mesaCardRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
-            return;
-          }
-        }
-        return;
-      }
-
-      if (isAnyModalOpen || isTextArea || isOtherInput || activeTab !== 'VENTAS') return;
-
-      // TAB una sola vez en F1 Ventas posiciona en "+ Nuevo Ticket" (Enter crea nuevo ticket)
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        if (document.activeElement !== nuevoTicketBtnRef.current) {
-          nuevoTicketBtnRef.current?.focus();
-        } else {
-          setNavZone('SEARCH');
-          focusCapture();
-        }
-        return;
-      }
-
-      const isTypingInCapture = target === captureInputRef.current;
-      const inputEl = captureInputRef.current;
-      const caretAtStart = !isTypingInCapture || ((inputEl?.selectionStart ?? 0) === 0 && (inputEl?.selectionEnd ?? 0) === 0);
-      const caretAtEnd = !isTypingInCapture || ((inputEl?.selectionEnd ?? captureInput.length) >= captureInput.length);
-      const gridCols = typeof window !== 'undefined' && window.innerWidth >= 1280 ? 3 : 2;
-      const catIdx = Math.max(0, categoriasProductos.indexOf(catFiltro));
-      const isMenuDia = catFiltro === 'MENÚ DEL DÍA';
-      const activeGridItems = isMenuDia ? menuDiaFlatItems : productosFiltrados;
-      const activeGridRefs = isMenuDia ? menuDiaCardRefs : productCardRefs;
-
-      // Esc en buscador inteligente (cuando panel derecho está oculto) limpia sugerencias
-      if (e.key === 'Escape' && !touchMode && captureInput.trim()) {
-        e.preventDefault();
-        setCaptureInput('');
-        setSmartSearchIdx(0);
-        return;
-      }
-
-      // Esc en MENÚ DEL DÍA limpia filtro y regresa a la categoría TODAS
-      if (e.key === 'Escape' && isMenuDia) {
-        e.preventDefault();
-        captureInputRef.current?.blur();
-        setCaptureInput('');
-        setCatFiltro('TODAS');
-        setFocusedProductIndex(0);
-        setNavZone('CATEGORIES');
-        categoryBtnRefs.current[0]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-        return;
-      }
-
-      // Auto-escritura global: cualquier carácter imprimible fuera del input escribe directo en Código/Producto
-      if (
-        !isTypingInCapture &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !e.metaKey &&
-        e.key.length === 1 &&
-        e.key !== '+' &&
-        e.key !== '-' &&
-        /^[a-zA-Z0-9áéíóúÁÉÍÓÚñÑüÜ .,/]$/.test(e.key)
-      ) {
-        e.preventDefault();
-        setNavZone('SEARCH');
-        setFocusedProductIndex(0);
-        setCaptureInput((prev) => prev + e.key);
-        captureInputRef.current?.focus();
-        return;
-      }
-
-      if (!isTypingInCapture && e.key === 'Backspace') {
-        e.preventDefault();
-        setNavZone('SEARCH');
-        setFocusedProductIndex(0);
-        setCaptureInput((prev) => prev.slice(0, -1));
-        captureInputRef.current?.focus();
-        return;
-      }
-
-      // Shift + Flecha Derecha / Izquierda: moverse entre tickets abiertos
-      if (e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
-        e.preventDefault();
-        handleCambiarTicketDireccion(e.key === 'ArrowRight' ? 1 : -1);
-        return;
-      }
-
-      // Shift + Supr (Delete): cancelar ticket abierto con confirmación
-      if (e.shiftKey && e.key === 'Delete') {
-        if (ordenActiva) {
-          e.preventDefault();
-          setShowCancelarTicketModal(true);
-        }
-        return;
-      }
-
-      // Controles de cantidad y eliminación sobre el ítem seleccionado del ticket
-      if (e.key === 'Delete' && (!isTypingInCapture || captureInput === '')) {
-        const selected = itemsActivos.find((i) => i.id === selectedItemId);
-        if (selected) { e.preventDefault(); void handleAnularItem(selected); }
-        return;
-      }
-
-      if ((e.key === '+' || e.key === 'Add') && (navZone === 'TICKET' || !isTypingInCapture || captureInput === '')) {
-        const selected = itemsActivos.find((i) => i.id === selectedItemId);
-        if (selected) { e.preventDefault(); void handleCambiarCantidadItem(selected, 1); return; }
-      }
-
-      if ((e.key === '-' || e.key === 'Subtract') && (navZone === 'TICKET' || !isTypingInCapture || captureInput === '')) {
-        const selected = itemsActivos.find((i) => i.id === selectedItemId);
-        if (selected) { e.preventDefault(); void handleCambiarCantidadItem(selected, -1); return; }
-      }
-
-      // Enter en pasos de MENÚ DEL DÍA baja directo a las sugerencias del paso actual
-      if (e.key === 'Enter' && navZone === 'MENU_STEPS' && isMenuDia) {
-        if (menuDiaFlatItems.length > 0) {
-          e.preventDefault();
-          setFocusedProductIndex(0);
-          setNavZone('PRODUCTS');
-          menuDiaCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
-        }
-        return;
-      }
-
-      // Enter en grilla derecha de productos agrega el producto enfocado
-      if (e.key === 'Enter' && navZone === 'PRODUCTS') {
-        const prod = activeGridItems[focusedProductIndex];
-        if (prod) {
-          e.preventDefault();
-          if (isMenuDia) {
-            if (prod.id.startsWith(PRINCIPIO_TAG_PREFIX)) {
-              handlePickPrincipioTag(prod.nombre);
-            } else {
-              handlePickMenuDiaProduct(prod);
-            }
-          } else {
-            void handleAgregarProducto(prod, 1);
-          }
-        }
-        return;
-      }
-
-      // Enter en listado izquierdo (ticket) abre el modal "Ingresa solicitudes para cocina"
-      if (e.key === 'Enter' && navZone === 'TICKET') {
-        const selected = itemsActivos.find((i) => i.id === selectedItemId);
-        if (selected) {
-          e.preventDefault();
-          setNotaItemTarget(selected);
-          setNotaItemText(selected.notas_comanda || '');
-        }
-        return;
-      }
-
-      // Flecha Derecha: entra a categorías / avanza categorías / avanza pasos Menú del Día / avanza en grilla / vuelve de ticket a categorías
-      if (e.key === 'ArrowRight') {
-        if (navZone === 'SEARCH' && caretAtEnd && touchMode && categoriasProductos.length > 0) {
-          e.preventDefault();
-          captureInputRef.current?.blur();
-          setNavZone('CATEGORIES');
-          categoryBtnRefs.current[catIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-          return;
-        }
-        if (navZone === 'CATEGORIES' && categoriasProductos.length > 0) {
-          e.preventDefault();
-          const nextCatIdx = Math.min(categoriasProductos.length - 1, catIdx + 1);
-          setCatFiltro(categoriasProductos[nextCatIdx]);
-          setFocusedProductIndex(0);
-          categoryBtnRefs.current[nextCatIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-          return;
-        }
-        if (navZone === 'MENU_STEPS' && isMenuDia) {
-          e.preventDefault();
-          const stepIdx = MENU_DEL_DIA_STEPS.findIndex((s) => s.id === menuDiaStep);
-          const nextStepIdx = Math.min(MENU_DEL_DIA_STEPS.length - 1, Math.max(0, stepIdx) + 1);
-          setMenuDiaStep(MENU_DEL_DIA_STEPS[nextStepIdx].id);
-          setFocusedProductIndex(0);
-          return;
-        }
-        if (navZone === 'PRODUCTS' && activeGridItems.length > 0) {
-          e.preventDefault();
-          const nextIdx = Math.min(activeGridItems.length - 1, focusedProductIndex + 1);
-          setFocusedProductIndex(nextIdx);
-          activeGridRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
-        if (navZone === 'TICKET' && touchMode && categoriasProductos.length > 0) {
-          e.preventDefault();
-          setNavZone('CATEGORIES');
-          categoryBtnRefs.current[catIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-          return;
-        }
-      }
-
-      // Flecha Izquierda: retrocede categorías, pasos de Menú del Día o salta al listado de productos del ticket
-      if (e.key === 'ArrowLeft') {
-        if (navZone === 'SEARCH' && caretAtStart && itemsActivos.length > 0) {
-          e.preventDefault();
-          captureInputRef.current?.blur();
-          const targetId = itemsActivos.some((i) => i.id === selectedItemId) ? selectedItemId! : itemsActivos[0].id;
-          setSelectedItemId(targetId);
-          setNavZone('TICKET');
-          ticketRowRefs.current[targetId]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
-        if (navZone === 'CATEGORIES') {
-          e.preventDefault();
-          if (catIdx > 0) {
-            const prevCatIdx = catIdx - 1;
-            setCatFiltro(categoriasProductos[prevCatIdx]);
-            setFocusedProductIndex(0);
-            categoryBtnRefs.current[prevCatIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-          } else if (itemsActivos.length > 0) {
-            const targetId = itemsActivos.some((i) => i.id === selectedItemId) ? selectedItemId! : itemsActivos[0].id;
-            setSelectedItemId(targetId);
-            setNavZone('TICKET');
-            ticketRowRefs.current[targetId]?.scrollIntoView({ block: 'nearest' });
-          }
-          return;
-        }
-        if (navZone === 'MENU_STEPS' && isMenuDia) {
-          e.preventDefault();
-          const stepIdx = MENU_DEL_DIA_STEPS.findIndex((s) => s.id === menuDiaStep);
-          if (stepIdx > 0) {
-            setMenuDiaStep(MENU_DEL_DIA_STEPS[stepIdx - 1].id);
-            setFocusedProductIndex(0);
-          } else if (itemsActivos.length > 0) {
-            const targetId = itemsActivos.some((i) => i.id === selectedItemId) ? selectedItemId! : itemsActivos[0].id;
-            setSelectedItemId(targetId);
-            setNavZone('TICKET');
-            ticketRowRefs.current[targetId]?.scrollIntoView({ block: 'nearest' });
-          }
-          return;
-        }
-        if (navZone === 'PRODUCTS') {
-          e.preventDefault();
-          if (focusedProductIndex % gridCols === 0 && itemsActivos.length > 0) {
-            const targetId = itemsActivos.some((i) => i.id === selectedItemId) ? selectedItemId! : itemsActivos[0].id;
-            setSelectedItemId(targetId);
-            setNavZone('TICKET');
-            ticketRowRefs.current[targetId]?.scrollIntoView({ block: 'nearest' });
-          } else if (focusedProductIndex > 0) {
-            const prevIdx = focusedProductIndex - 1;
-            setFocusedProductIndex(prevIdx);
-            activeGridRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
-          }
-          return;
-        }
-      }
-
-      // Flecha Abajo: en modo buscador inteligente recorre sugerencias; con panel derecho activo entra al catálogo
-      if (e.key === 'ArrowDown') {
-        if (!touchMode && navZone === 'SEARCH') {
-          if (smartSuggestions.length > 0) {
-            e.preventDefault();
-            setSmartSearchIdx((prev) => Math.min(smartSuggestions.length - 1, prev + 1));
-            return;
-          }
-          if (itemsActivos.length > 0) {
-            e.preventDefault();
-            captureInputRef.current?.blur();
-            const firstId = itemsActivos[0].id;
-            setSelectedItemId(firstId);
-            setNavZone('TICKET');
-            ticketRowRefs.current[firstId]?.scrollIntoView({ block: 'nearest' });
-            return;
-          }
-        }
-        if ((navZone === 'SEARCH' || navZone === 'CATEGORIES') && touchMode) {
-          if (isMenuDia) {
-            e.preventDefault();
-            captureInputRef.current?.blur();
-            if (captureInput.trim() && menuDiaFlatItems.length > 0) {
-              setFocusedProductIndex(0);
-              setNavZone('PRODUCTS');
-              menuDiaCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
-            } else {
-              setNavZone('MENU_STEPS');
-            }
-            return;
-          }
-          if (productosFiltrados.length > 0) {
-            e.preventDefault();
-            captureInputRef.current?.blur();
-            setFocusedProductIndex(0);
-            setNavZone('PRODUCTS');
-            productCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
-            return;
-          }
-        }
-        if (navZone === 'MENU_STEPS' && isMenuDia && menuDiaFlatItems.length > 0) {
-          e.preventDefault();
-          setFocusedProductIndex(0);
-          setNavZone('PRODUCTS');
-          menuDiaCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
-        if (navZone === 'PRODUCTS' && activeGridItems.length > 0) {
-          e.preventDefault();
-          const nextIdx = Math.min(activeGridItems.length - 1, focusedProductIndex + gridCols);
-          setFocusedProductIndex(nextIdx);
-          activeGridRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
-        if (navZone === 'TICKET' && itemsActivos.length > 0) {
-          e.preventDefault();
-          const idx = itemsActivos.findIndex((i) => i.id === selectedItemId);
-          const nextItem = itemsActivos[idx < 0 ? 0 : Math.min(itemsActivos.length - 1, idx + 1)];
-          setSelectedItemId(nextItem.id);
-          ticketRowRefs.current[nextItem.id]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
-      }
-
-      // Flecha Arriba: navega hacia arriba en buscador inteligente, productos, pasos o ticket
-      if (e.key === 'ArrowUp') {
-        if (!touchMode && navZone === 'SEARCH' && smartSuggestions.length > 0) {
-          e.preventDefault();
-          setSmartSearchIdx((prev) => Math.max(0, prev - 1));
-          return;
-        }
-        if (navZone === 'PRODUCTS') {
-          e.preventDefault();
-          if (focusedProductIndex < gridCols) {
-            if (isMenuDia) {
-              setNavZone('MENU_STEPS');
-            } else {
-              setNavZone('CATEGORIES');
-              categoryBtnRefs.current[catIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-            }
-          } else {
-            const prevIdx = focusedProductIndex - gridCols;
-            setFocusedProductIndex(prevIdx);
-            activeGridRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
-          }
-          return;
-        }
-        if (navZone === 'MENU_STEPS' && isMenuDia) {
-          e.preventDefault();
-          setNavZone('CATEGORIES');
-          categoryBtnRefs.current[catIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-          return;
-        }
-        if (navZone === 'TICKET' && itemsActivos.length > 0) {
-          e.preventDefault();
-          const idx = itemsActivos.findIndex((i) => i.id === selectedItemId);
-          if (idx <= 0 && !touchMode) {
-            setNavZone('SEARCH');
-            focusCapture();
-            return;
-          }
-          const prevItem = itemsActivos[idx < 0 ? 0 : Math.max(0, idx - 1)];
-          setSelectedItemId(prevItem.id);
-          ticketRowRefs.current[prevItem.id]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    sesionActiva, isComanderoMode, activeWaiter, cerrarModalCobro,
-    activeTab, captureInput, itemsActivos, selectedItemId, ordenActiva, posConfig,
-    navZone, focusedProductIndex, categoriasProductos, catFiltro, productosFiltrados, touchMode,
-    menuDiaStep, menuDiaFlatItems, handlePickMenuDiaProduct,
-    mesasNavZone, focusedMesaIndex, zonasDisponibles, zonaFiltro, mesasFiltradas,
-    showCobroModal, showAsignarClienteModal, showVariosModal,
-    showMayoreoModal, showArtComunModal, showDomicilioModal, showVentasDiaModal, showCreditosModal,
-    showSettingsModal, showExitModal, showCancelarTicketModal, showAsignarMeseroModal, showAsignarMesaModal, showReenviarComandaModal,
-    reenviarComandaFocusBtn, focusedMeseroIdx, focusedAsignarMesaIdx, mesas, operarios,
-    notaItemTarget, cashFlowModal, cancelCommandedTarget, abrirModalCobro, openAsignarMesaModal, handleAsignarMesaSeleccionada, focusCapture, handleAbrirMayoreo, executePosAction, fetchPosState, notify,
-    handleAbrirMesa, handleAgregarProducto, handleAnularItem, handleCambiarCantidadItem,
-    handleCambiarSiguienteTicket, handleCambiarTicketDireccion, handleDesasignarAMostrador, handleEnviarComanda, handleImprimirPrecuenta, handleNuevaVentaMostrador,
-  ]);
+  const groupedItemsActivos = useMemo(
+    () => sortAndGroupMenuDelDiaItems(itemsActivos),
+    [itemsActivos]
+  );
 
   const smartSuggestions = useMemo(() => {
     const q = captureInput.trim().toLowerCase();
@@ -4187,6 +1655,151 @@ export default function PosAppShell({
       })
       .slice(0, 8);
   }, [captureInput, productos]);
+
+  const {
+    navZone,
+    setNavZone,
+    focusedProductIndex,
+    setFocusedProductIndex,
+    mesasNavZone,
+    setMesasNavZone,
+    focusedMesaIndex,
+    setFocusedMesaIndex,
+    domNavMode,
+    setDomNavMode,
+    focusedDomIdx,
+    setFocusedDomIdx,
+    focusedAsignarMesaIdx,
+    setFocusedAsignarMesaIdx,
+    focusedMeseroIdx,
+    setFocusedMeseroIdx,
+    reenviarComandaFocusBtn,
+    setReenviarComandaFocusBtn,
+  } = usePosKeyboardNavigation({
+    sesionActiva,
+    isComanderoMode,
+    activeWaiter,
+    posConfig,
+    activeTab,
+    setActiveTab,
+    ordenActiva,
+    itemsActivos,
+    selectedItemId,
+    setSelectedItemId,
+    captureInput,
+    setCaptureInput,
+    setSmartSearchIdx,
+    smartSuggestionsLength: smartSuggestions.length,
+    touchMode,
+    categoriasProductos,
+    catFiltro,
+    setCatFiltro,
+    productosFiltrados,
+    menuDiaStep,
+    setMenuDiaStep,
+    menuDiaFlatItems,
+    zonasDisponibles,
+    zonaFiltro,
+    setZonaFiltro,
+    mesas,
+    setMesas,
+    mesasFiltradas,
+    ordenesDomicilio,
+    setOrdenes,
+    setOrdenActivaId,
+    operarios,
+    meserosServicio,
+    showCobroModal,
+    cerrarModalCobro,
+    showAsignarClienteModal,
+    setShowAsignarClienteModal,
+    setAsignarNombre,
+    setAsignarTel,
+    setShowTableActionsMenu,
+    showManualDrawerModal,
+    setShowManualDrawerModal,
+    showVariosModal,
+    setShowVariosModal,
+    showMayoreoModal,
+    setShowMayoreoModal,
+    showArtComunModal,
+    setShowArtComunModal,
+    showDomicilioModal,
+    setShowDomicilioModal,
+    setDomModoConversion,
+    setDomNombre,
+    setDomTelefono,
+    setDomDireccion,
+    showVentasDiaModal,
+    setShowVentasDiaModal,
+    showCreditosModal,
+    setShowCreditosModal,
+    showSettingsModal,
+    setShowSettingsModal,
+    showExitModal,
+    setShowExitModal,
+    showCancelarTicketModal,
+    setShowCancelarTicketModal,
+    showAsignarMeseroModal,
+    setShowAsignarMeseroModal,
+    showAsignarMesaModal,
+    setShowAsignarMesaModal,
+    setShowMoreToolsMenu,
+    showReenviarComandaModal,
+    setShowReenviarComandaModal,
+    principioModalTarget,
+    setPrincipioModalTarget,
+    notaItemTarget,
+    setNotaItemTarget,
+    setNotaItemText,
+    cashFlowModal,
+    setCashFlowModal,
+    showTableTransferModal,
+    setShowTableTransferModal,
+    setTableTransferInitialTab,
+    compoundWizardProd,
+    domiciliarioTargetOrden,
+    supervisorPrompt,
+    cancelCommandedTarget,
+    captureInputRef,
+    nuevoTicketBtnRef,
+    ventaMostradorBtnRef,
+    categoryBtnRefs,
+    productCardRefs,
+    menuDiaCardRefs,
+    ticketRowRefs,
+    domCardRefs,
+    zonaBtnRefs,
+    mesaCardRefs,
+    asignarMesaBtnRefs,
+    activeOrdenIdSyncRef,
+    setActiveWaiter,
+    setStandbyMode,
+    focusCapture,
+    resolvePrinterTarget,
+    notify,
+    abrirModalCobro,
+    openAsignarMesaModal,
+    handleAsignarMesaSeleccionada,
+    handleEnviarComanda,
+    handleNuevaVentaMostrador,
+    handleImprimirPrecuenta,
+    handleDesasignarAMostrador,
+    handleAbrirMesa,
+    handleAgregarProducto,
+    handlePickPrincipioTag,
+    handlePickMenuDiaProduct,
+    handleAnularItem,
+    handleCambiarCantidadItem,
+    handleCambiarTicketDireccion,
+    executePosAction,
+    fetchPosState,
+  });
+
+  navZoneSetterRef.current = setNavZone;
+  principioModalSetterRef.current = setPrincipioModalTarget;
+  reenviarComandaFocusSetterRef.current = setReenviarComandaFocusBtn;
+  focusedAsignarMesaIdxSetterRef.current = setFocusedAsignarMesaIdx;
 
   const handleCaptureSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -4282,32 +1895,7 @@ export default function PosAppShell({
     if (params.get('tab') === 'CORTE' && !isComanderoMode) {
       setActiveTab('CORTE');
     }
-    if (params.get('forceClose') === '1' && !isComanderoMode) {
-      setForceCloseMode(true);
-      setActiveTab('CORTE');
-    }
   }, [isComanderoMode]);
-
-  // Sincronizar bandera de turno abierto con Tauri Rust (DesktopCloseGuard)
-  useEffect(() => {
-    if (loading) return;
-    const isOpen = !isComanderoMode && Boolean(sesionActiva && sesionActiva.estado === 'ABIERTA');
-    window.dispatchEvent(new CustomEvent('eliana-shift-state-changed', { detail: { isOpen } }));
-    // Si venía de un intento de cierre obligatorio del aplicativo y ya cerró la caja, cerrar limpiamente
-    if (forceCloseMode && !isOpen) {
-      if (isTauriDesktop()) {
-        const tauri = (window as unknown as {
-          __TAURI__?: { core?: { invoke?: (cmd: string) => Promise<unknown> } };
-        }).__TAURI__;
-        if (tauri?.core?.invoke) {
-          void tauri.core.invoke('allow_close_app');
-        }
-      } else {
-        setForceCloseMode(false);
-        goDashboard();
-      }
-    }
-  }, [loading, isComanderoMode, sesionActiva, forceCloseMode, goDashboard]);
 
   // Temporizador en vivo del turno abierto (HH:MM:SS)
   // Cronómetro de turno aislado en <PosLiveDuration /> (0 re-renders en PosAppShell)
@@ -4320,6 +1908,7 @@ export default function PosAppShell({
       setStandbyMode(true);
       return;
     }
+    clearDesktopAuthSession();
     if (onDesktopLogout) {
       onDesktopLogout();
       return;
@@ -4478,13 +2067,15 @@ export default function PosAppShell({
               </p>
             </div>
             <div className="flex flex-col gap-2 pt-1">
-              <button
-                type="button"
-                onClick={goDashboard}
-                className="w-full py-2.5 px-3 bg-[#111111] hover:bg-[#27272A] text-white text-xs font-bold uppercase font-mono tracking-wider cursor-pointer"
-              >
-                Ir a los Demás Módulos
-              </button>
+              {userCanAccessHub && (
+                <button
+                  type="button"
+                  onClick={goDashboard}
+                  className="w-full py-2.5 px-3 bg-[#111111] hover:bg-[#27272A] text-white text-xs font-bold uppercase font-mono tracking-wider cursor-pointer"
+                >
+                  Ir a los Demás Módulos
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleCloseUserSessionOnly}
@@ -4508,6 +2099,9 @@ export default function PosAppShell({
         deviceId={deviceId}
         ipLocal={ipLocal}
         jornadaCerradaTotal={jornadaCerradaTotal}
+        authenticatedUser={user}
+        canReturnToHub={userCanAccessHub}
+        onLogoutUser={handleCloseUserSessionOnly}
         defaultCashierUsername={user?.username || ''}
         forceBlankCredentials={forceBlankCashierAfterCut}
         errorMsg={shiftError}
@@ -4532,10 +2126,12 @@ export default function PosAppShell({
               });
               data = await res.json();
             } catch {
-              const offlineCashier = await authenticateOffline(
-                payload.cashier_username,
-                payload.cashier_password
-              );
+              const offlineCashier = user?.username
+                ? { username: user.username, name: user.name || user.username }
+                : await authenticateOffline(
+                    payload.cashier_username,
+                    payload.cashier_password
+                  );
               if (!offlineCashier) {
                 throw new Error('Usuario o contraseña del cajero incorrectos (validación offline).');
               }
@@ -5565,8 +3161,17 @@ export default function PosAppShell({
                         <p className="text-xs mt-1 text-zinc-500">Toca &ldquo;Carta / Productos&rdquo; abajo para agregar ítems.</p>
                       </div>
                     ) : (
-                      itemsActivos.map((it) => {
+                      groupedItemsActivos.map(({ item: it, isMenuDia, isGroupHeader, menuRole, menuSequence }) => {
                         const isRowSel = selectedItemId === it.id;
+                        const isMenuChild = isMenuDia && menuRole !== null && menuRole !== 'PROTEINA';
+                        const roleTagLabel =
+                          menuRole === 'PRINCIPIO'
+                            ? 'Principio'
+                            : menuRole === 'SOPA'
+                              ? 'Sopa'
+                              : menuRole === 'LLEVAR'
+                                ? 'Para llevar'
+                                : null;
                         return (
                           <div
                             key={`mob-it-${it.id}`}
@@ -5575,19 +3180,26 @@ export default function PosAppShell({
                               setNavZone('TICKET');
                             }}
                             className={`p-3 space-y-2 transition-colors ${
-                              isRowSel ? 'bg-blue-50/70 border-l-4 border-l-blue-600' : 'bg-white'
+                              isRowSel
+                                ? 'bg-blue-50/70 border-l-4 border-l-blue-600'
+                                : isMenuDia
+                                  ? 'bg-amber-50/25 border-l-4 border-l-amber-500'
+                                  : 'bg-white'
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
                                 <div className="font-bold text-sm text-zinc-900 leading-snug">
-                                  {(Array.isArray(it.componentes_compuesto) &&
-                                    it.componentes_compuesto.some((c: any) => c?.grupo === 'ORIGEN' && c?.opcion === 'MENU_DIA')) ||
-                                  String(it.nombre_producto || '').startsWith('Menú del Día · ') ? (
+                                  {isGroupHeader && (
                                     <span className="mr-1.5 px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 text-[9.5px] font-bold uppercase align-middle">
-                                      Menú del Día
+                                      {menuSequence && menuSequence > 1 ? `MENÚ DEL DÍA #${menuSequence}` : 'MENÚ DEL DÍA'}
                                     </span>
-                                  ) : null}
+                                  )}
+                                  {isMenuChild && (
+                                    <span className="mr-1.5 text-amber-700 font-mono text-xs">
+                                      ↳ {roleTagLabel ? `[${roleTagLabel}]` : ''}
+                                    </span>
+                                  )}
                                   {String(it.nombre_producto || '').replace(/^Menú del Día · /, '')}
                                 </div>
                                 <div className="flex items-center gap-2 mt-0.5 flex-wrap">
@@ -5683,8 +3295,17 @@ export default function PosAppShell({
                             </td>
                           </tr>
                         ) : (
-                          itemsActivos.map((it) => {
+                          groupedItemsActivos.map(({ item: it, isMenuDia, isGroupHeader, menuRole, menuSequence }) => {
                             const isRowSel = selectedItemId === it.id;
+                            const isMenuChild = isMenuDia && menuRole !== null && menuRole !== 'PROTEINA';
+                            const roleTagLabel =
+                              menuRole === 'PRINCIPIO'
+                                ? 'Principio'
+                                : menuRole === 'SOPA'
+                                  ? 'Sopa'
+                                  : menuRole === 'LLEVAR'
+                                    ? 'Para llevar'
+                                    : null;
                             const stock = it.producto_id ? (prodStockMap.get(it.producto_id) ?? 0) : 0;
                             return (
                               <tr
@@ -5699,19 +3320,24 @@ export default function PosAppShell({
                                 className={`cursor-pointer transition-colors ${
                                   isRowSel
                                     ? 'bg-blue-100/80 border-l-4 border-l-blue-600'
-                                    : 'hover:bg-zinc-50'
+                                    : isMenuDia
+                                      ? 'bg-amber-50/20 border-l-4 border-l-amber-500 hover:bg-amber-50/40'
+                                      : 'hover:bg-zinc-50'
                                 }`}
                               >
                                 <td className="hidden xl:table-cell py-3 px-3 font-mono text-xs text-zinc-600 border-r border-zinc-200/80 bg-sky-50/45">{it.codigo_producto || '—'}</td>
                                 <td className="py-3 px-3 font-semibold text-[15px] text-zinc-900">
                                   <div>
-                                    {(Array.isArray(it.componentes_compuesto) &&
-                                      it.componentes_compuesto.some((c: any) => c?.grupo === 'ORIGEN' && c?.opcion === 'MENU_DIA')) ||
-                                    String(it.nombre_producto || '').startsWith('Menú del Día · ') ? (
+                                    {isGroupHeader && (
                                       <span className="mr-1.5 px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold uppercase align-middle">
-                                        Menú del Día
+                                        {menuSequence && menuSequence > 1 ? `MENÚ DEL DÍA #${menuSequence}` : 'MENÚ DEL DÍA'}
                                       </span>
-                                    ) : null}
+                                    )}
+                                    {isMenuChild && (
+                                      <span className="mr-1.5 text-amber-700 font-mono text-xs">
+                                        ↳ {roleTagLabel ? `[${roleTagLabel}]` : ''}
+                                      </span>
+                                    )}
                                     {String(it.nombre_producto || '').replace(/^Menú del Día · /, '')}
                                   </div>
                                   {it.notas_comanda && (
@@ -5841,13 +3467,11 @@ export default function PosAppShell({
                         setNavZone('PRODUCTS');
                       }}
                       opcionesPrincipio={posConfig.opcionesPrincipioMenu}
+                      opcionesPrincipioDetalle={posConfig.opcionesPrincipioDetalleMenu}
+                      opcionesSopa={posConfig.opcionesSopaMenu}
                       onSelectProduct={(p) => {
                         setNavZone('PRODUCTS');
                         handlePickMenuDiaProduct(p);
-                      }}
-                      onSelectPrincipioTag={(tag) => {
-                        setNavZone('PRODUCTS');
-                        handlePickPrincipioTag(tag);
                       }}
                     />
                   </div>
@@ -6379,6 +4003,7 @@ export default function PosAppShell({
           categorias={categorias}
           canEditProducts={canEditProducts}
           busyAction={busyAction}
+          onMenuOptionsSynced={setPosConfig}
           onSaveMenuDiaStep={async (updates) => {
             setBusyAction(true);
             try {
@@ -6763,6 +4388,7 @@ export default function PosAppShell({
                   precioUnitario: x.precio_unitario,
                   subtotal: x.subtotal,
                   notas: x.notas_comanda || (notaCocina || null),
+                  componentesCompuesto: x.componentes_compuesto,
                 })),
                 subtotal: comandados.reduce((a, b) => a + Number(b.subtotal || 0), 0),
                 total: comandados.reduce((a, b) => a + Number(b.subtotal || 0), 0),
@@ -6805,48 +4431,7 @@ export default function PosAppShell({
           setPrincipioModalTarget(null);
           focusCapture();
         }}
-        onSelect={(tag) => {
-          const target = principioModalTarget;
-          setPrincipioModalTarget(null);
-          if (!target) {
-            focusCapture();
-            return;
-          }
-          const formattedNote = tag === 'Sin Principio' ? 'Sin Principio' : `Principio: ${tag}`;
-          setOrdenes((prev) =>
-            prev.map((o) =>
-              o.id === target.ordenId || (optimisticOrderIdMapRef.current[target.ordenId] && o.id === optimisticOrderIdMapRef.current[target.ordenId])
-                ? {
-                    ...o,
-                    items: (o.items || []).map((it) => {
-                      if (it.id !== target.itemId && optimisticItemIdMapRef.current[target.itemId] !== it.id) {
-                        return it;
-                      }
-                      const prevNote = (it.notas_comanda || '').trim();
-                      const nextNote = prevNote ? `${prevNote} · ${formattedNote}` : formattedNote;
-                      return { ...it, notas_comanda: nextNote };
-                    }),
-                  }
-                : o
-            )
-          );
-          inFlightPosMutationsRef.current += 1;
-          orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-            try {
-              const realItemId = optimisticItemIdMapRef.current[target.itemId] || target.itemId;
-              await executePosAction('ACTUALIZAR_NOTA_ITEM', {
-                item_id: realItemId,
-                notas_comanda: formattedNote,
-              });
-            } catch {
-              // ignore transient error
-            } finally {
-              inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-              scheduleDebouncedLiveSync();
-            }
-          });
-          focusCapture();
-        }}
+        onSelect={handleSelectPrincipioModal}
       />
 
       {showMyMovementsModal && (
@@ -6930,13 +4515,17 @@ export default function PosAppShell({
               clienteTelefono: orden.cliente_telefono,
               clienteDireccion: orden.cliente_direccion,
               domiciliarioNombre: orden.domiciliario_nombre,
-              items: orden.items.map((it) => ({
+              items: getBilledTicketItems(
+                orden,
+                devolucionesDia.filter((d) => d.orden_id === orden.id)
+              ).map((it) => ({
                 nombre: it.nombre_producto,
                 cantidad: it.cantidad,
                 precioUnitario: it.precio_unitario,
                 subtotal: it.subtotal,
                 tarifaImpoconsumo: it.tarifa_impuesto ?? (it.producto_id ? prodTarifaMap.get(it.producto_id) : undefined) ?? 8,
                 notas: it.notas_comanda,
+                componentesCompuesto: it.componentes_compuesto,
               })),
               subtotal: orden.subtotal_bruto,
               descuento: orden.descuento,
@@ -6957,9 +4546,16 @@ export default function PosAppShell({
             setBusyAction(true);
             try {
               await executePosAction('DEVOLVER_ITEM_FACTURADO', payload);
-              await openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
+              if (shouldOpenDrawerOnReturn(payload.valor_devuelto_manual)) {
+                await openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
+              }
               await fetchPosState();
-              notify('ok', 'Devolución en efectivo registrada y descontada del cuadre.');
+              notify(
+                'ok',
+                payload.valor_devuelto_manual === 0
+                  ? 'Devolución registrada en $0 (sin salida de efectivo).'
+                  : 'Devolución en efectivo registrada y descontada del cuadre.'
+              );
             } catch (e: unknown) {
               notify('err', e instanceof Error ? e.message : 'Error procesando devolución');
             } finally {
@@ -6970,9 +4566,16 @@ export default function PosAppShell({
             setBusyAction(true);
             try {
               await executePosAction('DEVOLVER_TICKET_COMPLETO', payload);
-              await openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
+              if (shouldOpenDrawerOnReturn(payload.valor_devuelto_manual)) {
+                await openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
+              }
               await fetchPosState();
-              notify('ok', 'Devolución completa en efectivo registrada.');
+              notify(
+                'ok',
+                payload.valor_devuelto_manual === 0
+                  ? 'Devolución completa registrada en $0 (sin salida de efectivo).'
+                  : 'Devolución completa en efectivo registrada.'
+              );
             } catch (e: unknown) {
               notify('err', e instanceof Error ? e.message : 'Error devolviendo ticket');
             } finally {
@@ -7204,6 +4807,7 @@ export default function PosAppShell({
       {showExitModal && (
         <PosExitConfirmModal
           sesionActiva={sesionActiva}
+          canReturnToHub={userCanAccessHub}
           onClose={() => setShowExitModal(false)}
           onGoToCutAndClose={() => {
             setShowExitModal(false);
@@ -7477,139 +5081,9 @@ export default function PosAppShell({
           initialTab={tableTransferInitialTab}
           busyAction={busyAction}
           onClose={() => setShowTableTransferModal(false)}
-          onMoverMesa={async (mesaDestino) => {
-            const targetOrdenId = ordenActiva.id;
-            const next = moveOrChangeOptimisticOrderChannel({
-              ordenes,
-              mesas,
-              ordenId: targetOrdenId,
-              canalVenta: 'SALON_MESA',
-              mesaNumero: mesaDestino.numero,
-              cajeroNombre,
-            });
-            setOrdenes(next.ordenes);
-            setMesas(next.mesas);
-            setShowTableTransferModal(false);
-            focusCapture();
-            notify('ok', `Pedido movido a ${mesaDestino.nombre}.`);
-
-            inFlightPosMutationsRef.current += 1;
-            inFlightOrderIdsRef.current.add(targetOrdenId);
-            orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-              try {
-                await executePosAction('CAMBIAR_CANAL_ORDEN', {
-                  orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-                  canal_venta: 'SALON_MESA',
-                  mesa_id: mesaDestino.id,
-                  mesa_numero: mesaDestino.numero,
-                });
-              } catch (e: unknown) {
-                notify('err', e instanceof Error ? e.message : 'Error moviendo mesa');
-                await fetchPosState('live');
-              } finally {
-                inFlightOrderIdsRef.current.delete(targetOrdenId);
-                inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-                scheduleDebouncedLiveSync();
-              }
-            });
-          }}
-          onUnirMesaContigua={async (mesaContigua) => {
-            const targetOrdenId = ordenActiva.id;
-            setShowTableTransferModal(false);
-            if (mesaContigua.orden_activa_id && mesaContigua.orden_activa_id !== targetOrdenId) {
-              const merged = mergeOptimisticOrders({
-                ordenes,
-                mesas,
-                ordenOrigenId: mesaContigua.orden_activa_id,
-                ordenDestinoId: targetOrdenId,
-              });
-              setOrdenes(merged.ordenes);
-              setMesas(merged.mesas);
-            } else {
-              const curNums = Array.from(
-                new Set([
-                  ...(Array.isArray(ordenActiva.mesas_unidas) ? ordenActiva.mesas_unidas : []),
-                  ...(ordenActiva.mesa_numero ? [ordenActiva.mesa_numero] : []),
-                  mesaContigua.numero,
-                ])
-              ).sort((a, b) => a - b);
-              setOrdenes((prev) =>
-                prev.map((o) =>
-                  o.id === targetOrdenId ? { ...o, mesa_numero: curNums[0], mesas_unidas: curNums } : o
-                )
-              );
-              setMesas((prev) =>
-                prev.map((m) =>
-                  m.numero === mesaContigua.numero
-                    ? { ...m, estado: 'OCUPADA', orden_activa_id: targetOrdenId }
-                    : m
-                )
-              );
-            }
-            focusCapture();
-            notify('ok', `Mesa ${mesaContigua.numero} unida al ticket.`);
-
-            inFlightPosMutationsRef.current += 1;
-            inFlightOrderIdsRef.current.add(targetOrdenId);
-            orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-              try {
-                await executePosAction('UNIR_MESA_CONTIGUA', {
-                  orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-                  mesa_contigua_numero: mesaContigua.numero,
-                });
-              } catch (e: unknown) {
-                notify('err', e instanceof Error ? e.message : 'Error uniendo mesa contigua');
-                await fetchPosState('live');
-              } finally {
-                inFlightOrderIdsRef.current.delete(targetOrdenId);
-                inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-                scheduleDebouncedLiveSync();
-              }
-            });
-          }}
-          onSepararMesaContigua={async (mesaSeparar) => {
-            const targetOrdenId = ordenActiva.id;
-            const curNums = (
-              Array.isArray(ordenActiva.mesas_unidas) && ordenActiva.mesas_unidas.length > 0
-                ? ordenActiva.mesas_unidas
-                : ordenActiva.mesa_numero
-                  ? [ordenActiva.mesa_numero]
-                  : []
-            ).filter((n) => n !== mesaSeparar.numero);
-            setOrdenes((prev) =>
-              prev.map((o) =>
-                o.id === targetOrdenId
-                  ? { ...o, mesa_numero: curNums[0] || o.mesa_numero, mesas_unidas: curNums }
-                  : o
-              )
-            );
-            setMesas((prev) =>
-              prev.map((m) =>
-                m.numero === mesaSeparar.numero
-                  ? { ...m, estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, orden_activa: null }
-                  : m
-              )
-            );
-            notify('ok', `${mesaSeparar.nombre} separada y liberada.`);
-
-            inFlightPosMutationsRef.current += 1;
-            inFlightOrderIdsRef.current.add(targetOrdenId);
-            orderMutationChainRef.current = orderMutationChainRef.current.then(async () => {
-              try {
-                await executePosAction('SEPARAR_MESA_CONTIGUA', {
-                  orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-                  mesa_numero_separar: mesaSeparar.numero,
-                });
-              } catch (e: unknown) {
-                notify('err', e instanceof Error ? e.message : 'Error separando mesa');
-                await fetchPosState('live');
-              } finally {
-                inFlightOrderIdsRef.current.delete(targetOrdenId);
-                inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
-                scheduleDebouncedLiveSync();
-              }
-            });
-          }}
+          onMoverMesa={handleMoverMesa}
+          onUnirMesaContigua={handleUnirMesaContigua}
+          onSepararMesaContigua={handleSepararMesaContigua}
         />
       )}
 

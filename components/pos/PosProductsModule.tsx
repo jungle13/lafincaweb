@@ -5,6 +5,7 @@ import * as XLSX from 'xlsx';
 import { Download, Edit3, Layers, PackagePlus, Search, Trash2, Utensils, X } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import type { MenuDelDiaStep } from '@/lib/menuDelDiaClassifier';
+import type { ElianaPosConfig } from '@/lib/posConfig';
 import type { PosCategoria, ProductoVenta } from './types';
 import PosCompoundConfigModal from './PosCompoundConfigModal';
 import PosMenuDelDiaAdminModal from './PosMenuDelDiaAdminModal';
@@ -19,6 +20,7 @@ interface PosProductsModuleProps {
   onSaveMenuDiaStep?: (
     updates: Array<{ producto_id: string; paso_menu_dia: MenuDelDiaStep | null; orden_menu_dia?: number }>
   ) => Promise<void>;
+  onMenuOptionsSynced?: (config: ElianaPosConfig) => void;
   onSaveCompound?: (payload: {
     producto_id: string;
     es_compuesto: boolean;
@@ -50,6 +52,7 @@ export default function PosProductsModule({
   onSaveProducto,
   onDeleteProducto,
   onSaveMenuDiaStep,
+  onMenuOptionsSynced,
   onSaveCompound,
 }: PosProductsModuleProps) {
   const [search, setSearch] = useState('');
@@ -651,6 +654,7 @@ export default function PosProductsModule({
           busy={busyAction}
           onClose={() => setShowMenuDiaModal(false)}
           onUpdateStep={onSaveMenuDiaStep}
+          onOptionsSynced={onMenuOptionsSynced}
         />
       )}
     </div>

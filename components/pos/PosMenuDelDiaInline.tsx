@@ -4,13 +4,17 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Check, RotateCcw, Search, X } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import {
+  EN_MESA_VIRTUAL_ID,
   getMenuDelDiaItems,
   MENU_DEL_DIA_STEPS,
+  PARA_LLEVAR_VIRTUAL_ID,
   PRINCIPIO_TAG_PREFIX,
   SIN_PRINCIPIO_VIRTUAL_ID,
   SIN_SOPA_VIRTUAL_ID,
+  SOPA_TAG_PREFIX,
   type MenuDelDiaStep,
 } from '@/lib/menuDelDiaClassifier';
+import type { OpcionRapidaMenu, OpcionSopaMenu } from '@/lib/empresaConfig';
 import type { ProductoVenta } from '@/components/pos/types';
 
 interface PosMenuDelDiaInlineProps {
@@ -33,6 +37,8 @@ interface PosMenuDelDiaInlineProps {
   stepBtnRefs?: React.MutableRefObject<Array<HTMLButtonElement | null>>;
   onItemFocusChange?: (idx: number) => void;
   opcionesPrincipio?: string[];
+  opcionesPrincipioDetalle?: OpcionRapidaMenu[];
+  opcionesSopa?: OpcionSopaMenu[];
   onSelectProduct: (producto: ProductoVenta) => void;
   onSelectPrincipioTag?: (tag: string) => void;
 }
@@ -57,6 +63,8 @@ export default function PosMenuDelDiaInline({
   stepBtnRefs,
   onItemFocusChange,
   opcionesPrincipio,
+  opcionesPrincipioDetalle,
+  opcionesSopa,
   onSelectProduct,
   onSelectPrincipioTag,
 }: PosMenuDelDiaInlineProps) {
@@ -99,8 +107,19 @@ export default function PosMenuDelDiaInline({
       getMenuDelDiaItems(productos, step, effectiveQuery, {
         includePrincipioTags: principioUnfolded,
         customPrincipioTags: opcionesPrincipio,
+        customPrincipioOptions: opcionesPrincipioDetalle,
+        customSopaOptions: opcionesSopa,
       }),
-    [productos, step, effectiveQuery, principioUnfolded, opcionesPrincipio, principioRev]
+    [
+      productos,
+      step,
+      effectiveQuery,
+      principioUnfolded,
+      opcionesPrincipio,
+      opcionesPrincipioDetalle,
+      opcionesSopa,
+      principioRev,
+    ]
   );
 
   const handlePick = (prod: ProductoVenta) => {
@@ -144,13 +163,18 @@ export default function PosMenuDelDiaInline({
         setInternalPrincipioUnfolded(false);
         setInternalStep('PRINCIPIO');
       } else if (step === 'PRINCIPIO') {
-        // Al seleccionar Porc principio ($7.500), desplegar y enfocar la primera opción amarilla
         setInternalBanner(null);
-        setInternalPrincipioUnfolded(true);
-        onItemFocusChange?.(0);
+        setInternalPrincipioUnfolded(false);
+        setInternalStep('SOPA');
+      } else if (step === 'SOPA') {
+        setInternalBanner(null);
+        setInternalPrincipioUnfolded(false);
+        setInternalStep('LLEVAR');
       } else {
         setInternalBanner(
-          `Menú del Día agregado (${internalCompleted.PROTEINA || 'Proteína'} · ${internalCompleted.PRINCIPIO || 'Principio'} · ${prod.nombre})`
+          prod.id === PARA_LLEVAR_VIRTUAL_ID
+            ? 'Menú del Día agregado (Para llevar +$1.000).'
+            : 'Menú del Día agregado (En mesa · $0).'
         );
         setInternalCompleted({});
         setInternalStep('PROTEINA');
@@ -184,7 +208,7 @@ export default function PosMenuDelDiaInline({
       <div className={`p-2 border-b ${borderCls} ${surfaceCls} space-y-2 shrink-0`}>
         <div className="flex items-center gap-1.5">
           <div
-            className={`flex-1 grid grid-cols-3 border ${
+            className={`flex-1 grid grid-cols-4 border ${
               isStepBarFocused ? 'border-blue-600 shadow-[0_0_0_2px_rgba(37,99,235,0.25)]' : borderCls
             } divide-x ${isDark ? 'divide-[#2E2E38]' : 'divide-zinc-300'}`}
           >
@@ -307,9 +331,24 @@ export default function PosMenuDelDiaInline({
             <div className={`border-t border-l ${borderCls} grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3`}>
               {suggestions.map((p, idx) => {
                 const isFocused = isGridFocused && focusedItemIndex === idx;
-                const isSinSopa = p.id === SIN_SOPA_VIRTUAL_ID || p.id === SIN_PRINCIPIO_VIRTUAL_ID;
+                const isSinOpcion =
+                  p.id === SIN_SOPA_VIRTUAL_ID ||
+                  p.id === SIN_PRINCIPIO_VIRTUAL_ID ||
+                  p.id === EN_MESA_VIRTUAL_ID;
                 const isPrincipioTag = p.id.startsWith(PRINCIPIO_TAG_PREFIX);
+                const isSopaTag = p.id.startsWith(SOPA_TAG_PREFIX);
+                const isParaLlevar = p.id === PARA_LLEVAR_VIRTUAL_ID;
+                const recargo = Math.max(0, Math.round(Number(p.recargo_menu_dia || 0)));
                 const isPrincipioPicked = isPrincipioTag && completedSteps.PRINCIPIO === p.nombre;
+                const secondaryLabel = isSinOpcion
+                  ? p.id === EN_MESA_VIRTUAL_ID
+                    ? 'En salón'
+                    : 'Sin costo'
+                  : isParaLlevar
+                    ? 'Desechable'
+                    : isPrincipioTag || isSopaTag
+                      ? 'Incluido'
+                      : p.codigo || 'Incluido';
                 return (
                   <button
                     key={p.id}
@@ -334,7 +373,7 @@ export default function PosMenuDelDiaInline({
                             : isDark
                               ? 'bg-amber-950/35 text-amber-100 hover:bg-amber-950/55'
                               : 'bg-amber-50/90 text-amber-950 hover:bg-amber-100/80'
-                          : isSinSopa
+                          : isSinOpcion
                             ? isDark
                               ? 'bg-amber-950/30 text-amber-200 hover:bg-amber-950/50'
                               : 'bg-amber-50/70 text-amber-950 hover:bg-amber-100/70'
@@ -342,11 +381,15 @@ export default function PosMenuDelDiaInline({
                     }`}
                   >
                     <span className="font-semibold text-xs leading-snug line-clamp-2">{p.nombre}</span>
-                    {!isPrincipioTag && (
-                      <div className="flex items-center justify-between mt-2 gap-1">
-                        <span className="text-[10px] font-mono text-zinc-400 truncate">
-                          {isSinSopa ? 'Nota cocina' : p.codigo}
+                    <div className="flex items-center justify-between mt-2 gap-1">
+                      <span className="text-[10px] font-mono text-zinc-400 truncate">
+                        {secondaryLabel}
+                      </span>
+                      {recargo > 0 ? (
+                        <span className="text-[11px] font-mono font-bold tabular-nums px-1.5 py-0.5 border border-amber-400 bg-amber-100 text-amber-900">
+                          +{formatMoney(recargo)}
                         </span>
+                      ) : (
                         <span
                           className={`text-xs font-mono font-bold tabular-nums px-1.5 py-0.5 border ${
                             isDark ? 'border-[#2E2E38] bg-[#1B1B22]' : 'border-zinc-200 bg-zinc-100'
@@ -354,8 +397,8 @@ export default function PosMenuDelDiaInline({
                         >
                           {formatMoney(p.precio_total)}
                         </span>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </button>
                 );
               })}

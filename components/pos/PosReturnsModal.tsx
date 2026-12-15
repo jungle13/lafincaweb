@@ -3,6 +3,9 @@
 import React, { useMemo, useState } from 'react';
 import { Printer, RotateCcw, X } from 'lucide-react';
 import ElianaModalScope from '@/components/ui/ElianaModalScope';
+import { CurrencyInput } from '@/components/ui/CurrencyInput';
+import { roundToColombianCash50 } from '@/lib/colombianCurrency';
+import { normalizeReturnManualAmount } from '@/lib/posReturnsEngine';
 import { formatMoney } from '@/lib/formatters';
 import type { DevolucionDia, PosOrden, PosOrdenItem } from './types';
 
@@ -16,6 +19,8 @@ interface PosReturnsModalProps {
     orden_id: string;
     item_id: string;
     cantidad_devuelta: number;
+    valor_devuelto_manual?: number;
+    afecta_costo: boolean;
     metodo_reembolso: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO';
     motivo: string;
   }) => Promise<void>;
@@ -33,6 +38,9 @@ export default function PosReturnsModal({
   const [selectedOrdenId, setSelectedOrdenId] = useState<string>(ordenesFacturadas[0]?.id || '');
   const [devItem, setDevItem] = useState<PosOrdenItem | null>(null);
   const [devCantidad, setDevCantidad] = useState(1);
+  const [devValorManual, setDevValorManual] = useState(0);
+  const [manualAmountTouched, setManualAmountTouched] = useState(false);
+  const [devAfectaCosto, setDevAfectaCosto] = useState<boolean | null>(null);
   const [devMetodo, setDevMetodo] = useState<'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO'>('EFECTIVO');
   const [devMotivo, setDevMotivo] = useState('Devolución de cliente');
 
@@ -52,15 +60,19 @@ export default function PosReturnsModal({
   );
 
   const handleConfirmReturn = async () => {
-    if (!ordenActiva || !devItem) return;
+    if (!ordenActiva || !devItem || devAfectaCosto === null) return;
     await onDevolverItem({
       orden_id: ordenActiva.id,
       item_id: devItem.id,
       cantidad_devuelta: devCantidad,
+      valor_devuelto_manual: normalizeReturnManualAmount(devValorManual),
+      afecta_costo: devAfectaCosto,
       metodo_reembolso: devMetodo,
       motivo: devMotivo,
     });
     setDevItem(null);
+    setDevAfectaCosto(null);
+    setManualAmountTouched(false);
   };
 
   return (
@@ -154,6 +166,11 @@ export default function PosReturnsModal({
                           onClick={() => {
                             setDevItem(it);
                             setDevCantidad(it.cantidad);
+                            setDevValorManual(
+                              roundToColombianCash50(Math.round(it.cantidad * Number(it.precio_unitario || 0))).rounded
+                            );
+                            setManualAmountTouched(false);
+                            setDevAfectaCosto(null);
                           }}
                           className="px-2.5 py-1 rounded border border-zinc-300 bg-white hover:bg-red-50 hover:border-red-300 text-red-700 font-semibold flex items-center gap-1 cursor-pointer"
                         >
@@ -178,7 +195,15 @@ export default function PosReturnsModal({
                           max={devItem.cantidad}
                           step="any"
                           value={devCantidad}
-                          onChange={(e) => setDevCantidad(Number(e.target.value || 1))}
+                          onChange={(e) => {
+                            const nextCant = Math.max(0.01, Math.min(devItem.cantidad, Number(e.target.value) || 1));
+                            setDevCantidad(nextCant);
+                            if (!manualAmountTouched) {
+                              setDevValorManual(
+                                roundToColombianCash50(Math.round(nextCant * Number(devItem.precio_unitario || 0))).rounded
+                              );
+                            }
+                          }}
                           className="w-full px-2.5 py-1.5 bg-white border border-zinc-300 rounded font-bold"
                         />
                       </div>
@@ -200,6 +225,51 @@ export default function PosReturnsModal({
                         </select>
                       </div>
                     </div>
+                    <div>
+                      <label className="font-semibold text-zinc-600 block mb-1">
+                        Valor a Reembolsar ($ COP · puede ser $0)
+                      </label>
+                      <CurrencyInput
+                        value={devValorManual}
+                        onValueChange={(num) => {
+                          setManualAmountTouched(true);
+                          setDevValorManual(num);
+                        }}
+                        allowEmpty={false}
+                        className="w-full px-2.5 py-1.5 bg-white border border-zinc-300 rounded font-bold tabular-nums"
+                      />
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-zinc-300 space-y-1.5">
+                      <div className="font-bold text-zinc-900">
+                        ¿Registrar esta devolución en el costo (merma)? *
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          aria-pressed={devAfectaCosto === true}
+                          onClick={() => setDevAfectaCosto(true)}
+                          className={`px-2.5 py-1.5 rounded border text-xs font-bold cursor-pointer ${
+                            devAfectaCosto === true
+                              ? 'bg-rose-600 border-rose-700 text-white'
+                              : 'bg-zinc-50 border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                          }`}
+                        >
+                          Sí, llevar a costo/merma
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={devAfectaCosto === false}
+                          onClick={() => setDevAfectaCosto(false)}
+                          className={`px-2.5 py-1.5 rounded border text-xs font-bold cursor-pointer ${
+                            devAfectaCosto === false
+                              ? 'bg-emerald-600 border-emerald-700 text-white'
+                              : 'bg-zinc-50 border-zinc-300 text-zinc-700 hover:bg-zinc-100'
+                          }`}
+                        >
+                          No, no afectar costo
+                        </button>
+                      </div>
+                    </div>
                     <input
                       type="text"
                       value={devMotivo}
@@ -209,17 +279,21 @@ export default function PosReturnsModal({
                     />
                     <div className="flex gap-2">
                       <button
-                        onClick={() => setDevItem(null)}
+                        onClick={() => {
+                          setDevItem(null);
+                          setDevAfectaCosto(null);
+                          setManualAmountTouched(false);
+                        }}
                         className="px-3 py-1.5 rounded border border-zinc-300 bg-white font-semibold cursor-pointer"
                       >
                         Cancelar
                       </button>
                       <button
                         onClick={handleConfirmReturn}
-                        disabled={busyAction}
-                        className="px-4 py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+                        disabled={busyAction || devAfectaCosto === null}
+                        className="px-4 py-1.5 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold cursor-pointer"
                       >
-                        Confirmar Devolución ({formatMoney(devCantidad * devItem.precio_unitario)})
+                        Confirmar Devolución ({formatMoney(devValorManual)})
                       </button>
                     </div>
                   </div>

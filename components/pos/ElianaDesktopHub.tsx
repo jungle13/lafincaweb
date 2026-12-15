@@ -248,12 +248,12 @@ export default function ElianaDesktopHub({
   const microTxt = isDark ? 'text-[#71717A]' : 'text-[#71717A]';
 
   const categoryTabs: Array<{ id: CategoryFilter; label: string }> = [
-    { id: 'TODOS', label: 'TODOS' },
-    { id: 'OPERACIÓN Y CAJA', label: 'CAJA' },
-    { id: 'COSTOS E INVENTARIO', label: 'COSTOS E INVENTARIO' },
-    { id: 'COMPRAS Y COMERCIAL', label: 'COMPRAS Y VENTAS' },
-    { id: 'ADMINISTRACIÓN', label: 'ADMINISTRACIÓN' },
-  ];
+    { id: 'TODOS' as const, label: 'TODOS' },
+    { id: 'OPERACIÓN Y CAJA' as const, label: 'CAJA' },
+    { id: 'COSTOS E INVENTARIO' as const, label: 'COSTOS E INVENTARIO' },
+    { id: 'COMPRAS Y COMERCIAL' as const, label: 'COMPRAS Y VENTAS' },
+    { id: 'ADMINISTRACIÓN' as const, label: 'ADMINISTRACIÓN' },
+  ].filter((tab) => tab.id === 'TODOS' || permittedModules.some((m) => m.categoryGroup === tab.id));
 
   return (
     <div className={`min-h-screen flex flex-col select-none transition-colors ${baseBg}`}>

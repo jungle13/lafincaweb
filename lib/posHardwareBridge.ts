@@ -11,6 +11,7 @@ import {
 import {
   centerWrapped,
   enforceCols,
+  formatThermalItemsBlock58,
   getPaperCols,
   itemRow58,
   kvRow,
@@ -70,6 +71,7 @@ export interface ThermalTicketData {
     subtotal: number;
     tarifaImpoconsumo?: number;
     notas?: string | null;
+    componentesCompuesto?: Array<{ grupo: string; opcion: string }> | null;
     devuelto?: boolean;
   }>;
   subtotal: number;
@@ -207,21 +209,7 @@ export function formatThermalTicket(
   );
   lines.push(line);
 
-  for (const it of ticket.items) {
-    const displaySub = it.devuelto ? 0 : Math.round(it.subtotal);
-    const totalStr = `$${displaySub.toLocaleString('es-CO')}`;
-    lines.push(
-      ...itemRow58(it.cantidad, it.nombre, totalStr, cols, {
-        hidePrices: isComanda && displaySub === 0,
-      })
-    );
-    if (it.devuelto) {
-      lines.push(...wrapWords('* (COMANDADO - DEVUELTO)', cols, '  '));
-    }
-    if (it.notas) {
-      lines.push(...wrapWords(`* ${it.notas}`, cols, '  '));
-    }
-  }
+  lines.push(...formatThermalItemsBlock58(ticket.items, cols, { isComanda }));
 
   if (!isComanda || ticket.total > 0) {
     const isCorte =

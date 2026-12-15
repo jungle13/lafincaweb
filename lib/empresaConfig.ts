@@ -28,6 +28,73 @@ export interface EmpresaConfig {
   saludo_whatsapp_crm?: string;
   habilitar_menu_compuesto?: boolean;
   opciones_principio_menu?: string[];
+  opciones_principio_detalles?: OpcionRapidaMenu[];
+  opciones_sopa_menu?: OpcionSopaMenu[];
+}
+
+export interface OpcionSopaMenu {
+  nombre: string;
+  recargo: number;
+  producto_id?: string | null;
+}
+
+export type OpcionRapidaMenu = OpcionSopaMenu;
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const DEFAULT_OPCIONES_SOPA_MENU: OpcionSopaMenu[] = [
+  { nombre: 'Sopa de pastas', recargo: 0, producto_id: null },
+  { nombre: 'Sopa de verduras', recargo: 0, producto_id: null },
+  { nombre: 'Sopa de arroz', recargo: 0, producto_id: null },
+  { nombre: 'Sopa de colicero', recargo: 0, producto_id: null },
+  { nombre: 'Crema de auyama', recargo: 0, producto_id: null },
+  { nombre: 'Sancocho domingo', recargo: 1000, producto_id: null },
+];
+
+export function normalizeOpcionesSopaMenu(raw: unknown): OpcionSopaMenu[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: OpcionSopaMenu[] = [];
+  for (const item of raw) {
+    let nombre = '';
+    let recargo = 0;
+    let productoId: string | null = null;
+    if (typeof item === 'string') {
+      nombre = item.trim();
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      nombre = String(obj.nombre ?? '').trim();
+      const parsedRecargo = Number(obj.recargo ?? 0);
+      recargo = Number.isFinite(parsedRecargo) ? Math.max(0, Math.round(parsedRecargo)) : 0;
+      const rawPid = typeof obj.producto_id === 'string' ? obj.producto_id.trim() : '';
+      productoId = rawPid && UUID_REGEX.test(rawPid) ? rawPid : null;
+    }
+    if (!nombre) continue;
+    const key = nombre.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ nombre, recargo, producto_id: productoId });
+  }
+  return result;
+}
+
+export function normalizeOpcionesPrincipioDetalle(
+  rawDetalles: unknown,
+  fallbackNames?: unknown
+): OpcionRapidaMenu[] {
+  if (Array.isArray(rawDetalles)) {
+    return normalizeOpcionesSopaMenu(rawDetalles);
+  }
+  if (Array.isArray(fallbackNames)) {
+    return normalizeOpcionesSopaMenu(
+      fallbackNames.map((n) => ({ nombre: String(n ?? '').trim(), recargo: 0, producto_id: null }))
+    );
+  }
+  return DEFAULT_OPCIONES_PRINCIPIO_MENU.map((nombre) => ({
+    nombre,
+    recargo: 0,
+    producto_id: null,
+  }));
 }
 
 export const DEFAULT_OPCIONES_PRINCIPIO_MENU: string[] = [
@@ -71,19 +138,41 @@ export const DEFAULT_EMPRESA_CONFIG: EmpresaConfig = {
     'Hola {cliente}, te saludamos de {empresa}. Compartimos nuestro catálogo y menú para pedidos.',
   habilitar_menu_compuesto: true,
   opciones_principio_menu: DEFAULT_OPCIONES_PRINCIPIO_MENU,
+  opciones_principio_detalles: DEFAULT_OPCIONES_PRINCIPIO_MENU.map((nombre) => ({
+    nombre,
+    recargo: 0,
+    producto_id: null,
+  })),
+  opciones_sopa_menu: DEFAULT_OPCIONES_SOPA_MENU,
 };
 
 export function normalizeEmpresaConfig(raw?: Partial<EmpresaConfig> | null): EmpresaConfig {
-  const rawPrincipios = Array.isArray(raw?.opciones_principio_menu)
-    ? raw.opciones_principio_menu.map((item) => String(item || '').trim()).filter(Boolean)
+  const hasExplicitPrincipios = Array.isArray(raw?.opciones_principio_menu);
+  const hasExplicitDetalles = Array.isArray(raw?.opciones_principio_detalles);
+  const rawPrincipios = hasExplicitPrincipios
+    ? (raw!.opciones_principio_menu || []).map((item) => String(item || '').trim()).filter(Boolean)
     : [];
+  const hasExplicitSopas = Array.isArray(raw?.opciones_sopa_menu);
+
+  const detalles = hasExplicitDetalles
+    ? normalizeOpcionesPrincipioDetalle(raw?.opciones_principio_detalles)
+    : hasExplicitPrincipios
+      ? normalizeOpcionesPrincipioDetalle(null, rawPrincipios)
+      : normalizeOpcionesPrincipioDetalle(null, DEFAULT_OPCIONES_PRINCIPIO_MENU);
+
   const merged: EmpresaConfig = {
     ...DEFAULT_EMPRESA_CONFIG,
     ...(raw || {}),
     impuesto_pct: Number(raw?.impuesto_pct ?? DEFAULT_EMPRESA_CONFIG.impuesto_pct),
     habilitar_menu_compuesto: raw?.habilitar_menu_compuesto !== false,
+    opciones_principio_detalles: detalles,
     opciones_principio_menu:
-      rawPrincipios.length > 0 ? rawPrincipios : DEFAULT_OPCIONES_PRINCIPIO_MENU,
+      hasExplicitPrincipios && !hasExplicitDetalles
+        ? rawPrincipios
+        : detalles.map((d) => d.nombre),
+    opciones_sopa_menu: hasExplicitSopas
+      ? normalizeOpcionesSopaMenu(raw?.opciones_sopa_menu)
+      : DEFAULT_OPCIONES_SOPA_MENU,
   };
   return merged;
 }

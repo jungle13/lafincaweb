@@ -1,4 +1,11 @@
-import { DEFAULT_OPCIONES_PRINCIPIO_MENU } from './empresaConfig';
+import {
+  DEFAULT_OPCIONES_PRINCIPIO_MENU,
+  DEFAULT_OPCIONES_SOPA_MENU,
+  normalizeOpcionesPrincipioDetalle,
+  normalizeOpcionesSopaMenu,
+  type OpcionRapidaMenu,
+  type OpcionSopaMenu,
+} from './empresaConfig';
 
 export type GiroNegocio = 'RESTAURANTE' | 'COMERCIO_RETAIL' | 'HIBRIDO';
 export type ModeloBascula =
@@ -77,6 +84,8 @@ export interface ElianaPosConfig {
 
   // 7. Opciones Dinámicas de Menú Compuesto (sincronizado desde empresa_config)
   opcionesPrincipioMenu?: string[];
+  opcionesPrincipioDetalleMenu?: OpcionRapidaMenu[];
+  opcionesSopaMenu?: OpcionSopaMenu[];
 }
 
 export const POS_CONFIG_STORAGE_KEY = 'eliana_pos_terminal_config_v1';
@@ -126,6 +135,12 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
   escalaInterfazPct: 100,
   mostrarAtajosTeclado: true,
   opcionesPrincipioMenu: DEFAULT_OPCIONES_PRINCIPIO_MENU,
+  opcionesPrincipioDetalleMenu: DEFAULT_OPCIONES_PRINCIPIO_MENU.map((nombre) => ({
+    nombre,
+    recargo: 0,
+    producto_id: null,
+  })),
+  opcionesSopaMenu: DEFAULT_OPCIONES_SOPA_MENU,
 };
 
 export function getPresetForGiro(giro: GiroNegocio): Partial<ElianaPosConfig> {
@@ -223,8 +238,25 @@ export function syncEmpresaToPosConfig(emp: {
   impuesto_pct?: number;
   giro_negocio?: string;
   opciones_principio_menu?: string[];
+  opciones_principio_detalles?: OpcionRapidaMenu[];
+  opciones_sopa_menu?: OpcionSopaMenu[];
 }): ElianaPosConfig {
   const current = loadElianaPosConfig();
+  const hasExplicitPrincipios = Array.isArray(emp.opciones_principio_menu);
+  const hasExplicitDetalles = Array.isArray(emp.opciones_principio_detalles);
+  const nextPrincipios = hasExplicitPrincipios
+    ? (emp.opciones_principio_menu || []).map((s) => String(s || '').trim()).filter(Boolean)
+    : hasExplicitDetalles
+      ? normalizeOpcionesPrincipioDetalle(emp.opciones_principio_detalles).map((d) => d.nombre)
+      : current.opcionesPrincipioMenu ?? DEFAULT_OPCIONES_PRINCIPIO_MENU;
+
+  const nextDetalles = hasExplicitDetalles
+    ? normalizeOpcionesPrincipioDetalle(emp.opciones_principio_detalles)
+    : hasExplicitPrincipios
+      ? normalizeOpcionesPrincipioDetalle(null, nextPrincipios)
+      : current.opcionesPrincipioDetalleMenu ??
+        normalizeOpcionesPrincipioDetalle(null, nextPrincipios);
+
   const next: ElianaPosConfig = {
     ...current,
     nombreComercial: String(emp.nombre_comercial || '').trim() || current.nombreComercial,
@@ -239,11 +271,11 @@ export function syncEmpresaToPosConfig(emp: {
     porcentajeImpuesto: Number.isFinite(Number(emp.impuesto_pct))
       ? Number(emp.impuesto_pct)
       : current.porcentajeImpuesto,
-    opcionesPrincipioMenu: Array.isArray(emp.opciones_principio_menu) && emp.opciones_principio_menu.length > 0
-      ? emp.opciones_principio_menu.map((s) => String(s || '').trim()).filter(Boolean)
-      : current.opcionesPrincipioMenu && current.opcionesPrincipioMenu.length > 0
-        ? current.opcionesPrincipioMenu
-        : DEFAULT_OPCIONES_PRINCIPIO_MENU,
+    opcionesPrincipioMenu: nextPrincipios,
+    opcionesPrincipioDetalleMenu: nextDetalles,
+    opcionesSopaMenu: Array.isArray(emp.opciones_sopa_menu)
+      ? normalizeOpcionesSopaMenu(emp.opciones_sopa_menu)
+      : current.opcionesSopaMenu ?? DEFAULT_OPCIONES_SOPA_MENU,
   };
   saveElianaPosConfig(next);
   return next;

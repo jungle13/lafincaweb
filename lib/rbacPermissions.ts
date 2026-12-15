@@ -31,7 +31,7 @@ export const BODEGA_DEFAULT_PERMISSIONS: CargoPermissions = {
   acceso_admin_total: false,
   acceso_pos_caja: true,
   acceso_comandas: true,
-  acceso_libro_caja: true,
+  acceso_libro_caja: false,
   acceso_costeo: true,
   acceso_ingreso_rapido: true,
   es_domiciliario: false,
@@ -125,6 +125,9 @@ export function resolveEffectivePermissions(params: {
   if (base.acceso_admin_total) {
     return { ...FULL_ADMIN_PERMISSIONS };
   }
+  if (role === 'BODEGA' && !base.acceso_admin_total) {
+    base.acceso_libro_caja = false;
+  }
   return base;
 }
 
@@ -155,15 +158,71 @@ export function canUserAccessPath(
   });
 
   if (perms.acceso_admin_total) return true;
-  if (pathname === '/' || pathname === '') return true;
+  if (pathname === '/' || pathname === '') return canUserAccessHub(user);
+
+  if (isBodegaRestrictedUser(user)) {
+    if (pathname === '/pos' || pathname.startsWith('/pos/')) return perms.acceso_pos_caja;
+    if (pathname === '/comandero' || pathname.startsWith('/comandero/')) return perms.acceso_comandas;
+    if (
+      pathname === '/costeo-diario' ||
+      pathname.startsWith('/costeo-diario/') ||
+      pathname === '/inventario-consolidado' ||
+      pathname.startsWith('/inventario-consolidado/') ||
+      pathname === '/kardex' ||
+      pathname.startsWith('/kardex/')
+    ) {
+      return perms.acceso_costeo || perms.acceso_ingreso_rapido;
+    }
+    return false;
+  }
+
   if (pathname === '/pos' || pathname.startsWith('/pos/')) return perms.acceso_pos_caja;
   if (pathname === '/comandero' || pathname.startsWith('/comandero/')) return perms.acceso_comandas;
   if (pathname === '/libros-apoyo' || pathname.startsWith('/libros-apoyo/')) return perms.acceso_libro_caja;
-  if (pathname === '/costeo-diario/pos' || pathname.startsWith('/costeo-diario/pos/')) {
-    return perms.acceso_ingreso_rapido || perms.acceso_costeo;
-  }
-  if (pathname === '/costeo-diario' || pathname.startsWith('/costeo-diario/')) {
-    return perms.acceso_costeo;
-  }
   return false;
+}
+
+export function isBodegaRestrictedUser(
+  user: {
+    username?: string | null;
+    role?: string | null;
+    permissions?: Partial<CargoPermissions> | null;
+  } | null | undefined
+): boolean {
+  if (!user) return false;
+  const perms = resolveEffectivePermissions({
+    username: user.username,
+    role: user.role,
+    cargoRecord: user.permissions || undefined,
+  });
+  return !perms.acceso_admin_total && String(user.role || '').trim().toUpperCase() === 'BODEGA';
+}
+
+export function resolvePostLoginDestination(
+  user: {
+    username?: string | null;
+    role?: string | null;
+    permissions?: Partial<CargoPermissions> | null;
+  } | null | undefined
+): 'HUB' | 'POS' {
+  if (!user) return 'POS';
+  const perms = resolveEffectivePermissions({
+    username: user.username,
+    role: user.role,
+    cargoRecord: user.permissions || undefined,
+  });
+  if (perms.acceso_admin_total || isBodegaRestrictedUser(user)) {
+    return 'HUB';
+  }
+  return 'POS';
+}
+
+export function canUserAccessHub(
+  user: {
+    username?: string | null;
+    role?: string | null;
+    permissions?: Partial<CargoPermissions> | null;
+  } | null | undefined
+): boolean {
+  return Boolean(user) && resolvePostLoginDestination(user) === 'HUB';
 }
