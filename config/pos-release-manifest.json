@@ -1,11 +1,11 @@
 {
-  "appVersion": "2.3.4",
+  "appVersion": "2.3.5",
   "androidApkUrl": "https://lafincaweb.vercel.app/api/pos/download-apk",
   "publishedAt": "2026-12-15",
   "releaseNotes": [
-    "Menú del Día guiado de 4 pasos (Sopa, Principio, Proteína y Bebida incluida) con recargo idempotente",
-    "Impresión de prefacturas habilitada en Comanderas de Salón y Comandero Móvil sin acceso a cajón monedero",
-    "Actualización firmada v2.3.4 para Escritorio Windows (NSIS/MSI) y App Móvil Android (.apk)"
+    "Asignación libre de impresora de recibos/prefacturas y comandas para Comanderas de Salón sin revert",
+    "Corrección de impresión LAN (:4545/lan/print) para colas USB de Windows y fallback automático en nube",
+    "Actualización firmada v2.3.5 para Escritorio Windows (NSIS/MSI) y Comanderas"
   ],
   "modules": {
     "POS": {
@@ -18,10 +18,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.3.4",
+      "version": "2.3.5",
       "updatedAt": "2026-12-15",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
-      "changelog": "Menú del Día 4 pasos con recargo idempotente, prefacturas en comanderas, ruteo blindado de impresoras y actualización v2.3.4."
+      "changelog": "Asignación de impresoras en comanderas sin revert, impresión LAN/USB :4545 y actualización v2.3.5."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",
