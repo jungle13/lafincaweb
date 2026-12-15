@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import { generatePairingCode } from '@/lib/comanderoBridgeSecurity';
+import { invalidatePosCatalogCache } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -148,6 +149,7 @@ export async function PUT(req: NextRequest) {
         .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
         .single();
       if (error) throw error;
+      invalidatePosCatalogCache();
       return NextResponse.json({ success: true, caja: data });
     }
 
@@ -179,6 +181,7 @@ export async function PUT(req: NextRequest) {
         .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
         .single();
       if (error) throw error;
+      invalidatePosCatalogCache();
       return NextResponse.json({ success: true, caja: data });
     }
 
@@ -212,11 +215,17 @@ export async function PUT(req: NextRequest) {
       .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa')
       .single();
     if (error) throw error;
-
+    invalidatePosCatalogCache();
     return NextResponse.json({ success: true, caja: data });
   } catch (err: unknown) {
+    const errMsg =
+      err instanceof Error
+        ? err.message
+        : typeof (err as { message?: unknown })?.message === 'string'
+          ? String((err as { message: string }).message)
+          : 'Error actualizando caja';
     return NextResponse.json(
-      { success: false, error: err instanceof Error ? err.message : 'Error actualizando caja' },
+      { success: false, error: errMsg },
       { status: 500 }
     );
   }

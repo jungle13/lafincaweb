@@ -2225,6 +2225,13 @@ fn is_private_lan_printer(printer_ip: &str) -> bool {
     false
 }
 
+fn is_allowed_lan_printer_target(target: &str) -> bool {
+    match winspool_native::classify_printer_target(target) {
+        winspool_native::PrinterTargetKind::WindowsSpooler(_) => true,
+        winspool_native::PrinterTargetKind::TcpRaw(addr) => is_private_lan_printer(&addr),
+    }
+}
+
 fn decode_query_param(raw: &str) -> String {
     let plus_fixed = raw.replace('+', " ");
     let mut out: Vec<u8> = Vec::with_capacity(plus_fixed.len());
@@ -2309,7 +2316,8 @@ fn handle_lan_connection(
         }
     }
 
-    let requires_primary_and_key = path.starts_with("/lan/") && path != "/lan/health";
+    let requires_lan_key = path.starts_with("/lan/") && path != "/lan/health";
+    let requires_primary = requires_lan_key && path != "/lan/print";
 
     let (status, resp_body) = if method == "OPTIONS" {
         ("204 No Content", String::new())
@@ -2329,7 +2337,7 @@ fn handle_lan_connection(
             })
             .to_string(),
         )
-    } else if requires_primary_and_key && !is_primary {
+    } else if requires_primary && !is_primary {
         (
             "421 Misdirected Request",
             serde_json::json!({
@@ -2340,7 +2348,7 @@ fn handle_lan_connection(
             })
             .to_string(),
         )
-    } else if requires_primary_and_key && !cfg.lan_shared_key.is_empty() && lan_key != cfg.lan_shared_key {
+    } else if requires_lan_key && !cfg.lan_shared_key.is_empty() && lan_key != cfg.lan_shared_key {
         (
             "401 Unauthorized",
             serde_json::json!({
@@ -2480,7 +2488,7 @@ fn handle_lan_connection(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            if !is_private_lan_printer(&printer_ip) {
+            if !is_allowed_lan_printer_target(&printer_ip) {
                 (
                     "403 Forbidden",
                     serde_json::json!({ "success": false, "error": "IP de impresora fuera de red local privada." }).to_string(),
@@ -2521,7 +2529,7 @@ fn handle_lan_connection(
                 .get("model")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
-            if !is_private_lan_printer(&printer_ip) {
+            if !is_allowed_lan_printer_target(&printer_ip) {
                 (
                     "403 Forbidden",
                     serde_json::json!({ "success": false, "error": "IP de impresora fuera de red local privada." }).to_string(),
@@ -3559,5 +3567,17 @@ mod tests {
         assert_eq!(st_after["ordenes"][0]["gran_total"].as_f64(), Some(80000.0));
 
         let _ = fs::remove_file(&tmp_file);
+    }
+
+    #[test]
+    fn test_is_allowed_lan_printer_target_allows_usb_and_private_ips() {
+        assert!(is_allowed_lan_printer_target("usb:COCINA"));
+        assert!(is_allowed_lan_printer_target("usb:EPSON TM-T88V ReceiptE4"));
+        assert!(is_allowed_lan_printer_target("usb:default"));
+        assert!(is_allowed_lan_printer_target("192.168.1.115:9100"));
+        assert!(is_allowed_lan_printer_target("10.0.0.25:9100"));
+        assert!(is_allowed_lan_printer_target("172.16.0.10:9100"));
+        assert!(!is_allowed_lan_printer_target("8.8.8.8:9100"));
+        assert!(!is_allowed_lan_printer_target("172.32.0.1:9100"));
     }
 }

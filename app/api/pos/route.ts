@@ -65,18 +65,17 @@ async function syncCrmOrderLifecycle(
   }
 }
 
-let cachedCajasDispositivos: {
-  expiresAt: number;
-  cajasCatalogo: Array<Record<string, unknown>>;
-  dispositivos: Array<Record<string, unknown>>;
-} | null = null;
+import {
+  getPosCatalogCache,
+  setPosCatalogCache,
+} from '@/lib/posCatalogCache';
 
 async function getCajasYDispositivosCached() {
-  const now = Date.now();
-  if (cachedCajasDispositivos && cachedCajasDispositivos.expiresAt > now) {
+  const cached = getPosCatalogCache();
+  if (cached) {
     return {
-      cajasCatalogo: cachedCajasDispositivos.cajasCatalogo,
-      dispositivos: cachedCajasDispositivos.dispositivos,
+      cajasCatalogo: cached.cajasCatalogo,
+      dispositivos: cached.dispositivos,
     };
   }
   let cajasCatalogo: Array<Record<string, unknown>> = [];
@@ -117,11 +116,7 @@ async function getCajasYDispositivosCached() {
           }
         : {}),
     }));
-    cachedCajasDispositivos = {
-      expiresAt: now + 30_000,
-      cajasCatalogo,
-      dispositivos,
-    };
+    setPosCatalogCache(cajasCatalogo, dispositivos, 30_000);
   } catch {
     cajasCatalogo = [];
   }

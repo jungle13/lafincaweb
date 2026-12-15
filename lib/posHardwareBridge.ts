@@ -788,14 +788,55 @@ export async function sendRawTicketOutput(
   }
 
   return enqueueSerializedPrint(printerIp, async () => {
+    const isComandero = isComanderoTerminal(cfg);
     const remoteHost =
       options?.targetLanHost ||
-      (isComanderoTerminal(cfg) && cfg.imprimirComandasPorPrincipal !== false ? cfg.ipCajaPrincipal : '');
+      (isComandero && cfg.imprimirComandasPorPrincipal !== false ? cfg.ipCajaPrincipal : '');
+    let lanError: string | undefined;
     if (remoteHost) {
       const remoteRes = await lanRemotePrint(remoteHost, { printerIp, content: rawText });
       if (remoteRes.ok) return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser' };
-      if (!isTauriDesktop() || options?.targetLanHost) {
+      lanError = remoteRes.error;
+      if (!isComandero && (!isTauriDesktop() || options?.targetLanHost)) {
         return { ok: false, mode: isTauriDesktop() ? 'tauri' : 'browser', error: remoteRes.error, rawText };
+      }
+    }
+
+    if (isComandero) {
+      try {
+        const { posFetch } = await import('@/lib/posApiClient');
+        const estacion =
+          upTitle.includes('PRECUENTA') || upTitle.includes('PREFACTURA') ? 'PRECUENTA' : 'COCINA';
+        const jobKey = `cmd-bridge-${cfg.nombreCaja || 'cmd'}-${estacion}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const cloudRes = await posFetch('/api/pos', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'ENCOLAR_IMPRESION_COMANDA',
+            estacion,
+            printer_ip: printerIp,
+            contenido_escpos: rawText,
+            job_key: jobKey,
+          }),
+          timeoutMs: 5000,
+        });
+        const cloudData = (await cloudRes.json().catch(() => null)) as { success?: boolean; error?: string } | null;
+        if (cloudRes.ok && cloudData?.success) {
+          return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser' };
+        }
+        return {
+          ok: false,
+          mode: isTauriDesktop() ? 'tauri' : 'browser',
+          error: cloudData?.error || lanError || `Error encolando impresión remota (HTTP ${cloudRes.status})`,
+          rawText,
+        };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          mode: isTauriDesktop() ? 'tauri' : 'browser',
+          error: lanError || (err instanceof Error ? err.message : 'Sin conexión para imprimir desde comandera'),
+          rawText,
+        };
       }
     }
 

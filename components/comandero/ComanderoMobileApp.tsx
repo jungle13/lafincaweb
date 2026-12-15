@@ -1006,6 +1006,10 @@ export default function ComanderoMobileApp() {
 
     const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
 
+    let precuentaTicketText = '';
+    let precuentaPrinterAddr = '';
+    let lanPrintPromise: Promise<{ success: boolean; error?: string }> | null = null;
+
     if (transportMode === 'LAN_CONNECTED') {
       const activos = (snapshotOrden.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
       const groupedPrecuenta = sortAndGroupMenuDelDiaItems(activos);
@@ -1019,7 +1023,8 @@ export default function ComanderoMobileApp() {
         dispositivos: state.dispositivos || [],
         fallbackConfig: DEFAULT_ELIANA_POS_CONFIG,
       });
-      const ticket = formatThermalTicket({
+      precuentaPrinterAddr = resolvedPrinter.direccion || '';
+      precuentaTicketText = formatThermalTicket({
         titulo: 'PREFACTURA',
         subtitulo: 'Documento informativo - No es factura',
         consecutivo: snapshotOrden.consecutivo,
@@ -1054,17 +1059,17 @@ export default function ComanderoMobileApp() {
         ),
         footer: `Solicitada desde ${lanConfig.boundCajaNombre || 'Comandero Móvil'}`,
       });
-      void printComandaSmart(
+      lanPrintPromise = printComandaSmart(
         lanConfig,
-        ticket,
-        resolvedPrinter.direccion || '',
+        precuentaTicketText,
+        precuentaPrinterAddr,
         resolvedOrdId,
         'PRECUENTA',
         {
           lanOnly: true,
           ...(resolvedPrinter.targetLanHost ? { overrideHostIp: resolvedPrinter.targetLanHost } : {}),
         }
-      ).catch(() => {});
+      ).catch(() => ({ success: false, error: 'LAN print error' }));
     }
 
     inFlightMutationsRef.current += 1;
@@ -1077,6 +1082,17 @@ export default function ComanderoMobileApp() {
         if (!res.success) {
           notify('err', res.error || 'No se pudo imprimir precuenta.');
           void syncFromServer(false);
+        } else if (lanPrintPromise && precuentaTicketText) {
+          const lanPrintRes = await lanPrintPromise;
+          if (!lanPrintRes.success && !('content' in res && res.content)) {
+            await printComandaSmart(
+              lanConfig,
+              precuentaTicketText,
+              precuentaPrinterAddr,
+              resolvedOrdId,
+              'PRECUENTA'
+            ).catch(() => {});
+          }
         }
       } finally {
         inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);

@@ -159,12 +159,16 @@ export async function middleware(req: NextRequest) {
 
     const isCosteoRoute = pathname.startsWith('/api/costeo-diario');
     const isCatalogRead = (pathname.startsWith('/api/catalogo') || pathname.startsWith('/api/periodos')) && req.method === 'GET';
+    const isPosHardwareConfig =
+      pathname.startsWith('/api/admin-pos/dispositivos') ||
+      (pathname.startsWith('/api/admin-pos/cajas') && (req.method === 'GET' || req.method === 'PUT'));
     const isAdminOnly = ADMIN_ONLY_API_PREFIXES.some((prefix) => pathname.startsWith(prefix));
 
     if (!perms.acceso_admin_total && isAdminOnly) {
       const allowedByBodega =
         (isCosteoRoute && (perms.acceso_costeo || perms.acceso_ingreso_rapido)) ||
-        (isCatalogRead && (perms.acceso_costeo || perms.acceso_ingreso_rapido));
+        (isCatalogRead && (perms.acceso_costeo || perms.acceso_ingreso_rapido)) ||
+        (isPosHardwareConfig && perms.acceso_pos_caja);
 
       if (!allowedByBodega) {
         logSecurityAudit(pathname, req.method, 'FORBIDDEN_ROLE', `user=${adminSession.username}`);
@@ -232,9 +236,12 @@ export async function middleware(req: NextRequest) {
     return applyCorsHeaders(res, corsOrigin);
   }
 
-  // Comanderos de Escritorio vinculados con device_token (eliana_dt_...) sin usuario personal
+  // Comanderos de Escritorio / Cajas vinculados con device_token (eliana_dt_...) sin usuario personal
   if (
-    (pathname === '/api/pos' || pathname.startsWith('/api/pos/kds')) &&
+    (pathname === '/api/pos' ||
+      pathname.startsWith('/api/pos/kds') ||
+      pathname.startsWith('/api/admin-pos/dispositivos') ||
+      (pathname.startsWith('/api/admin-pos/cajas') && req.method === 'PUT')) &&
     adminToken?.startsWith('eliana_dt_')
   ) {
     const deviceId = (req.headers.get('x-eliana-device-id') || '').trim();

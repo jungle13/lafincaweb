@@ -68,6 +68,17 @@ export function deriveTerminalRoleFromCaja(
   return caja.es_principal ? 'PRINCIPAL' : 'SECUNDARIA';
 }
 
+/** Fusiona el catálogo de cajas con la caja vinculada actual sin perder asignaciones de impresora. */
+export function mergeCatalogoWithBoundCaja(
+  cat: PosCaja[],
+  currentBound: PosCaja | null
+): PosCaja | null {
+  if (!currentBound?.id) return currentBound;
+  const fresh = cat.find((c) => c.id === currentBound.id);
+  if (!fresh) return currentBound;
+  return { ...currentBound, ...fresh };
+}
+
 /** Restaura la caja vinculada desde `BOUND_CAJA_CACHE_KEY` sin depender de red. */
 export function restoreBoundCajaFromStorage(
   storage?: Pick<Storage, 'getItem'> | null
@@ -292,6 +303,58 @@ export function usePosShiftAndHardware({
     }
   }, [isComanderoMode, isStandaloneDesktop]);
 
+  const syncCatalogoAndBoundCaja = useCallback((cat: PosCaja[]) => {
+    setCajasCatalogo(cat);
+    try {
+      localStorage.setItem(CAJAS_CATALOGO_CACHE_KEY, JSON.stringify(cat));
+    } catch {
+      // ignore
+    }
+    setBoundCaja((prev) => {
+      const merged = mergeCatalogoWithBoundCaja(cat, prev);
+      if (merged && merged !== prev) {
+        try {
+          localStorage.setItem(BOUND_CAJA_CACHE_KEY, JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+      }
+      return merged;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPeripheralsUpdated = (ev: Event) => {
+      const updatedCaja = (ev as CustomEvent<{ caja?: PosCaja }>)?.detail?.caja;
+      if (!updatedCaja?.id) return;
+      setCajasCatalogo((prevCat) => {
+        const exists = prevCat.some((c) => c.id === updatedCaja.id);
+        const nextCat = exists
+          ? prevCat.map((c) => (c.id === updatedCaja.id ? { ...c, ...updatedCaja } : c))
+          : [...prevCat, updatedCaja];
+        try {
+          localStorage.setItem(CAJAS_CATALOGO_CACHE_KEY, JSON.stringify(nextCat));
+        } catch {
+          // ignore
+        }
+        return nextCat;
+      });
+      setBoundCaja((prevBound) => {
+        if (!prevBound || prevBound.id !== updatedCaja.id) return prevBound;
+        const merged = { ...prevBound, ...updatedCaja };
+        try {
+          localStorage.setItem(BOUND_CAJA_CACHE_KEY, JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+        return merged;
+      });
+    };
+    window.addEventListener('eliana-peripherals-updated', onPeripheralsUpdated);
+    return () => window.removeEventListener('eliana-peripherals-updated', onPeripheralsUpdated);
+  }, []);
+
   const refreshTerminalCajas = useCallback(
     async (devId: string, ip: string) => {
       if (isLanHostedWeb) return;
@@ -306,12 +369,7 @@ export function usePosShiftAndHardware({
           setCajasLibres((data.cajasLibres as PosCaja[]) || []);
           if (Array.isArray(data.cajasCatalogo)) {
             const cat = data.cajasCatalogo as PosCaja[];
-            setCajasCatalogo(cat);
-            try {
-              localStorage.setItem(CAJAS_CATALOGO_CACHE_KEY, JSON.stringify(cat));
-            } catch {
-              // ignore
-            }
+            syncCatalogoAndBoundCaja(cat);
             const principalRow = cat.find((c) => c.es_principal && c.ip_local);
             if (principalRow?.ip_local && !bound?.es_principal) {
               const nextHost = principalRow.ip_local.includes(':')
@@ -350,7 +408,7 @@ export function usePosShiftAndHardware({
         }
       }
     },
-    [isLanHostedWeb]
+    [isLanHostedWeb, syncCatalogoAndBoundCaja]
   );
 
   useEffect(() => {
@@ -526,6 +584,7 @@ export function usePosShiftAndHardware({
     setCajasLibres,
     cajasCatalogo,
     setCajasCatalogo,
+    syncCatalogoAndBoundCaja,
     effectiveLanHost,
     isLanHostedWeb,
     isComanderoMode,

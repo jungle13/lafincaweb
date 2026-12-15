@@ -51,7 +51,7 @@ export async function GET(req: NextRequest) {
       const { data: boundCaja } = await supabase
         .from('pos_cajas')
         .select(
-          'id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, pairing_code, allow_cloud_mobile, ultima_conexion_at'
+          'id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, pairing_code, allow_cloud_mobile, ultima_conexion_at, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id'
         )
         .eq('device_id', deviceId)
         .eq('activa', true)
@@ -81,7 +81,7 @@ export async function GET(req: NextRequest) {
     const { data: allCajas, error } = await supabase
       .from('pos_cajas')
       .select(
-        'id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, pairing_code, allow_cloud_mobile, ultima_conexion_at'
+        'id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, pairing_code, allow_cloud_mobile, ultima_conexion_at, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id'
       )
       .eq('activa', true)
       .order('es_principal', { ascending: false })

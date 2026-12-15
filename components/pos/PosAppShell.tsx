@@ -461,6 +461,7 @@ export default function PosAppShell({
     setCajasLibres,
     cajasCatalogo,
     setCajasCatalogo,
+    syncCatalogoAndBoundCaja,
     effectiveLanHost,
     isLanHostedWeb,
     isComanderoMode,
@@ -590,6 +591,7 @@ export default function PosAppShell({
     if (Array.isArray(data.categorias)) setCategorias(data.categorias as PosCategoria[]);
     if (Array.isArray(data.zonas)) setZonasReales(data.zonas as Array<{ id: string; nombre: string }>);
     if (Array.isArray(data.dispositivos)) setDispositivos(data.dispositivos as PosDispositivo[]);
+    if (Array.isArray(data.cajasCatalogo)) syncCatalogoAndBoundCaja(data.cajasCatalogo as PosCaja[]);
     if (Array.isArray(data.cajasAbiertasHoy)) setCajasAbiertasHoy(data.cajasAbiertasHoy as string[]);
     if (Array.isArray(data.pedidosCrm)) {
       const list = data.pedidosCrm as CrmPedidoRecord[];
@@ -601,7 +603,7 @@ export default function PosAppShell({
       prevCrmPendientesRef.current = pend;
     }
     setJornadaCerradaTotal(Boolean(data.jornadaCerradaTotal));
-  }, []);
+  }, [syncCatalogoAndBoundCaja]);
 
   const fetchPosState = useCallback(async (scope: 'live' | 'full' = 'live') => {
     if (isLanHostedWeb) {

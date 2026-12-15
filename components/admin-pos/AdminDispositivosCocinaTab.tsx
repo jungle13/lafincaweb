@@ -303,17 +303,25 @@ export default function AdminDispositivosCocinaTab({
       monedero_dispositivo_id?: string | null;
     }
   ) => {
+    const prevCajas = cajas;
+    const nextRecibosId =
+      patch.impresora_recibos_id !== undefined ? patch.impresora_recibos_id : caja.impresora_recibos_id ?? null;
+    const nextComandasId =
+      patch.impresora_comandas_id !== undefined ? patch.impresora_comandas_id : caja.impresora_comandas_id ?? null;
+    const nextMonederoId =
+      patch.monedero_dispositivo_id !== undefined
+        ? patch.monedero_dispositivo_id
+        : caja.monedero_dispositivo_id ?? null;
+
+    const optimisticCaja: PosCaja = {
+      ...caja,
+      impresora_recibos_id: nextRecibosId,
+      impresora_comandas_id: nextComandasId,
+      monedero_dispositivo_id: caja.tipo_terminal === 'COMANDERO_SALON' ? null : nextMonederoId,
+    };
+    setCajas((curr) => curr.map((item) => (item.id === caja.id ? optimisticCaja : item)));
     setSavingId(`caja-${caja.id}`);
     try {
-      const nextRecibosId =
-        patch.impresora_recibos_id !== undefined ? patch.impresora_recibos_id : caja.impresora_recibos_id ?? null;
-      const nextComandasId =
-        patch.impresora_comandas_id !== undefined ? patch.impresora_comandas_id : caja.impresora_comandas_id ?? null;
-      const nextMonederoId =
-        patch.monedero_dispositivo_id !== undefined
-          ? patch.monedero_dispositivo_id
-          : caja.monedero_dispositivo_id ?? null;
-
       if (!currentCajaId || caja.id === currentCajaId) {
         const assignedRecibo = dispositivos.find((d) => d.id === nextRecibosId);
         if (assignedRecibo?.direccion) {
@@ -332,13 +340,23 @@ export default function AdminDispositivosCocinaTab({
           monedero_dispositivo_id: nextMonederoId,
         }),
       });
-      const data = await res.json();
-      if (data?.success) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        const updatedCaja: PosCaja = data.caja ? (data.caja as PosCaja) : optimisticCaja;
+        const nextCajasList = prevCajas.map((item) => (item.id === caja.id ? { ...item, ...updatedCaja } : item));
+        setCajas(nextCajasList);
+        saveOfflinePeripheralsCache(dispositivos, nextCajasList);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('eliana-peripherals-updated', { detail: { caja: updatedCaja } }));
+        }
         notify('ok', `Periféricos de ${caja.nombre} actualizados.`);
-        await loadDispositivos();
       } else {
-        notify('err', data?.error || 'Error asignando periféricos');
+        setCajas(prevCajas);
+        notify('err', data?.error || `Error asignando periféricos (HTTP ${res.status})`);
       }
+    } catch (err: unknown) {
+      setCajas(prevCajas);
+      notify('err', err instanceof Error ? err.message : 'Error de red asignando periféricos');
     } finally {
       setSavingId(null);
     }

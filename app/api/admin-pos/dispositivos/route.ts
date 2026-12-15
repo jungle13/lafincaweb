@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
+import { invalidatePosCatalogCache } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -151,6 +152,7 @@ export async function POST(req: NextRequest) {
           }
         }
       }
+      invalidatePosCatalogCache();
       return NextResponse.json({ success: true, dispositivos: registered });
     }
 
@@ -189,6 +191,7 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (error) throw error;
+    invalidatePosCatalogCache();
     return NextResponse.json({ success: true, dispositivo: data });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -254,6 +257,7 @@ export async function PUT(req: NextRequest) {
       .single();
 
     if (error) throw error;
+    invalidatePosCatalogCache();
     return NextResponse.json({ success: true, dispositivo: data });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -275,6 +279,7 @@ export async function DELETE(req: NextRequest) {
     const supabase = getSupabase();
     const { error } = await supabase.from('pos_dispositivos').delete().eq('id', id);
     if (error) throw error;
+    invalidatePosCatalogCache();
     return NextResponse.json({ success: true });
   } catch (err: unknown) {
     return NextResponse.json(
