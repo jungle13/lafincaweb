@@ -1,10 +1,11 @@
 {
-  "appVersion": "2.3.3",
+  "appVersion": "2.3.4",
   "androidApkUrl": "https://lafincaweb.vercel.app/api/pos/download-apk",
   "publishedAt": "2026-12-15",
   "releaseNotes": [
-    "Menú del Día, devoluciones con monto cero/costo y soporte RBAC desktop",
-    "Actualización firmada v2.3.3 del instalador Windows (NSIS y MSI)"
+    "Menú del Día guiado de 4 pasos (Sopa, Principio, Proteína y Bebida incluida) con recargo idempotente",
+    "Impresión de prefacturas habilitada en Comanderas de Salón y Comandero Móvil sin acceso a cajón monedero",
+    "Actualización firmada v2.3.4 para Escritorio Windows (NSIS/MSI) y App Móvil Android (.apk)"
   ],
   "modules": {
     "POS": {
@@ -17,10 +18,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.3.3",
+      "version": "2.3.4",
       "updatedAt": "2026-12-15",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
-      "changelog": "Menú del Día + modal 2D principio, pago mixto detallado, paridad puente comanderas, Probar Ticket por terminal y Mis Ventas + PDF."
+      "changelog": "Menú del Día 4 pasos con recargo idempotente, prefacturas en comanderas, ruteo blindado de impresoras y actualización v2.3.4."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",

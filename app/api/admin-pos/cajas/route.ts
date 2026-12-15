@@ -161,9 +161,9 @@ export async function PUT(req: NextRequest) {
         return NextResponse.json({ success: false, error: 'Terminal no encontrada.' }, { status: 404 });
       }
       const isComandero = currentRow.tipo_terminal === 'COMANDERO_SALON';
-      if (isComandero && (body?.monedero_dispositivo_id || body?.impresora_recibos_id)) {
+      if (isComandero && body?.monedero_dispositivo_id) {
         return NextResponse.json(
-          { success: false, error: 'Los Comanderos de Salón no pueden tener caja ni monedero asignado.' },
+          { success: false, error: 'Los Comanderos de Salón no pueden tener cajón monedero asignado.' },
           { status: 400 }
         );
       }
@@ -171,7 +171,7 @@ export async function PUT(req: NextRequest) {
       const { data, error } = await supabase
         .from('pos_cajas')
         .update({
-          impresora_recibos_id: isComandero ? null : body?.impresora_recibos_id || null,
+          impresora_recibos_id: body?.impresora_recibos_id || null,
           impresora_comandas_id: body?.impresora_comandas_id || null,
           monedero_dispositivo_id: isComandero ? null : body?.monedero_dispositivo_id || null,
         })

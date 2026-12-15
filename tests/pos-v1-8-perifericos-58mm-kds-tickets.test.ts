@@ -275,4 +275,87 @@ describe('ELIANA POS v1.8.0: Estándar 58mm, Periféricos, KDS y Cancelación', 
     const merged = mergeKdsOrdenesWithPendingLocks(stalePoll, lockMap, Date.now());
     expect(merged[0].estado_cocina).toBe('PREPARANDO');
   });
+
+  it('bloquea GUARDAR_OPCIONES_MENU_DIA y cajón monedero en comandero, y resuelve impresora_recibos_id para PRECUENTA', () => {
+    const guard = isComanderoActionAllowed('GUARDAR_OPCIONES_MENU_DIA', true);
+    expect(guard.allowed).toBe(false);
+
+    const comandero: PosCaja = {
+      id: 'caja-cmd-1',
+      nombre: 'COMANDERO SALON 1',
+      es_principal: false,
+      tipo_terminal: 'COMANDERO_SALON',
+      activa: true,
+      impresora_recibos_id: 'imp-prefactura-salon',
+      impresora_comandas_id: 'imp-cocina',
+      monedero_dispositivo_id: null,
+    };
+    const principal: PosCaja = {
+      id: 'caja-prin-1',
+      nombre: 'CAJA PRINCIPAL',
+      es_principal: true,
+      tipo_terminal: 'CAJA_COBRO',
+      activa: true,
+      impresora_recibos_id: 'imp-caja-principal',
+      impresora_comandas_id: 'imp-cocina',
+      monedero_dispositivo_id: 'mon-1',
+    };
+    const dispositivos: PosDispositivo[] = [
+      {
+        id: 'imp-prefactura-salon',
+        nombre: 'Térmica Barra Salón',
+        tipo: 'IMPRESORA_TERMICA',
+        rol_uso: 'RECIBOS_CAJA',
+        conexion: 'LAN_9100',
+        direccion: '192.168.1.210:9100',
+        ancho_papel: 58,
+        tiene_monedero_rj11: false,
+        modelo_hardware: '',
+        es_contingencia_cocina: false,
+        estado_conexion: 'ONLINE',
+        activo: true,
+      },
+      {
+        id: 'imp-caja-principal',
+        nombre: 'Térmica Caja',
+        tipo: 'IMPRESORA_TERMICA',
+        rol_uso: 'RECIBOS_CAJA',
+        conexion: 'LAN_9100',
+        direccion: '192.168.1.200:9100',
+        ancho_papel: 58,
+        tiene_monedero_rj11: false,
+        modelo_hardware: '',
+        es_contingencia_cocina: false,
+        estado_conexion: 'ONLINE',
+        activo: true,
+      },
+      {
+        id: 'imp-cocina',
+        nombre: 'Térmica Cocina',
+        tipo: 'IMPRESORA_TERMICA',
+        rol_uso: 'COMANDAS_COCINA',
+        conexion: 'LAN_9100',
+        direccion: '192.168.1.205:9100',
+        ancho_papel: 58,
+        tiene_monedero_rj11: false,
+        modelo_hardware: '',
+        es_contingencia_cocina: false,
+        estado_conexion: 'ONLINE',
+        activo: true,
+      },
+    ];
+
+    expect(canTerminalOpenDrawer(comandero, 'mon-1').ok).toBe(false);
+    expect(getAccessibleDrawersForTerminal(comandero, dispositivos)).toEqual([]);
+
+    const resolved = resolvePrinterForAction({
+      purpose: 'PRECUENTA',
+      currentCaja: comandero,
+      cajasCatalogo: [principal, comandero],
+      dispositivos,
+      fallbackConfig: DEFAULT_ELIANA_POS_CONFIG,
+    });
+    expect(resolved.direccion).toBe('192.168.1.210:9100');
+    expect(resolved.dispositivo?.nombre).toBe('Térmica Barra Salón');
+  });
 });

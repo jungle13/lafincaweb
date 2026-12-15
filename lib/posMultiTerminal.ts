@@ -17,6 +17,7 @@ export const COMANDERO_FORBIDDEN_ACTIONS = new Set([
   'ABONAR_CREDITO_CLIENTE',
   'REVERSAR_ABONO_CREDITO',
   'BLOQUEAR_ORDEN_COBRO',
+  'GUARDAR_OPCIONES_MENU_DIA',
 ]);
 
 export function isComanderoActionAllowed(

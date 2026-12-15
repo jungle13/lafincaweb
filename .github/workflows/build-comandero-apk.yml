@@ -8,7 +8,9 @@ on:
     paths:
       - 'comandero-apk/**'
       - 'components/comandero/**'
-      - 'lib/comanderoLanClient.ts'
+      - 'config/pos-release-manifest.json'
+      - 'hooks/pos/**'
+      - 'lib/**'
       - 'vite.comandero.config.ts'
       - 'capacitor.config.ts'
       - 'public/brand/**'

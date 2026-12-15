@@ -7,6 +7,7 @@ import { verifyStrictAnnulmentAuthorizerPin } from '@/lib/supervisorAuth';
 import { registrarMermaPorCancelacionComandada } from '@/services/kardexService';
 import { formatThermalTicket } from '@/lib/posHardwareBridge';
 import { DEFAULT_ELIANA_POS_CONFIG, type ElianaPosConfig } from '@/lib/posConfig';
+import { sortAndGroupMenuDelDiaItems } from '@/lib/menuDelDiaClassifier';
 import {
   evaluateBridgeGuards,
   hashDeviceToken,
@@ -147,26 +148,52 @@ export async function GET(req: NextRequest) {
 
     let productos: unknown[] | undefined;
     let operarios: unknown[] | undefined;
+    let empresaConfig: Record<string, unknown> | undefined;
+    let cajasCatalogo: unknown[] | undefined;
+    let dispositivos: unknown[] | undefined;
 
     if (!lite) {
-      const [{ data: prodsData }, { data: opsData }, { data: cargosData }, { data: gruposComp }, { data: opcionesComp }] =
-        await Promise.all([
-          supabase
-            .from('productos_venta')
-            .select(
-              'id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos, paso_menu_dia, orden_menu_dia, requiere_comanda'
-            )
-            .eq('activo', true)
-            .order('nombre', { ascending: true }),
-          supabase
-            .from('libro_caja_usuarios')
-            .select('id, username, nombre_cajero, cargo_area, permisos_override, telefono, correo, rol_sistema, pos_pin, password_pin')
-            .eq('activo', true)
-            .order('nombre_cajero', { ascending: true }),
-          supabase.from('pos_cargos').select('*').order('orden', { ascending: true }),
-          supabase.from('pos_producto_grupos').select('*').order('orden', { ascending: true }),
-          supabase.from('pos_producto_grupo_opciones').select('*').order('orden', { ascending: true }),
-        ]);
+      const [
+        { data: prodsData },
+        { data: opsData },
+        { data: cargosData },
+        { data: gruposComp },
+        { data: opcionesComp },
+        { data: empData },
+        { data: cajasData },
+        { data: dispData },
+      ] = await Promise.all([
+        supabase
+          .from('productos_venta')
+          .select(
+            'id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos, paso_menu_dia, orden_menu_dia, requiere_comanda'
+          )
+          .eq('activo', true)
+          .order('nombre', { ascending: true }),
+        supabase
+          .from('libro_caja_usuarios')
+          .select('id, username, nombre_cajero, cargo_area, permisos_override, telefono, correo, rol_sistema, pos_pin, password_pin')
+          .eq('activo', true)
+          .order('nombre_cajero', { ascending: true }),
+        supabase.from('pos_cargos').select('*').order('orden', { ascending: true }),
+        supabase.from('pos_producto_grupos').select('*').order('orden', { ascending: true }),
+        supabase.from('pos_producto_grupo_opciones').select('*').order('orden', { ascending: true }),
+        supabase.from('empresa_config').select('*').eq('id', 1).maybeSingle(),
+        supabase
+          .from('pos_cajas')
+          .select('id, nombre, es_principal, tipo_terminal, activa, ip_local, impresora_recibos_id, impresora_comandas_id')
+          .eq('activa', true),
+        supabase
+          .from('pos_dispositivos')
+          .select('id, nombre, tipo, rol_uso, conexion, direccion, ancho_papel, activo')
+          .eq('activo', true),
+      ]);
+
+      if (empData && typeof empData === 'object') {
+        empresaConfig = empData as Record<string, unknown>;
+      }
+      cajasCatalogo = cajasData || [];
+      dispositivos = dispData || [];
 
       const opcionesByGrupo = new Map<string, any[]>();
       for (const op of opcionesComp || []) {
@@ -236,6 +263,9 @@ export async function GET(req: NextRequest) {
       ordenes: ordenesEnriquecidas,
       ...(productos !== undefined ? { productos } : {}),
       ...(operarios !== undefined ? { operarios } : {}),
+      ...(empresaConfig !== undefined ? { empresaConfig } : {}),
+      ...(cajasCatalogo !== undefined ? { cajasCatalogo } : {}),
+      ...(dispositivos !== undefined ? { dispositivos } : {}),
       turnoCajaAbierto: ctx.hasOpenShift,
       cajaPrincipalOnline: ctx.principalOnline,
       principalIpLocal: ctx.principalRow?.ip_local || '',
@@ -313,16 +343,27 @@ export async function POST(req: NextRequest) {
     };
 
     const recalcularOrdenBridge = async (ordenId: string) => {
-      const { data: activos } = await supabase
-        .from('pos_orden_items')
-        .select('subtotal, impuesto_valor')
-        .eq('orden_id', ordenId)
-        .neq('estado_comanda', 'ANULADO');
-      const total = Math.round((activos || []).reduce((acc, x) => acc + Number(x.subtotal || 0), 0));
+      const [{ data: activos }, { data: ordExtras }] = await Promise.all([
+        supabase
+          .from('pos_orden_items')
+          .select('subtotal, impuesto_valor')
+          .eq('orden_id', ordenId)
+          .neq('estado_comanda', 'ANULADO'),
+        supabase
+          .from('pos_ordenes')
+          .select('descuento, propina, costo_domicilio')
+          .eq('id', ordenId)
+          .maybeSingle(),
+      ]);
+      const subtotalBruto = Math.round((activos || []).reduce((acc, x) => acc + Number(x.subtotal || 0), 0));
       const imp = Math.round((activos || []).reduce((acc, x) => acc + Number(x.impuesto_valor || 0), 0));
+      const descuento = Number(ordExtras?.descuento || 0);
+      const propina = Number(ordExtras?.propina || 0);
+      const costoDomicilio = Number(ordExtras?.costo_domicilio || 0);
+      const granTotal = Math.max(0, Math.round(subtotalBruto - descuento + propina + costoDomicilio));
       await supabase
         .from('pos_ordenes')
-        .update({ subtotal_bruto: total, impoconsumo: imp, gran_total: total, updated_at: new Date().toISOString() })
+        .update({ subtotal_bruto: subtotalBruto, impoconsumo: imp, gran_total: granTotal, updated_at: new Date().toISOString() })
         .eq('id', ordenId);
     };
 
@@ -351,6 +392,22 @@ export async function POST(req: NextRequest) {
     const resolveTerminalPrinterRoute = async (
       purpose: 'COMANDA' | 'PRECUENTA' = 'COMANDA'
     ): Promise<{ printerIp: string; printerName: string }> => {
+      if (purpose === 'COMANDA') {
+        const { data: contingenciaDisp } = await supabase
+          .from('pos_dispositivos')
+          .select('nombre, direccion')
+          .eq('activo', true)
+          .eq('tipo', 'IMPRESORA_TERMICA')
+          .eq('es_contingencia_cocina', true)
+          .limit(1)
+          .maybeSingle();
+        if (contingenciaDisp?.direccion) {
+          return {
+            printerIp: String(contingenciaDisp.direccion),
+            printerName: String(contingenciaDisp.nombre || 'Impresora Contingencia Cocina'),
+          };
+        }
+      }
       const candidateIds =
         purpose === 'PRECUENTA'
           ? [
@@ -366,6 +423,7 @@ export async function POST(req: NextRequest) {
           .from('pos_dispositivos')
           .select('nombre, direccion')
           .eq('id', dispId)
+          .eq('activo', true)
           .maybeSingle();
         if (disp?.direccion) {
           return { printerIp: String(disp.direccion), printerName: String(disp.nombre || 'Impresora Asignada') };
@@ -448,6 +506,91 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+    if (action === 'APLICAR_RECARGO_MENU_DIA') {
+      const { orden_id, item_id, menu_group_id, recargo } = body;
+      const recargoNum = Math.round(Number(recargo || 0));
+      const surchargeKey = String(body.surcharge_key || body.idempotency_key || '').trim();
+      if (!orden_id || recargoNum <= 0 || recargoNum > 20000) {
+        return NextResponse.json({ success: false, error: 'Parámetros de recargo inválidos' }, { status: 400 });
+      }
+      const own = await isSameOwnerOrAdmin(String(orden_id));
+      if (!own.ok) {
+        return NextResponse.json(
+          { success: false, error: `Solo ${own.owner} puede modificar este menú.` },
+          { status: 403 }
+        );
+      }
+
+      let targetItem: Record<string, unknown> | null = null;
+      if (item_id) {
+        const { data } = await supabase
+          .from('pos_orden_items')
+          .select('id, orden_id, cantidad, precio_unitario, tarifa_impuesto, componentes_compuesto')
+          .eq('id', item_id)
+          .eq('orden_id', orden_id)
+          .neq('estado_comanda', 'ANULADO')
+          .maybeSingle();
+        if (data) targetItem = data as Record<string, unknown>;
+      }
+      if (!targetItem && menu_group_id) {
+        const { data: ordItems } = await supabase
+          .from('pos_orden_items')
+          .select('id, orden_id, cantidad, precio_unitario, tarifa_impuesto, componentes_compuesto')
+          .eq('orden_id', orden_id)
+          .neq('estado_comanda', 'ANULADO');
+        targetItem =
+          (ordItems || []).find((it: Record<string, unknown>) => {
+            const comps = Array.isArray(it.componentes_compuesto)
+              ? (it.componentes_compuesto as Array<{ grupo?: string; opcion?: string }>)
+              : [];
+            return (
+              comps.some((c) => c?.grupo === 'MENU_GRUPO' && c?.opcion === menu_group_id) &&
+              comps.some((c) => c?.grupo === 'MENU_ROL' && c?.opcion === 'PROTEINA')
+            );
+          }) || null;
+      }
+
+      if (!targetItem) {
+        return NextResponse.json({ success: false, error: 'Ítem proteína de Menú del Día no encontrado' }, { status: 404 });
+      }
+
+      const comps = Array.isArray(targetItem.componentes_compuesto)
+        ? (targetItem.componentes_compuesto as Array<{ grupo?: string; opcion?: string }>)
+        : [];
+      const isMenuDia = comps.some((c) => c?.grupo === 'ORIGEN' && c?.opcion === 'MENU_DIA');
+      if (!isMenuDia) {
+        return NextResponse.json({ success: false, error: 'El ítem no pertenece al flujo Menú del Día' }, { status: 403 });
+      }
+
+      if (surchargeKey && comps.some((c) => c?.grupo === 'RECARGO_APLICADO' && c?.opcion === surchargeKey)) {
+        return NextResponse.json({ success: true, deduplicated: true });
+      }
+
+      const nextComps = surchargeKey
+        ? [...comps, { grupo: 'RECARGO_APLICADO', opcion: surchargeKey }]
+        : comps;
+      const cantidadNum = Math.max(0.01, Number(targetItem.cantidad || 1));
+      const nuevoPrecio = Math.max(0, Math.round(Number(targetItem.precio_unitario || 0)) + recargoNum);
+      const nuevoSubtotal = Math.round(cantidadNum * nuevoPrecio);
+      const tarifa = Number(targetItem.tarifa_impuesto ?? 8);
+      const nuevoImpuesto =
+        tarifa > 0 ? Math.max(0, nuevoSubtotal - Math.round(nuevoSubtotal / (1 + tarifa / 100))) : 0;
+
+      const { error: updErr } = await supabase
+        .from('pos_orden_items')
+        .update({
+          precio_unitario: nuevoPrecio,
+          subtotal: nuevoSubtotal,
+          impuesto_valor: nuevoImpuesto,
+          componentes_compuesto: nextComps,
+        })
+        .eq('id', String(targetItem.id));
+      if (updErr) throw updErr;
+
+      await recalcularOrdenBridge(String(orden_id));
+      return NextResponse.json({ success: true });
+    }
+
     if (action === 'ACTUALIZAR_NOTA_ITEM') {
       const { item_id, orden_id, notas_comanda } = body;
       if (orden_id) {
@@ -492,6 +635,91 @@ export async function POST(req: NextRequest) {
         .update({ estado_comanda: 'ANULADO', anulado_por: cajeroNombre, motivo_anulacion: motivo })
         .eq('id', item_id);
       await recalcularOrdenBridge(orden_id);
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === 'APLICAR_RECARGO_MENU_DIA') {
+      const { orden_id, item_id, menu_group_id, recargo } = body;
+      const recargoNum = Math.round(Number(recargo || 0));
+      const surchargeKey = String(body.surcharge_key || body.idempotency_key || '').trim();
+      if (!orden_id || recargoNum <= 0 || recargoNum > 20000) {
+        return NextResponse.json({ success: false, error: 'Parámetros de recargo inválidos' }, { status: 400 });
+      }
+      const own = await isSameOwnerOrAdmin(String(orden_id));
+      if (!own.ok) {
+        return NextResponse.json(
+          { success: false, error: `Solo ${own.owner} puede modificar este menú.` },
+          { status: 403 }
+        );
+      }
+
+      let targetItem: Record<string, unknown> | null = null;
+      if (item_id) {
+        const { data } = await supabase
+          .from('pos_orden_items')
+          .select('id, orden_id, cantidad, precio_unitario, tarifa_impuesto, componentes_compuesto')
+          .eq('id', item_id)
+          .eq('orden_id', orden_id)
+          .neq('estado_comanda', 'ANULADO')
+          .maybeSingle();
+        if (data) targetItem = data as Record<string, unknown>;
+      }
+      if (!targetItem && menu_group_id) {
+        const { data: ordItems } = await supabase
+          .from('pos_orden_items')
+          .select('id, orden_id, cantidad, precio_unitario, tarifa_impuesto, componentes_compuesto')
+          .eq('orden_id', orden_id)
+          .neq('estado_comanda', 'ANULADO');
+        targetItem =
+          (ordItems || []).find((it: Record<string, unknown>) => {
+            const comps = Array.isArray(it.componentes_compuesto)
+              ? (it.componentes_compuesto as Array<{ grupo?: string; opcion?: string }>)
+              : [];
+            return (
+              comps.some((c) => c?.grupo === 'MENU_GRUPO' && c?.opcion === menu_group_id) &&
+              comps.some((c) => c?.grupo === 'MENU_ROL' && c?.opcion === 'PROTEINA')
+            );
+          }) || null;
+      }
+
+      if (!targetItem) {
+        return NextResponse.json({ success: false, error: 'Ítem proteína de Menú del Día no encontrado' }, { status: 404 });
+      }
+
+      const comps = Array.isArray(targetItem.componentes_compuesto)
+        ? (targetItem.componentes_compuesto as Array<{ grupo?: string; opcion?: string }>)
+        : [];
+      const isMenuDia = comps.some((c) => c?.grupo === 'ORIGEN' && c?.opcion === 'MENU_DIA');
+      if (!isMenuDia) {
+        return NextResponse.json({ success: false, error: 'El ítem no pertenece al flujo Menú del Día' }, { status: 403 });
+      }
+
+      if (surchargeKey && comps.some((c) => c?.grupo === 'RECARGO_APLICADO' && c?.opcion === surchargeKey)) {
+        return NextResponse.json({ success: true, deduplicated: true });
+      }
+
+      const nextComps = surchargeKey
+        ? [...comps, { grupo: 'RECARGO_APLICADO', opcion: surchargeKey }]
+        : comps;
+      const cantidadNum = Math.max(0.01, Number(targetItem.cantidad || 1));
+      const nuevoPrecio = Math.max(0, Math.round(Number(targetItem.precio_unitario || 0)) + recargoNum);
+      const nuevoSubtotal = Math.round(cantidadNum * nuevoPrecio);
+      const tarifa = Number(targetItem.tarifa_impuesto ?? 8);
+      const nuevoImpuesto =
+        tarifa > 0 ? Math.max(0, nuevoSubtotal - Math.round(nuevoSubtotal / (1 + tarifa / 100))) : 0;
+
+      const { error: updErr } = await supabase
+        .from('pos_orden_items')
+        .update({
+          precio_unitario: nuevoPrecio,
+          subtotal: nuevoSubtotal,
+          impuesto_valor: nuevoImpuesto,
+          componentes_compuesto: nextComps,
+        })
+        .eq('id', String(targetItem.id));
+      if (updErr) throw updErr;
+
+      await recalcularOrdenBridge(String(orden_id));
       return NextResponse.json({ success: true });
     }
 
@@ -624,12 +852,13 @@ export async function POST(req: NextRequest) {
       }
 
       const itemsActivosOrd = (ord.items || []).filter((it: any) => it.estado_comanda !== 'ANULADO');
+      const groupedItems = sortAndGroupMenuDelDiaItems(itemsActivosOrd);
       const [{ printerIp, printerName }, empCfg] = await Promise.all([
         resolveTerminalPrinterRoute('PRECUENTA'),
         resolveEmpresaThermalConfig(),
       ]);
       const ticketContent = formatThermalTicket({
-        titulo: 'PRECUENTA',
+        titulo: 'PREFACTURA',
         subtitulo: 'Documento informativo - No es factura',
         consecutivo: ord.consecutivo,
         fecha: new Date().toLocaleString('es-CO'),
@@ -642,13 +871,14 @@ export async function POST(req: NextRequest) {
         clienteTelefono: ord.cliente_telefono,
         clienteDireccion: ord.cliente_direccion,
         domiciliarioNombre: ord.domiciliario_nombre,
-        items: itemsActivosOrd.map((it: any) => ({
+        items: groupedItems.map(({ item: it }) => ({
           nombre: it.nombre_producto,
           cantidad: it.cantidad,
           precioUnitario: it.precio_unitario,
           subtotal: it.subtotal,
           tarifaImpoconsumo: it.tarifa_impuesto ?? 8,
           notas: it.notas_comanda,
+          componentesCompuesto: it.componentes_compuesto,
         })),
         subtotal: ord.subtotal_bruto,
         descuento: ord.descuento,
@@ -883,13 +1113,18 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ success: true, id: existing.id, deduplicated: true });
         }
       }
+      const purposeForJob = String(estacion || '').toUpperCase() === 'PRECUENTA' ? 'PRECUENTA' : 'COMANDA';
+      const resolvedRoute =
+        printer_ip && String(printer_ip).trim()
+          ? { printerIp: String(printer_ip).trim() }
+          : await resolveTerminalPrinterRoute(purposeForJob);
       const { data: inserted, error: insErr } = await supabase
         .from('pos_cola_impresion')
         .insert({
           fecha: todayStr,
           orden_id: orden_id || null,
           estacion: String(estacion || 'COCINA'),
-          printer_ip: printer_ip || null,
+          printer_ip: resolvedRoute.printerIp || null,
           contenido_escpos: cleanContent,
           job_key: cleanJobKey,
           creado_por: cajeroNombre || cajaNombre,

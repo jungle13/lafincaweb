@@ -53,6 +53,8 @@ export interface ComanderoLanState {
   productos: ProductoVenta[];
   operarios: OperarioPos[];
   cajasCatalogo?: PosCaja[];
+  dispositivos?: import('@/components/pos/types').PosDispositivo[];
+  empresaConfig?: Partial<import('@/lib/empresaConfig').EmpresaConfig>;
   idMap?: Record<string, string>;
   lanVersion?: number;
   syncedAt?: string;
@@ -306,6 +308,13 @@ function normalizeStatePayload(data: Record<string, unknown>): ComanderoLanState
     productos: Array.isArray(data?.productos) ? (data.productos as ProductoVenta[]) : [],
     operarios: Array.isArray(data?.operarios) ? (data.operarios as OperarioPos[]) : [],
     cajasCatalogo: Array.isArray(data?.cajasCatalogo) ? (data.cajasCatalogo as PosCaja[]) : undefined,
+    dispositivos: Array.isArray(data?.dispositivos)
+      ? (data.dispositivos as import('@/components/pos/types').PosDispositivo[])
+      : undefined,
+    empresaConfig:
+      data?.empresaConfig && typeof data.empresaConfig === 'object'
+        ? (data.empresaConfig as Partial<import('@/lib/empresaConfig').EmpresaConfig>)
+        : undefined,
     idMap: data?.idMap && typeof data.idMap === 'object' ? (data.idMap as Record<string, string>) : undefined,
     lanVersion: typeof data?.lanVersion === 'number' ? data.lanVersion : undefined,
     syncedAt: data?.syncedAt ? String(data.syncedAt) : undefined,
@@ -710,14 +719,16 @@ export async function printComandaSmart(
   content: string,
   printerIp = '',
   ordenId?: string,
-  estacion = 'COCINA'
+  estacion = 'COCINA',
+  options?: { lanOnly?: boolean; overrideHostIp?: string }
 ): Promise<{ success: boolean; error?: string }> {
   if (!content.trim()) return { success: true };
 
   const jobKey = `cmd-${cfg.deviceId || 'term'}-${ordenId || 'test'}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const effectiveHostIp = options?.overrideHostIp || cfg.hostIp;
   const skipPrintLan = Boolean(cfg.deviceToken) && isLanCurrentlyIsolated();
-  if (cfg.hostIp && !skipPrintLan) {
-    const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
+  if (effectiveHostIp && !skipPrintLan) {
+    const baseUrl = buildLanBaseUrl(effectiveHostIp, cfg.port);
     try {
       const res = await fetchWithTimeout(
         `${baseUrl}/lan/print`,
@@ -737,6 +748,10 @@ export async function printComandaSmart(
     } catch {
       markLanFailureForCircuitBreaker(Boolean(cfg.deviceToken));
     }
+  }
+
+  if (options?.lanOnly) {
+    return { success: false, error: 'LAN print unavailable' };
   }
 
   if (cfg.deviceToken) {

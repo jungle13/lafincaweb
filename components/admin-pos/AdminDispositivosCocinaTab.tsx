@@ -647,7 +647,7 @@ export default function AdminDispositivosCocinaTab({
             Asignación de Facturas, Comandas y Cajón Monedero
           </h3>
           <p className="text-xs text-zinc-600 mt-0.5">
-            Elige en cada columna qué impresora usa cada Caja y qué impresora recibe las comandas de cocina. Las Comanderas no manejan cajón ni facturas.
+            Elige en cada columna qué impresora usa cada terminal para Recibos/Prefacturas y qué impresora recibe las comandas de cocina. Las Comanderas no manejan cajón ni facturación, pero sí imprimen prefacturas y comandas.
           </p>
         </div>
 
@@ -674,27 +674,23 @@ export default function AdminDispositivosCocinaTab({
                       </div>
                     </td>
                     <td className="px-3 py-3">
-                      {isComandero ? (
-                        <span className="text-[11px] text-zinc-400">No aplica en Comandera</span>
-                      ) : (
-                        <select
-                          disabled={rowDisabled}
-                          value={c.impresora_recibos_id || ''}
-                          onChange={(e) =>
-                            void handleAssignTerminalPeripherals(c, {
-                              impresora_recibos_id: e.target.value || null,
-                            })
-                          }
-                          className="w-full min-w-[180px] px-2.5 py-1.5 border border-zinc-300 bg-white text-xs"
-                        >
-                          <option value="">Automática / USB Local</option>
-                          {impresoras.map((imp) => (
-                            <option key={imp.id} value={imp.id}>
-                              {imp.nombre} ({imp.ancho_papel || 58}mm)
-                            </option>
-                          ))}
-                        </select>
-                      )}
+                      <select
+                        disabled={rowDisabled}
+                        value={c.impresora_recibos_id || ''}
+                        onChange={(e) =>
+                          void handleAssignTerminalPeripherals(c, {
+                            impresora_recibos_id: e.target.value || null,
+                          })
+                        }
+                        className="w-full min-w-[180px] px-2.5 py-1.5 border border-zinc-300 bg-white text-xs"
+                      >
+                        <option value="">{isComandero ? 'Automática (Caja Principal)' : 'Automática / USB Local'}</option>
+                        {impresoras.map((imp) => (
+                          <option key={imp.id} value={imp.id}>
+                            {imp.nombre} ({imp.ancho_papel || 58}mm)
+                          </option>
+                        ))}
+                      </select>
                     </td>
                     <td className="px-3 py-3">
                       <select

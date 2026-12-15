@@ -6,6 +6,8 @@ build/
 dist/
 dist-comandero/
 !src-tauri/dist/
+src-tauri/target/
+public/downloads/*.apk
 
 # Environment Variables
 .env*.local

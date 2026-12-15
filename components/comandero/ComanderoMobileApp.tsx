@@ -18,7 +18,10 @@ import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
 import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScreen';
 import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
 import { saveCachedEmpresaConfig } from '@/lib/empresaConfig';
-import { syncEmpresaToPosConfig } from '@/lib/posConfig';
+import { DEFAULT_ELIANA_POS_CONFIG, syncEmpresaToPosConfig } from '@/lib/posConfig';
+import { isUuidString, sortAndGroupMenuDelDiaItems } from '@/lib/menuDelDiaClassifier';
+import { resolvePrinterForAction } from '@/lib/posPeripheralManager';
+import type { ApplyMenuDiaSurchargePayload } from '@/hooks/pos/useMenuDelDiaFlow';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
 import PosTableManualStateModal from '@/components/pos/PosTableManualStateModal';
 import {
@@ -178,6 +181,13 @@ export default function ComanderoMobileApp() {
       if (res.state.idMap) {
         idMapRef.current = { ...idMapRef.current, ...res.state.idMap };
       }
+      if (!res.isLite && res.state.empresaConfig) {
+        const savedEmp = saveCachedEmpresaConfig(res.state.empresaConfig);
+        syncEmpresaToPosConfig(savedEmp);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('eliana-principios-updated'));
+        }
+      }
       setState((prev) => ({
         mesas: res.state.mesas,
         // No pisar el carrito optimista mientras haya mutaciones en vuelo ni los movimientos KDS recientes
@@ -192,6 +202,7 @@ export default function ComanderoMobileApp() {
         productos: res.isLite || res.state.productos.length === 0 ? prev.productos : res.state.productos,
         operarios: res.isLite || res.state.operarios.length === 0 ? prev.operarios : res.state.operarios,
         cajasCatalogo: res.state.cajasCatalogo || prev.cajasCatalogo,
+        dispositivos: res.state.dispositivos || prev.dispositivos,
         idMap: { ...(prev.idMap || {}), ...(res.state.idMap || {}) },
         lanVersion: res.state.lanVersion,
         syncedAt: res.state.syncedAt,
@@ -534,10 +545,11 @@ export default function ComanderoMobileApp() {
     componentes?: ComponenteCompuestoElegido[],
     extraUnitPrice = 0,
     notas?: string
-  ) => {
+  ): string | void => {
     if (!activeOrden || !activeWaiter) return;
     const unitPrice = Number(prod.precio_total || 0) + extraUnitPrice;
     const tempItemId = generatePosUuid();
+    const safeProductoId = isUuidString(prod.id) ? prod.id : null;
     const targetOrderId = activeOrden.id;
     const canal = activeOrden.canal_venta;
     const mesaNum = activeOrden.mesa_numero;
@@ -553,7 +565,7 @@ export default function ComanderoMobileApp() {
           {
             id: tempItemId,
             orden_id: ord.id,
-            producto_id: prod.id,
+            producto_id: safeProductoId,
             codigo_producto: prod.codigo,
             nombre_producto: prod.nombre,
             categoria: prod.categoria,
@@ -593,7 +605,7 @@ export default function ComanderoMobileApp() {
           items: [
             {
               id: tempItemId,
-              producto_id: prod.id,
+              producto_id: safeProductoId,
               codigo_producto: prod.codigo,
               nombre_producto: prod.nombre,
               categoria: prod.categoria,
@@ -613,6 +625,83 @@ export default function ComanderoMobileApp() {
         scheduleQuickLanSync();
       }
     });
+    return tempItemId;
+  };
+
+  const handleApplyMenuDiaSurcharge = (payload: ApplyMenuDiaSurchargePayload) => {
+    if (!activeOrden || !activeWaiter) return;
+    const recargo = Math.round(Number(payload.surcharge || 0));
+    if (recargo <= 0 || recargo > 20000) return;
+    const targetOrderId = payload.ordenId || activeOrden.id;
+    const surchargeKey = `${payload.menuGroupId}:${recargo}`;
+
+    setState((prev) => ({
+      ...prev,
+      ordenes: prev.ordenes.map((ord) => {
+        if (ord.id !== targetOrderId) return ord;
+        let updated = false;
+        const nextItems = (ord.items || []).map((it) => {
+          if (it.estado_comanda === 'ANULADO') return it;
+          const comps = Array.isArray(it.componentes_compuesto) ? it.componentes_compuesto : [];
+          const matchesItem =
+            (payload.itemId && it.id === payload.itemId) ||
+            (comps.some((c) => c.grupo === 'MENU_GRUPO' && c.opcion === payload.menuGroupId) &&
+              comps.some((c) => c.grupo === 'MENU_ROL' && c.opcion === 'PROTEINA'));
+          if (!matchesItem) return it;
+          if (comps.some((c) => c.grupo === 'RECARGO_APLICADO' && c.opcion === surchargeKey)) {
+            return it;
+          }
+          updated = true;
+          const nextPrecio = Math.max(0, Math.round(Number(it.precio_unitario || 0)) + recargo);
+          const nextSub = Math.round(Math.max(0.01, Number(it.cantidad || 1)) * nextPrecio);
+          const tarifa = Number(it.tarifa_impuesto ?? 8);
+          const nextImp =
+            tarifa > 0 ? Math.max(0, nextSub - Math.round(nextSub / (1 + tarifa / 100))) : 0;
+          return {
+            ...it,
+            precio_unitario: nextPrecio,
+            subtotal: nextSub,
+            impuesto_valor: nextImp,
+            componentes_compuesto: [...comps, { grupo: 'RECARGO_APLICADO', opcion: surchargeKey }],
+          };
+        });
+        if (!updated) return ord;
+        const nextSub = nextItems
+          .filter((i) => i.estado_comanda !== 'ANULADO')
+          .reduce((a, b) => a + Number(b.subtotal || 0), 0);
+        return {
+          ...ord,
+          items: nextItems,
+          subtotal_bruto: nextSub,
+          gran_total: Math.max(
+            0,
+            nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)
+          ),
+        };
+      }),
+    }));
+
+    inFlightMutationsRef.current += 1;
+    mutationChainRef.current = mutationChainRef.current.then(async () => {
+      try {
+        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+        const res = await sendComanderoOpSmart(lanConfig, 'APLICAR_RECARGO_MENU_DIA', {
+          orden_id: resolvedOrdId,
+          item_id: payload.itemId,
+          menu_group_id: payload.menuGroupId,
+          recargo,
+          surcharge_key: surchargeKey,
+          idempotency_key: surchargeKey,
+        });
+        if (!res.success) {
+          notify('err', res.error || 'No se pudo aplicar el recargo.');
+          void syncFromServer(false);
+        }
+      } finally {
+        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        scheduleQuickLanSync();
+      }
+    });
   };
 
   const handleAddProduct = (
@@ -620,12 +709,12 @@ export default function ComanderoMobileApp() {
     componentes?: ComponenteCompuestoElegido[],
     extraUnitPrice = 0,
     notas?: string
-  ) => {
+  ): string | void => {
     if ((prod.grupos_compuesto?.length || 0) > 0 && !componentes) {
       setCompoundTarget(prod);
       return;
     }
-    addProductDirect(prod, componentes, extraUnitPrice, notas);
+    return addProductDirect(prod, componentes, extraUnitPrice, notas);
   };
 
   const handleChangeQty = (item: PosOrdenItem, delta: number) => {
@@ -844,6 +933,7 @@ export default function ComanderoMobileApp() {
     setActiveOrdenId(null);
 
     if (itemsToPrint.length > 0) {
+      const groupedComanda = sortAndGroupMenuDelDiaItems(itemsToPrint);
       const ticket = formatThermalTicket({
         titulo: isResend ? 'REENVÍO COMANDA COCINA' : 'COMANDA COCINA',
         subtitulo: snapshotOrden.mesa_numero
@@ -856,20 +946,35 @@ export default function ComanderoMobileApp() {
         mesero: waiterName,
         canal: snapshotOrden.canal_venta,
         mesaNumero: snapshotOrden.mesa_numero,
-        items: itemsToPrint.map((it) => ({
+        items: groupedComanda.map(({ item: it }) => ({
           nombre: it.nombre_producto,
           cantidad: it.cantidad,
           precioUnitario: it.precio_unitario,
           subtotal: it.subtotal,
           notas: it.notas_comanda,
+          componentesCompuesto: it.componentes_compuesto,
         })),
         subtotal: itemsToPrint.reduce((a, b) => a + Number(b.subtotal || 0), 0),
         total: itemsToPrint.reduce((a, b) => a + Number(b.subtotal || 0), 0),
         footer: `Mesero: ${waiterName}`,
       });
-      void printComandaSmart(lanConfig, ticket, '', idMapRef.current[targetOrderId] || targetOrderId).catch(
-        () => {}
-      );
+      const currentCaja =
+        (state.cajasCatalogo || []).find((c) => c.id === lanConfig.boundCajaId) || null;
+      const resolvedCmdPrinter = resolvePrinterForAction({
+        purpose: 'COMANDA',
+        currentCaja,
+        cajasCatalogo: state.cajasCatalogo || [],
+        dispositivos: state.dispositivos || [],
+        fallbackConfig: DEFAULT_ELIANA_POS_CONFIG,
+      });
+      void printComandaSmart(
+        lanConfig,
+        ticket,
+        resolvedCmdPrinter.direccion || '',
+        idMapRef.current[targetOrderId] || targetOrderId,
+        'COCINA',
+        resolvedCmdPrinter.targetLanHost ? { overrideHostIp: resolvedCmdPrinter.targetLanHost } : undefined
+      ).catch(() => {});
     }
 
     inFlightMutationsRef.current += 1;
@@ -903,9 +1008,19 @@ export default function ComanderoMobileApp() {
 
     if (transportMode === 'LAN_CONNECTED') {
       const activos = (snapshotOrden.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
+      const groupedPrecuenta = sortAndGroupMenuDelDiaItems(activos);
       const waiterName = activeWaiter?.nombre_cajero || snapshotOrden.mesero_nombre || 'Mesero';
+      const currentCaja =
+        (state.cajasCatalogo || []).find((c) => c.id === lanConfig.boundCajaId) || null;
+      const resolvedPrinter = resolvePrinterForAction({
+        purpose: 'PRECUENTA',
+        currentCaja,
+        cajasCatalogo: state.cajasCatalogo || [],
+        dispositivos: state.dispositivos || [],
+        fallbackConfig: DEFAULT_ELIANA_POS_CONFIG,
+      });
       const ticket = formatThermalTicket({
-        titulo: 'PRECUENTA',
+        titulo: 'PREFACTURA',
         subtitulo: 'Documento informativo - No es factura',
         consecutivo: snapshotOrden.consecutivo,
         fecha: new Date().toLocaleString('es-CO'),
@@ -918,13 +1033,14 @@ export default function ComanderoMobileApp() {
         clienteTelefono: snapshotOrden.cliente_telefono,
         clienteDireccion: snapshotOrden.cliente_direccion,
         domiciliarioNombre: snapshotOrden.domiciliario_nombre,
-        items: activos.map((it) => ({
+        items: groupedPrecuenta.map(({ item: it }) => ({
           nombre: it.nombre_producto,
           cantidad: it.cantidad,
           precioUnitario: it.precio_unitario,
           subtotal: it.subtotal,
           tarifaImpoconsumo: it.tarifa_impuesto ?? 8,
           notas: it.notas_comanda,
+          componentesCompuesto: it.componentes_compuesto,
         })),
         subtotal: snapshotOrden.subtotal_bruto,
         descuento: snapshotOrden.descuento,
@@ -938,7 +1054,17 @@ export default function ComanderoMobileApp() {
         ),
         footer: `Solicitada desde ${lanConfig.boundCajaNombre || 'Comandero Móvil'}`,
       });
-      void printComandaSmart(lanConfig, ticket, '', resolvedOrdId, 'PRECUENTA').catch(() => {});
+      void printComandaSmart(
+        lanConfig,
+        ticket,
+        resolvedPrinter.direccion || '',
+        resolvedOrdId,
+        'PRECUENTA',
+        {
+          lanOnly: true,
+          ...(resolvedPrinter.targetLanHost ? { overrideHostIp: resolvedPrinter.targetLanHost } : {}),
+        }
+      ).catch(() => {});
     }
 
     inFlightMutationsRef.current += 1;
@@ -1164,6 +1290,7 @@ export default function ComanderoMobileApp() {
           )}
           onBackToTables={() => setActiveOrdenId(null)}
           onAddProduct={handleAddProduct}
+          onApplyMenuDiaSurcharge={handleApplyMenuDiaSurcharge}
           onChangeQty={(it, d) => void handleChangeQty(it, d)}
           onUpdateNote={(it, n) => void handleUpdateNote(it, n)}
           onRemoveItem={(it) => void handleRemoveItem(it)}

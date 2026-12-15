@@ -22,11 +22,14 @@ import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
 import {
   getPrincipioOptionsList,
   isPorcPrincipioProduct,
-  SIN_PRINCIPIO_VIRTUAL_ID,
-  SIN_PRINCIPIO_VIRTUAL_PRODUCT,
-  SIN_SOPA_VIRTUAL_ID,
-  type MenuDelDiaStep,
+  sortAndGroupMenuDelDiaItems,
 } from '@/lib/menuDelDiaClassifier';
+import {
+  formatMenuDiaNote,
+  useMenuDelDiaFlow,
+  type ApplyMenuDiaSurchargePayload,
+} from '@/hooks/pos/useMenuDelDiaFlow';
+import { loadCachedEmpresaConfig } from '@/lib/empresaConfig';
 import { formatMoney } from '@/lib/formatters';
 import type { PosMesa, PosOrden, PosOrdenItem, ProductoVenta } from '@/components/pos/types';
 
@@ -43,7 +46,8 @@ interface ComanderoOrderScreenProps {
     componentes?: import('@/components/pos/types').ComponenteCompuestoElegido[],
     extraUnitPrice?: number,
     notas?: string
-  ) => void;
+  ) => string | void;
+  onApplyMenuDiaSurcharge?: (payload: ApplyMenuDiaSurchargePayload) => void;
   onChangeQty: (item: PosOrdenItem, delta: number) => void;
   onUpdateNote: (item: PosOrdenItem, note: string) => void;
   onRemoveItem: (item: PosOrdenItem) => void;
@@ -77,6 +81,7 @@ export default function ComanderoOrderScreen({
   themeMode,
   onBackToTables,
   onAddProduct,
+  onApplyMenuDiaSurcharge,
   onChangeQty,
   onUpdateNote,
   onRemoveItem,
@@ -107,11 +112,7 @@ export default function ComanderoOrderScreen({
   const [tableActionMode, setTableActionMode] = useState<'MOVER' | 'UNIR' | null>(null);
   const [noteTarget, setNoteTarget] = useState<PosOrdenItem | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
-  const [menuDiaStep, setMenuDiaStep] = useState<MenuDelDiaStep>('PROTEINA');
-  const [principioUnfolded, setPrincipioUnfolded] = useState(false);
   const [showMobilePrincipioPicker, setShowMobilePrincipioPicker] = useState(false);
-  const [menuDiaCompleted, setMenuDiaCompleted] = useState<Partial<Record<MenuDelDiaStep, string>>>({});
-  const [menuDiaBanner, setMenuDiaBanner] = useState<string | null>(null);
   const [principioRev, setPrincipioRev] = useState(0);
 
   useEffect(() => {
@@ -120,71 +121,12 @@ export default function ComanderoOrderScreen({
     return () => window.removeEventListener('eliana-principios-updated', onUpdated);
   }, []);
 
+  const cachedEmpresa = useMemo(() => loadCachedEmpresaConfig(), [principioRev]);
+
   const principioOptions = useMemo(
     () => [...getPrincipioOptionsList(), 'Sin Principio'],
     [showMobilePrincipioPicker, principioRev]
   );
-
-  const handleMobileMenuDiaProduct = (p: ProductoVenta) => {
-    if (p.id === SIN_SOPA_VIRTUAL_ID || p.id === SIN_PRINCIPIO_VIRTUAL_ID) {
-      const label = p.id === SIN_PRINCIPIO_VIRTUAL_ID ? 'Sin Principio' : 'SIN SOPA';
-      const ultimo = itemsActivos[itemsActivos.length - 1];
-      if (ultimo) {
-        const prevN = (ultimo.notas_comanda || '').trim();
-        const nextN = prevN.toUpperCase().includes(label.toUpperCase())
-          ? prevN
-          : prevN
-            ? `${prevN} · ${label}`
-            : label;
-        onUpdateNote(ultimo, nextN);
-      }
-      if (p.id === SIN_PRINCIPIO_VIRTUAL_ID) {
-        setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: 'Sin Principio' }));
-        setMenuDiaStep('SOPA');
-      } else {
-        setMenuDiaBanner('Menú del Día armado (SIN SOPA · $0).');
-        setTimeout(() => setMenuDiaBanner(null), 2800);
-        setMenuDiaStep('PROTEINA');
-        setMenuDiaCompleted({});
-      }
-      return;
-    }
-    onAddProduct(p, [{ grupo: 'ORIGEN', opcion: 'MENU_DIA' }]);
-    setMenuDiaCompleted((prev) => ({ ...prev, [menuDiaStep]: p.nombre }));
-    if (menuDiaStep === 'PROTEINA') {
-      setPrincipioUnfolded(false);
-      setMenuDiaStep('PRINCIPIO');
-    } else if (menuDiaStep === 'PRINCIPIO') {
-      setPrincipioUnfolded(true);
-    } else {
-      setPrincipioUnfolded(false);
-      setMenuDiaBanner(`Menú del Día armado (+ ${p.nombre}).`);
-      setTimeout(() => setMenuDiaBanner(null), 2800);
-      setMenuDiaStep('PROTEINA');
-      setMenuDiaCompleted({});
-    }
-  };
-
-  const handleMobilePrincipioTag = (tag: string) => {
-    if (tag === 'Sin Principio') {
-      setPrincipioUnfolded(false);
-      handleMobileMenuDiaProduct(SIN_PRINCIPIO_VIRTUAL_PRODUCT);
-      return;
-    }
-    const ultimo =
-      [...itemsActivos]
-        .reverse()
-        .find((it) => it.estado_comanda === 'PENDIENTE' && it.nombre_producto.toLowerCase().includes('principio')) ||
-      itemsActivos[itemsActivos.length - 1];
-    if (ultimo) {
-      const prevN = (ultimo.notas_comanda || '').trim();
-      const nextN = prevN ? `${prevN} · Principio: ${tag}` : `Principio: ${tag}`;
-      onUpdateNote(ultimo, nextN);
-    }
-    setPrincipioUnfolded(false);
-    setMenuDiaCompleted((prev) => ({ ...prev, PRINCIPIO: tag }));
-    setMenuDiaStep('SOPA');
-  };
 
   const itemsActivos = useMemo(
     () => (orden.items || []).filter((it) => it.estado_comanda !== 'ANULADO'),
@@ -200,6 +142,53 @@ export default function ComanderoOrderScreen({
     () => itemsActivos.filter((it) => it.estado_comanda !== 'PENDIENTE'),
     [itemsActivos]
   );
+
+  const groupedPendientes = useMemo(
+    () => sortAndGroupMenuDelDiaItems(itemsPendientes),
+    [itemsPendientes]
+  );
+
+  const groupedComandados = useMemo(
+    () => sortAndGroupMenuDelDiaItems(itemsComandados),
+    [itemsComandados]
+  );
+
+  const {
+    menuDiaStep,
+    setMenuDiaStep,
+    menuDiaPrincipioUnfolded,
+    setMenuDiaPrincipioUnfolded,
+    menuDiaCompleted,
+    menuDiaBanner,
+    handlePickMenuDiaProduct,
+    handlePickPrincipioTag,
+    handleResetMenuDia,
+  } = useMenuDelDiaFlow({
+    productos,
+    captureInput: '',
+    opcionesPrincipioMenu: cachedEmpresa.opciones_principio_menu,
+    opcionesPrincipioDetalleMenu: cachedEmpresa.opciones_principio_detalles,
+    opcionesSopaMenu: cachedEmpresa.opciones_sopa_menu,
+    itemsActivos,
+    ordenActivaId: orden.id,
+    onAppendMenuProduct: (prod, meta) =>
+      onAddProduct(prod, [
+        { grupo: 'ORIGEN', opcion: 'MENU_DIA' },
+        { grupo: 'MENU_GRUPO', opcion: meta.menuGroupId },
+        { grupo: 'MENU_ROL', opcion: meta.menuRole },
+      ]),
+    onAddSurchargeToMenuProteina: onApplyMenuDiaSurcharge,
+    onAppendNoteToItem: ({ itemId, noteFragment }) => {
+      const target = itemsActivos.find((it) => it.id === itemId);
+      if (!target) return;
+      const nextNote = formatMenuDiaNote(target.notas_comanda, noteFragment);
+      if (nextNote !== (target.notas_comanda || '').trim()) {
+        onUpdateNote(target, nextNote);
+      }
+    },
+    onClearCaptureAndFocus: () => {},
+    onFocusCapture: () => {},
+  });
 
   const categorias = useMemo(() => {
     const set = new Set<string>(['TODAS', 'MENÚ DEL DÍA']);
@@ -303,7 +292,7 @@ export default function ComanderoOrderScreen({
             }}
             className="h-7 px-2.5 bg-blue-600 text-white font-mono text-[10px] font-bold uppercase shrink-0 cursor-pointer disabled:opacity-40"
           >
-            Precuenta
+            Prefactura
           </button>
         </div>
       )}
@@ -349,7 +338,7 @@ export default function ComanderoOrderScreen({
             className={`h-9 px-3 border ${t.secondaryBtn} font-mono text-[10px] font-bold uppercase flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40 cursor-pointer`}
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Imprimir Precuenta</span>
+            <span>Imprimir Prefactura</span>
           </button>
           {!isForeignOrder && (onCancelUncommandedOrder || onCancelCommandedOrder) && (
             <button
@@ -450,26 +439,24 @@ export default function ComanderoOrderScreen({
             isDark={t.isDark}
             step={menuDiaStep}
             onStepChange={(nextStep) => {
-              if (nextStep !== 'PRINCIPIO') setPrincipioUnfolded(false);
+              if (nextStep !== 'PRINCIPIO') setMenuDiaPrincipioUnfolded(false);
               setMenuDiaStep(nextStep);
             }}
-            principioUnfolded={principioUnfolded}
-            onPrincipioUnfoldedChange={setPrincipioUnfolded}
+            principioUnfolded={menuDiaPrincipioUnfolded}
+            onPrincipioUnfoldedChange={setMenuDiaPrincipioUnfolded}
             completedSteps={menuDiaCompleted}
             completedBanner={menuDiaBanner}
-            onReset={() => {
-              setMenuDiaStep('PROTEINA');
-              setPrincipioUnfolded(false);
-              setMenuDiaCompleted({});
-              setMenuDiaBanner(null);
-            }}
+            opcionesPrincipio={cachedEmpresa.opciones_principio_menu}
+            opcionesPrincipioDetalle={cachedEmpresa.opciones_principio_detalles}
+            opcionesSopa={cachedEmpresa.opciones_sopa_menu}
+            onReset={handleResetMenuDia}
             onSelectProduct={(p) => {
               if (isForeignOrder) return;
-              handleMobileMenuDiaProduct(p);
+              handlePickMenuDiaProduct(p);
             }}
             onSelectPrincipioTag={(tag) => {
               if (isForeignOrder) return;
-              handleMobilePrincipioTag(tag);
+              handlePickPrincipioTag(tag);
             }}
           />
         </div>
@@ -626,8 +613,13 @@ export default function ComanderoOrderScreen({
                       Por enviar a cocina ({itemsPendientes.length})
                     </div>
                   )}
-                  {itemsPendientes.map((it) => (
+                  {groupedPendientes.map(({ item: it, isMenuDia, isGroupHeader, menuSequence }) => (
                     <div key={it.id} className={`p-3.5 space-y-2 ${t.surface}`}>
+                      {isMenuDia && isGroupHeader && menuSequence && (
+                        <div className="font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-blue-500">
+                          Menú #{menuSequence}
+                        </div>
+                      )}
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className={`font-bold text-sm ${t.text}`}>{it.nombre_producto}</div>
@@ -691,9 +683,14 @@ export default function ComanderoOrderScreen({
                       Ya comandados en cocina ({itemsComandados.length})
                     </div>
                   )}
-                  {itemsComandados.map((it) => (
+                  {groupedComandados.map(({ item: it, isMenuDia, isGroupHeader, menuSequence }) => (
                     <div key={it.id} className={`px-4 py-2.5 flex items-center justify-between gap-2 ${t.panel}`}>
                       <div className="min-w-0">
+                        {isMenuDia && isGroupHeader && menuSequence && (
+                          <div className="font-mono text-[9px] font-bold uppercase tracking-[0.08em] text-blue-500">
+                            Menú #{menuSequence}
+                          </div>
+                        )}
                         <div className={`text-xs font-bold ${t.text} truncate`}>
                           {it.cantidad}x {it.nombre_producto}
                         </div>
@@ -724,7 +721,7 @@ export default function ComanderoOrderScreen({
                 className={`h-11 px-3 border ${t.secondaryBtn} font-mono text-xs font-bold uppercase flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer`}
               >
                 <Printer className="w-4 h-4" />
-                <span>Precuenta</span>
+                <span>Prefactura</span>
               </button>
               {!isForeignOrder && (
                 <button
@@ -850,7 +847,7 @@ export default function ComanderoOrderScreen({
                     key={tag}
                     type="button"
                     onClick={() => {
-                      handleMobilePrincipioTag(tag);
+                      handlePickPrincipioTag(tag);
                       setShowMobilePrincipioPicker(false);
                     }}
                     className={`p-3 border text-left font-bold text-xs cursor-pointer ${

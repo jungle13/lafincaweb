@@ -37,7 +37,9 @@ export default function PosTerminalSettingsModal({
   onSave,
   onClose,
 }: PosTerminalSettingsModalProps) {
-  const [tab, setTab] = useState<'NEGOCIO' | 'RED_LAN' | 'HARDWARE'>('NEGOCIO');
+  const [tab, setTab] = useState<'NEGOCIO' | 'RED_LAN' | 'HARDWARE'>(() =>
+    config.rolTerminal === 'COMANDERO' ? 'RED_LAN' : 'NEGOCIO'
+  );
   const [draft, setDraft] = useState<ElianaPosConfig>(() => {
     const cachedEmp = loadCachedEmpresaConfig();
     const initialPrincipios =
@@ -235,7 +237,9 @@ export default function PosTerminalSettingsModal({
         <div className="px-6 py-2.5 bg-zinc-50 border-b border-zinc-200 shrink-0">
           <div className="flex gap-2 max-w-4xl">
             {[
-              { id: 'NEGOCIO' as const, label: '1. Giro e Identidad', icon: Store },
+              ...(draft.rolTerminal === 'COMANDERO'
+                ? []
+                : [{ id: 'NEGOCIO' as const, label: '1. Giro e Identidad', icon: Store }]),
               { id: 'RED_LAN' as const, label: '2. Esta Terminal y Red', icon: Network },
               { id: 'HARDWARE' as const, label: '3. Impresoras, Cajones y Gramera', icon: Cpu },
             ].map((t) => {
@@ -776,48 +780,53 @@ export default function PosTerminalSettingsModal({
                 setSaveErrorMsg(null);
                 setSavingSettings(true);
                 try {
-                  const finalPrincipios = mergePrincipioTags(
-                    draft.opcionesPrincipioMenu || [],
-                    nuevoPrincipioInput
-                  );
+                  const isComanderoTerminal = draft.rolTerminal === 'COMANDERO';
+                  const finalPrincipios = isComanderoTerminal
+                    ? draft.opcionesPrincipioMenu || DEFAULT_OPCIONES_PRINCIPIO_MENU
+                    : mergePrincipioTags(
+                        draft.opcionesPrincipioMenu || [],
+                        nuevoPrincipioInput
+                      );
                   const nextDraft: ElianaPosConfig = {
                     ...draft,
                     opcionesPrincipioMenu:
                       finalPrincipios.length > 0 ? finalPrincipios : DEFAULT_OPCIONES_PRINCIPIO_MENU,
                   };
                   void syncLanNodeConfigToRust(nextDraft);
-                  const cachedEmp = loadCachedEmpresaConfig();
-                  const mergedEmp = saveCachedEmpresaConfig({
-                    ...cachedEmp,
-                    nombre_comercial: nextDraft.nombreComercial,
-                    nit: nextDraft.nit,
-                    direccion: nextDraft.direccion,
-                    telefono: nextDraft.telefono,
-                    lema_fiscal: nextDraft.subtituloComercial,
-                    mensaje_pie_ticket: nextDraft.mensajePieTicket,
-                    impuesto_nombre: nextDraft.nombreImpuesto,
-                    impuesto_pct: nextDraft.porcentajeImpuesto,
-                    giro_negocio: nextDraft.giro,
-                    opciones_principio_menu: nextDraft.opcionesPrincipioMenu,
-                  });
-                  try {
-                    const res = await posFetch('/api/empresa', {
-                      method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(mergedEmp),
-                      timeoutMs: 5000,
+                  if (!isComanderoTerminal) {
+                    const cachedEmp = loadCachedEmpresaConfig();
+                    const mergedEmp = saveCachedEmpresaConfig({
+                      ...cachedEmp,
+                      nombre_comercial: nextDraft.nombreComercial,
+                      nit: nextDraft.nit,
+                      direccion: nextDraft.direccion,
+                      telefono: nextDraft.telefono,
+                      lema_fiscal: nextDraft.subtituloComercial,
+                      mensaje_pie_ticket: nextDraft.mensajePieTicket,
+                      impuesto_nombre: nextDraft.nombreImpuesto,
+                      impuesto_pct: nextDraft.porcentajeImpuesto,
+                      giro_negocio: nextDraft.giro,
+                      opciones_principio_menu: nextDraft.opcionesPrincipioMenu,
                     });
-                    if (res.ok) {
-                      const json = await res.json();
-                      if (json?.empresa) {
-                        saveCachedEmpresaConfig(json.empresa);
+                    try {
+                      const res = await posFetch('/api/empresa', {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(mergedEmp),
+                        timeoutMs: 5000,
+                      });
+                      if (res.ok) {
+                        const json = await res.json();
+                        if (json?.empresa) {
+                          saveCachedEmpresaConfig(json.empresa);
+                        }
                       }
+                    } catch {
+                      // Fallback offline: se conserva en localStorage
                     }
-                  } catch {
-                    // Fallback offline: se conserva en localStorage
-                  }
-                  if (typeof window !== 'undefined') {
-                    window.dispatchEvent(new Event('eliana-principios-updated'));
+                    if (typeof window !== 'undefined') {
+                      window.dispatchEvent(new Event('eliana-principios-updated'));
+                    }
                   }
                   onSave(nextDraft);
                   onClose();

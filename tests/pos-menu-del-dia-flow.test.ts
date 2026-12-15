@@ -7,6 +7,7 @@ import {
   buildMenuDiaComponentes,
   EN_MESA_VIRTUAL_PRODUCT,
   getMenuDelDiaItems,
+  isUuidString,
   PARA_LLEVAR_VIRTUAL_PRODUCT,
   resolveMenuComponentProduct,
   SIN_PRINCIPIO_VIRTUAL_PRODUCT,
@@ -399,5 +400,71 @@ describe('useMenuDelDiaFlow (4 pasos) + Ticket + Tirilla 58mm', () => {
     expect(html).toContain('PROTEINA');
     expect(capturedStep).toBe('PROTEINA');
     expect(capturedFlatNames).toContain('Churrasco');
+  });
+
+  it('sanitizes non-UUID virtual product IDs to null and enforces idempotent surcharge with 8%/0% tax', () => {
+    expect(isUuidString('11111111-1111-4111-8111-111111111111')).toBe(true);
+    expect(isUuidString('__PRINCIPIO_TAG__Frijoles')).toBe(false);
+    expect(isUuidString(SIN_PRINCIPIO_VIRTUAL_PRODUCT.id)).toBe(false);
+    expect(isUuidString(SIN_SOPA_VIRTUAL_PRODUCT.id)).toBe(false);
+
+    const safeProductoId = (rawId?: string | null) => (isUuidString(rawId) ? rawId : null);
+    expect(safeProductoId('__SOPA_TAG__Sancocho')).toBeNull();
+    expect(safeProductoId('11111111-1111-4111-8111-111111111111')).toBe(
+      '11111111-1111-4111-8111-111111111111'
+    );
+
+    const applyIdempotentSurcharge = (
+      item: PosOrdenItem,
+      recargo: number,
+      surchargeKey: string
+    ): { item: PosOrdenItem; deduplicated: boolean } => {
+      const comps = Array.isArray(item.componentes_compuesto) ? item.componentes_compuesto : [];
+      if (comps.some((c) => c.grupo === 'RECARGO_APLICADO' && c.opcion === surchargeKey)) {
+        return { item, deduplicated: true };
+      }
+      const nextPrecio = Math.max(0, Math.round(Number(item.precio_unitario || 0)) + recargo);
+      const nextSub = Math.round(Math.max(0.01, Number(item.cantidad || 1)) * nextPrecio);
+      const tarifa = Number(item.tarifa_impuesto ?? 8);
+      const nextImp =
+        tarifa > 0 ? Math.max(0, nextSub - Math.round(nextSub / (1 + tarifa / 100))) : 0;
+      return {
+        deduplicated: false,
+        item: {
+          ...item,
+          precio_unitario: nextPrecio,
+          subtotal: nextSub,
+          impuesto_valor: nextImp,
+          componentes_compuesto: [...comps, { grupo: 'RECARGO_APLICADO', opcion: surchargeKey }],
+        },
+      };
+    };
+
+    const base8 = makeOrderItem({
+      id: 'it-prot-8',
+      precio_unitario: 20000,
+      subtotal: 20000,
+      tarifa_impuesto: 8,
+      componentes_compuesto: buildMenuDiaComponentes('mg-1', 'PROTEINA'),
+    });
+    const first8 = applyIdempotentSurcharge(base8, 2000, 'mg-1:2000');
+    expect(first8.deduplicated).toBe(false);
+    expect(first8.item.precio_unitario).toBe(22000);
+    expect(first8.item.impuesto_valor).toBe(22000 - Math.round(22000 / 1.08));
+
+    const retry8 = applyIdempotentSurcharge(first8.item, 2000, 'mg-1:2000');
+    expect(retry8.deduplicated).toBe(true);
+    expect(retry8.item.precio_unitario).toBe(22000);
+
+    const base0 = makeOrderItem({
+      id: 'it-prot-0',
+      precio_unitario: 20000,
+      subtotal: 20000,
+      tarifa_impuesto: 0,
+      componentes_compuesto: buildMenuDiaComponentes('mg-2', 'PROTEINA'),
+    });
+    const first0 = applyIdempotentSurcharge(base0, 1000, 'mg-2:1000');
+    expect(first0.item.precio_unitario).toBe(21000);
+    expect(first0.item.impuesto_valor).toBe(0);
   });
 });

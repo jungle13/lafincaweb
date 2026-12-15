@@ -22,7 +22,7 @@ import {
   type AppendMenuDiaNotePayload,
   type ApplyMenuDiaSurchargePayload,
 } from '@/hooks/pos/useMenuDelDiaFlow';
-import { extractMenuDiaMeta, isUuidString } from '@/lib/menuDelDiaClassifier';
+import { extractMenuDiaMeta, isUuidString, sortAndGroupMenuDelDiaItems } from '@/lib/menuDelDiaClassifier';
 import type {
   ComponenteCompuestoElegido,
   PosCategoria,
@@ -1202,8 +1202,9 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         it.estado_comanda === 'ANULADO' &&
         (Boolean(it.comandado_at) || it.estado_kds === 'CANCELADO')
     );
+    const groupedActivos = sortAndGroupMenuDelDiaItems(itemsActivos);
     const precuentaItems = [
-      ...itemsActivos.map((it) => ({
+      ...groupedActivos.map(({ item: it }) => ({
         nombre: it.nombre_producto,
         cantidad: it.cantidad,
         precioUnitario: it.precio_unitario,
@@ -1241,9 +1242,15 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           domiciliarioNombre: snapshotOrden.domiciliario_nombre,
           items: precuentaItems,
           subtotal: snapshotOrden.subtotal_bruto,
+          descuento: snapshotOrden.descuento,
           propina: 0,
           costoDomicilio: snapshotOrden.costo_domicilio,
-          total: snapshotOrden.subtotal_bruto + Number(snapshotOrden.costo_domicilio || 0),
+          total: Math.max(
+            0,
+            Number(snapshotOrden.subtotal_bruto || 0) -
+              Number(snapshotOrden.descuento || 0) +
+              Number(snapshotOrden.costo_domicilio || 0)
+          ),
         },
         'PRECUENTA'
       )

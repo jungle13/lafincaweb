@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
 const DEFAULT_GITHUB_APK_URL =
-  'https://github.com/jungle13/lafincaweb/releases/latest/download/eliana-comandero.apk';
+  'https://github.com/jungle13/lafincaweb/releases/download/comandero-apk-latest/ELIANA-Comandero.apk';
 
 export async function GET() {
   const localApkPath = path.join(process.cwd(), 'public', 'downloads', 'eliana-comandero-latest.apk');
