@@ -73,6 +73,14 @@ export interface UsePosKeyboardNavigationContext {
   menuDiaStep: MenuDelDiaStep;
   setMenuDiaStep: React.Dispatch<React.SetStateAction<MenuDelDiaStep>>;
   menuDiaFlatItems: ProductoVenta[];
+  isGroupComposerStepMode?: boolean;
+  groupStepIds?: string[];
+  activeGroupStepId?: string | null;
+  onGroupStepChange?: (stepId: string) => void;
+  groupGridLength?: number;
+  onPickGroupGridIndex?: (idx: number) => void;
+  hasOpenGroupProduct?: boolean;
+  onBackToGroupsRoot?: () => void;
   zonasDisponibles: string[];
   zonaFiltro: string;
   setZonaFiltro: React.Dispatch<React.SetStateAction<string>>;
@@ -770,8 +778,13 @@ export function createPosKeyDownHandler(
     const gridCols = typeof window !== 'undefined' && window.innerWidth >= 1280 ? 3 : 2;
     const catIdx = Math.max(0, ctx.categoriasProductos.indexOf(ctx.catFiltro));
     const isMenuDia = ctx.catFiltro === 'MENÚ DEL DÍA';
-    const activeGridItems = isMenuDia ? ctx.menuDiaFlatItems : ctx.productosFiltrados;
-    const activeGridRefs = isMenuDia ? ctx.menuDiaCardRefs : ctx.productCardRefs;
+    const isDynamicGroupView = Boolean(ctx.isGroupComposerStepMode);
+    const activeGridCount = isDynamicGroupView
+      ? (ctx.groupGridLength ?? 0)
+      : isMenuDia
+        ? ctx.menuDiaFlatItems.length
+        : ctx.productosFiltrados.length;
+    const activeGridRefs = isDynamicGroupView || isMenuDia ? ctx.menuDiaCardRefs : ctx.productCardRefs;
 
     // Esc en buscador inteligente (cuando panel derecho está oculto) limpia sugerencias
     if (e.key === 'Escape' && !ctx.touchMode && ctx.captureInput.trim()) {
@@ -781,8 +794,19 @@ export function createPosKeyDownHandler(
       return;
     }
 
-    // Esc en MENÚ DEL DÍA limpia filtro y regresa a la categoría TODAS
-    if (e.key === 'Escape' && isMenuDia) {
+    // Esc dentro de un plato de GRUPOS regresa a la grilla de GRUPOS
+    if (e.key === 'Escape' && ctx.catFiltro === 'GRUPOS' && ctx.hasOpenGroupProduct && ctx.onBackToGroupsRoot) {
+      e.preventDefault();
+      ctx.captureInputRef.current?.blur();
+      ctx.setCaptureInput('');
+      ctx.onBackToGroupsRoot();
+      setters.setFocusedProductIndex(0);
+      setters.setNavZone('PRODUCTS');
+      return;
+    }
+
+    // Esc en MENÚ DEL DÍA o GRUPOS raíz limpia filtro y regresa a la categoría TODAS
+    if (e.key === 'Escape' && (isMenuDia || ctx.catFiltro === 'GRUPOS')) {
       e.preventDefault();
       ctx.captureInputRef.current?.blur();
       ctx.setCaptureInput('');
@@ -865,9 +889,9 @@ export function createPosKeyDownHandler(
       }
     }
 
-    // Enter en pasos de MENÚ DEL DÍA baja directo a las sugerencias del paso actual
-    if (e.key === 'Enter' && cur.navZone === 'MENU_STEPS' && isMenuDia) {
-      if (ctx.menuDiaFlatItems.length > 0) {
+    // Enter en pasos de MENÚ DEL DÍA / GRUPOS baja directo a las sugerencias del paso actual
+    if (e.key === 'Enter' && cur.navZone === 'MENU_STEPS' && (isDynamicGroupView || isMenuDia)) {
+      if (activeGridCount > 0) {
         e.preventDefault();
         setters.setFocusedProductIndex(0);
         setters.setNavZone('PRODUCTS');
@@ -878,6 +902,14 @@ export function createPosKeyDownHandler(
 
     // Enter en grilla derecha de productos agrega el producto enfocado
     if (e.key === 'Enter' && cur.navZone === 'PRODUCTS') {
+      if (isDynamicGroupView && ctx.onPickGroupGridIndex) {
+        if (cur.focusedProductIndex < activeGridCount) {
+          e.preventDefault();
+          ctx.onPickGroupGridIndex(cur.focusedProductIndex);
+        }
+        return;
+      }
+      const activeGridItems = isMenuDia ? ctx.menuDiaFlatItems : ctx.productosFiltrados;
       const prod = activeGridItems[cur.focusedProductIndex];
       if (prod) {
         e.preventDefault();
@@ -922,6 +954,14 @@ export function createPosKeyDownHandler(
         ctx.categoryBtnRefs.current[nextCatIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
         return;
       }
+      if (cur.navZone === 'MENU_STEPS' && isDynamicGroupView && ctx.groupStepIds && ctx.groupStepIds.length > 0 && ctx.onGroupStepChange) {
+        e.preventDefault();
+        const stepIdx = ctx.groupStepIds.indexOf(ctx.activeGroupStepId || '');
+        const nextStepIdx = Math.min(ctx.groupStepIds.length - 1, Math.max(0, stepIdx) + 1);
+        ctx.onGroupStepChange(ctx.groupStepIds[nextStepIdx]);
+        setters.setFocusedProductIndex(0);
+        return;
+      }
       if (cur.navZone === 'MENU_STEPS' && isMenuDia) {
         e.preventDefault();
         const stepIdx = MENU_DEL_DIA_STEPS.findIndex((s) => s.id === ctx.menuDiaStep);
@@ -930,9 +970,9 @@ export function createPosKeyDownHandler(
         setters.setFocusedProductIndex(0);
         return;
       }
-      if (cur.navZone === 'PRODUCTS' && activeGridItems.length > 0) {
+      if (cur.navZone === 'PRODUCTS' && activeGridCount > 0) {
         e.preventDefault();
-        const nextIdx = Math.min(activeGridItems.length - 1, cur.focusedProductIndex + 1);
+        const nextIdx = Math.min(activeGridCount - 1, cur.focusedProductIndex + 1);
         setters.setFocusedProductIndex(nextIdx);
         activeGridRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
         return;
@@ -965,6 +1005,22 @@ export function createPosKeyDownHandler(
           ctx.setCatFiltro(ctx.categoriasProductos[prevCatIdx]);
           setters.setFocusedProductIndex(0);
           ctx.categoryBtnRefs.current[prevCatIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+        } else if (ctx.itemsActivos.length > 0) {
+          const targetId = ctx.itemsActivos.some((i) => i.id === ctx.selectedItemId)
+            ? ctx.selectedItemId!
+            : ctx.itemsActivos[0].id;
+          ctx.setSelectedItemId(targetId);
+          setters.setNavZone('TICKET');
+          ctx.ticketRowRefs.current[targetId]?.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+      if (cur.navZone === 'MENU_STEPS' && isDynamicGroupView && ctx.groupStepIds && ctx.groupStepIds.length > 0 && ctx.onGroupStepChange) {
+        e.preventDefault();
+        const stepIdx = ctx.groupStepIds.indexOf(ctx.activeGroupStepId || '');
+        if (stepIdx > 0) {
+          ctx.onGroupStepChange(ctx.groupStepIds[stepIdx - 1]);
+          setters.setFocusedProductIndex(0);
         } else if (ctx.itemsActivos.length > 0) {
           const targetId = ctx.itemsActivos.some((i) => i.id === ctx.selectedItemId)
             ? ctx.selectedItemId!
@@ -1028,6 +1084,18 @@ export function createPosKeyDownHandler(
         }
       }
       if ((cur.navZone === 'SEARCH' || cur.navZone === 'CATEGORIES') && ctx.touchMode) {
+        if (isDynamicGroupView) {
+          e.preventDefault();
+          ctx.captureInputRef.current?.blur();
+          if (ctx.captureInput.trim() && activeGridCount > 0) {
+            setters.setFocusedProductIndex(0);
+            setters.setNavZone('PRODUCTS');
+            ctx.menuDiaCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
+          } else {
+            setters.setNavZone('MENU_STEPS');
+          }
+          return;
+        }
         if (isMenuDia) {
           e.preventDefault();
           ctx.captureInputRef.current?.blur();
@@ -1049,16 +1117,16 @@ export function createPosKeyDownHandler(
           return;
         }
       }
-      if (cur.navZone === 'MENU_STEPS' && isMenuDia && ctx.menuDiaFlatItems.length > 0) {
+      if (cur.navZone === 'MENU_STEPS' && (isDynamicGroupView || isMenuDia) && activeGridCount > 0) {
         e.preventDefault();
         setters.setFocusedProductIndex(0);
         setters.setNavZone('PRODUCTS');
         ctx.menuDiaCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
         return;
       }
-      if (cur.navZone === 'PRODUCTS' && activeGridItems.length > 0) {
+      if (cur.navZone === 'PRODUCTS' && activeGridCount > 0) {
         e.preventDefault();
-        const nextIdx = Math.min(activeGridItems.length - 1, cur.focusedProductIndex + gridCols);
+        const nextIdx = Math.min(activeGridCount - 1, cur.focusedProductIndex + gridCols);
         setters.setFocusedProductIndex(nextIdx);
         activeGridRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
         return;
@@ -1083,7 +1151,7 @@ export function createPosKeyDownHandler(
       if (cur.navZone === 'PRODUCTS') {
         e.preventDefault();
         if (cur.focusedProductIndex < gridCols) {
-          if (isMenuDia) {
+          if (isDynamicGroupView || isMenuDia) {
             setters.setNavZone('MENU_STEPS');
           } else {
             setters.setNavZone('CATEGORIES');
@@ -1096,7 +1164,7 @@ export function createPosKeyDownHandler(
         }
         return;
       }
-      if (cur.navZone === 'MENU_STEPS' && isMenuDia) {
+      if (cur.navZone === 'MENU_STEPS' && (isDynamicGroupView || isMenuDia)) {
         e.preventDefault();
         setters.setNavZone('CATEGORIES');
         ctx.categoryBtnRefs.current[catIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
@@ -1158,15 +1226,22 @@ export function usePosKeyboardNavigation(context: UsePosKeyboardNavigationContex
   };
 
   useEffect(() => {
-    const activeLen =
-      context.catFiltro === 'MENÚ DEL DÍA'
+    const activeLen = context.isGroupComposerStepMode
+      ? (context.groupGridLength ?? 0)
+      : context.catFiltro === 'MENÚ DEL DÍA'
         ? context.menuDiaFlatItems.length
         : context.productosFiltrados.length;
     setFocusedProductIndex((prev) => {
       if (activeLen === 0) return 0;
       return Math.min(prev, activeLen - 1);
     });
-  }, [context.catFiltro, context.menuDiaFlatItems.length, context.productosFiltrados.length]);
+  }, [
+    context.catFiltro,
+    context.isGroupComposerStepMode,
+    context.groupGridLength,
+    context.menuDiaFlatItems.length,
+    context.productosFiltrados.length,
+  ]);
 
   useEffect(() => {
     if (context.itemsActivos.length === 0 && navZone === 'TICKET') {

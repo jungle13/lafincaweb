@@ -96,7 +96,23 @@ import {
 } from '@/lib/posApiClient';
 import PosBusyIndicator from '@/components/ui/PosBusyIndicator';
 import PosTableTransferModal from '@/components/pos/PosTableTransferModal';
-import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
+import {
+  applyComposerBatchEnqueue,
+  applyComposerOptionPick,
+  computeGroupInstancePricing,
+  createInitialGroupComposerState,
+  deserializeGroupInstanceFromItem,
+  findIncompletePendingGroupInstances,
+  focusGroupInstanceFromTicket,
+  getPrincipalGroup,
+  getSortedGroups,
+  parseSearchShortcut,
+  promoteIncompleteGroupInstancesToComplete,
+  selectComposerCategoryStep,
+  serializeGroupInstanceComponentes,
+  type GroupComposerState,
+  type GroupSelectionEntry,
+} from '@/lib/posGroupComposerEngine';
 import {
   formatOrdenMesasLabel,
   getOrdenMesaNumeros,
@@ -176,6 +192,8 @@ import type {
   PosOrden,
   PosOrdenItem,
   PosOrdenPago,
+  PosProductoGrupo,
+  PosProductoGrupoOpcion,
   PosTab,
   ProductoVenta,
   ResumenTurnoCaja,
@@ -322,6 +340,7 @@ export default function PosAppShell({
   const inFlightActionKeysRef = useRef<Set<string>>(new Set());
   const inFlightOrderIdsRef = useRef<Set<string>>(new Set());
   const lanVersionRef = useRef<number>(1);
+  const lastCatalogVersionRef = useRef<string | null>(null);
   const serverCursorRef = useRef<string | null>(null);
   const cloudFailureStreakRef = useRef(0);
   const lastLanHealAtRef = useRef(0);
@@ -333,6 +352,14 @@ export default function PosAppShell({
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [captureInput, setCaptureInput] = useState('');
   const [catFiltro, setCatFiltro] = useState('TODAS');
+  const [composerState, setComposerState] = useState<GroupComposerState>(() =>
+    createInitialGroupComposerState('TODAS')
+  );
+  const [incompleteGroupPrompt, setIncompleteGroupPrompt] = useState<{
+    count: number;
+    action: 'COMANDAR' | 'COBRAR';
+    firstInstanceId: string | null;
+  } | null>(null);
   const menuDiaCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [mobilePosPane, setMobilePosPane] = useState<'CATALOG' | 'TICKET'>('CATALOG');
   const [showMobileTicketActions, setShowMobileTicketActions] = useState(false);
@@ -516,11 +543,16 @@ export default function PosAppShell({
     const onMenuOptionsUpdated = () => {
       setPosConfig(loadElianaPosConfig());
     };
+    const onGruposUpdated = () => {
+      void fetchPosStateRef.current?.('full');
+    };
     window.addEventListener('eliana-principios-updated', onMenuOptionsUpdated);
+    window.addEventListener('eliana-grupos-updated', onGruposUpdated);
 
     return () => {
       active = false;
       window.removeEventListener('eliana-principios-updated', onMenuOptionsUpdated);
+      window.removeEventListener('eliana-grupos-updated', onGruposUpdated);
     };
   }, [setPosConfig]);
 
@@ -565,7 +597,29 @@ export default function PosAppShell({
         );
       }
     }
-    if (Array.isArray(data.productos)) setProductos(data.productos as ProductoVenta[]);
+    const incomingCatalogVer =
+      typeof data.catalogVersion === 'string' && data.catalogVersion
+        ? data.catalogVersion
+        : typeof data.catalog_version === 'string' && data.catalog_version
+          ? data.catalog_version
+          : null;
+    if (Array.isArray(data.productos)) {
+      setProductos(data.productos as ProductoVenta[]);
+      if (incomingCatalogVer) {
+        lastCatalogVersionRef.current = incomingCatalogVer;
+      }
+    } else if (
+      incomingCatalogVer &&
+      lastCatalogVersionRef.current &&
+      incomingCatalogVer !== lastCatalogVersionRef.current
+    ) {
+      lastCatalogVersionRef.current = incomingCatalogVer;
+      setTimeout(() => {
+        void fetchPosStateRef.current?.('full');
+      }, 0);
+    } else if (incomingCatalogVer && !lastCatalogVersionRef.current) {
+      lastCatalogVersionRef.current = incomingCatalogVer;
+    }
     setSesionActiva((data.sesionActiva as SesionCaja) || null);
     if (Array.isArray(data.sesionesHoy)) setSesionesHoy(data.sesionesHoy as SesionCajaResumenHoy[]);
     else if (Array.isArray(data.sesiones)) setSesionesHoy(data.sesiones as SesionCajaResumenHoy[]);
@@ -1226,27 +1280,27 @@ export default function PosAppShell({
     }
   }, [itemsActivos, selectedItemId]);
 
-  const categoriasProductos = useMemo(() => {
-    const activeCatsInProducts = new Set(
-      productos.map((p) => String(p.categoria || 'General').trim().toUpperCase())
-    );
-    const cats = new Set<string>();
-    if (categorias.length > 0) {
-      categorias
-        .filter(
-          (c) =>
-            c.activa !== false &&
-            c.nombre &&
-            c.nombre.toUpperCase() !== 'MENU DEL DIA' &&
-            c.nombre.toUpperCase() !== 'MENÚ DEL DÍA' &&
-            activeCatsInProducts.has(c.nombre.trim().toUpperCase())
-        )
-        .forEach((c) => cats.add(c.nombre));
-    } else {
-      productos.forEach((p) => cats.add(p.categoria || 'General'));
-    }
-    return ['TODAS', 'MENÚ DEL DÍA', ...Array.from(cats)];
-  }, [categorias, productos]);
+  const categoriasProductos = useMemo(() => ['TODAS', 'MENÚ DEL DÍA', 'GRUPOS'], []);
+
+  const catalogById = useMemo(() => {
+    const map = new Map<string, ProductoVenta>();
+    for (const p of productos) map.set(p.id, p);
+    return map;
+  }, [productos]);
+
+  const menuDiaRootProduct = useMemo(
+    () => productos.find((p) => p.es_grupo_menu_dia) ?? null,
+    [productos]
+  );
+
+  const groupParentProducts = useMemo(() => {
+    const q = captureInput.trim().toLowerCase();
+    return productos.filter((p) => {
+      if (!p.es_compuesto || p.es_grupo_menu_dia) return false;
+      if (!q) return true;
+      return p.nombre.toLowerCase().includes(q) || (p.codigo || '').toLowerCase().includes(q);
+    });
+  }, [productos, captureInput]);
 
   const domiciliariosReales = useMemo(
     () =>
@@ -1259,7 +1313,11 @@ export default function PosAppShell({
   const productosFiltrados = useMemo(() => {
     const q = captureInput.trim().toLowerCase();
     return productos.filter((p) => {
-      const okCat = catFiltro === 'TODAS' || (p.categoria || 'General') === catFiltro;
+      if (p.es_grupo_menu_dia) return false;
+      const okCat =
+        catFiltro === 'TODAS' || catFiltro === 'GRUPOS'
+          ? true
+          : (p.categoria || 'General') === catFiltro;
       const okQ = !q || p.nombre.toLowerCase().includes(q) || (p.codigo || '').toLowerCase().includes(q);
       return okCat && okQ;
     });
@@ -1371,11 +1429,19 @@ export default function PosAppShell({
       !activeWaiter.acceso_admin_total
   );
 
+  const openCompoundProductInGroupsRef = useRef<((prod: ProductoVenta) => void) | null>(null);
+  const pickGroupGridIndexRef = useRef<((idx: number) => void) | null>(null);
+  const switchGroupStepRef = useRef<((stepId: string) => void) | null>(null);
+  const backToGroupsRootRef = useRef<(() => void) | null>(null);
+
   const {
     pendingKitchenItems,
     handleAbrirMesa,
     handleNuevaVentaMostrador,
     handleAgregarProducto,
+    handleInsertarItemsGrupo,
+    handleActualizarItemGrupoOrden,
+    handlePromoverGruposIncompletos,
     handleConfirmCompoundProduct,
     handleAgregarVarios,
     handleAbrirMayoreo,
@@ -1473,9 +1539,52 @@ export default function PosAppShell({
     setShowDomicilioModal,
     onSetNavZone: (zone) => navZoneSetterRef.current(zone),
     onOpenPrincipioModal: (target) => principioModalSetterRef.current(target),
+    onOpenCompoundGroup: (prod) => openCompoundProductInGroupsRef.current?.(prod),
     onSetReenviarComandaFocusBtn: (btn) => reenviarComandaFocusSetterRef.current(btn),
     onSetFocusedAsignarMesaIdx: (idx) => focusedAsignarMesaIdxSetterRef.current(idx),
   });
+
+  useEffect(() => {
+    setComposerState((prev) => ({
+      ...prev,
+      activeGroupInstanceId: null,
+      queueInstanceIds: [],
+      manualBacktrackActive: false,
+    }));
+  }, [ordenActiva?.id]);
+
+  const requestEnviarComanda = useCallback(
+    (forceResend = false) => {
+      if (!forceResend && ordenActiva) {
+        const incomplete = findIncompletePendingGroupInstances(itemsActivos, catalogById);
+        if (incomplete.length > 0) {
+          setIncompleteGroupPrompt({
+            count: incomplete.length,
+            action: 'COMANDAR',
+            firstInstanceId: incomplete[0].parsed.meta.group_instance_id,
+          });
+          return;
+        }
+      }
+      handleEnviarComanda(forceResend);
+    },
+    [catalogById, handleEnviarComanda, itemsActivos, ordenActiva]
+  );
+
+  const requestAbrirModalCobro = useCallback(() => {
+    if (ordenActiva) {
+      const incomplete = findIncompletePendingGroupInstances(itemsActivos, catalogById);
+      if (incomplete.length > 0) {
+        setIncompleteGroupPrompt({
+          count: incomplete.length,
+          action: 'COBRAR',
+          firstInstanceId: incomplete[0].parsed.meta.group_instance_id,
+        });
+        return;
+      }
+    }
+    abrirModalCobro();
+  }, [abrirModalCobro, catalogById, itemsActivos, ordenActiva]);
 
   const handleReimprimirUltimo = async () => {
     if (!lastPayment.ticketData) {
@@ -1628,6 +1737,107 @@ export default function PosAppShell({
     [itemsActivos]
   );
 
+  const activeGroupProduct = useMemo(() => {
+    if (catFiltro === 'MENÚ DEL DÍA') return menuDiaRootProduct;
+    if (catFiltro === 'GRUPOS' && composerState.activeGroupProductId) {
+      return productos.find((p) => p.id === composerState.activeGroupProductId) ?? null;
+    }
+    return null;
+  }, [catFiltro, menuDiaRootProduct, composerState.activeGroupProductId, productos]);
+
+  const activeDynamicGroups = useMemo(
+    () => (activeGroupProduct ? getSortedGroups(activeGroupProduct) : []),
+    [activeGroupProduct]
+  );
+
+  const activeDynamicGroup = useMemo(() => {
+    if (activeDynamicGroups.length === 0) return null;
+    if (composerState.activeCategoryId) {
+      const found = activeDynamicGroups.find((g) => g.id === composerState.activeCategoryId);
+      if (found) return found;
+    }
+    return activeDynamicGroups[0];
+  }, [activeDynamicGroups, composerState.activeCategoryId]);
+
+  const activeDynamicOptions = useMemo(() => {
+    if (!activeDynamicGroup) return [];
+    const q = captureInput.trim().toLowerCase();
+    const normQ = q.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return [...(activeDynamicGroup.opciones || [])]
+      .filter((op) => op.disponible !== false)
+      .sort((a, b) => (a.orden ?? 0) - (b.orden ?? 0))
+      .filter((op) => {
+        if (!normQ) return true;
+        const nom = String(op.nombre || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        const cod = String(op.codigo_rapido || '').toLowerCase();
+        const refProd = op.producto_ref_id ? catalogById.get(op.producto_ref_id) : undefined;
+        const refCod = String(refProd?.codigo || '').toLowerCase();
+        return nom.includes(normQ) || cod.includes(normQ) || refCod.includes(normQ);
+      });
+  }, [activeDynamicGroup, captureInput, catalogById]);
+
+  const activeGroupItemMatch = useMemo(() => {
+    if (!composerState.activeGroupInstanceId) return null;
+    for (const it of itemsActivos) {
+      const parsed = deserializeGroupInstanceFromItem(it);
+      if (parsed && parsed.meta.group_instance_id === composerState.activeGroupInstanceId) {
+        return { item: it, parsed };
+      }
+    }
+    return null;
+  }, [itemsActivos, composerState.activeGroupInstanceId]);
+
+  const activeGroupSelectionsMap = useMemo(() => {
+    const map: Record<string, GroupSelectionEntry> = {};
+    if (activeGroupItemMatch) {
+      for (const s of activeGroupItemMatch.parsed.selections) {
+        map[s.grupo_id] = s;
+      }
+    }
+    return map;
+  }, [activeGroupItemMatch]);
+
+  const activeGroupAccumulatedPrice = useMemo(() => {
+    if (!activeGroupProduct) return 0;
+    if (activeGroupItemMatch) {
+      return computeGroupInstancePricing(
+        activeGroupProduct,
+        activeGroupItemMatch.parsed.selections,
+        catalogById
+      ).precioUnitario;
+    }
+    return Number(activeGroupProduct.precio_total || 0);
+  }, [activeGroupProduct, activeGroupItemMatch, catalogById]);
+
+  const activeGroupInstanceLabel = useMemo(() => {
+    if (!activeGroupItemMatch) return null;
+    const instId = activeGroupItemMatch.parsed.meta.group_instance_id;
+    const qIdx = composerState.queueInstanceIds.indexOf(instId);
+    if (qIdx >= 0) {
+      return `${activeGroupItemMatch.parsed.meta.parent_nombre} #${qIdx + 1} (${composerState.queueInstanceIds.length} pend.)`;
+    }
+    return activeGroupItemMatch.parsed.meta.status === 'COMPLETO'
+      ? `${activeGroupItemMatch.parsed.meta.parent_nombre} (Completo)`
+      : activeGroupItemMatch.parsed.meta.parent_nombre;
+  }, [activeGroupItemMatch, composerState.queueInstanceIds]);
+
+  const canFinalizeActiveGroup = useMemo(() => {
+    if (!activeGroupProduct || !activeGroupItemMatch) return false;
+    if (activeGroupItemMatch.parsed.meta.status === 'COMPLETO') return false;
+    const principal = getPrincipalGroup(activeGroupProduct);
+    if (!principal) return false;
+    return activeGroupItemMatch.parsed.selections.some((s) => s.grupo_id === principal.id);
+  }, [activeGroupProduct, activeGroupItemMatch]);
+
+  const isDynamicGroupStepMode = Boolean(
+    activeGroupProduct &&
+      activeDynamicGroups.length > 0 &&
+      (catFiltro === 'MENÚ DEL DÍA' || (catFiltro === 'GRUPOS' && composerState.activeGroupProductId))
+  );
+
   const smartSuggestions = useMemo(() => {
     const q = captureInput.trim().toLowerCase();
     if (!q) return [];
@@ -1700,6 +1910,18 @@ export default function PosAppShell({
     menuDiaStep,
     setMenuDiaStep,
     menuDiaFlatItems,
+    isGroupComposerStepMode: isDynamicGroupStepMode || catFiltro === 'GRUPOS',
+    groupStepIds: activeDynamicGroups.map((g) => g.id),
+    activeGroupStepId: activeDynamicGroup?.id ?? null,
+    onGroupStepChange: (stepId) => switchGroupStepRef.current?.(stepId),
+    groupGridLength: isDynamicGroupStepMode
+      ? activeDynamicOptions.length
+      : catFiltro === 'GRUPOS'
+        ? groupParentProducts.length
+        : undefined,
+    onPickGroupGridIndex: (idx) => pickGroupGridIndexRef.current?.(idx),
+    hasOpenGroupProduct: catFiltro === 'GRUPOS' && Boolean(composerState.activeGroupProductId),
+    onBackToGroupsRoot: () => backToGroupsRootRef.current?.(),
     zonasDisponibles,
     zonaFiltro,
     setZonaFiltro,
@@ -1780,10 +2002,10 @@ export default function PosAppShell({
     focusCapture,
     resolvePrinterTarget,
     notify,
-    abrirModalCobro,
+    abrirModalCobro: requestAbrirModalCobro,
     openAsignarMesaModal,
     handleAsignarMesaSeleccionada,
-    handleEnviarComanda,
+    handleEnviarComanda: requestEnviarComanda,
     handleNuevaVentaMostrador,
     handleImprimirPrecuenta,
     handleDesasignarAMostrador,
@@ -1803,15 +2025,337 @@ export default function PosAppShell({
   reenviarComandaFocusSetterRef.current = setReenviarComandaFocusBtn;
   focusedAsignarMesaIdxSetterRef.current = setFocusedAsignarMesaIdx;
 
+  const openCompoundProductInGroups = useCallback(
+    (prod: ProductoVenta, batchQty?: 1 | 2 | 3 | 4 | 5) => {
+      const sorted = getSortedGroups(prod);
+      const firstCatId = sorted[0]?.id ?? null;
+      if (batchQty && batchQty >= 1) {
+        const res = applyComposerBatchEnqueue({
+          state: {
+            ...composerState,
+            rootTab: 'GRUPOS',
+            activeGroupProductId: prod.id,
+          },
+          parent: prod,
+          qty: batchQty,
+          catalogById,
+          generateInstanceId: generatePosUuid,
+        });
+        setCatFiltro('GRUPOS');
+        setComposerState(res.nextState);
+        setCaptureInput('');
+        setFocusedProductIndex(0);
+        if (res.mutation.type === 'INSERT_ITEMS') {
+          handleInsertarItemsGrupo(res.mutation.items, { consolidateIfComplete: false });
+        }
+        focusCapture();
+        return;
+      }
+
+      setCatFiltro('GRUPOS');
+      setComposerState((prev) => ({
+        ...prev,
+        rootTab: 'GRUPOS',
+        activeGroupProductId: prod.id,
+        activeCategoryId: firstCatId,
+        activeGroupInstanceId: null,
+        manualBacktrackActive: false,
+      }));
+      setCaptureInput('');
+      setFocusedProductIndex(0);
+      setNavZone('PRODUCTS');
+      focusCapture();
+    },
+    [
+      catalogById,
+      composerState,
+      focusCapture,
+      handleInsertarItemsGrupo,
+      setFocusedProductIndex,
+      setNavZone,
+    ]
+  );
+
+  openCompoundProductInGroupsRef.current = (prod) => openCompoundProductInGroups(prod);
+
+  const handleSelectGroupOption = useCallback(
+    (grupo: PosProductoGrupo, opcion: PosProductoGrupoOpcion) => {
+      if (!activeGroupProduct) return;
+      const transition = applyComposerOptionPick({
+        state: {
+          ...composerState,
+          rootTab: catFiltro === 'MENÚ DEL DÍA' ? 'MENU_DEL_DIA' : 'GRUPOS',
+          activeGroupProductId: activeGroupProduct.id,
+        },
+        parent: activeGroupProduct,
+        grupo,
+        opcion,
+        items: itemsActivos,
+        catalogById,
+        generateInstanceId: generatePosUuid,
+      });
+
+      if (transition.rejectedReason) {
+        notify('err', transition.rejectedReason);
+        setComposerState(transition.nextState);
+        return;
+      }
+
+      setComposerState(transition.nextState);
+      setCaptureInput('');
+      setFocusedProductIndex(0);
+
+      if (transition.mutation.type === 'INSERT_ITEMS') {
+        const isSingleComplete =
+          transition.mutation.items.length === 1 &&
+          transition.mutation.items[0].componentes_compuesto.some(
+            (c) => c.grupo === '__GROUP_META__' && c.status === 'COMPLETO'
+          );
+        handleInsertarItemsGrupo(transition.mutation.items, {
+          consolidateIfComplete: isSingleComplete,
+        });
+      } else if (transition.mutation.type === 'UPDATE_ITEM') {
+        handleActualizarItemGrupoOrden(
+          transition.mutation.payload,
+          transition.mutation.item_id
+        );
+      }
+      focusCapture();
+    },
+    [
+      activeGroupProduct,
+      catalogById,
+      catFiltro,
+      composerState,
+      focusCapture,
+      handleActualizarItemGrupoOrden,
+      handleInsertarItemsGrupo,
+      itemsActivos,
+      notify,
+      setFocusedProductIndex,
+    ]
+  );
+
+  const handleCategoryStepChange = useCallback(
+    (grupoId: string) => {
+      if (!activeGroupProduct) return;
+      const res = selectComposerCategoryStep(
+        composerState,
+        activeGroupProduct,
+        grupoId,
+        itemsActivos
+      );
+      if (!res.allowed && res.reason) {
+        notify('err', res.reason);
+      }
+      setComposerState(res.nextState);
+      setFocusedProductIndex(0);
+      setNavZone('MENU_STEPS');
+    },
+    [activeGroupProduct, composerState, itemsActivos, notify, setFocusedProductIndex, setNavZone]
+  );
+
+  const handleFinalizeActiveGroup = useCallback(() => {
+    if (!activeGroupProduct || !activeGroupItemMatch) return;
+    const { item, parsed } = activeGroupItemMatch;
+    const promotedMeta = { ...parsed.meta, status: 'COMPLETO' as const };
+    const nextComps = serializeGroupInstanceComponentes(promotedMeta, parsed.selections);
+    handlePromoverGruposIncompletos([
+      {
+        item_id: item.id,
+        group_instance_id: parsed.meta.group_instance_id,
+        componentes_compuesto: nextComps,
+      },
+    ]);
+
+    const remainingQueue = composerState.queueInstanceIds.filter(
+      (id) => id !== parsed.meta.group_instance_id
+    );
+    const starter = getPrincipalGroup(activeGroupProduct) ?? activeDynamicGroups[0] ?? null;
+
+    if (remainingQueue.length > 0) {
+      setComposerState((prev) => ({
+        ...prev,
+        activeGroupInstanceId: remainingQueue[0],
+        queueInstanceIds: remainingQueue,
+        activeCategoryId: activeDynamicGroups[1]?.id ?? starter?.id ?? null,
+        manualBacktrackActive: false,
+      }));
+    } else {
+      setComposerState((prev) => ({
+        ...prev,
+        activeGroupInstanceId: null,
+        queueInstanceIds: [],
+        activeCategoryId: starter?.id ?? null,
+        manualBacktrackActive: false,
+      }));
+    }
+    focusCapture();
+  }, [
+    activeDynamicGroups,
+    activeGroupItemMatch,
+    activeGroupProduct,
+    composerState.queueInstanceIds,
+    focusCapture,
+    handlePromoverGruposIncompletos,
+  ]);
+
+  const handleResetGroupComposer = useCallback(() => {
+    const starter = activeGroupProduct
+      ? getPrincipalGroup(activeGroupProduct) ?? activeDynamicGroups[0] ?? null
+      : null;
+    setComposerState((prev) => ({
+      ...prev,
+      activeGroupInstanceId: null,
+      activeCategoryId: starter?.id ?? null,
+      manualBacktrackActive: false,
+    }));
+    setCaptureInput('');
+    setFocusedProductIndex(0);
+    focusCapture();
+  }, [activeDynamicGroups, activeGroupProduct, focusCapture, setFocusedProductIndex]);
+
+  switchGroupStepRef.current = handleCategoryStepChange;
+  backToGroupsRootRef.current = () => {
+    setComposerState((prev) => ({
+      ...prev,
+      activeGroupProductId: null,
+      activeCategoryId: null,
+      activeGroupInstanceId: null,
+      manualBacktrackActive: false,
+    }));
+  };
+  pickGroupGridIndexRef.current = (idx: number) => {
+    if (isDynamicGroupStepMode && activeDynamicGroup) {
+      const opt = activeDynamicOptions[idx];
+      if (opt) handleSelectGroupOption(activeDynamicGroup, opt);
+      return;
+    }
+    if (catFiltro === 'GRUPOS' && !composerState.activeGroupProductId) {
+      const p = groupParentProducts[idx];
+      if (p) openCompoundProductInGroups(p);
+    }
+  };
+
   const handleCaptureSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const q = captureInput.trim().toLowerCase();
-    if (!q) return;
-    const exactCode = productos.find((p) => (p.codigo || '').toLowerCase() === q);
+    const raw = captureInput.trim();
+    if (!raw) return;
+
+    const parsed = parseSearchShortcut(raw, productos);
+
+    if (parsed.kind === 'OUT_OF_RANGE_QTY') {
+      notify('err', 'Usa multiplicador entre x1 y x5');
+      return;
+    }
+
+    if (parsed.kind === 'EXACT_LITERAL_CODE') {
+      const prod = parsed.product;
+      if (prod.es_compuesto) {
+        if (prod.es_grupo_menu_dia) {
+          setCatFiltro('MENÚ DEL DÍA');
+          setCaptureInput('');
+          focusCapture();
+          return;
+        }
+        openCompoundProductInGroups(prod);
+        return;
+      }
+      if (catFiltro === 'MENÚ DEL DÍA' && activeGroupProduct && activeDynamicGroup) {
+        const matchedOpt = activeDynamicOptions.find(
+          (op) =>
+            (op.codigo_rapido || '').toLowerCase() === (prod.codigo || '').toLowerCase() ||
+            op.producto_ref_id === prod.id
+        );
+        if (matchedOpt) {
+          handleSelectGroupOption(activeDynamicGroup, matchedOpt);
+          return;
+        }
+      }
+      void handleAgregarProducto(prod, 1, { consolidate: true });
+      return;
+    }
+
+    if (parsed.kind === 'MULTIPLIED_CODE') {
+      const codeLower = parsed.code.toLowerCase();
+      const qty = parsed.qty;
+
+      if (isDynamicGroupStepMode && activeGroupProduct && activeDynamicGroup) {
+        const matchedOpt = (activeDynamicGroup.opciones || []).find((op) => {
+          if (op.disponible === false) return false;
+          if ((op.codigo_rapido || '').trim().toLowerCase() === codeLower) return true;
+          const refP = op.producto_ref_id ? catalogById.get(op.producto_ref_id) : undefined;
+          return (refP?.codigo || '').trim().toLowerCase() === codeLower;
+        });
+
+        if (matchedOpt) {
+          if (activeDynamicGroups.length === 1) {
+            const res = applyComposerBatchEnqueue({
+              state: composerState,
+              parent: activeGroupProduct,
+              qty: 1,
+              catalogById,
+              initialSelection: { grupo: activeDynamicGroup, opcion: matchedOpt },
+              generateInstanceId: generatePosUuid,
+            });
+            if (res.mutation.type === 'INSERT_ITEMS' && res.mutation.items.length > 0) {
+              const singleItem = { ...res.mutation.items[0], cantidad: qty };
+              setComposerState(res.nextState);
+              setCaptureInput('');
+              handleInsertarItemsGrupo([singleItem], { consolidateIfComplete: true });
+              focusCapture();
+              return;
+            }
+          } else if (!composerState.activeGroupInstanceId) {
+            const res = applyComposerBatchEnqueue({
+              state: composerState,
+              parent: activeGroupProduct,
+              qty,
+              catalogById,
+              initialSelection: { grupo: activeDynamicGroup, opcion: matchedOpt },
+              generateInstanceId: generatePosUuid,
+            });
+            setComposerState(res.nextState);
+            setCaptureInput('');
+            if (res.mutation.type === 'INSERT_ITEMS') {
+              handleInsertarItemsGrupo(res.mutation.items, { consolidateIfComplete: false });
+            }
+            focusCapture();
+            return;
+          }
+        }
+      }
+
+      const matchedProd = productos.find(
+        (p) => (p.codigo || '').trim().toLowerCase() === codeLower
+      );
+      if (matchedProd) {
+        if (matchedProd.es_compuesto) {
+          if (matchedProd.es_grupo_menu_dia) {
+            setCatFiltro('MENÚ DEL DÍA');
+            setCaptureInput('');
+            focusCapture();
+            return;
+          }
+          openCompoundProductInGroups(matchedProd, qty);
+          return;
+        }
+        void handleAgregarProducto(matchedProd, qty, { consolidate: true });
+        return;
+      }
+
+      notify('err', `No se encontró producto con código "${parsed.code}".`);
+      return;
+    }
+
     if (!touchMode) {
-      const picked = exactCode || smartSuggestions[smartSearchIdx] || smartSuggestions[0];
+      const picked = smartSuggestions[smartSearchIdx] || smartSuggestions[0];
       if (picked) {
-        void handleAgregarProducto(picked, 1);
+        if (picked.es_compuesto) {
+          openCompoundProductInGroups(picked);
+        } else {
+          void handleAgregarProducto(picked, 1, { consolidate: true });
+        }
         setCaptureInput('');
         setSmartSearchIdx(0);
       } else {
@@ -1819,23 +2363,37 @@ export default function PosAppShell({
       }
       return;
     }
-    if (catFiltro === 'MENÚ DEL DÍA') {
-      const firstMatch = exactCode || menuDiaFlatItems[0];
-      if (firstMatch) {
-        if (isPorcPrincipioProduct(firstMatch)) {
-          void handleAgregarProducto(firstMatch, 1);
-          setCaptureInput('');
-        } else {
-          handlePickMenuDiaProduct(firstMatch);
-        }
+
+    if (isDynamicGroupStepMode && activeDynamicGroup) {
+      const firstOpt = activeDynamicOptions[0];
+      if (firstOpt) {
+        handleSelectGroupOption(activeDynamicGroup, firstOpt);
       } else {
-        notify('err', `No se encontró insumo con "${captureInput}".`);
+        notify('err', `No se encontró opción con "${captureInput}".`);
       }
       return;
     }
-    const firstMatch = exactCode || productosFiltrados[0];
-    if (firstMatch) handleAgregarProducto(firstMatch, 1);
-    else notify('err', `No se encontró producto con "${captureInput}".`);
+
+    if (catFiltro === 'GRUPOS' && !composerState.activeGroupProductId) {
+      const firstGroup = groupParentProducts[0];
+      if (firstGroup) {
+        openCompoundProductInGroups(firstGroup);
+      } else {
+        notify('err', `No se encontró grupo con "${captureInput}".`);
+      }
+      return;
+    }
+
+    const firstMatch = productosFiltrados[0];
+    if (firstMatch) {
+      if (firstMatch.es_compuesto) {
+        openCompoundProductInGroups(firstMatch);
+      } else {
+        void handleAgregarProducto(firstMatch, 1, { consolidate: true });
+      }
+    } else {
+      notify('err', `No se encontró producto con "${captureInput}".`);
+    }
   };
 
   const navModules = useMemo(() => {
@@ -3165,6 +3723,13 @@ export default function PosAppShell({
                     ) : (
                       groupedItemsActivos.map(({ item: it, isMenuDia, isGroupHeader, menuRole, menuSequence }) => {
                         const isRowSel = selectedItemId === it.id;
+                        const parsedGroup = deserializeGroupInstanceFromItem(it);
+                        const isGroupConstructing =
+                          parsedGroup?.meta.status === 'EN_CONSTRUCCION' &&
+                          it.estado_comanda === 'PENDIENTE';
+                        const isGroupFocused =
+                          Boolean(parsedGroup) &&
+                          composerState.activeGroupInstanceId === parsedGroup?.meta.group_instance_id;
                         const isMenuChild = isMenuDia && menuRole !== null && menuRole !== 'PROTEINA';
                         const roleTagLabel =
                           menuRole === 'PRINCIPIO'
@@ -3180,11 +3745,22 @@ export default function PosAppShell({
                             onClick={() => {
                               setSelectedItemId(it.id);
                               setNavZone('TICKET');
+                              if (parsedGroup && it.estado_comanda === 'PENDIENTE') {
+                                const nextSt = focusGroupInstanceFromTicket(
+                                  composerState,
+                                  it,
+                                  productos
+                                );
+                                setComposerState(nextSt);
+                                setCatFiltro(
+                                  nextSt.rootTab === 'MENU_DEL_DIA' ? 'MENÚ DEL DÍA' : 'GRUPOS'
+                                );
+                              }
                             }}
                             className={`p-3 space-y-2 transition-colors ${
-                              isRowSel
+                              isGroupFocused || isRowSel
                                 ? 'bg-blue-50/70 border-l-4 border-l-blue-600'
-                                : isMenuDia
+                                : isGroupConstructing || isMenuDia
                                   ? 'bg-amber-50/25 border-l-4 border-l-amber-500'
                                   : 'bg-white'
                             }`}
@@ -3192,10 +3768,28 @@ export default function PosAppShell({
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
                                 <div className="font-bold text-sm text-zinc-900 leading-snug">
-                                  {isGroupHeader && (
-                                    <span className="mr-1.5 px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 text-[9.5px] font-bold uppercase align-middle">
-                                      {menuSequence && menuSequence > 1 ? `MENÚ DEL DÍA #${menuSequence}` : 'MENÚ DEL DÍA'}
+                                  {parsedGroup ? (
+                                    <span
+                                      className={`mr-1.5 px-1.5 py-0.5 border text-[9.5px] font-bold uppercase align-middle ${
+                                        isGroupConstructing
+                                          ? 'bg-amber-100 border-amber-400 text-amber-900'
+                                          : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                                      }`}
+                                    >
+                                      {isGroupConstructing
+                                        ? 'EN CONSTRUCCIÓN'
+                                        : parsedGroup.meta.es_grupo_menu_dia
+                                          ? menuSequence && menuSequence > 1
+                                            ? `MENÚ #${menuSequence}`
+                                            : 'MENÚ DEL DÍA'
+                                          : 'GRUPO'}
                                     </span>
+                                  ) : (
+                                    isGroupHeader && (
+                                      <span className="mr-1.5 px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 text-[9.5px] font-bold uppercase align-middle">
+                                        {menuSequence && menuSequence > 1 ? `MENÚ DEL DÍA #${menuSequence}` : 'MENÚ DEL DÍA'}
+                                      </span>
+                                    )
                                   )}
                                   {isMenuChild && (
                                     <span className="mr-1.5 text-amber-700 font-mono text-xs">
@@ -3204,6 +3798,18 @@ export default function PosAppShell({
                                   )}
                                   {String(it.nombre_producto || '').replace(/^Menú del Día · /, '')}
                                 </div>
+                                {parsedGroup && parsedGroup.selections.length > 0 && (
+                                  <div className="flex flex-wrap gap-1 mt-1">
+                                    {parsedGroup.selections.map((sel) => (
+                                      <span
+                                        key={`${it.id}-${sel.grupo_id}`}
+                                        className="px-1.5 py-0.5 bg-zinc-100 border border-zinc-200 text-[10px] font-medium text-zinc-700"
+                                      >
+                                        {sel.grupo_nombre}: {sel.opcion_nombre}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
                                 <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                                   <span className="font-mono text-[11px] text-zinc-500 tabular-nums">{formatMoney(it.precio_unitario)} c/u</span>
                                   {posConfig.habilitaComandasCocina && (
@@ -3299,6 +3905,14 @@ export default function PosAppShell({
                         ) : (
                           groupedItemsActivos.map(({ item: it, isMenuDia, isGroupHeader, menuRole, menuSequence }) => {
                             const isRowSel = selectedItemId === it.id;
+                            const parsedGroup = deserializeGroupInstanceFromItem(it);
+                            const isGroupConstructing =
+                              parsedGroup?.meta.status === 'EN_CONSTRUCCION' &&
+                              it.estado_comanda === 'PENDIENTE';
+                            const isGroupFocused =
+                              Boolean(parsedGroup) &&
+                              composerState.activeGroupInstanceId ===
+                                parsedGroup?.meta.group_instance_id;
                             const isMenuChild = isMenuDia && menuRole !== null && menuRole !== 'PROTEINA';
                             const roleTagLabel =
                               menuRole === 'PRINCIPIO'
@@ -3318,11 +3932,22 @@ export default function PosAppShell({
                                 onClick={() => {
                                   setSelectedItemId(it.id);
                                   setNavZone('TICKET');
+                                  if (parsedGroup && it.estado_comanda === 'PENDIENTE') {
+                                    const nextSt = focusGroupInstanceFromTicket(
+                                      composerState,
+                                      it,
+                                      productos
+                                    );
+                                    setComposerState(nextSt);
+                                    setCatFiltro(
+                                      nextSt.rootTab === 'MENU_DEL_DIA' ? 'MENÚ DEL DÍA' : 'GRUPOS'
+                                    );
+                                  }
                                 }}
                                 className={`cursor-pointer transition-colors ${
-                                  isRowSel
+                                  isGroupFocused || isRowSel
                                     ? 'bg-blue-100/80 border-l-4 border-l-blue-600'
-                                    : isMenuDia
+                                    : isGroupConstructing || isMenuDia
                                       ? 'bg-amber-50/20 border-l-4 border-l-amber-500 hover:bg-amber-50/40'
                                       : 'hover:bg-zinc-50'
                                 }`}
@@ -3330,10 +3955,28 @@ export default function PosAppShell({
                                 <td className="hidden xl:table-cell py-3 px-3 font-mono text-xs text-zinc-600 border-r border-zinc-200/80 bg-sky-50/45">{it.codigo_producto || '—'}</td>
                                 <td className="py-3 px-3 font-semibold text-[15px] text-zinc-900">
                                   <div>
-                                    {isGroupHeader && (
-                                      <span className="mr-1.5 px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold uppercase align-middle">
-                                        {menuSequence && menuSequence > 1 ? `MENÚ DEL DÍA #${menuSequence}` : 'MENÚ DEL DÍA'}
+                                    {parsedGroup ? (
+                                      <span
+                                        className={`mr-1.5 px-1.5 py-0.5 border text-[10px] font-bold uppercase align-middle ${
+                                          isGroupConstructing
+                                            ? 'bg-amber-100 border-amber-400 text-amber-900'
+                                            : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                                        }`}
+                                      >
+                                        {isGroupConstructing
+                                          ? 'EN CONSTRUCCIÓN'
+                                          : parsedGroup.meta.es_grupo_menu_dia
+                                            ? menuSequence && menuSequence > 1
+                                              ? `MENÚ #${menuSequence}`
+                                              : 'MENÚ DEL DÍA'
+                                            : 'GRUPO'}
                                       </span>
+                                    ) : (
+                                      isGroupHeader && (
+                                        <span className="mr-1.5 px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-bold uppercase align-middle">
+                                          {menuSequence && menuSequence > 1 ? `MENÚ DEL DÍA #${menuSequence}` : 'MENÚ DEL DÍA'}
+                                        </span>
+                                      )
                                     )}
                                     {isMenuChild && (
                                       <span className="mr-1.5 text-amber-700 font-mono text-xs">
@@ -3342,6 +3985,18 @@ export default function PosAppShell({
                                     )}
                                     {String(it.nombre_producto || '').replace(/^Menú del Día · /, '')}
                                   </div>
+                                  {parsedGroup && parsedGroup.selections.length > 0 && (
+                                    <div className="flex flex-wrap gap-1 mt-1">
+                                      {parsedGroup.selections.map((sel) => (
+                                        <span
+                                          key={`${it.id}-${sel.grupo_id}`}
+                                          className="px-1.5 py-0.5 bg-zinc-100 border border-zinc-200 text-[10.5px] font-medium text-zinc-700"
+                                        >
+                                          {sel.grupo_nombre}: {sel.opcion_nombre}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
                                   {it.notas_comanda && (
                                     <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 bg-amber-100/90 border border-amber-300 text-xs font-semibold text-amber-950">
                                       Cocina: {it.notas_comanda}
@@ -3427,6 +4082,29 @@ export default function PosAppShell({
                             setCatFiltro(c);
                             setFocusedProductIndex(0);
                             setNavZone('CATEGORIES');
+                            if (c === 'MENÚ DEL DÍA' && menuDiaRootProduct) {
+                              const starter =
+                                getPrincipalGroup(menuDiaRootProduct) ??
+                                getSortedGroups(menuDiaRootProduct)[0];
+                              setComposerState((prev) => ({
+                                ...prev,
+                                rootTab: 'MENU_DEL_DIA',
+                                activeGroupProductId: menuDiaRootProduct.id,
+                                activeCategoryId: starter?.id ?? null,
+                              }));
+                            } else if (c === 'GRUPOS') {
+                              setComposerState((prev) => ({
+                                ...prev,
+                                rootTab: 'GRUPOS',
+                                activeGroupProductId: null,
+                                activeCategoryId: null,
+                              }));
+                            } else {
+                              setComposerState((prev) => ({
+                                ...prev,
+                                rootTab: 'TODAS',
+                              }));
+                            }
                           }}
                           className={`flex-1 h-9 lg:h-8 px-3 font-mono text-[10px] font-bold uppercase tracking-[0.06em] whitespace-nowrap cursor-pointer transition-colors ${
                             isCatActive
@@ -3442,40 +4120,128 @@ export default function PosAppShell({
                     })}
                   </div>
                 </div>
-                {catFiltro === 'MENÚ DEL DÍA' ? (
+                {(catFiltro === 'MENÚ DEL DÍA' || (catFiltro === 'GRUPOS' && Boolean(activeGroupProduct))) ? (
                   <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-                    <PosMenuDelDiaInline
-                      productos={productos}
-                      showSearchInput={false}
-                      externalQuery={captureInput}
-                      step={menuDiaStep}
-                      onStepChange={(nextStep) => {
-                        setMenuDiaStep(nextStep);
-                        if (nextStep !== 'PRINCIPIO') setMenuDiaPrincipioUnfolded(false);
-                        setFocusedProductIndex(0);
-                        setNavZone('MENU_STEPS');
-                      }}
-                      principioUnfolded={menuDiaPrincipioUnfolded}
-                      onPrincipioUnfoldedChange={setMenuDiaPrincipioUnfolded}
-                      completedSteps={menuDiaCompleted}
-                      completedBanner={menuDiaBanner}
-                      onReset={handleResetMenuDia}
-                      isStepBarFocused={navZone === 'MENU_STEPS'}
-                      isGridFocused={navZone === 'PRODUCTS'}
-                      focusedItemIndex={focusedProductIndex}
-                      itemBtnRefs={menuDiaCardRefs}
-                      onItemFocusChange={(idx) => {
-                        setFocusedProductIndex(idx);
-                        setNavZone('PRODUCTS');
-                      }}
-                      opcionesPrincipio={posConfig.opcionesPrincipioMenu}
-                      opcionesPrincipioDetalle={posConfig.opcionesPrincipioDetalleMenu}
-                      opcionesSopa={posConfig.opcionesSopaMenu}
-                      onSelectProduct={(p) => {
-                        setNavZone('PRODUCTS');
-                        handlePickMenuDiaProduct(p);
-                      }}
-                    />
+                    {activeGroupProduct && activeDynamicGroups.length > 0 ? (
+                      <PosMenuDelDiaInline
+                        productos={productos}
+                        showSearchInput={false}
+                        externalQuery={captureInput}
+                        groupProduct={activeGroupProduct}
+                        activeCategoryId={activeDynamicGroup?.id ?? null}
+                        onCategoryStepChange={handleCategoryStepChange}
+                        selectionsByGroupId={activeGroupSelectionsMap}
+                        activeGroupInstanceId={composerState.activeGroupInstanceId}
+                        activeInstanceLabel={activeGroupInstanceLabel}
+                        accumulatedPrice={activeGroupAccumulatedPrice}
+                        onSelectGroupOption={handleSelectGroupOption}
+                        onFinalizeGroup={handleFinalizeActiveGroup}
+                        canFinalizeGroup={canFinalizeActiveGroup}
+                        showBackToGroups={catFiltro === 'GRUPOS'}
+                        onBackToGroups={() => {
+                          setComposerState((prev) => ({
+                            ...prev,
+                            activeGroupProductId: null,
+                            activeCategoryId: null,
+                            activeGroupInstanceId: null,
+                            manualBacktrackActive: false,
+                          }));
+                          setFocusedProductIndex(0);
+                        }}
+                        canEditProducts={canEditProducts}
+                        onOpenGroupConfig={() => setActiveTab('PRODUCTOS')}
+                        onReset={handleResetGroupComposer}
+                        isStepBarFocused={navZone === 'MENU_STEPS'}
+                        isGridFocused={navZone === 'PRODUCTS'}
+                        focusedItemIndex={focusedProductIndex}
+                        itemBtnRefs={menuDiaCardRefs}
+                        onItemFocusChange={(idx) => {
+                          setFocusedProductIndex(idx);
+                          setNavZone('PRODUCTS');
+                        }}
+                        onSelectProduct={(p) => {
+                          setNavZone('PRODUCTS');
+                          handlePickMenuDiaProduct(p);
+                        }}
+                      />
+                    ) : (
+                      <PosMenuDelDiaInline
+                        productos={productos}
+                        showSearchInput={false}
+                        externalQuery={captureInput}
+                        step={menuDiaStep}
+                        onStepChange={(nextStep) => {
+                          setMenuDiaStep(nextStep);
+                          if (nextStep !== 'PRINCIPIO') setMenuDiaPrincipioUnfolded(false);
+                          setFocusedProductIndex(0);
+                          setNavZone('MENU_STEPS');
+                        }}
+                        principioUnfolded={menuDiaPrincipioUnfolded}
+                        onPrincipioUnfoldedChange={setMenuDiaPrincipioUnfolded}
+                        completedSteps={menuDiaCompleted}
+                        completedBanner={menuDiaBanner}
+                        onReset={handleResetMenuDia}
+                        isStepBarFocused={navZone === 'MENU_STEPS'}
+                        isGridFocused={navZone === 'PRODUCTS'}
+                        focusedItemIndex={focusedProductIndex}
+                        itemBtnRefs={menuDiaCardRefs}
+                        onItemFocusChange={(idx) => {
+                          setFocusedProductIndex(idx);
+                          setNavZone('PRODUCTS');
+                        }}
+                        opcionesPrincipio={posConfig.opcionesPrincipioMenu}
+                        opcionesPrincipioDetalle={posConfig.opcionesPrincipioDetalleMenu}
+                        opcionesSopa={posConfig.opcionesSopaMenu}
+                        onSelectProduct={(p) => {
+                          setNavZone('PRODUCTS');
+                          handlePickMenuDiaProduct(p);
+                        }}
+                      />
+                    )}
+                  </div>
+                ) : catFiltro === 'GRUPOS' ? (
+                  <div className="flex-1 overflow-y-auto p-2 sm:p-2.5">
+                    {groupParentProducts.length === 0 ? (
+                      <div className="py-12 text-center text-xs text-zinc-400">
+                        No hay platos configurados en GRUPOS.
+                      </div>
+                    ) : (
+                      <div className="border-t border-l border-zinc-300 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
+                        {groupParentProducts.map((p, pIdx) => {
+                          const isProdFocused = navZone === 'PRODUCTS' && focusedProductIndex === pIdx;
+                          const stepCount = p.grupos_compuesto?.length ?? 0;
+                          return (
+                            <button
+                              key={p.id}
+                              ref={(el) => {
+                                menuDiaCardRefs.current[pIdx] = el;
+                              }}
+                              onClick={() => {
+                                setFocusedProductIndex(pIdx);
+                                setNavZone('PRODUCTS');
+                                openCompoundProductInGroups(p);
+                              }}
+                              className={`p-2.5 sm:p-3 border-r border-b border-zinc-300 text-left flex flex-col justify-between min-h-[82px] cursor-pointer transition-colors ${
+                                isProdFocused
+                                  ? 'bg-blue-50/70 shadow-[inset_0_0_0_2px_#2563EB]'
+                                  : 'bg-white hover:bg-zinc-50 active:bg-zinc-100'
+                              }`}
+                            >
+                              <div>
+                                <span className="font-semibold text-xs text-zinc-900 leading-snug line-clamp-2">{p.nombre}</span>
+                                <span className="inline-block mt-1 px-1.5 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono text-[9.5px] font-bold">
+                                  {stepCount} {stepCount === 1 ? 'paso' : 'pasos'}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between mt-2 gap-1">
+                                <span className="text-[10px] font-mono text-zinc-400 truncate">{p.codigo}</span>
+                                <span className="text-xs font-mono font-bold tabular-nums text-zinc-900 bg-zinc-100 px-1.5 py-0.5 border border-zinc-200">{formatMoney(p.precio_total)}</span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 ) : (
                 <div className="flex-1 overflow-y-auto p-2 sm:p-2.5">
@@ -3491,7 +4257,11 @@ export default function PosAppShell({
                           onClick={() => {
                             setFocusedProductIndex(pIdx);
                             setNavZone('PRODUCTS');
-                            void handleAgregarProducto(p, 1);
+                            if (p.es_compuesto && (p.grupos_compuesto?.length ?? 0) > 0) {
+                              openCompoundProductInGroups(p);
+                            } else {
+                              void handleAgregarProducto(p, 1);
+                            }
                           }}
                           className={`p-2.5 sm:p-3 border-r border-b border-zinc-300 text-left flex flex-col justify-between min-h-[82px] cursor-pointer transition-colors ${
                             isProdFocused
@@ -3544,7 +4314,7 @@ export default function PosAppShell({
             {isComanderoMode ? (
               <button
                 type="button"
-                onClick={() => void handleEnviarComanda(false)}
+                onClick={() => void requestEnviarComanda(false)}
                 disabled={!ordenActiva || itemsActivos.length === 0 || busyAction}
                 className="h-11 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shrink-0"
               >
@@ -3554,7 +4324,7 @@ export default function PosAppShell({
             ) : (
               <button
                 type="button"
-                onClick={() => void abrirModalCobro()}
+                onClick={() => void requestAbrirModalCobro()}
                 disabled={!ordenActiva || itemsActivos.length === 0 || busyAction}
                 className="h-11 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shrink-0"
               >
@@ -3572,7 +4342,7 @@ export default function PosAppShell({
                 </span>
                 {posConfig.habilitaComandasCocina && (
                   <>
-                    <button onClick={() => void handleEnviarComanda(false)} disabled={!ordenActiva || busyAction} className="px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-40 text-xs font-bold text-zinc-700 flex items-center gap-1.5 cursor-pointer">
+                    <button onClick={() => void requestEnviarComanda(false)} disabled={!ordenActiva || busyAction} className="px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-40 text-xs font-bold text-zinc-700 flex items-center gap-1.5 cursor-pointer">
                       <ChefHat className="w-3.5 h-3.5 text-zinc-600" />
                       <span className="eliana-kbd px-1 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono font-bold text-zinc-600">
                         F6
@@ -3610,7 +4380,7 @@ export default function PosAppShell({
             <div className="flex items-center gap-2.5">
               {isComanderoMode ? (
                 <button
-                  onClick={() => void handleEnviarComanda(false)}
+                  onClick={() => void requestEnviarComanda(false)}
                   disabled={!ordenActiva || itemsActivos.length === 0 || busyAction}
                   className="px-6 py-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-base flex items-center gap-2 cursor-pointer"
                 >
@@ -3619,7 +4389,7 @@ export default function PosAppShell({
                   <span>Enviar Comanda</span>
                 </button>
               ) : (
-                <button onClick={() => void abrirModalCobro()} disabled={!ordenActiva || itemsActivos.length === 0 || busyAction} className="px-6 py-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-base flex items-center gap-2 cursor-pointer">
+                <button onClick={() => void requestAbrirModalCobro()} disabled={!ordenActiva || itemsActivos.length === 0 || busyAction} className="px-6 py-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-base flex items-center gap-2 cursor-pointer">
                   <CreditCard className="w-5 h-5" />
                   <span className="eliana-kbd px-1.5 py-0.5 rounded bg-white/15 border border-white/25 text-xs font-mono">F12</span>
                   <span>Cobrar</span>
@@ -5089,14 +5859,76 @@ export default function PosAppShell({
         />
       )}
 
-      {compoundWizardProd && (
-        <PosCompoundWizardModal
-          producto={compoundWizardProd}
-          busyAction={busyAction}
-          onClose={() => setCompoundWizardProd(null)}
-          onConfirm={handleConfirmCompoundProduct}
-        />
-      )}
+      <ElianaModalScope
+        open={Boolean(incompleteGroupPrompt)}
+        onClose={() => setIncompleteGroupPrompt(null)}
+        className="fixed inset-0 z-[9996] bg-zinc-950/55 backdrop-blur-[1px] flex items-center justify-center p-4"
+      >
+        {incompleteGroupPrompt && (
+          <div className="bg-white rounded-2xl border border-amber-300 max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="space-y-1">
+              <h3 className="text-base font-black text-zinc-950">Menús o grupos sin completar</h3>
+              <p className="text-sm text-zinc-700">
+                Hay <strong>{incompleteGroupPrompt.count}</strong> menú(s) sin completar. ¿Completar ahora o continuar así?
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetAction = incompleteGroupPrompt.action;
+                  const promoted = promoteIncompleteGroupInstancesToComplete(itemsActivos);
+                  if (promoted.length > 0) {
+                    handlePromoverGruposIncompletos(promoted);
+                  }
+                  setComposerState((prev) => ({
+                    ...prev,
+                    queueInstanceIds: [],
+                    activeGroupInstanceId: null,
+                    manualBacktrackActive: false,
+                  }));
+                  setIncompleteGroupPrompt(null);
+                  if (targetAction === 'COMANDAR') {
+                    handleEnviarComanda(false);
+                  } else {
+                    abrirModalCobro();
+                  }
+                }}
+                className="px-4 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-bold text-zinc-800 cursor-pointer"
+              >
+                Continuar así
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const firstId = incompleteGroupPrompt.firstInstanceId;
+                  const targetItem = itemsActivos.find(
+                    (it) =>
+                      deserializeGroupInstanceFromItem(it)?.meta.group_instance_id === firstId
+                  );
+                  setIncompleteGroupPrompt(null);
+                  setActiveTab('VENTAS');
+                  if (targetItem) {
+                    setSelectedItemId(targetItem.id);
+                    const nextSt = focusGroupInstanceFromTicket(
+                      composerState,
+                      targetItem,
+                      productos
+                    );
+                    setComposerState(nextSt);
+                    setCatFiltro(
+                      nextSt.rootTab === 'MENU_DEL_DIA' ? 'MENÚ DEL DÍA' : 'GRUPOS'
+                    );
+                  }
+                }}
+                className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-xs font-bold text-white cursor-pointer"
+              >
+                Completar ahora
+              </button>
+            </div>
+          </div>
+        )}
+      </ElianaModalScope>
 
       <ElianaModalScope
         open={Boolean(domiciliarioTargetOrden)}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type React from 'react';
 import {
   appendOptimisticItemToOrder,
+  appendOrConsolidateOptimisticItem,
   cancelOptimisticUncommandedOrder,
   createOptimisticOrderBase,
   generatePosUuid,
@@ -11,8 +12,14 @@ import {
   moveOrChangeOptimisticOrderChannel,
   recalculateOrderTotals,
   removeOptimisticPendingItem,
+  updateOptimisticGroupItemInOrder,
   updateOptimisticItemQtyOrPrice,
 } from '@/lib/posOptimisticEngine';
+import {
+  deserializeGroupInstanceFromItem,
+  type ComposerGeneratedItemPayload,
+  type PromotedGroupItemUpdate,
+} from '@/lib/posGroupComposerEngine';
 import { evaluateCheckoutLock } from '@/lib/posMultiTerminal';
 import { formatOrdenMesasLabel, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
 import { enqueueThermalPrintJob, type ThermalTicketData } from '@/lib/posHardwareBridge';
@@ -139,6 +146,7 @@ export interface UsePosOrderMutationsParams {
   setShowDomicilioModal: React.Dispatch<React.SetStateAction<boolean>>;
   onSetNavZone?: (zone: PosNavZone) => void;
   onOpenPrincipioModal?: (target: { itemId: string; ordenId: string; productName: string }) => void;
+  onOpenCompoundGroup?: (prod: ProductoVenta) => void;
   onSetReenviarComandaFocusBtn?: (btn: 'CONFIRM' | 'CANCEL') => void;
   onSetFocusedAsignarMesaIdx?: (idx: number) => void;
 }
@@ -227,12 +235,15 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     setShowDomicilioModal,
     onSetNavZone,
     onOpenPrincipioModal,
+    onOpenCompoundGroup,
     onSetReenviarComandaFocusBtn,
     onSetFocusedAsignarMesaIdx,
   } = params;
 
   const orderMutationChainRef = useRef<Promise<void>>(Promise.resolve());
   const creatingTicketLockRef = useRef(false);
+  const latestOrdenesRef = useRef(ordenes);
+  latestOrdenesRef.current = ordenes;
 
   const enqueueOrderMutation = useCallback(
     (orderKey: string | null, task: () => Promise<void>) => {
@@ -441,16 +452,26 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       extraOpts?: {
         itemId?: string;
         notas_comanda?: string | null;
-        componentes_compuesto?: Array<{ grupo: string; opcion: string; precio_adicional?: number }>;
+        componentes_compuesto?: ComponenteCompuestoElegido[];
         viaMenuDiaPanel?: boolean;
+        consolidate?: boolean;
       }
     ) => {
       if (isForeignComanderoOrder) {
         notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre}. Puedes imprimir precuenta.`);
         return;
       }
-      if (prod.es_compuesto && prod.grupos_compuesto && prod.grupos_compuesto.length > 0) {
-        setCompoundWizardProd(prod);
+      if (
+        prod.es_compuesto &&
+        prod.grupos_compuesto &&
+        prod.grupos_compuesto.length > 0 &&
+        !extraOpts?.componentes_compuesto
+      ) {
+        if (onOpenCompoundGroup) {
+          onOpenCompoundGroup(prod);
+        } else {
+          setCompoundWizardProd(prod);
+        }
         return;
       }
 
@@ -482,6 +503,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         componentes_compuesto: extraOpts?.componentes_compuesto,
       };
 
+      let consolidatedTarget: PosOrdenItem | null = null;
+
       if (!targetOrdenId) {
         const tempOrdId = `opt-ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         targetOrdenId = tempOrdId;
@@ -506,7 +529,16 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         setOrdenes((prev) => [optimisticOrder, ...prev]);
       } else {
         const existingId = targetOrdenId;
-        setOrdenes((prev) => appendOptimisticItemToOrder(prev, existingId, itemBase).ordenes);
+        const currentOrder = latestOrdenesRef.current.find((o) => o.id === existingId);
+        if (extraOpts?.consolidate && currentOrder) {
+          const resCons = appendOrConsolidateOptimisticItem(latestOrdenesRef.current, existingId, itemBase);
+          if (resCons.consolidated) {
+            consolidatedTarget = resCons.item;
+          }
+          setOrdenes((prev) => appendOrConsolidateOptimisticItem(prev, existingId, itemBase).ordenes);
+        } else {
+          setOrdenes((prev) => appendOptimisticItemToOrder(prev, existingId, itemBase).ordenes);
+        }
       }
 
       if (shouldTriggerPrincipioModal(prod, extraOpts)) {
@@ -523,6 +555,18 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           const resolvedOrdenId =
             optimisticOrderIdMapRef.current[capturedOrdKey] ||
             (capturedOrdKey.startsWith('opt-ord-') ? undefined : capturedOrdKey);
+
+          if (consolidatedTarget && resolvedOrdenId) {
+            const resolvedItemId =
+              optimisticItemIdMapRef.current[consolidatedTarget.id] || consolidatedTarget.id;
+            await executePosAction('ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
+              orden_id: resolvedOrdenId,
+              item_id: resolvedItemId,
+              cantidad: consolidatedTarget.cantidad,
+              precio_unitario: consolidatedTarget.precio_unitario,
+            });
+            return;
+          }
 
           const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
             orden_id: resolvedOrdenId,
@@ -594,6 +638,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       focusCapture,
       isForeignComanderoOrder,
       notify,
+      onOpenCompoundGroup,
       onOpenPrincipioModal,
       optimisticItemIdMapRef,
       optimisticOrderIdMapRef,
@@ -604,6 +649,364 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       setCaptureInput,
       setCompoundWizardProd,
       setOrdenActivaId,
+      setOrdenes,
+    ]
+  );
+
+  const handleInsertarItemsGrupo = useCallback(
+    (
+      generatedItems: ComposerGeneratedItemPayload[],
+      opts?: { consolidateIfComplete?: boolean }
+    ) => {
+      if (generatedItems.length === 0) return;
+      if (isForeignComanderoOrder) {
+        notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre}.`);
+        return;
+      }
+
+      let targetOrdenId = activeOrdenIdSyncRef.current || ordenActiva?.id || null;
+      const targetCanal = ordenActiva?.canal_venta || 'MOSTRADOR_LLEVAR';
+      const targetMesaNum = ordenActiva?.mesa_numero || null;
+
+      const prepared = generatedItems.map((g) => {
+        const tempId = generatePosUuid();
+        const safeProdId = isUuidString(g.producto_id) ? g.producto_id : null;
+        return {
+          tempId,
+          safeProdId,
+          source: g,
+          itemBase: {
+            id: tempId,
+            producto_id: safeProdId,
+            codigo_producto: g.codigo_producto,
+            nombre_producto: g.nombre_producto,
+            categoria: 'PLATOS',
+            estacion_comanda: 'COCINA_PARRILLA' as const,
+            cantidad: g.cantidad,
+            unidad: 'Und',
+            precio_unitario: g.precio_unitario,
+            tarifa_impuesto: g.tarifa_impuesto ?? 8,
+            notas_comanda: g.notas_comanda || null,
+            componentes_compuesto: g.componentes_compuesto,
+          },
+        };
+      });
+
+      let consolidatedTarget: PosOrdenItem | null = null;
+
+      if (!targetOrdenId) {
+        const tempOrdId = `opt-ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        targetOrdenId = tempOrdId;
+        activeOrdenIdSyncRef.current = tempOrdId;
+        setOrdenActivaId(tempOrdId);
+        const optimisticOrder = createOptimisticOrderBase({
+          id: tempOrdId,
+          cajaNombre,
+          cajeroNombre,
+          canalVenta: targetCanal,
+          mesaNumero: targetMesaNum,
+          items: prepared.map((p) => ({
+            ...p.itemBase,
+            orden_id: tempOrdId,
+            subtotal: Math.round(p.itemBase.cantidad * p.itemBase.precio_unitario),
+            estado_comanda: 'PENDIENTE' as const,
+          })),
+        });
+        optimisticOrder.consecutivo = 'Abriendo...';
+        setOrdenes((prev) => [optimisticOrder, ...prev]);
+      } else if (prepared.length === 1 && opts?.consolidateIfComplete) {
+        const existingId = targetOrdenId;
+        const single = prepared[0];
+        const preview = appendOrConsolidateOptimisticItem(
+          latestOrdenesRef.current,
+          existingId,
+          single.itemBase
+        );
+        if (preview.consolidated) {
+          consolidatedTarget = preview.item;
+        }
+        setOrdenes((prev) =>
+          appendOrConsolidateOptimisticItem(prev, existingId, single.itemBase).ordenes
+        );
+      } else {
+        const existingId = targetOrdenId;
+        setOrdenes((prev) => {
+          let acc = prev;
+          for (const p of prepared) {
+            acc = appendOptimisticItemToOrder(acc, existingId, p.itemBase).ordenes;
+          }
+          return acc;
+        });
+      }
+
+      const capturedOrdKey = targetOrdenId;
+      enqueueOrderMutation(capturedOrdKey, async () => {
+        try {
+          const resolvedOrdenId =
+            optimisticOrderIdMapRef.current[capturedOrdKey] ||
+            (capturedOrdKey.startsWith('opt-ord-') ? undefined : capturedOrdKey);
+
+          if (consolidatedTarget && resolvedOrdenId) {
+            const parsedCons = deserializeGroupInstanceFromItem(consolidatedTarget);
+            const resolvedItemId =
+              optimisticItemIdMapRef.current[consolidatedTarget.id] || consolidatedTarget.id;
+            await executePosAction('ACTUALIZAR_ITEM_GRUPO_ORDEN', {
+              orden_id: resolvedOrdenId,
+              item_id: resolvedItemId,
+              group_instance_id:
+                parsedCons?.meta.group_instance_id || prepared[0].source.group_instance_id,
+              producto_id: consolidatedTarget.producto_id,
+              codigo_producto: consolidatedTarget.codigo_producto,
+              nombre_producto: consolidatedTarget.nombre_producto,
+              cantidad: consolidatedTarget.cantidad,
+              precio_unitario: consolidatedTarget.precio_unitario,
+              notas_comanda: consolidatedTarget.notas_comanda,
+              componentes_compuesto: consolidatedTarget.componentes_compuesto,
+            });
+            return;
+          }
+
+          const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+            orden_id: resolvedOrdenId,
+            canal_venta: targetCanal,
+            mesa_numero: targetMesaNum,
+            items: prepared.map((p) => ({
+              id: p.tempId,
+              producto_id: p.safeProdId,
+              codigo_producto: p.source.codigo_producto,
+              nombre_producto: p.source.nombre_producto,
+              categoria: 'PLATOS',
+              cantidad: p.source.cantidad,
+              unidad: 'Und',
+              precio_unitario: p.source.precio_unitario,
+              ...(p.source.notas_comanda ? { notas_comanda: p.source.notas_comanda } : {}),
+              componentes_compuesto: p.source.componentes_compuesto,
+            })),
+          });
+
+          const realOrd = res.orden as PosOrden | undefined;
+          const realItems = Array.isArray(res.items) ? (res.items as PosOrdenItem[]) : [];
+
+          for (const p of prepared) {
+            const matched =
+              realItems.find((ri) => ri.id === p.tempId) ||
+              realItems.find(
+                (ri) =>
+                  deserializeGroupInstanceFromItem(ri)?.meta.group_instance_id ===
+                  p.source.group_instance_id
+              );
+            if (matched?.id) {
+              optimisticItemIdMapRef.current[p.tempId] = matched.id;
+            }
+          }
+
+          if (realOrd?.id) {
+            if (capturedOrdKey.startsWith('opt-ord-') && !optimisticOrderIdMapRef.current[capturedOrdKey]) {
+              optimisticOrderIdMapRef.current[capturedOrdKey] = realOrd.id;
+              if (activeOrdenIdSyncRef.current === capturedOrdKey) {
+                activeOrdenIdSyncRef.current = realOrd.id;
+                setOrdenActivaId(realOrd.id);
+              }
+              setOrdenes((prev) =>
+                prev.map((ord) =>
+                  ord.id === capturedOrdKey
+                    ? {
+                        ...ord,
+                        id: realOrd.id,
+                        consecutivo: realOrd.consecutivo || ord.consecutivo,
+                        items: (ord.items || []).map((it) => ({ ...it, orden_id: realOrd.id })),
+                      }
+                    : ord
+                )
+              );
+            } else if (!resolvedOrdenId) {
+              activeOrdenIdSyncRef.current = realOrd.id;
+              setOrdenActivaId(realOrd.id);
+            }
+          }
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error agregando ítems de grupo');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      activeOrdenIdSyncRef,
+      cajaNombre,
+      cajeroNombre,
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      isForeignComanderoOrder,
+      notify,
+      optimisticItemIdMapRef,
+      optimisticOrderIdMapRef,
+      ordenActiva?.canal_venta,
+      ordenActiva?.id,
+      ordenActiva?.mesa_numero,
+      ordenActiva?.mesero_nombre,
+      setOrdenActivaId,
+      setOrdenes,
+    ]
+  );
+
+  const handleActualizarItemGrupoOrden = useCallback(
+    (payload: ComposerGeneratedItemPayload, explicitItemId?: string) => {
+      const targetOrdenId = activeOrdenIdSyncRef.current || ordenActiva?.id || null;
+      if (!targetOrdenId) return;
+      if (isForeignComanderoOrder) {
+        notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre}.`);
+        return;
+      }
+
+      const safeProdId = isUuidString(payload.producto_id) ? payload.producto_id : null;
+      const localOrder = latestOrdenesRef.current.find((o) => o.id === targetOrdenId);
+      const localMatch = (localOrder?.items || []).find(
+        (it) =>
+          it.estado_comanda === 'PENDIENTE' &&
+          ((explicitItemId && it.id === explicitItemId) ||
+            deserializeGroupInstanceFromItem(it)?.meta.group_instance_id ===
+              payload.group_instance_id)
+      );
+      const localItemId = localMatch?.id || explicitItemId || '';
+
+      setOrdenes((prev) =>
+        updateOptimisticGroupItemInOrder(prev, targetOrdenId, localItemId, {
+          group_instance_id: payload.group_instance_id,
+          producto_id: safeProdId,
+          codigo_producto: payload.codigo_producto,
+          nombre_producto: payload.nombre_producto,
+          cantidad: payload.cantidad,
+          precio_unitario: payload.precio_unitario,
+          tarifa_impuesto: payload.tarifa_impuesto,
+          notas_comanda: payload.notas_comanda,
+          componentes_compuesto: payload.componentes_compuesto,
+        })
+      );
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          const resolvedOrdenId = optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId;
+          const liveOrder = latestOrdenesRef.current.find(
+            (o) => o.id === resolvedOrdenId || o.id === targetOrdenId
+          );
+          const liveMatch = (liveOrder?.items || []).find(
+            (it) =>
+              it.estado_comanda === 'PENDIENTE' &&
+              deserializeGroupInstanceFromItem(it)?.meta.group_instance_id ===
+                payload.group_instance_id
+          );
+          const rawItemId = liveMatch?.id || localItemId;
+          const resolvedItemId =
+            (rawItemId && optimisticItemIdMapRef.current[rawItemId]) || rawItemId || undefined;
+
+          await executePosAction('ACTUALIZAR_ITEM_GRUPO_ORDEN', {
+            orden_id: resolvedOrdenId,
+            ...(resolvedItemId ? { item_id: resolvedItemId } : {}),
+            group_instance_id: payload.group_instance_id,
+            producto_id: safeProdId,
+            codigo_producto: payload.codigo_producto,
+            nombre_producto: payload.nombre_producto,
+            cantidad: payload.cantidad,
+            precio_unitario: payload.precio_unitario,
+            notas_comanda: payload.notas_comanda,
+            componentes_compuesto: payload.componentes_compuesto,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error actualizando ítem de grupo');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      activeOrdenIdSyncRef,
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      isForeignComanderoOrder,
+      notify,
+      optimisticItemIdMapRef,
+      optimisticOrderIdMapRef,
+      ordenActiva?.id,
+      ordenActiva?.mesero_nombre,
+      setOrdenes,
+    ]
+  );
+
+  const handlePromoverGruposIncompletos = useCallback(
+    (updates: PromotedGroupItemUpdate[]) => {
+      if (updates.length === 0) return;
+      const targetOrdenId = activeOrdenIdSyncRef.current || ordenActiva?.id || null;
+      if (!targetOrdenId) return;
+
+      const byInstanceId = new Map<string, PromotedGroupItemUpdate>();
+      for (const u of updates) {
+        byInstanceId.set(u.group_instance_id, u);
+      }
+
+      setOrdenes((prev) =>
+        prev.map((o) => {
+          if (o.id !== targetOrdenId) return o;
+          return {
+            ...o,
+            items: (o.items || []).map((it) => {
+              if (it.estado_comanda !== 'PENDIENTE') return it;
+              const parsed = deserializeGroupInstanceFromItem(it);
+              if (!parsed) return it;
+              const upd = byInstanceId.get(parsed.meta.group_instance_id);
+              if (!upd) return it;
+              return {
+                ...it,
+                componentes_compuesto: upd.componentes_compuesto,
+              };
+            }),
+          };
+        })
+      );
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          const resolvedOrdenId = optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId;
+          const liveOrder = latestOrdenesRef.current.find(
+            (o) => o.id === resolvedOrdenId || o.id === targetOrdenId
+          );
+          for (const upd of updates) {
+            const liveItem = (liveOrder?.items || []).find(
+              (it) =>
+                it.estado_comanda === 'PENDIENTE' &&
+                deserializeGroupInstanceFromItem(it)?.meta.group_instance_id ===
+                  upd.group_instance_id
+            );
+            const rawId = liveItem?.id || upd.item_id;
+            const resolvedItemId = optimisticItemIdMapRef.current[rawId] || rawId;
+            await executePosAction('ACTUALIZAR_ITEM_GRUPO_ORDEN', {
+              orden_id: resolvedOrdenId,
+              item_id: resolvedItemId,
+              group_instance_id: upd.group_instance_id,
+              producto_id: liveItem?.producto_id ?? null,
+              codigo_producto: liveItem?.codigo_producto ?? '',
+              nombre_producto: liveItem?.nombre_producto ?? '',
+              cantidad: liveItem?.cantidad ?? 1,
+              precio_unitario: liveItem?.precio_unitario ?? 0,
+              notas_comanda: liveItem?.notas_comanda ?? '',
+              componentes_compuesto: upd.componentes_compuesto,
+            });
+          }
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error promoviendo grupos');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      activeOrdenIdSyncRef,
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      notify,
+      optimisticItemIdMapRef,
+      optimisticOrderIdMapRef,
+      ordenActiva?.id,
       setOrdenes,
     ]
   );
@@ -2105,6 +2508,9 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     handleAbrirMesa,
     handleNuevaVentaMostrador,
     handleAgregarProducto,
+    handleInsertarItemsGrupo,
+    handleActualizarItemGrupoOrden,
+    handlePromoverGruposIncompletos,
     handleConfirmCompoundProduct,
     handleAgregarVarios,
     handleAbrirMayoreo,

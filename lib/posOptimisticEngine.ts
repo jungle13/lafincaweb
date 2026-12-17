@@ -5,6 +5,10 @@ import type {
   PosOrden,
   PosOrdenItem,
 } from '@/components/pos/types';
+import {
+  canConsolidatePendingItems,
+  deserializeGroupInstanceFromItem,
+} from '@/lib/posGroupComposerEngine';
 
 /**
  * Genera un UUID v4 canónico RFC4122 para órdenes e ítems nacidos en 0ms en el cliente,
@@ -217,6 +221,103 @@ export function appendOptimisticItemToOrder(
     });
   });
   return { ordenes: nextOrdenes, item: fullItem };
+}
+
+export function appendOrConsolidateOptimisticItem(
+  ordenes: PosOrden[],
+  ordenId: string,
+  item: Omit<PosOrdenItem, 'id' | 'orden_id' | 'subtotal' | 'estado_comanda'> & {
+    id?: string;
+    componentes_compuesto?: ComponenteCompuestoElegido[] | null;
+  }
+): { ordenes: PosOrden[]; item: PosOrdenItem; consolidated: boolean } {
+  const itemId = item.id || generatePosUuid();
+  const fullItem: PosOrdenItem = {
+    ...item,
+    id: itemId,
+    orden_id: ordenId,
+    subtotal: Math.round(Number(item.cantidad || 1) * Number(item.precio_unitario || 0)),
+    estado_comanda: 'PENDIENTE',
+  };
+
+  let consolidated = false;
+  let resultingItem = fullItem;
+
+  const nextOrdenes = ordenes.map((o) => {
+    if (o.id !== ordenId) return o;
+    const existingItems = o.items || [];
+    const matchIdx = existingItems.findIndex((ex) => canConsolidatePendingItems(ex, fullItem));
+    if (matchIdx >= 0) {
+      consolidated = true;
+      const existing = existingItems[matchIdx];
+      const nextCantidad = Number(existing.cantidad || 1) + Number(fullItem.cantidad || 1);
+      const updatedExisting: PosOrdenItem = {
+        ...existing,
+        cantidad: nextCantidad,
+        subtotal: Math.round(nextCantidad * Number(existing.precio_unitario || 0)),
+      };
+      resultingItem = updatedExisting;
+      const nextItems = existingItems.map((ex, idx) => (idx === matchIdx ? updatedExisting : ex));
+      return recalculateOrderTotals({
+        ...o,
+        items: nextItems,
+      });
+    }
+    return recalculateOrderTotals({
+      ...o,
+      items: [...existingItems, fullItem],
+    });
+  });
+
+  return { ordenes: nextOrdenes, item: resultingItem, consolidated };
+}
+
+export interface OptimisticGroupItemPatch {
+  group_instance_id?: string;
+  producto_id: string | null;
+  codigo_producto?: string | null;
+  nombre_producto: string;
+  cantidad?: number;
+  precio_unitario: number;
+  tarifa_impuesto?: number;
+  notas_comanda?: string | null;
+  componentes_compuesto: ComponenteCompuestoElegido[];
+}
+
+export function updateOptimisticGroupItemInOrder(
+  ordenes: PosOrden[],
+  ordenId: string,
+  itemId: string,
+  patch: OptimisticGroupItemPatch
+): PosOrden[] {
+  return ordenes.map((o) => {
+    if (o.id !== ordenId) return o;
+    const nextItems = (o.items || []).map((it) => {
+      if (it.estado_comanda !== 'PENDIENTE') return it;
+      const matchesId = Boolean(itemId) && it.id === itemId;
+      const matchesInstance =
+        Boolean(patch.group_instance_id) &&
+        deserializeGroupInstanceFromItem(it)?.meta.group_instance_id === patch.group_instance_id;
+      if (!matchesId && !matchesInstance) return it;
+
+      const nextCant =
+        patch.cantidad !== undefined ? Math.max(1, Number(patch.cantidad || 1)) : Number(it.cantidad || 1);
+      const nextPrice = Math.max(0, Number(patch.precio_unitario ?? it.precio_unitario ?? 0));
+      return {
+        ...it,
+        producto_id: patch.producto_id,
+        codigo_producto: patch.codigo_producto ?? it.codigo_producto,
+        nombre_producto: patch.nombre_producto,
+        cantidad: nextCant,
+        precio_unitario: nextPrice,
+        subtotal: Math.round(nextCant * nextPrice),
+        ...(patch.tarifa_impuesto !== undefined ? { tarifa_impuesto: patch.tarifa_impuesto } : {}),
+        ...(patch.notas_comanda !== undefined ? { notas_comanda: patch.notas_comanda } : {}),
+        componentes_compuesto: patch.componentes_compuesto,
+      };
+    });
+    return recalculateOrderTotals({ ...o, items: nextItems });
+  });
 }
 
 export function updateOptimisticItemQtyOrPrice(
