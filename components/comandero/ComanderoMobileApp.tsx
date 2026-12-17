@@ -37,6 +37,7 @@ import {
   type ConnectionTransportMode,
 } from '@/lib/comanderoLanClient';
 import {
+  appendOrConsolidateOptimisticItem,
   applyOptimisticManualTableState,
   applyOptimisticOpenTable,
   cancelOptimisticUncommandedOrder,
@@ -47,8 +48,14 @@ import {
   mergeServerSnapshotRespectingInFlight,
   moveOrChangeOptimisticOrderChannel,
   removeOptimisticPendingItem,
+  updateOptimisticGroupItemInOrder,
   updateOptimisticItemQtyOrPrice,
 } from '@/lib/posOptimisticEngine';
+import {
+  deserializeGroupInstanceFromItem,
+  type ComposerGeneratedItemPayload,
+  type PromotedGroupItemUpdate,
+} from '@/lib/posGroupComposerEngine';
 import { formatThermalTicket } from '@/lib/posHardwareBridge';
 import localManifestJson from '@/config/pos-release-manifest.json';
 import { compareSemver } from '@/lib/posUpdater';
@@ -112,6 +119,9 @@ export default function ComanderoMobileApp() {
   }, [state.operarios, activeWaiter, isStandby]);
 
   const idMapRef = useRef<Record<string, string>>({});
+  const itemIdMapRef = useRef<Record<string, string>>({});
+  const catalogVersionRef = useRef<string | undefined>(undefined);
+  const forceFullInFlightRef = useRef(false);
   const activeMesaNumeroRef = useRef<number | null>(null);
   const inFlightMutationsRef = useRef(0);
   const mutationChainRef = useRef<Promise<void>>(Promise.resolve());
@@ -188,6 +198,25 @@ export default function ComanderoMobileApp() {
           window.dispatchEvent(new Event('eliana-principios-updated'));
         }
       }
+      const incomingCatVer = res.state.catalogVersion;
+      if (!res.isLite && incomingCatVer) {
+        const prevCatVer = catalogVersionRef.current;
+        catalogVersionRef.current = incomingCatVer;
+        if (prevCatVer && prevCatVer !== incomingCatVer && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('eliana-grupos-updated'));
+        }
+      } else if (
+        res.isLite &&
+        incomingCatVer &&
+        catalogVersionRef.current &&
+        incomingCatVer !== catalogVersionRef.current &&
+        !forceFullInFlightRef.current
+      ) {
+        forceFullInFlightRef.current = true;
+        void syncFromServer(true).finally(() => {
+          forceFullInFlightRef.current = false;
+        });
+      }
       setState((prev) => ({
         mesas: res.state.mesas,
         // No pisar el carrito optimista mientras haya mutaciones en vuelo ni los movimientos KDS recientes
@@ -205,6 +234,7 @@ export default function ComanderoMobileApp() {
         dispositivos: res.state.dispositivos || prev.dispositivos,
         idMap: { ...(prev.idMap || {}), ...(res.state.idMap || {}) },
         lanVersion: res.state.lanVersion,
+        catalogVersion: incomingCatVer ?? prev.catalogVersion,
         syncedAt: res.state.syncedAt,
       }));
       return res.state;
@@ -236,6 +266,17 @@ export default function ComanderoMobileApp() {
         if (!active || ctrl.signal.aborted) break;
         if (res.ok && !res.unchanged) {
           lanVersionRef.current = res.state.lanVersion || lanVersionRef.current + 1;
+          if (
+            res.state.catalogVersion &&
+            catalogVersionRef.current &&
+            res.state.catalogVersion !== catalogVersionRef.current &&
+            !forceFullInFlightRef.current
+          ) {
+            forceFullInFlightRef.current = true;
+            void syncFromServer(true).finally(() => {
+              forceFullInFlightRef.current = false;
+            });
+          }
           setState((prev) => ({
             ...prev,
             mesas: res.state.mesas,
@@ -717,6 +758,179 @@ export default function ComanderoMobileApp() {
     return addProductDirect(prod, componentes, extraUnitPrice, notas);
   };
 
+  const handleAddGroupItems = (groupItems: ComposerGeneratedItemPayload[]) => {
+    if (!activeOrden || !activeWaiter || groupItems.length === 0) return;
+    const targetOrderId = activeOrden.id;
+    const canal = activeOrden.canal_venta;
+    const mesaNum = activeOrden.mesa_numero;
+    const waiterName = activeWaiter.nombre_cajero;
+
+    const prepared: Array<{
+      tempId: string;
+      safeProdId: string | null;
+      source: ComposerGeneratedItemPayload;
+      consolidatedItem?: PosOrdenItem;
+    }> = [];
+
+    setState((prev) => {
+      let nextOrdenes = prev.ordenes;
+      for (const gItem of groupItems) {
+        const tempId = generatePosUuid();
+        const safeProdId = isUuidString(gItem.producto_id) ? gItem.producto_id : null;
+        const prodMatch = state.productos.find((p) => p.id === gItem.producto_id);
+        const resOpt = appendOrConsolidateOptimisticItem(nextOrdenes, targetOrderId, {
+          id: tempId,
+          producto_id: safeProdId,
+          codigo_producto: gItem.codigo_producto,
+          nombre_producto: gItem.nombre_producto,
+          categoria: prodMatch?.categoria || 'PLATOS',
+          estacion_comanda: 'COCINA_PARRILLA',
+          cantidad: gItem.cantidad,
+          unidad: 'Und',
+          precio_unitario: gItem.precio_unitario,
+          tarifa_impuesto: gItem.tarifa_impuesto,
+          notas_comanda: gItem.notas_comanda || null,
+          componentes_compuesto: gItem.componentes_compuesto,
+        });
+        nextOrdenes = resOpt.ordenes;
+        prepared.push({
+          tempId,
+          safeProdId,
+          source: gItem,
+          consolidatedItem: resOpt.consolidated ? resOpt.item : undefined,
+        });
+      }
+      return { ...prev, ordenes: nextOrdenes };
+    });
+    void triggerHaptic(ImpactStyle.Light);
+
+    inFlightMutationsRef.current += 1;
+    mutationChainRef.current = mutationChainRef.current.then(async () => {
+      try {
+        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+        const consolidated = prepared.filter((p) => Boolean(p.consolidatedItem));
+        const toInsert = prepared.filter((p) => !p.consolidatedItem);
+
+        for (const p of consolidated) {
+          const cItem = p.consolidatedItem!;
+          const resolvedItemId = itemIdMapRef.current[cItem.id] || cItem.id;
+          const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_GRUPO_ORDEN', {
+            orden_id: resolvedOrdId,
+            item_id: resolvedItemId,
+            group_instance_id: p.source.group_instance_id,
+            producto_id: cItem.producto_id,
+            codigo_producto: cItem.codigo_producto,
+            nombre_producto: cItem.nombre_producto,
+            cantidad: cItem.cantidad,
+            precio_unitario: cItem.precio_unitario,
+            notas_comanda: cItem.notas_comanda,
+            componentes_compuesto: cItem.componentes_compuesto,
+          });
+          if (!res.success) {
+            notify('err', res.error || 'No se pudo actualizar el grupo en la orden.');
+            void syncFromServer(false);
+          }
+        }
+
+        if (toInsert.length > 0) {
+          const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
+            orden_id: resolvedOrdId,
+            canal_venta: canal,
+            mesa_numero: mesaNum,
+            mesero_nombre: waiterName,
+            items: toInsert.map((p) => ({
+              id: p.tempId,
+              producto_id: p.safeProdId,
+              codigo_producto: p.source.codigo_producto,
+              nombre_producto: p.source.nombre_producto,
+              categoria: 'PLATOS',
+              cantidad: p.source.cantidad,
+              precio_unitario: p.source.precio_unitario,
+              notas_comanda: p.source.notas_comanda || null,
+              componentes_compuesto: p.source.componentes_compuesto,
+            })),
+          });
+          if (!res.success) {
+            notify('err', res.error || 'No se pudo agregar el grupo.');
+            void syncFromServer(false);
+          } else {
+            const realItems = Array.isArray(res.items) ? (res.items as PosOrdenItem[]) : [];
+            for (const p of toInsert) {
+              const matched =
+                realItems.find((ri) => ri.id === p.tempId) ||
+                realItems.find(
+                  (ri) =>
+                    deserializeGroupInstanceFromItem(ri)?.meta.group_instance_id ===
+                    p.source.group_instance_id
+                );
+              if (matched?.id) {
+                itemIdMapRef.current[p.tempId] = matched.id;
+              }
+            }
+          }
+        }
+      } finally {
+        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        scheduleQuickLanSync();
+      }
+    });
+  };
+
+  const handleUpdateGroupItem = (payload: ComposerGeneratedItemPayload, explicitItemId?: string) => {
+    if (!activeOrden || !activeWaiter) return;
+    const targetOrderId = activeOrden.id;
+    const safeProductoId = isUuidString(payload.producto_id) ? payload.producto_id : null;
+    const matchedInOrder = (activeOrden.items || []).find((it) => {
+      if (it.estado_comanda !== 'PENDIENTE') return false;
+      if (explicitItemId && it.id === explicitItemId) return true;
+      return deserializeGroupInstanceFromItem(it)?.meta.group_instance_id === payload.group_instance_id;
+    });
+    const rawItemId = matchedInOrder?.id || explicitItemId || '';
+
+    setState((prev) => ({
+      ...prev,
+      ordenes: updateOptimisticGroupItemInOrder(prev.ordenes, targetOrderId, rawItemId, {
+        group_instance_id: payload.group_instance_id,
+        producto_id: safeProductoId,
+        codigo_producto: payload.codigo_producto,
+        nombre_producto: payload.nombre_producto,
+        cantidad: payload.cantidad,
+        precio_unitario: payload.precio_unitario,
+        tarifa_impuesto: payload.tarifa_impuesto,
+        notas_comanda: payload.notas_comanda,
+        componentes_compuesto: payload.componentes_compuesto,
+      }),
+    }));
+    void triggerHaptic(ImpactStyle.Light);
+
+    inFlightMutationsRef.current += 1;
+    mutationChainRef.current = mutationChainRef.current.then(async () => {
+      try {
+        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+        const resolvedItemId = rawItemId ? itemIdMapRef.current[rawItemId] || rawItemId : '';
+        const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_GRUPO_ORDEN', {
+          orden_id: resolvedOrdId,
+          item_id: resolvedItemId,
+          group_instance_id: payload.group_instance_id,
+          producto_id: safeProductoId,
+          codigo_producto: payload.codigo_producto,
+          nombre_producto: payload.nombre_producto,
+          cantidad: payload.cantidad,
+          precio_unitario: payload.precio_unitario,
+          notas_comanda: payload.notas_comanda,
+          componentes_compuesto: payload.componentes_compuesto,
+        });
+        if (!res.success) {
+          notify('err', res.error || 'No se pudo actualizar la selección del menú.');
+          void syncFromServer(false);
+        }
+      } finally {
+        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        scheduleQuickLanSync();
+      }
+    });
+  };
+
   const handleChangeQty = (item: PosOrdenItem, delta: number) => {
     if (!activeOrden) return;
     const nextQty = Number(item.cantidad || 1) + delta;
@@ -901,10 +1115,21 @@ export default function ComanderoMobileApp() {
     void syncFromServer(false);
   };
 
-  const handleSendComanda = () => {
+  const handleSendComanda = (promotedUpdates?: PromotedGroupItemUpdate[]) => {
     if (!activeOrden || !activeWaiter) return;
     const targetOrderId = activeOrden.id;
-    const activeItems = (activeOrden.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
+    const promotedByItemId = new Map<string, PromotedGroupItemUpdate>();
+    if (promotedUpdates && promotedUpdates.length > 0) {
+      for (const u of promotedUpdates) {
+        promotedByItemId.set(u.item_id, u);
+      }
+    }
+    const activeItems = (activeOrden.items || [])
+      .filter((it) => it.estado_comanda !== 'ANULADO')
+      .map((it) => {
+        const promo = promotedByItemId.get(it.id);
+        return promo ? { ...it, componentes_compuesto: promo.componentes_compuesto } : it;
+      });
     const doesRequireComanda = (it: PosOrdenItem) => {
       const prod = it.producto_id ? state.productos.find((p) => p.id === it.producto_id) : undefined;
       if (prod?.requiere_comanda !== undefined) return Boolean(prod.requiere_comanda);
@@ -923,10 +1148,25 @@ export default function ComanderoMobileApp() {
     const snapshotOrden = activeOrden;
     const waiterName = activeWaiter.nombre_cajero;
 
-    setState((prev) => ({
-      ...prev,
-      ordenes: markOptimisticOrderCommanded(prev.ordenes, targetOrderId),
-    }));
+    setState((prev) => {
+      let nextOrdenes = prev.ordenes;
+      if (promotedUpdates && promotedUpdates.length > 0) {
+        nextOrdenes = nextOrdenes.map((ord) => {
+          if (ord.id !== targetOrderId) return ord;
+          return {
+            ...ord,
+            items: (ord.items || []).map((it) => {
+              const promo = promotedByItemId.get(it.id);
+              return promo ? { ...it, componentes_compuesto: promo.componentes_compuesto } : it;
+            }),
+          };
+        });
+      }
+      return {
+        ...prev,
+        ordenes: markOptimisticOrderCommanded(nextOrdenes, targetOrderId),
+      };
+    });
     void triggerHaptic(ImpactStyle.Medium);
     notify('ok', isResend ? 'Reenvío de comanda enviado a cocina.' : 'Comanda enviada a cocina.');
     activeMesaNumeroRef.current = null;
@@ -980,8 +1220,28 @@ export default function ComanderoMobileApp() {
     inFlightMutationsRef.current += 1;
     mutationChainRef.current = mutationChainRef.current.then(async () => {
       try {
+        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+        if (promotedUpdates && promotedUpdates.length > 0) {
+          for (const promo of promotedUpdates) {
+            const matchedItem = (snapshotOrden.items || []).find((it) => it.id === promo.item_id);
+            if (!matchedItem) continue;
+            const resolvedItemId = itemIdMapRef.current[promo.item_id] || promo.item_id;
+            await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_GRUPO_ORDEN', {
+              orden_id: resolvedOrdId,
+              item_id: resolvedItemId,
+              group_instance_id: promo.group_instance_id,
+              producto_id: matchedItem.producto_id,
+              codigo_producto: matchedItem.codigo_producto,
+              nombre_producto: matchedItem.nombre_producto,
+              cantidad: matchedItem.cantidad,
+              precio_unitario: matchedItem.precio_unitario,
+              notas_comanda: matchedItem.notas_comanda,
+              componentes_compuesto: promo.componentes_compuesto,
+            });
+          }
+        }
         const res = await sendComanderoOpSmart(lanConfig, 'ENVIAR_COMANDA', {
-          orden_id: idMapRef.current[targetOrderId] || targetOrderId,
+          orden_id: resolvedOrdId,
           solo_pendientes: true,
         });
         if (!res.success) {
@@ -1306,11 +1566,14 @@ export default function ComanderoMobileApp() {
           )}
           onBackToTables={() => setActiveOrdenId(null)}
           onAddProduct={handleAddProduct}
+          onAddGroupItems={handleAddGroupItems}
+          onUpdateGroupItem={handleUpdateGroupItem}
           onApplyMenuDiaSurcharge={handleApplyMenuDiaSurcharge}
           onChangeQty={(it, d) => void handleChangeQty(it, d)}
           onUpdateNote={(it, n) => void handleUpdateNote(it, n)}
           onRemoveItem={(it) => void handleRemoveItem(it)}
-          onSendComanda={() => void handleSendComanda()}
+          onSendComanda={(promoted) => void handleSendComanda(promoted)}
+          onNotify={notify}
           onPrintPrecuenta={() => void handlePrintPrecuenta()}
           onTransferMesa={(num) => handleTransferMesa(num)}
           onUnirMesa={(num) => void handleUnirMesa(num)}

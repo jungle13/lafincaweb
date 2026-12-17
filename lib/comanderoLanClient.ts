@@ -57,6 +57,7 @@ export interface ComanderoLanState {
   empresaConfig?: Partial<import('@/lib/empresaConfig').EmpresaConfig>;
   idMap?: Record<string, string>;
   lanVersion?: number;
+  catalogVersion?: string;
   syncedAt?: string;
 }
 
@@ -317,6 +318,11 @@ function normalizeStatePayload(data: Record<string, unknown>): ComanderoLanState
         : undefined,
     idMap: data?.idMap && typeof data.idMap === 'object' ? (data.idMap as Record<string, string>) : undefined,
     lanVersion: typeof data?.lanVersion === 'number' ? data.lanVersion : undefined,
+    catalogVersion: data?.catalogVersion
+      ? String(data.catalogVersion)
+      : data?.catalog_version
+        ? String(data.catalog_version)
+        : undefined,
     syncedAt: data?.syncedAt ? String(data.syncedAt) : undefined,
   };
 }
