@@ -7,7 +7,6 @@ import { formatMoney } from '@/lib/formatters';
 import type { MenuDelDiaStep } from '@/lib/menuDelDiaClassifier';
 import type { ElianaPosConfig } from '@/lib/posConfig';
 import type { PosCategoria, ProductoVenta } from './types';
-import PosCompoundConfigModal from './PosCompoundConfigModal';
 import PosMenuDelDiaAdminModal from './PosMenuDelDiaAdminModal';
 
 interface PosProductsModuleProps {
@@ -61,8 +60,8 @@ export default function PosProductsModule({
   const [focusArea, setFocusArea] = useState<'SEARCH' | 'CARDS'>('SEARCH');
   const [showFormModal, setShowFormModal] = useState(false);
   const [showMenuDiaModal, setShowMenuDiaModal] = useState(false);
+  const [menuDiaInitialProductId, setMenuDiaInitialProductId] = useState<string | null>(null);
   const [editingProd, setEditingProd] = useState<Partial<ProductoVenta>>({});
-  const [compoundTarget, setCompoundTarget] = useState<ProductoVenta | null>(null);
   const [kardexInsumos, setKardexInsumos] = useState<Array<{ id: string; nombre: string; codigo?: string; tipo_control_inventario?: string }>>([]);
 
   useEffect(() => {
@@ -298,21 +297,24 @@ export default function PosProductsModule({
                 >
                   <Edit3 className="w-4 h-4" /> Modificar
                 </button>
-                {onSaveMenuDiaStep && (
+                <button
+                  onClick={() => {
+                    setMenuDiaInitialProductId(null);
+                    setShowMenuDiaModal(true);
+                  }}
+                  className="px-3.5 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-300 text-xs font-bold text-blue-900 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Utensils className="w-4 h-4" /> Configurar Menú y Grupos
+                </button>
+                {selectedProd && (
                   <button
-                    onClick={() => setShowMenuDiaModal(true)}
-                    className="px-3.5 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-300 text-xs font-bold text-blue-900 flex items-center gap-1.5 cursor-pointer"
+                    onClick={() => {
+                      setMenuDiaInitialProductId(selectedProd.id);
+                      setShowMenuDiaModal(true);
+                    }}
+                    className="px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-xs font-bold text-amber-900 flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Utensils className="w-4 h-4" /> Configurar Menú del Día
-                  </button>
-                )}
-                {onSaveCompound && (
-                  <button
-                    onClick={() => selectedProd && setCompoundTarget(selectedProd)}
-                    disabled={!selectedProd}
-                    className="px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 disabled:opacity-40 text-xs font-bold text-amber-900 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Layers className="w-4 h-4" /> Menú / Compuesto
+                    <Layers className="w-4 h-4" /> Grupo: {selectedProd.nombre}
                   </button>
                 )}
                 <button
@@ -634,29 +636,19 @@ export default function PosProductsModule({
         </div>
       )}
 
-      {compoundTarget && onSaveCompound && (
-        <PosCompoundConfigModal
-          producto={compoundTarget}
-          productosCatalogo={productos}
-          busyAction={busyAction}
-          onClose={() => setCompoundTarget(null)}
-          onSave={async (payload) => {
-            await onSaveCompound(payload);
-            setCompoundTarget(null);
-          }}
-        />
-      )}
-
-      {onSaveMenuDiaStep && (
-        <PosMenuDelDiaAdminModal
-          isOpen={showMenuDiaModal}
-          productos={productos}
-          busy={busyAction}
-          onClose={() => setShowMenuDiaModal(false)}
-          onUpdateStep={onSaveMenuDiaStep}
-          onOptionsSynced={onMenuOptionsSynced}
-        />
-      )}
+      <PosMenuDelDiaAdminModal
+        isOpen={showMenuDiaModal}
+        productos={productos}
+        categorias={categorias}
+        initialProductoId={menuDiaInitialProductId}
+        busy={busyAction}
+        onClose={() => {
+          setShowMenuDiaModal(false);
+          setMenuDiaInitialProductId(null);
+        }}
+        onUpdateStep={onSaveMenuDiaStep}
+        onOptionsSynced={onMenuOptionsSynced}
+      />
     </div>
   );
 }
