@@ -404,6 +404,7 @@ impl LanStore {
                         "cargos",
                         "dispositivos",
                         "empresaConfig",
+                        "catalogVersion",
                     ] {
                         let incoming_missing = !obj.contains_key(key) || obj.get(key).map(|v| v.is_null()).unwrap_or(true);
                         if incoming_missing {
@@ -733,7 +734,215 @@ impl LanStore {
             }
         } else if action == "APLICAR_RECARGO_MENU_DIA" {
             Self::apply_menu_dia_surcharge_on_root(root, raw_op, Some(id_map));
+        } else if action == "ACTUALIZAR_ITEM_GRUPO_ORDEN" {
+            Self::apply_update_group_item_on_root(root, raw_op, Some(id_map));
         }
+    }
+
+    fn compute_included_tax(subtotal: f64, tarifa: f64) -> f64 {
+        if tarifa > 0.0 {
+            (subtotal - (subtotal / (1.0 + tarifa / 100.0)).round()).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    fn recalculate_order_totals_with_tax(ord: &mut serde_json::Value) {
+        let (sum, imp_sum) = ord
+            .get("items")
+            .and_then(|i| i.as_array())
+            .map(|items| {
+                let mut total_sub = 0.0;
+                let mut total_imp = 0.0;
+                for it in items {
+                    if it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") == "ANULADO" {
+                        continue;
+                    }
+                    let sub = it.get("subtotal").and_then(|s| s.as_f64()).unwrap_or_else(|| {
+                        let c = it.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                        let p = it.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        (c * p).round()
+                    });
+                    let imp = it.get("impuesto_valor").and_then(|s| s.as_f64()).unwrap_or_else(|| {
+                        let t = it.get("tarifa_impuesto").and_then(|v| v.as_f64()).unwrap_or(8.0);
+                        Self::compute_included_tax(sub, t)
+                    });
+                    total_sub += sub;
+                    total_imp += imp;
+                }
+                (total_sub, total_imp)
+            })
+            .unwrap_or((0.0, 0.0));
+        let desc = ord.get("descuento").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let prop = ord.get("propina").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let dom = ord.get("costo_domicilio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if let Some(o_obj) = ord.as_object_mut() {
+            o_obj.insert("subtotal_bruto".to_string(), serde_json::json!(sum.round()));
+            o_obj.insert("impoconsumo".to_string(), serde_json::json!(imp_sum.round()));
+            o_obj.insert(
+                "gran_total".to_string(),
+                serde_json::json!((sum - desc + prop + dom).max(0.0).round()),
+            );
+        }
+    }
+
+    fn extract_group_instance_id(op_json: &serde_json::Value) -> Option<String> {
+        if let Some(gid) = op_json
+            .get("group_instance_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(gid.to_string());
+        }
+        op_json
+            .get("componentes_compuesto")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter().find_map(|c| {
+                    if c.get("grupo").and_then(|g| g.as_str()) == Some("__GROUP_META__") {
+                        c.get("group_instance_id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                    } else {
+                        None
+                    }
+                })
+            })
+    }
+
+    fn apply_update_group_item_on_root(
+        root: &mut serde_json::Value,
+        op_json: &serde_json::Value,
+        id_map: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> bool {
+        let raw_ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if raw_ord_id.is_empty() {
+            return false;
+        }
+        let ord_id = id_map
+            .and_then(|m| m.get(raw_ord_id))
+            .and_then(|v| v.as_str())
+            .unwrap_or(raw_ord_id);
+        let raw_item_id = op_json.get("item_id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let item_id = id_map
+            .and_then(|m| m.get(raw_item_id))
+            .and_then(|v| v.as_str())
+            .unwrap_or(raw_item_id);
+        let target_group_instance_id = Self::extract_group_instance_id(op_json);
+
+        let catalog_tarifa = op_json
+            .get("producto_id")
+            .and_then(|v| v.as_str())
+            .and_then(|pid| {
+                root.get("productos")
+                    .and_then(|p| p.as_array())
+                    .and_then(|arr| {
+                        arr.iter().find(|p| p.get("id").and_then(|id| id.as_str()) == Some(pid))
+                    })
+                    .and_then(|p| {
+                        p.get("tarifa_impoconsumo")
+                            .or_else(|| p.get("tarifa_impuesto"))
+                            .and_then(|t| t.as_f64())
+                    })
+            });
+
+        let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) else {
+            return false;
+        };
+        let Some(ord) = ordenes
+            .iter_mut()
+            .find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id)
+        else {
+            return false;
+        };
+
+        let mut modified = false;
+        if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
+            let target_idx = if !item_id.is_empty() {
+                items.iter().position(|it| {
+                    it.get("id").and_then(|i| i.as_str()).unwrap_or("") == item_id
+                        && it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") == "PENDIENTE"
+                })
+            } else {
+                None
+            }
+            .or_else(|| {
+                let gid = target_group_instance_id.as_deref()?;
+                items.iter().position(|it| {
+                    if it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "PENDIENTE" {
+                        return false;
+                    }
+                    it.get("componentes_compuesto")
+                        .and_then(|c| c.as_array())
+                        .map(|comps| {
+                            comps.iter().any(|c| {
+                                c.get("grupo").and_then(|g| g.as_str()) == Some("__GROUP_META__")
+                                    && c.get("group_instance_id")
+                                        .and_then(|id| id.as_str())
+                                        .unwrap_or("")
+                                        .trim()
+                                        == gid
+                            })
+                        })
+                        .unwrap_or(false)
+                })
+            });
+
+            if let Some(idx) = target_idx {
+                if let Some(it_obj) = items[idx].as_object_mut() {
+                    if let Some(prod_id) = op_json.get("producto_id").filter(|v| !v.is_null()) {
+                        it_obj.insert("producto_id".to_string(), prod_id.clone());
+                    }
+                    if let Some(cod) = op_json.get("codigo_producto") {
+                        it_obj.insert("codigo_producto".to_string(), cod.clone());
+                    }
+                    if let Some(nom) = op_json.get("nombre_producto") {
+                        it_obj.insert("nombre_producto".to_string(), nom.clone());
+                    }
+                    if let Some(notas) = op_json.get("notas_comanda") {
+                        it_obj.insert("notas_comanda".to_string(), notas.clone());
+                    }
+                    if let Some(comps) = op_json.get("componentes_compuesto") {
+                        it_obj.insert("componentes_compuesto".to_string(), comps.clone());
+                    }
+                    let cantidad = op_json
+                        .get("cantidad")
+                        .and_then(|v| v.as_f64())
+                        .or_else(|| it_obj.get("cantidad").and_then(|v| v.as_f64()))
+                        .unwrap_or(1.0)
+                        .max(0.01);
+                    let precio_unitario = op_json
+                        .get("precio_unitario")
+                        .and_then(|v| v.as_f64())
+                        .or_else(|| it_obj.get("precio_unitario").and_then(|v| v.as_f64()))
+                        .unwrap_or(0.0)
+                        .max(0.0)
+                        .round();
+                    let nuevo_subtotal = (cantidad * precio_unitario).round();
+                    let tarifa = op_json
+                        .get("tarifa_impuesto")
+                        .and_then(|v| v.as_f64())
+                        .or(catalog_tarifa)
+                        .or_else(|| it_obj.get("tarifa_impuesto").and_then(|v| v.as_f64()))
+                        .unwrap_or(8.0);
+                    let nuevo_impuesto = Self::compute_included_tax(nuevo_subtotal, tarifa);
+
+                    it_obj.insert("cantidad".to_string(), serde_json::json!(cantidad));
+                    it_obj.insert("precio_unitario".to_string(), serde_json::json!(precio_unitario));
+                    it_obj.insert("subtotal".to_string(), serde_json::json!(nuevo_subtotal));
+                    it_obj.insert("tarifa_impuesto".to_string(), serde_json::json!(tarifa));
+                    it_obj.insert("impuesto_valor".to_string(), serde_json::json!(nuevo_impuesto));
+                    modified = true;
+                }
+            }
+        }
+
+        if modified {
+            Self::recalculate_order_totals_with_tax(ord);
+        }
+        modified
     }
 
     fn apply_menu_dia_surcharge_on_root(
@@ -837,11 +1046,7 @@ impl LanStore {
                         let nuevo_precio = (precio_actual + recargo).max(0.0);
                         let nuevo_subtotal = (cantidad * nuevo_precio).round();
                         let tarifa = it_obj.get("tarifa_impuesto").and_then(|v| v.as_f64()).unwrap_or(8.0);
-                        let nuevo_impuesto = if tarifa > 0.0 {
-                            (nuevo_subtotal - (nuevo_subtotal / (1.0 + tarifa / 100.0)).round()).max(0.0)
-                        } else {
-                            0.0
-                        };
+                        let nuevo_impuesto = Self::compute_included_tax(nuevo_subtotal, tarifa);
                         it_obj.insert("precio_unitario".to_string(), serde_json::json!(nuevo_precio));
                         it_obj.insert("subtotal".to_string(), serde_json::json!(nuevo_subtotal));
                         it_obj.insert("impuesto_valor".to_string(), serde_json::json!(nuevo_impuesto));
@@ -851,24 +1056,7 @@ impl LanStore {
             }
 
             if modified {
-                let sum: f64 = items
-                    .iter()
-                    .filter(|it| it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "ANULADO")
-                    .map(|it| it.get("subtotal").and_then(|s| s.as_f64()).unwrap_or(0.0))
-                    .sum();
-                let imp_sum: f64 = items
-                    .iter()
-                    .filter(|it| it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "ANULADO")
-                    .map(|it| it.get("impuesto_valor").and_then(|s| s.as_f64()).unwrap_or(0.0))
-                    .sum();
-                let desc = ord.get("descuento").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let prop = ord.get("propina").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let dom = ord.get("costo_domicilio").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                if let Some(o_obj) = ord.as_object_mut() {
-                    o_obj.insert("subtotal_bruto".to_string(), serde_json::json!(sum.round()));
-                    o_obj.insert("impoconsumo".to_string(), serde_json::json!(imp_sum.round()));
-                    o_obj.insert("gran_total".to_string(), serde_json::json!((sum - desc + prop + dom).max(0.0).round()));
-                }
+                Self::recalculate_order_totals_with_tax(ord);
             }
         }
         deduplicated
@@ -1142,6 +1330,8 @@ impl LanStore {
                     | "REVERSAR_ABONO_CREDITO"
                     | "BLOQUEAR_ORDEN_COBRO"
                     | "GUARDAR_OPCIONES_MENU_DIA"
+                    | "GUARDAR_GRUPO_CONFIGURABLE"
+                    | "CONVERTIR_O_REVERTIR_GRUPO"
             )
         {
             return serde_json::json!({
@@ -1524,6 +1714,8 @@ impl LanStore {
             if deduplicated {
                 extra_resp.insert("deduplicated".to_string(), serde_json::json!(true));
             }
+        } else if action == "ACTUALIZAR_ITEM_GRUPO_ORDEN" {
+            Self::apply_update_group_item_on_root(&mut root, &op_json, None);
         } else if action == "ASIGNAR_MESERO_ORDEN" || action == "ASIGNAR_DOMICILIARIO_ORDEN" || action == "ASIGNAR_CLIENTE_ORDEN" || action == "ACTUALIZAR_ESTADO_DOMICILIO" {
             let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
@@ -3579,5 +3771,231 @@ mod tests {
         assert!(is_allowed_lan_printer_target("172.16.0.10:9100"));
         assert!(!is_allowed_lan_printer_target("8.8.8.8:9100"));
         assert!(!is_allowed_lan_printer_target("172.32.0.1:9100"));
+    }
+
+    #[test]
+    fn test_wp04_group_hierarchy_catalog_version_lite_and_update_group_item() {
+        let base_dir = std::env::temp_dir().join(format!("eliana_wp04_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_dir);
+        let tmp_file = base_dir.join("lan_state.json");
+        let db_path = base_dir.join("eliana_pos_local.db");
+        let db = local_db::LocalPosDb::open(db_path).expect("open sqlite wal");
+        let store = LanStore::new(tmp_file, Some(db));
+
+        let initial_snapshot = serde_json::json!({
+            "catalogVersion": "2026-12-17T20:00:00Z",
+            "mesas": [{"numero": 5, "estado": "OCUPADA", "orden_activa_id": "ord-g1"}],
+            "productos": [
+                {
+                    "id": "prod-menu-dia",
+                    "codigo": "MENU-DIA",
+                    "nombre": "MENÚ DEL DÍA",
+                    "es_compuesto": true,
+                    "es_grupo_menu_dia": true,
+                    "modo_precio": "PRECIO_OPCION_PRINCIPAL",
+                    "precio_total": 20000,
+                    "tarifa_impoconsumo": 8,
+                    "grupos_compuesto": [
+                        {
+                            "id": "grp-prot",
+                            "producto_id": "prod-menu-dia",
+                            "nombre": "PROTEÍNA",
+                            "orden": 1,
+                            "obligatorio": true,
+                            "min_selecciones": 1,
+                            "max_selecciones": 1,
+                            "es_paso_precio_principal": true,
+                            "opciones": [
+                                {
+                                    "id": "op-chuleta",
+                                    "grupo_id": "grp-prot",
+                                    "producto_ref_id": "prod-14",
+                                    "nombre": "Chuleta de cerdo",
+                                    "codigo_rapido": "14",
+                                    "precio_adicional": 0,
+                                    "disponible": true,
+                                    "orden": 1
+                                }
+                            ]
+                        }
+                    ]
+                },
+                {
+                    "id": "prod-14",
+                    "codigo": "14",
+                    "nombre": "Chuleta de cerdo",
+                    "precio_total": 20000,
+                    "tarifa_impoconsumo": 8
+                },
+                {
+                    "id": "prod-15",
+                    "codigo": "15",
+                    "nombre": "Bistec hígado",
+                    "precio_total": 20000,
+                    "tarifa_impoconsumo": 8
+                }
+            ],
+            "ordenes": [{
+                "id": "ord-g1",
+                "estado": "ABIERTA",
+                "mesa_numero": 5,
+                "descuento": 1000,
+                "propina": 2000,
+                "costo_domicilio": 3000,
+                "subtotal_bruto": 23000,
+                "impoconsumo": 1556,
+                "gran_total": 27000,
+                "items": [
+                    {
+                        "id": "item-menu-1",
+                        "producto_id": "prod-14",
+                        "codigo_producto": "14",
+                        "nombre_producto": "Chuleta de cerdo",
+                        "cantidad": 1,
+                        "precio_unitario": 21000,
+                        "subtotal": 21000,
+                        "tarifa_impuesto": 8,
+                        "impuesto_valor": 1556,
+                        "estado_comanda": "PENDIENTE",
+                        "notas_comanda": "[PROTEÍNA: Chuleta de cerdo | SOPA: Sancocho domingo]",
+                        "componentes_compuesto": [
+                            {
+                                "grupo": "__GROUP_META__",
+                                "opcion": "MENÚ DEL DÍA",
+                                "group_instance_id": "gi-100",
+                                "parent_producto_id": "prod-menu-dia",
+                                "modo_precio": "PRECIO_OPCION_PRINCIPAL",
+                                "status": "EN_CONSTRUCCION"
+                            },
+                            {"grupo": "PROTEÍNA", "opcion": "Chuleta de cerdo", "precio_adicional": 0},
+                            {"grupo": "SOPA", "opcion": "Sancocho domingo", "precio_adicional": 1000}
+                        ]
+                    },
+                    {
+                        "id": "item-agua-0",
+                        "producto_id": "prod-agua",
+                        "codigo_producto": "99",
+                        "nombre_producto": "Botella de agua",
+                        "cantidad": 1,
+                        "precio_unitario": 2000,
+                        "subtotal": 2000,
+                        "tarifa_impuesto": 0,
+                        "impuesto_valor": 0,
+                        "estado_comanda": "COMANDADO"
+                    }
+                ]
+            }],
+            "pendingOps": []
+        });
+        store.write_state(&initial_snapshot.to_string());
+
+        // 1) lite_mode = true debe remover productos pero preservar catalogVersion
+        let lite_raw = store.read_state_for_caja_opts(None, true);
+        let lite_val: serde_json::Value = serde_json::from_str(&lite_raw).unwrap();
+        assert!(lite_val.get("productos").is_none());
+        assert_eq!(lite_val["catalogVersion"].as_str(), Some("2026-12-17T20:00:00Z"));
+
+        // 2) Verificar jerarquía de 3 niveles preservada en SQLite LocalPosDb (kv_snapshot)
+        let saved_snap_str = store
+            .local_db
+            .as_ref()
+            .expect("local_db attached")
+            .load_snapshot()
+            .expect("snapshot in sqlite");
+        let saved_snap: serde_json::Value = serde_json::from_str(&saved_snap_str).unwrap();
+        assert_eq!(saved_snap["productos"][0]["modo_precio"].as_str(), Some("PRECIO_OPCION_PRINCIPAL"));
+        assert_eq!(saved_snap["productos"][0]["es_grupo_menu_dia"].as_bool(), Some(true));
+        assert_eq!(
+            saved_snap["productos"][0]["grupos_compuesto"][0]["es_paso_precio_principal"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            saved_snap["productos"][0]["grupos_compuesto"][0]["opciones"][0]["codigo_rapido"].as_str(),
+            Some("14")
+        );
+
+        // 3) Comandero bloquea configurador pero permite ACTUALIZAR_ITEM_GRUPO_ORDEN
+        let blocked = store.apply_and_queue_action(serde_json::json!({
+            "action": "GUARDAR_GRUPO_CONFIGURABLE",
+            "rol_terminal": "COMANDERO"
+        }));
+        assert_eq!(blocked["success"].as_bool(), Some(false));
+        assert_eq!(blocked["code"].as_str(), Some("COMANDERO_FORBIDDEN"));
+
+        let blocked_conv = store.apply_and_queue_action(serde_json::json!({
+            "action": "CONVERTIR_O_REVERTIR_GRUPO",
+            "rol_terminal": "COMANDERO"
+        }));
+        assert_eq!(blocked_conv["success"].as_bool(), Some(false));
+        assert_eq!(blocked_conv["code"].as_str(), Some("COMANDERO_FORBIDDEN"));
+
+        // 4) Fallback por group_instance_id cuando item_id es un ID temporal optimista distinto
+        let upd_res = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_ITEM_GRUPO_ORDEN",
+            "rol_terminal": "COMANDERO",
+            "orden_id": "ord-g1",
+            "item_id": "temp-optimistic-id-999",
+            "producto_id": "prod-15",
+            "codigo_producto": "15",
+            "nombre_producto": "Bistec hígado",
+            "cantidad": 1,
+            "precio_unitario": 20000,
+            "notas_comanda": "[PROTEÍNA: Bistec hígado | SOPA: Sopa de pastas]",
+            "componentes_compuesto": [
+                {
+                    "grupo": "__GROUP_META__",
+                    "opcion": "MENÚ DEL DÍA",
+                    "group_instance_id": "gi-100",
+                    "parent_producto_id": "prod-menu-dia",
+                    "modo_precio": "PRECIO_OPCION_PRINCIPAL",
+                    "status": "COMPLETO"
+                },
+                {"grupo": "PROTEÍNA", "opcion": "Bistec hígado", "precio_adicional": 0},
+                {"grupo": "SOPA", "opcion": "Sopa de pastas", "precio_adicional": 0}
+            ]
+        }));
+        assert_eq!(upd_res["success"].as_bool(), Some(true));
+
+        let st_mid: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let ord_mid = &st_mid["ordenes"][0];
+        assert_eq!(ord_mid["items"][0]["id"].as_str(), Some("item-menu-1"));
+        assert_eq!(ord_mid["items"][0]["codigo_producto"].as_str(), Some("15"));
+        assert_eq!(ord_mid["items"][0]["nombre_producto"].as_str(), Some("Bistec hígado"));
+        assert_eq!(ord_mid["items"][0]["precio_unitario"].as_f64(), Some(20000.0));
+        // 20000 - round(20000 / 1.08) = 20000 - 18519 = 1481
+        assert_eq!(ord_mid["items"][0]["impuesto_valor"].as_f64(), Some(1481.0));
+        // Orden: subtotal_bruto = 20000 + 2000 = 22000; impoconsumo = 1481 + 0 = 1481;
+        // gran_total = 22000 - 1000 (descuento) + 2000 (propina) + 3000 (domicilio) = 26000
+        assert_eq!(ord_mid["subtotal_bruto"].as_f64(), Some(22000.0));
+        assert_eq!(ord_mid["impoconsumo"].as_f64(), Some(1481.0));
+        assert_eq!(ord_mid["gran_total"].as_f64(), Some(26000.0));
+
+        // 5) No debe mutar ítems que ya estén COMANDADO
+        let no_mut_comandado = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_ITEM_GRUPO_ORDEN",
+            "orden_id": "ord-g1",
+            "item_id": "item-agua-0",
+            "precio_unitario": 99999
+        }));
+        assert_eq!(no_mut_comandado["success"].as_bool(), Some(true));
+        let st_chk: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_chk["ordenes"][0]["items"][1]["precio_unitario"].as_f64(), Some(2000.0));
+
+        // 6) Re-hidratación desde la nube (scope=live sin productos) debe re-aplicar pendingOps vía apply_pending_overlay
+        let cloud_live = serde_json::json!({
+            "mesas": [{"numero": 5, "estado": "OCUPADA", "orden_activa_id": "ord-g1"}],
+            "productos": null,
+            "ordenes": initial_snapshot["ordenes"].clone()
+        });
+        store.write_state(&cloud_live.to_string());
+        let st_after: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_after["catalogVersion"].as_str(), Some("2026-12-17T20:00:00Z"));
+        assert_eq!(st_after["ordenes"][0]["items"][0]["nombre_producto"].as_str(), Some("Bistec hígado"));
+        assert_eq!(st_after["ordenes"][0]["subtotal_bruto"].as_f64(), Some(22000.0));
+        assert_eq!(st_after["ordenes"][0]["impoconsumo"].as_f64(), Some(1481.0));
+        assert_eq!(st_after["ordenes"][0]["gran_total"].as_f64(), Some(26000.0));
+
+        drop(store);
+        let _ = fs::remove_dir_all(&base_dir);
     }
 }
