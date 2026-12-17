@@ -3,6 +3,8 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, CheckCircle2, ChefHat, Clock, Flame, GripVertical, RefreshCw, Utensils } from 'lucide-react';
 import { formatDurationHMS } from '@/lib/empresaConfig';
+import { sortAndGroupMenuDelDiaItems } from '@/lib/menuDelDiaClassifier';
+import { extractManualNoteFromComanda } from '@/lib/posGroupComposerEngine';
 import type { EstadoCocinaKds, PosOrden } from '@/components/pos/types';
 
 export interface PendingKdsMove {
@@ -356,34 +358,86 @@ export default function KitchenKanbanBoard({
                         </div>
 
                         <div className="space-y-1.5">
-                          {o.items.map((it) => {
-                            const isCanceled =
-                              it.estado_kds === 'CANCELADO' || it.estado_comanda === 'ANULADO';
-                            return (
-                              <div
-                                key={it.id}
-                                className={`text-xs ${
-                                  isCanceled ? 'line-through text-rose-600 bg-rose-50 px-1.5 py-0.5' : ''
-                                }`}
-                              >
-                                <div className="flex items-baseline justify-between gap-2">
-                                  <span className="font-bold">
-                                    {it.cantidad}x {it.nombre_producto}
-                                  </span>
-                                  {isCanceled && (
-                                    <span className="font-mono text-[10px] font-black text-rose-700">
-                                      CANCELADO
+                          {(() => {
+                            const groupedItems = sortAndGroupMenuDelDiaItems(o.items);
+                            const menuSeqCount = new Set(
+                              groupedItems
+                                .map((g) => g.menuSequence)
+                                .filter((s): s is number => s !== null)
+                            ).size;
+
+                            return groupedItems.map((g) => {
+                              const it = g.item;
+                              const isCanceled =
+                                it.estado_kds === 'CANCELADO' || it.estado_comanda === 'ANULADO';
+                              const structuredOptions = (
+                                Array.isArray(it.componentes_compuesto)
+                                  ? it.componentes_compuesto
+                                  : []
+                              )
+                                .filter(
+                                  (c) =>
+                                    Boolean(c) &&
+                                    c.grupo !== '__GROUP_META__' &&
+                                    c.grupo !== 'ORIGEN' &&
+                                    c.grupo !== 'MENU_GRUPO' &&
+                                    c.grupo !== 'MENU_ROL'
+                                )
+                                .sort((a, b) => (a.grupo_orden ?? 0) - (b.grupo_orden ?? 0));
+                              const displayNote =
+                                structuredOptions.length > 0
+                                  ? extractManualNoteFromComanda(it.notas_comanda)
+                                  : (it.notas_comanda ?? '').trim();
+
+                              return (
+                                <div
+                                  key={it.id}
+                                  className={`text-xs ${
+                                    isCanceled ? 'line-through text-rose-600 bg-rose-50 px-1.5 py-0.5' : ''
+                                  }`}
+                                >
+                                  {g.isMenuDia && g.isGroupHeader && (
+                                    <div className="mb-0.5">
+                                      <span className="inline-block px-1.5 py-0.5 bg-blue-100 border border-blue-300 text-blue-900 font-mono text-[10px] font-black">
+                                        {g.menuSequence !== null && menuSeqCount > 1
+                                          ? `[MENÚ #${g.menuSequence}]`
+                                          : '[MENÚ]'}
+                                      </span>
+                                    </div>
+                                  )}
+                                  <div className="flex items-baseline justify-between gap-2">
+                                    <span className="font-bold">
+                                      {it.cantidad}x {it.nombre_producto}
                                     </span>
+                                    {isCanceled && (
+                                      <span className="font-mono text-[10px] font-black text-rose-700">
+                                        CANCELADO
+                                      </span>
+                                    )}
+                                  </div>
+                                  {structuredOptions.length > 0 && (
+                                    <div
+                                      className={`mt-0.5 pl-2.5 space-y-0.5 text-[11px] ${
+                                        isDark ? 'text-zinc-300' : 'text-zinc-700'
+                                      }`}
+                                    >
+                                      {structuredOptions.map((opt, idx) => (
+                                        <div key={`${it.id}-opt-${idx}`}>
+                                          + <span className="font-semibold">{opt.grupo}:</span>{' '}
+                                          {opt.opcion}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {displayNote && !isCanceled && (
+                                    <div className="mt-0.5 px-2 py-0.5 bg-amber-100 border border-amber-300 text-[11px] font-semibold text-amber-950">
+                                      Nota: {displayNote}
+                                    </div>
                                   )}
                                 </div>
-                                {it.notas_comanda && !isCanceled && (
-                                  <div className="mt-0.5 px-2 py-0.5 bg-amber-100 border border-amber-300 text-[11px] font-semibold text-amber-950">
-                                    Nota: {it.notas_comanda}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
+                              );
+                            });
+                          })()}
                         </div>
 
                         <div className="pt-1 flex items-center gap-1.5">

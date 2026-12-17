@@ -451,7 +451,12 @@ export function buildMenuDiaComponentes(
 }
 
 export function extractMenuDiaMeta(
-  componentes?: ReadonlyArray<{ grupo: string; opcion: string }> | null,
+  componentes?: ReadonlyArray<{
+    grupo: string;
+    opcion: string;
+    group_instance_id?: string;
+    es_grupo_menu_dia?: boolean;
+  }> | null,
   nombreProducto?: string | null
 ): {
   isMenuDia: boolean;
@@ -459,6 +464,16 @@ export function extractMenuDiaMeta(
   menuRole: MenuDelDiaItemRole | null;
 } {
   const list = Array.isArray(componentes) ? componentes : [];
+  const groupMeta = list.find((c) => c?.grupo === '__GROUP_META__');
+  if (groupMeta) {
+    const isMenuDia = Boolean(groupMeta.es_grupo_menu_dia);
+    return {
+      isMenuDia,
+      menuGroupId: isMenuDia ? groupMeta.group_instance_id || null : null,
+      menuRole: isMenuDia ? 'PROTEINA' : null,
+    };
+  }
+
   const hasOrigen = list.some((c) => c?.grupo === 'ORIGEN' && c?.opcion === 'MENU_DIA');
   const legacyPrefix = String(nombreProducto || '').startsWith('Menú del Día · ');
   const groupEntry = list.find((c) => c?.grupo === 'MENU_GRUPO' && Boolean(c?.opcion));

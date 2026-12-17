@@ -104,13 +104,25 @@ export function itemRow58(
   return out;
 }
 
+export interface ThermalComponenteInput {
+  grupo: string;
+  opcion: string;
+  grupo_orden?: number;
+  precio_adicional?: number;
+  group_instance_id?: string;
+  es_grupo_menu_dia?: boolean;
+  modo_precio?: string;
+  status?: string;
+  parent_nombre?: string;
+}
+
 export interface ThermalTicketItemInput {
   cantidad: number;
   nombre: string;
   subtotal: number;
   notas?: string | null;
   devuelto?: boolean;
-  componentesCompuesto?: Array<{ grupo: string; opcion: string }> | null;
+  componentesCompuesto?: ThermalComponenteInput[] | null;
 }
 
 type ThermalMenuRole = 'PROTEINA' | 'PRINCIPIO' | 'SOPA' | 'LLEVAR';
@@ -122,12 +134,46 @@ const THERMAL_ROLE_ORDER: Record<ThermalMenuRole, number> = {
   LLEVAR: 4,
 };
 
+const INTERNAL_COMPONENT_GROUPS = new Set([
+  '__GROUP_META__',
+  'ORIGEN',
+  'MENU_GRUPO',
+  'MENU_ROL',
+]);
+
+function extractThermalManualNote(notas?: string | null): string {
+  const raw = String(notas || '').trim();
+  if (!raw) return '';
+  return raw.replace(/^\[[^\]]*\]\s*(?:·\s*)?/, '').trim();
+}
+
+function getStructuredSelections(
+  componentes?: ThermalComponenteInput[] | null
+): ThermalComponenteInput[] {
+  if (!Array.isArray(componentes)) return [];
+  return componentes
+    .filter((c) => Boolean(c) && !INTERNAL_COMPONENT_GROUPS.has(String(c.grupo || '')))
+    .sort((a, b) => (a.grupo_orden ?? 0) - (b.grupo_orden ?? 0));
+}
+
 function parseThermalMenuMeta(it: ThermalTicketItemInput): {
+  isUnifiedGroup: boolean;
   isMenuDia: boolean;
   menuGroupId: string | null;
   menuRole: ThermalMenuRole | null;
 } {
   const list = Array.isArray(it.componentesCompuesto) ? it.componentesCompuesto : [];
+  const groupMeta = list.find((c) => c?.grupo === '__GROUP_META__');
+  if (groupMeta) {
+    const isMenuDia = Boolean(groupMeta.es_grupo_menu_dia);
+    return {
+      isUnifiedGroup: true,
+      isMenuDia,
+      menuGroupId: isMenuDia ? groupMeta.group_instance_id || null : null,
+      menuRole: isMenuDia ? 'PROTEINA' : null,
+    };
+  }
+
   const hasOrigen = list.some((c) => c?.grupo === 'ORIGEN' && c?.opcion === 'MENU_DIA');
   const legacyPrefix = String(it.nombre || '').startsWith('Menú del Día · ');
   const groupId = list.find((c) => c?.grupo === 'MENU_GRUPO' && Boolean(c?.opcion))?.opcion || null;
@@ -140,6 +186,7 @@ function parseThermalMenuMeta(it: ThermalTicketItemInput): {
       : null;
 
   return {
+    isUnifiedGroup: false,
     isMenuDia: hasOrigen || legacyPrefix || Boolean(groupId),
     menuGroupId: groupId,
     menuRole,
@@ -160,63 +207,94 @@ export function formatThermalItemsBlock58(
   const sequenceByGroup = new Map<string, number>();
   let nextSeq = 1;
 
-  for (const it of items) {
+  const resolveMenuKey = (
+    it: ThermalTicketItemInput,
+    meta: ReturnType<typeof parseThermalMenuMeta>,
+    idx: number
+  ): string | null => {
+    if (meta.menuGroupId) return meta.menuGroupId;
+    if (meta.isUnifiedGroup && meta.isMenuDia) return `__unified_menu_${idx}`;
+    return null;
+  };
+
+  items.forEach((it, idx) => {
     const meta = parseThermalMenuMeta(it);
-    if (meta.menuGroupId) {
-      if (!groupsById.has(meta.menuGroupId)) {
-        groupsById.set(meta.menuGroupId, []);
-        sequenceByGroup.set(meta.menuGroupId, nextSeq++);
+    const key = resolveMenuKey(it, meta, idx);
+    if (key) {
+      if (!groupsById.has(key)) {
+        groupsById.set(key, []);
+        sequenceByGroup.set(key, nextSeq++);
       }
-      groupsById.get(meta.menuGroupId)!.push(it);
+      groupsById.get(key)!.push(it);
     }
-  }
+  });
 
   const totalGroups = sequenceByGroup.size;
   const emittedGroups = new Set<string>();
   const lines: string[] = [];
 
-  const renderSingleItem = (
-    it: ThermalTicketItemInput,
-    isMenuDia: boolean,
-    isMenuChild: boolean
-  ) => {
-    const displaySub = it.devuelto ? 0 : Math.round(Number(it.subtotal || 0));
-    const totalStr = `$${displaySub.toLocaleString('es-CO')}`;
-    const hidePrices = (isComanda && displaySub === 0) || (isMenuDia && displaySub === 0);
-    const cleanName = String(it.nombre || '').replace(/^Menú del Día · /, '');
-    const displayName = isMenuChild ? `+ ${cleanName}` : cleanName;
-
-    if (isMenuChild && hidePrices) {
-      lines.push(...wrapWords(`  + ${it.cantidad}x ${cleanName}`, cols));
-    } else {
-      lines.push(...itemRow58(it.cantidad, displayName, totalStr, cols, { hidePrices }));
+  const renderStructuredSelectionsAndNotes = (it: ThermalTicketItemInput) => {
+    const selections = getStructuredSelections(it.componentesCompuesto);
+    for (const sel of selections) {
+      const recargo = Math.max(0, Math.round(Number(sel.precio_adicional ?? 0)));
+      const recargoSuffix =
+        !isComanda && recargo > 0 ? ` (+$${recargo.toLocaleString('es-CO')})` : '';
+      lines.push(...wrapWords(`+ ${sel.grupo}: ${sel.opcion}${recargoSuffix}`, cols, '  '));
     }
 
     if (it.devuelto) {
       lines.push(...wrapWords('* (COMANDADO - DEVUELTO)', cols, '  '));
     }
-    if (it.notas) {
-      lines.push(...wrapWords(`* ${it.notas}`, cols, '  '));
+
+    const noteToPrint =
+      selections.length > 0 ? extractThermalManualNote(it.notas) : String(it.notas || '').trim();
+    if (noteToPrint) {
+      lines.push(...wrapWords(`* ${noteToPrint}`, cols, '  '));
     }
   };
 
-  for (const it of items) {
+  const renderSingleItem = (
+    it: ThermalTicketItemInput,
+    isMenuDia: boolean,
+    isMenuChild: boolean,
+    isUnifiedGroup = false
+  ) => {
+    const displaySub = it.devuelto ? 0 : Math.round(Number(it.subtotal || 0));
+    const totalStr = `$${displaySub.toLocaleString('es-CO')}`;
+    const hidePrices = isUnifiedGroup
+      ? isComanda || displaySub === 0
+      : (isComanda && displaySub === 0) || (isMenuDia && displaySub === 0);
+    const cleanName = String(it.nombre || '').replace(/^Menú del Día · /, '');
+    const displayName = isMenuChild ? `+ ${cleanName}` : cleanName;
+
+    if (isMenuChild && hidePrices) {
+      lines.push(...wrapWords(`  + ${it.cantidad}x ${cleanName}`, cols, '  '));
+    } else {
+      lines.push(...itemRow58(it.cantidad, displayName, totalStr, cols, { hidePrices }));
+    }
+
+    renderStructuredSelectionsAndNotes(it);
+  };
+
+  items.forEach((it, idx) => {
     const meta = parseThermalMenuMeta(it);
-    if (!meta.menuGroupId) {
+    const key = resolveMenuKey(it, meta, idx);
+
+    if (!key) {
       if (meta.isMenuDia) {
         lines.push('[MENÚ DEL DÍA]');
       }
-      renderSingleItem(it, meta.isMenuDia, false);
-      continue;
+      renderSingleItem(it, meta.isMenuDia, false, meta.isUnifiedGroup);
+      return;
     }
 
-    if (emittedGroups.has(meta.menuGroupId)) continue;
-    emittedGroups.add(meta.menuGroupId);
+    if (emittedGroups.has(key)) return;
+    emittedGroups.add(key);
 
-    const seq = sequenceByGroup.get(meta.menuGroupId) ?? 1;
+    const seq = sequenceByGroup.get(key) ?? 1;
     lines.push(totalGroups > 1 ? `[MENÚ DEL DÍA #${seq}]` : '[MENÚ DEL DÍA]');
 
-    const groupItems = [...(groupsById.get(meta.menuGroupId) || [])].sort((a, b) => {
+    const groupItems = [...(groupsById.get(key) || [])].sort((a, b) => {
       const ra = parseThermalMenuMeta(a).menuRole;
       const rb = parseThermalMenuMeta(b).menuRole;
       const wa = ra ? THERMAL_ROLE_ORDER[ra] : 99;
@@ -226,10 +304,10 @@ export function formatThermalItemsBlock58(
 
     for (const git of groupItems) {
       const gmeta = parseThermalMenuMeta(git);
-      const isChild = gmeta.menuRole !== null && gmeta.menuRole !== 'PROTEINA';
-      renderSingleItem(git, true, isChild);
+      const isChild = !gmeta.isUnifiedGroup && gmeta.menuRole !== null && gmeta.menuRole !== 'PROTEINA';
+      renderSingleItem(git, true, isChild, gmeta.isUnifiedGroup);
     }
-  }
+  });
 
   return lines;
 }
