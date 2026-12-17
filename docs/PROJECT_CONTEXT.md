@@ -1,6 +1,6 @@
 # PROJECT_CONTEXT — ELIANA POS / La Finca (Mapa Vivo)
 
-> **Última actualización:** 2026-12-11
+> **Última actualización:** 2026-12-17
 > **Propósito:** Índice canónico de arquitectura, rutas, esquema SQL y reglas de negocio vigentes en el repositorio para evitar escaneos globales y retrabajos.
 
 ---
@@ -22,9 +22,9 @@
 > **Nota de rutas:** `tsconfig.json` resuelve `@/*` desde la raíz `./*` (`app/`, `components/`, `lib/`, `services/`, `types/`). Existe `src/services/` como espejo legacy; los módulos activos importan desde `@/services/*` y `@/lib/*`.
 
 ### 2.1 F1 Venta, Salones, Menú Compuesto y Cobro (`F12`)
-- **Rutas y API:** `app/pos/page.tsx`, `app/api/pos/route.ts` (dispatcher central de acciones POS), `app/api/pos/cajas/route.ts`, `app/api/pos/distancia-domicilio/route.ts`.
-- **Componentes UI:** `components/pos/PosAppShell.tsx`, `components/pos/PosCheckoutModal.tsx`, `components/pos/PosMenuDelDiaInline.tsx`, `components/pos/PosMenuDelDiaAdminModal.tsx`, `components/pos/PosCompoundWizardModal.tsx`, `components/pos/PosPrincipioSelectorModal.tsx`, `components/pos/PosAssignClientModal.tsx`, `components/pos/PosTableTransferModal.tsx`, `components/pos/PosTableManualStateModal.tsx`, `components/pos/PosCancelCommandedItemModal.tsx`, `components/pos/PosReturnsModal.tsx`, `components/pos/PosCreditsModal.tsx`, `components/pos/PosSupervisorPinModal.tsx`, `components/pos/types.ts`.
-- **Motores y Helpers:** `lib/posApiClient.ts`, `lib/posOptimisticEngine.ts`, `lib/posConfig.ts`, `lib/menuDelDiaClassifier.ts`, `lib/posContiguousTables.ts`, `lib/elianaKeyboardNavEngine.ts`, `lib/posUiScaleEngine.ts`.
+- **Rutas y API:** `app/pos/page.tsx`, `app/api/pos/route.ts` (dispatcher central de acciones POS, incluyendo `ACTUALIZAR_ITEM_GRUPO_ORDEN`), `app/api/pos/cajas/route.ts`, `app/api/pos/distancia-domicilio/route.ts`.
+- **Componentes UI:** `components/pos/PosAppShell.tsx` (catálogo en columnas de 3 niveles con pestañas `TODAS` / `MENÚ DEL DÍA` / `GRUPOS`), `components/pos/PosCheckoutModal.tsx`, `components/pos/PosMenuDelDiaInline.tsx`, `components/pos/PosMenuDelDiaAdminModal.tsx`, `components/pos/PosCompoundConfigModal.tsx`, `components/pos/PosCompoundWizardModal.tsx`, `components/pos/PosPrincipioSelectorModal.tsx`, `components/pos/PosAssignClientModal.tsx`, `components/pos/PosTableTransferModal.tsx`, `components/pos/PosTableManualStateModal.tsx`, `components/pos/PosCancelCommandedItemModal.tsx`, `components/pos/PosReturnsModal.tsx`, `components/pos/PosCreditsModal.tsx`, `components/pos/PosSupervisorPinModal.tsx`, `components/pos/types.ts`.
+- **Motores y Helpers:** `lib/posApiClient.ts`, `lib/posOptimisticEngine.ts`, `lib/posGroupComposerEngine.ts` (motor de composición de grupos, atajos `NxM`, precios y actualización de ítems pendientes), `lib/posConfig.ts`, `lib/menuDelDiaClassifier.ts`, `lib/posContiguousTables.ts`, `lib/elianaKeyboardNavEngine.ts`, `lib/posUiScaleEngine.ts`.
 
 ### 2.2 Comanderas, Puente Cloud/LAN y KDS Cocina
 - **Rutas y API:** `app/comandero/page.tsx`, `app/cocina/page.tsx`, `app/api/pos/comandero-bridge/route.ts`, `app/api/pos/kds/route.ts`, `app/api/pos/mis-movimientos/route.ts`.
