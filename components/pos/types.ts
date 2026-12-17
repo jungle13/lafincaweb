@@ -45,11 +45,28 @@ export interface OperarioPos {
   aplica_consumo_personal?: boolean;
 }
 
+export type ModoPrecioGrupo = 'PRECIO_PLATO_BASE' | 'PRECIO_OPCION_PRINCIPAL';
+
+export type PosRootCatalogTab = 'TODAS' | 'MENU_DEL_DIA' | 'GRUPOS';
+
+export type GroupInstanceStatus = 'EN_CONSTRUCCION' | 'COMPLETO';
+
 export interface ComponenteCompuestoElegido {
   grupo: string;
   opcion: string;
+  grupo_id?: string;
+  grupo_orden?: number;
+  opcion_id?: string;
+  codigo_rapido?: string | null;
   producto_ref_id?: string | null;
   precio_adicional?: number;
+  precio_base_opcion?: number;
+  group_instance_id?: string;
+  parent_producto_id?: string;
+  parent_nombre?: string;
+  es_grupo_menu_dia?: boolean;
+  modo_precio?: ModoPrecioGrupo;
+  status?: GroupInstanceStatus;
 }
 
 export interface PosProductoGrupoOpcion {
@@ -58,6 +75,7 @@ export interface PosProductoGrupoOpcion {
   producto_ref_id?: string | null;
   insumo_ref_id?: string | null;
   nombre: string;
+  codigo_rapido?: string | null;
   precio_adicional: number;
   disponible: boolean;
   orden: number;
@@ -71,6 +89,7 @@ export interface PosProductoGrupo {
   obligatorio: boolean;
   min_selecciones: number;
   max_selecciones: number;
+  es_paso_precio_principal?: boolean;
   opciones: PosProductoGrupoOpcion[];
 }
 
@@ -220,6 +239,8 @@ export interface ProductoVenta {
   controla_inventario?: boolean;
   insumo_id?: string | null;
   es_compuesto?: boolean;
+  es_grupo_menu_dia?: boolean;
+  modo_precio?: ModoPrecioGrupo;
   precio_editable_pos?: boolean;
   grupos_compuesto?: PosProductoGrupo[];
   paso_menu_dia?: 'PROTEINA' | 'PRINCIPIO' | 'SOPA' | 'LLEVAR' | null;
