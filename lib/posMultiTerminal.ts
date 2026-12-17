@@ -18,6 +18,8 @@ export const COMANDERO_FORBIDDEN_ACTIONS = new Set([
   'REVERSAR_ABONO_CREDITO',
   'BLOQUEAR_ORDEN_COBRO',
   'GUARDAR_OPCIONES_MENU_DIA',
+  'GUARDAR_GRUPO_CONFIGURABLE',
+  'CONVERTIR_O_REVERTIR_GRUPO',
 ]);
 
 export function isComanderoActionAllowed(
@@ -40,6 +42,12 @@ export function isComanderoActionAllowed(
   }
   if (action === 'ANULAR_ITEM_ORDEN' && itemEstadoComanda && itemEstadoComanda !== 'PENDIENTE') {
     return { allowed: true, requiresSupervisor: true };
+  }
+  if (action === 'ACTUALIZAR_ITEM_GRUPO_ORDEN' && itemEstadoComanda && itemEstadoComanda !== 'PENDIENTE') {
+    return {
+      allowed: false,
+      reason: 'Solo se pueden editar opciones de grupo en ítems PENDIENTE.',
+    };
   }
   return { allowed: true };
 }
@@ -100,4 +108,341 @@ import { sha256HexSafe } from './sha256Pure';
 export async function hashWaiterPin(userId: string, pin: string): Promise<string> {
   const input = `pospin:${userId}:${pin.trim()}`;
   return sha256HexSafe(input);
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface GroupItemValidationEntry {
+  resolvedProductoId?: string;
+  resolvedCodigo?: string;
+  resolvedNombre?: string;
+  expectedPrice?: number;
+  tarifaImpuesto?: number;
+}
+
+export interface GroupItemsServerValidationResult {
+  ok: boolean;
+  status?: number;
+  error?: string;
+  entries?: GroupItemValidationEntry[];
+}
+
+/**
+ * Valida en servidor los precios de ítems compuestos / grupos de 3 niveles
+ * contra `productos_venta`, `pos_producto_grupos` y `pos_producto_grupo_opciones`.
+ * Rechaza precios adulterados (422) y exige que PRECIO_PLATO_BASE nunca sea menor a pv.precio_total.
+ */
+export async function validateGroupItemsServerPricing(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabaseClient: any,
+  items: ReadonlyArray<Record<string, unknown>>,
+  options?: { requireGroupMeta?: boolean }
+): Promise<GroupItemsServerValidationResult> {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: true, entries: [] };
+  }
+
+  const productIds = new Set<string>();
+  const optionIds = new Set<string>();
+
+  for (const item of items) {
+    const prodId = String(item.producto_id || '').trim();
+    if (prodId && UUID_REGEX.test(prodId)) productIds.add(prodId);
+
+    const comps = Array.isArray(item.componentes_compuesto)
+      ? (item.componentes_compuesto as Array<Record<string, unknown>>)
+      : [];
+    for (const c of comps) {
+      if (!c || typeof c !== 'object') continue;
+      if (c.grupo === '__GROUP_META__') {
+        const parentId = String(c.parent_producto_id || '').trim();
+        if (parentId && UUID_REGEX.test(parentId)) productIds.add(parentId);
+      } else {
+        const opId = String(c.opcion_id || '').trim();
+        if (opId && UUID_REGEX.test(opId)) optionIds.add(opId);
+        const refId = String(c.producto_ref_id || '').trim();
+        if (refId && UUID_REGEX.test(refId)) productIds.add(refId);
+      }
+    }
+  }
+
+  if (productIds.size === 0 && !options?.requireGroupMeta) {
+    return { ok: true, entries: items.map(() => ({})) };
+  }
+
+  const prodMap = new Map<string, Record<string, unknown>>();
+  if (productIds.size > 0) {
+    const { data: prodsData, error: prodsErr } = await supabaseClient
+      .from('productos_venta')
+      .select('id, codigo, nombre, precio_total, tarifa_impoconsumo, es_compuesto, modo_precio, es_grupo_menu_dia')
+      .in('id', Array.from(productIds));
+    if (prodsErr) {
+      return { ok: false, status: 500, error: prodsErr.message || 'Error consultando productos_venta' };
+    }
+    for (const p of prodsData || []) {
+      prodMap.set(String(p.id), p as Record<string, unknown>);
+    }
+  }
+
+  const optionMap = new Map<string, Record<string, unknown>>();
+  const groupMap = new Map<string, Record<string, unknown>>();
+  if (optionIds.size > 0) {
+    const { data: optsData, error: optsErr } = await supabaseClient
+      .from('pos_producto_grupo_opciones')
+      .select('id, grupo_id, producto_ref_id, nombre, codigo_rapido, precio_adicional, disponible')
+      .in('id', Array.from(optionIds));
+    if (optsErr) {
+      return { ok: false, status: 500, error: optsErr.message || 'Error consultando opciones de grupo' };
+    }
+    const grupoIds = new Set<string>();
+    const extraRefIds = new Set<string>();
+    for (const op of optsData || []) {
+      optionMap.set(String(op.id), op as Record<string, unknown>);
+      if (op.grupo_id) grupoIds.add(String(op.grupo_id));
+      if (op.producto_ref_id && !prodMap.has(String(op.producto_ref_id))) {
+        extraRefIds.add(String(op.producto_ref_id));
+      }
+    }
+    if (grupoIds.size > 0) {
+      const { data: grpsData } = await supabaseClient
+        .from('pos_producto_grupos')
+        .select('id, producto_id, nombre, orden, es_paso_precio_principal')
+        .in('id', Array.from(grupoIds));
+      for (const g of grpsData || []) {
+        groupMap.set(String(g.id), g as Record<string, unknown>);
+      }
+    }
+    if (extraRefIds.size > 0) {
+      const { data: extraProds } = await supabaseClient
+        .from('productos_venta')
+        .select('id, codigo, nombre, precio_total, tarifa_impoconsumo')
+        .in('id', Array.from(extraRefIds));
+      for (const ep of extraProds || []) {
+        prodMap.set(String(ep.id), ep as Record<string, unknown>);
+      }
+    }
+  }
+
+  const entries: GroupItemValidationEntry[] = [];
+
+  for (const item of items) {
+    const comps = Array.isArray(item.componentes_compuesto)
+      ? (item.componentes_compuesto as Array<Record<string, unknown>>)
+      : [];
+    const meta = comps.find((c) => c && c.grupo === '__GROUP_META__');
+    const submittedPrice = Math.round(Number(item.precio_unitario ?? -1));
+    const itemProdId = String(item.producto_id || '').trim();
+    const itemPv = itemProdId ? prodMap.get(itemProdId) : undefined;
+
+    if (!meta) {
+      if (options?.requireGroupMeta) {
+        return {
+          ok: false,
+          status: 422,
+          error: 'El ítem de grupo requiere metadatos __GROUP_META__ válidos.',
+        };
+      }
+      // Validación para productos compuestos o con componentes sin __GROUP_META__
+      if (itemPv && (Boolean(itemPv.es_compuesto) || comps.length > 0)) {
+        const basePrice = Math.max(0, Math.round(Number(itemPv.precio_total ?? 0)));
+        const modo = String(itemPv.modo_precio || 'PRECIO_PLATO_BASE');
+        if (modo === 'PRECIO_PLATO_BASE' && submittedPrice < basePrice) {
+          return {
+            ok: false,
+            status: 422,
+            error: `Precio adulterado para "${String(itemPv.nombre || 'producto')}": no puede ser menor al precio base ($${basePrice}).`,
+          };
+        }
+        const compOpts = comps.filter((c) => c && c.grupo !== '__GROUP_META__' && c.opcion_id);
+        if (compOpts.length > 0) {
+          let sumRecargos = 0;
+          for (const co of compOpts) {
+            const opDb = optionMap.get(String(co.opcion_id));
+            if (!opDb) {
+              return { ok: false, status: 422, error: 'Opción de grupo no encontrada en catálogo.' };
+            }
+            const grpDb = groupMap.get(String(opDb.grupo_id));
+            if (!grpDb || String(grpDb.producto_id) !== String(itemPv.id)) {
+              return { ok: false, status: 422, error: 'Opción de grupo no pertenece al producto.' };
+            }
+            sumRecargos += Math.max(0, Math.round(Number(opDb.precio_adicional ?? 0)));
+          }
+          const expected = basePrice + sumRecargos;
+          if (submittedPrice !== expected) {
+            return {
+              ok: false,
+              status: 422,
+              error: `Precio adulterado ($${submittedPrice}) para "${String(itemPv.nombre || 'producto')}"; esperado $${expected}.`,
+            };
+          }
+        } else if (!Boolean(itemPv.es_compuesto) && comps.length > 0 && !item.autorizado_por) {
+          // Producto plano con componentes adjuntos no puede alterar precio_total
+          if (submittedPrice !== basePrice) {
+            return {
+              ok: false,
+              status: 422,
+              error: `Precio adulterado ($${submittedPrice}) para producto "${String(itemPv.nombre || 'producto')}"; esperado $${basePrice}.`,
+            };
+          }
+        }
+      }
+      entries.push({});
+      continue;
+    }
+
+    const parentId = String(meta.parent_producto_id || itemProdId || '').trim();
+    const parentPv = prodMap.get(parentId);
+    if (!parentPv) {
+      return {
+        ok: false,
+        status: 422,
+        error: 'Producto padre de grupo no encontrado en catálogo.',
+      };
+    }
+
+    const modoPrecio = String(parentPv.modo_precio || meta.modo_precio || 'PRECIO_PLATO_BASE');
+    const selectionRows = comps.filter((c) => c && c.grupo !== '__GROUP_META__');
+
+    let sumRecargos = 0;
+    let principalOpDb: Record<string, unknown> | undefined;
+
+    for (const sel of selectionRows) {
+      const opId = String(sel.opcion_id || '').trim();
+      if (!opId) {
+        return { ok: false, status: 422, error: 'Selección de grupo sin opcion_id válido.' };
+      }
+      const opDb = optionMap.get(opId);
+      if (!opDb) {
+        return { ok: false, status: 422, error: 'Opción de grupo no encontrada en servidor.' };
+      }
+      const grpDb = groupMap.get(String(opDb.grupo_id));
+      if (!grpDb || String(grpDb.producto_id) !== parentId) {
+        return {
+          ok: false,
+          status: 422,
+          error: `La opción "${String(opDb.nombre || opId)}" no pertenece al grupo "${String(parentPv.nombre || parentId)}".`,
+        };
+      }
+      sumRecargos += Math.max(0, Math.round(Number(opDb.precio_adicional ?? 0)));
+      if (Boolean(grpDb.es_paso_precio_principal) && !principalOpDb) {
+        principalOpDb = opDb;
+      }
+    }
+
+    if (modoPrecio === 'PRECIO_OPCION_PRINCIPAL') {
+      const refProdId = principalOpDb?.producto_ref_id ? String(principalOpDb.producto_ref_id) : '';
+      const refPv = refProdId ? prodMap.get(refProdId) : undefined;
+      const basePrice = refPv
+        ? Math.max(0, Math.round(Number(refPv.precio_total ?? 0)))
+        : Math.max(0, Math.round(Number(parentPv.precio_total ?? 0)));
+      const expectedPrice = Math.max(0, basePrice + sumRecargos);
+
+      if (submittedPrice !== expectedPrice) {
+        return {
+          ok: false,
+          status: 422,
+          error: `Precio inválido ($${submittedPrice}) para grupo "${String(parentPv.nombre)}"; esperado $${expectedPrice}.`,
+        };
+      }
+
+      entries.push({
+        resolvedProductoId: refPv ? String(refPv.id) : refProdId || String(parentPv.id),
+        resolvedCodigo: refPv
+          ? String(refPv.codigo || '')
+          : String(principalOpDb?.codigo_rapido || parentPv.codigo || ''),
+        resolvedNombre: refPv
+          ? String(refPv.nombre || '')
+          : String(principalOpDb?.nombre || parentPv.nombre || ''),
+        expectedPrice,
+        tarifaImpuesto: Number(refPv?.tarifa_impoconsumo ?? parentPv.tarifa_impoconsumo ?? 8),
+      });
+    } else {
+      const basePrice = Math.max(0, Math.round(Number(parentPv.precio_total ?? 0)));
+      const expectedPrice = Math.max(0, basePrice + sumRecargos);
+
+      if (submittedPrice < basePrice || submittedPrice !== expectedPrice) {
+        return {
+          ok: false,
+          status: 422,
+          error: `Precio inválido ($${submittedPrice}) para "${String(parentPv.nombre)}"; debe ser $${expectedPrice} (base mínima $${basePrice}).`,
+        };
+      }
+
+      entries.push({
+        resolvedProductoId: String(parentPv.id),
+        resolvedCodigo: String(parentPv.codigo || ''),
+        resolvedNombre: String(parentPv.nombre || ''),
+        expectedPrice,
+        tarifaImpuesto: Number(parentPv.tarifa_impoconsumo ?? 8),
+      });
+    }
+  }
+
+  return { ok: true, entries };
+}
+
+/**
+ * Localiza un ítem objetivo en `pos_orden_items` por `item_id` (UUID) o haciendo fallback
+ * por `group_instance_id` dentro de `componentes_compuesto` en la orden activa.
+ */
+export async function resolvePendingGroupItemForUpdate(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabaseClient: any,
+  ordenId: string,
+  itemId?: string | null,
+  groupInstanceId?: string | null
+): Promise<
+  | { ok: true; item: Record<string, unknown> }
+  | { ok: false; status: number; error: string }
+> {
+  const cleanItemId = String(itemId || '').trim();
+  const cleanGroupInstId = String(groupInstanceId || '').trim();
+
+  let targetItem: Record<string, unknown> | null = null;
+
+  if (cleanItemId && UUID_REGEX.test(cleanItemId)) {
+    const { data, error } = await supabaseClient
+      .from('pos_orden_items')
+      .select('*')
+      .eq('id', cleanItemId)
+      .eq('orden_id', ordenId)
+      .neq('estado_comanda', 'ANULADO')
+      .maybeSingle();
+    if (error) {
+      return { ok: false, status: 500, error: error.message || 'Error consultando ítem de orden' };
+    }
+    if (data) targetItem = data as Record<string, unknown>;
+  }
+
+  if (!targetItem && cleanGroupInstId) {
+    const { data: ordItems, error: ordErr } = await supabaseClient
+      .from('pos_orden_items')
+      .select('*')
+      .eq('orden_id', ordenId)
+      .neq('estado_comanda', 'ANULADO');
+    if (ordErr) {
+      return { ok: false, status: 500, error: ordErr.message || 'Error consultando ítems de orden' };
+    }
+    targetItem =
+      ((ordItems || []) as Array<Record<string, unknown>>).find((it) => {
+        const comps = Array.isArray(it.componentes_compuesto)
+          ? (it.componentes_compuesto as Array<Record<string, unknown>>)
+          : [];
+        return comps.some((c) => c && String(c.group_instance_id || '').trim() === cleanGroupInstId);
+      }) || null;
+  }
+
+  if (!targetItem) {
+    return { ok: false, status: 404, error: 'Ítem de grupo no encontrado en la orden.' };
+  }
+
+  if (String(targetItem.estado_comanda || '') !== 'PENDIENTE') {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Solo se pueden modificar opciones de grupo en ítems con estado PENDIENTE.',
+    };
+  }
+
+  return { ok: true, item: targetItem };
 }

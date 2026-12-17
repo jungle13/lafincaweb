@@ -13,7 +13,13 @@ import { verifyStrictAnnulmentAuthorizerPin, verifySupervisorPin } from '@/lib/s
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import { createLogger } from '@/lib/logger';
 import { getContiguousTableAnalysis, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
-import { evaluateCheckoutLock, hashWaiterPin, isComanderoActionAllowed } from '@/lib/posMultiTerminal';
+import {
+  evaluateCheckoutLock,
+  hashWaiterPin,
+  isComanderoActionAllowed,
+  resolvePendingGroupItemForUpdate,
+  validateGroupItemsServerPricing,
+} from '@/lib/posMultiTerminal';
 import { resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
 import {
   normalizeEmpresaConfig,
@@ -259,6 +265,7 @@ export async function GET(request: Request) {
     let creditosHoyRpc: any[] | null = null;
     let impresionesRpc: any[] | null = null;
     let serverCursor: string = new Date().toISOString();
+    let catalogVersion: string | null = null;
 
     const { data: snapRpc, error: snapRpcErr } = await supabase.rpc('rpc_pos_snapshot_delta', {
       p_fecha: fecha,
@@ -276,6 +283,7 @@ export async function GET(request: Request) {
       creditosHoyRpc = Array.isArray((snapRpc as any).creditos_hoy) ? (snapRpc as any).creditos_hoy : [];
       impresionesRpc = Array.isArray((snapRpc as any).impresiones_pendientes) ? (snapRpc as any).impresiones_pendientes : [];
       if ((snapRpc as any).server_cursor) serverCursor = String((snapRpc as any).server_cursor);
+      if ((snapRpc as any).catalog_version) catalogVersion = String((snapRpc as any).catalog_version);
     } else {
       const [
         { data: mesasFb, error: errM },
@@ -374,7 +382,7 @@ export async function GET(request: Request) {
       ] = await Promise.all([
         supabase
           .from('productos_venta')
-          .select('id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, precio_editable_pos, paso_menu_dia, orden_menu_dia, requiere_comanda')
+          .select('id, codigo, nombre, categoria, subcategoria, precio_total, precio_neto, impoconsumo, tarifa_impoconsumo, tarifa_iva, activo, costo_unitario, precio_mayoreo, existencia, inv_minimo, inv_maximo, controla_inventario, es_compuesto, es_grupo_menu_dia, modo_precio, precio_editable_pos, paso_menu_dia, orden_menu_dia, requiere_comanda')
           .eq('activo', true)
           .order('nombre', { ascending: true }),
         supabase
@@ -799,6 +807,7 @@ export async function GET(request: Request) {
       scope,
       fecha,
       serverCursor,
+      catalogVersion,
       mesas: mesasEnriquecidas,
       ordenes: ordenesEnriquecidas,
       ...(productos !== null ? { productos } : {}),
@@ -835,6 +844,7 @@ export async function GET(request: Request) {
 
     if (scope !== 'full') {
       const sigSource = JSON.stringify({
+        catalogVersion,
         mesas: mesasEnriquecidas,
         ordenes: ordenesEnriquecidas,
         sesiones: sesiones || [],
@@ -1282,6 +1292,15 @@ export async function POST(request: NextRequest) {
 
     // 2. Abrir o agregar ítems a una orden (RPC ACID con secuencia lock-free)
     if (action === 'ABRIR_O_AGREGAR_ORDEN') {
+      const payloadItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
+      const priceValidation = await validateGroupItemsServerPricing(supabase, payloadItems);
+      if (!priceValidation.ok) {
+        return NextResponse.json(
+          { success: false, error: priceValidation.error || 'Precio de grupo inválido' },
+          { status: priceValidation.status || 422 }
+        );
+      }
+
       const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_abrir_o_agregar_orden', {
         p_payload: {
           ...body,
@@ -1308,40 +1327,11 @@ export async function POST(request: NextRequest) {
           });
         } catch {}
       }
-      const rpcItems = Array.isArray(rpcRes?.items) ? (rpcRes.items as Array<Record<string, unknown>>) : [];
-      const payloadItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
-      const zeroMenuItemIds = payloadItems
-        .filter((pi) => {
-          if (Number(pi.precio_unitario ?? 0) !== 0) return false;
-          const comps = Array.isArray(pi.componentes_compuesto)
-            ? (pi.componentes_compuesto as Array<{ grupo?: string; opcion?: string }>)
-            : [];
-          return comps.some(
-            (c) => c?.grupo === 'MENU_ROL' && (c?.opcion === 'PRINCIPIO' || c?.opcion === 'SOPA')
-          );
-        })
-        .map((pi) => String(pi.id || '').trim())
-        .filter(Boolean);
-
-      let finalOrden = rpcRes?.orden || null;
-      let finalItems = rpcItems;
-      if (zeroMenuItemIds.length > 0 && rpcRes?.orden?.id) {
-        await supabase
-          .from('pos_orden_items')
-          .update({ precio_unitario: 0, subtotal: 0, impuesto_valor: 0 })
-          .in('id', zeroMenuItemIds)
-          .eq('orden_id', rpcRes.orden.id);
-        const updated = await recalcularTotalesOrden(String(rpcRes.orden.id));
-        if (updated) {
-          finalOrden = updated.orden || finalOrden;
-          finalItems = updated.items || finalItems;
-        }
-      }
 
       return NextResponse.json({
         success: true,
-        orden: finalOrden,
-        items: finalItems,
+        orden: rpcRes?.orden || null,
+        items: Array.isArray(rpcRes?.items) ? rpcRes.items : [],
       });
     }
 
@@ -2483,6 +2473,111 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, ...(updated || {}) });
     }
 
+    // 14B. Actualizar opciones/componentes de un ítem de grupo PENDIENTE (sin PIN de supervisor)
+    if (action === 'ACTUALIZAR_ITEM_GRUPO_ORDEN') {
+      const {
+        orden_id,
+        item_id,
+        group_instance_id,
+        producto_id,
+        codigo_producto,
+        nombre_producto,
+        cantidad,
+        precio_unitario,
+        notas_comanda,
+        componentes_compuesto,
+      } = body;
+
+      if (!orden_id) {
+        return NextResponse.json({ success: false, error: 'orden_id es requerido' }, { status: 400 });
+      }
+
+      const compsArr = Array.isArray(componentes_compuesto)
+        ? (componentes_compuesto as Array<Record<string, unknown>>)
+        : [];
+      const metaEntry = compsArr.find((c) => c && c.grupo === '__GROUP_META__');
+      const targetGroupInstanceId = String(
+        group_instance_id || metaEntry?.group_instance_id || ''
+      ).trim();
+
+      if (!item_id && !targetGroupInstanceId) {
+        return NextResponse.json(
+          { success: false, error: 'item_id o group_instance_id es requerido' },
+          { status: 400 }
+        );
+      }
+
+      const itemLookup = await resolvePendingGroupItemForUpdate(
+        supabase,
+        String(orden_id),
+        item_id ? String(item_id) : null,
+        targetGroupInstanceId || null
+      );
+      if (!itemLookup.ok) {
+        return NextResponse.json(
+          { success: false, error: itemLookup.error },
+          { status: itemLookup.status }
+        );
+      }
+      const targetItem = itemLookup.item;
+
+      const validation = await validateGroupItemsServerPricing(
+        supabase,
+        [
+          {
+            producto_id: producto_id || targetItem.producto_id,
+            precio_unitario,
+            componentes_compuesto: compsArr,
+          },
+        ],
+        { requireGroupMeta: true }
+      );
+      if (!validation.ok) {
+        return NextResponse.json(
+          { success: false, error: validation.error || 'Precio de grupo inválido' },
+          { status: validation.status || 422 }
+        );
+      }
+
+      const entry = validation.entries?.[0] || {};
+      const cantNum = Math.max(0.01, Number(cantidad ?? targetItem.cantidad ?? 1));
+      const precioNum = Math.max(
+        0,
+        Math.round(Number(entry.expectedPrice ?? precio_unitario ?? targetItem.precio_unitario ?? 0))
+      );
+      const subtotal = Math.round(cantNum * precioNum);
+      const tarifaImpuesto = Number(entry.tarifaImpuesto ?? targetItem.tarifa_impuesto ?? 8);
+      const impuestoValor =
+        tarifaImpuesto > 0 ? Math.max(0, subtotal - Math.round(subtotal / (1 + tarifaImpuesto / 100))) : 0;
+
+      const { error: updErr } = await supabase
+        .from('pos_orden_items')
+        .update({
+          producto_id: entry.resolvedProductoId || producto_id || targetItem.producto_id,
+          codigo_producto:
+            codigo_producto !== undefined
+              ? String(codigo_producto)
+              : entry.resolvedCodigo ?? targetItem.codigo_producto,
+          nombre_producto:
+            nombre_producto !== undefined
+              ? String(nombre_producto)
+              : entry.resolvedNombre ?? targetItem.nombre_producto,
+          cantidad: cantNum,
+          precio_unitario: precioNum,
+          subtotal,
+          tarifa_impuesto: tarifaImpuesto,
+          impuesto_valor: impuestoValor,
+          ...(notas_comanda !== undefined ? { notas_comanda } : {}),
+          componentes_compuesto: compsArr,
+        })
+        .eq('id', String(targetItem.id));
+
+      if (updErr) throw updErr;
+
+      const updated = await recalcularTotalesOrden(String(orden_id));
+      return NextResponse.json({ success: true, item_id: targetItem.id, ...(updated || {}) });
+    }
+
     // 15. Asignar Cliente / Personal a una orden abierta
     if (action === 'ASIGNAR_CLIENTE_ORDEN') {
       const { orden_id, cliente_nombre = '', cliente_telefono = '', observaciones = null } = body;
@@ -2612,6 +2707,111 @@ export async function POST(request: NextRequest) {
 
       const updated = await recalcularTotalesOrden(orden_id);
       return NextResponse.json({ success: true, ...(updated || {}) });
+    }
+
+    // 14B. Actualizar opciones/componentes de un ítem de grupo PENDIENTE (sin PIN de supervisor)
+    if (action === 'ACTUALIZAR_ITEM_GRUPO_ORDEN') {
+      const {
+        orden_id,
+        item_id,
+        group_instance_id,
+        producto_id,
+        codigo_producto,
+        nombre_producto,
+        cantidad,
+        precio_unitario,
+        notas_comanda,
+        componentes_compuesto,
+      } = body;
+
+      if (!orden_id) {
+        return NextResponse.json({ success: false, error: 'orden_id es requerido' }, { status: 400 });
+      }
+
+      const compsArr = Array.isArray(componentes_compuesto)
+        ? (componentes_compuesto as Array<Record<string, unknown>>)
+        : [];
+      const metaEntry = compsArr.find((c) => c && c.grupo === '__GROUP_META__');
+      const targetGroupInstanceId = String(
+        group_instance_id || metaEntry?.group_instance_id || ''
+      ).trim();
+
+      if (!item_id && !targetGroupInstanceId) {
+        return NextResponse.json(
+          { success: false, error: 'item_id o group_instance_id es requerido' },
+          { status: 400 }
+        );
+      }
+
+      const itemLookup = await resolvePendingGroupItemForUpdate(
+        supabase,
+        String(orden_id),
+        item_id ? String(item_id) : null,
+        targetGroupInstanceId || null
+      );
+      if (!itemLookup.ok) {
+        return NextResponse.json(
+          { success: false, error: itemLookup.error },
+          { status: itemLookup.status }
+        );
+      }
+      const targetItem = itemLookup.item;
+
+      const validation = await validateGroupItemsServerPricing(
+        supabase,
+        [
+          {
+            producto_id: producto_id || targetItem.producto_id,
+            precio_unitario,
+            componentes_compuesto: compsArr,
+          },
+        ],
+        { requireGroupMeta: true }
+      );
+      if (!validation.ok) {
+        return NextResponse.json(
+          { success: false, error: validation.error || 'Precio de grupo inválido' },
+          { status: validation.status || 422 }
+        );
+      }
+
+      const entry = validation.entries?.[0] || {};
+      const cantNum = Math.max(0.01, Number(cantidad ?? targetItem.cantidad ?? 1));
+      const precioNum = Math.max(
+        0,
+        Math.round(Number(entry.expectedPrice ?? precio_unitario ?? targetItem.precio_unitario ?? 0))
+      );
+      const subtotal = Math.round(cantNum * precioNum);
+      const tarifaImpuesto = Number(entry.tarifaImpuesto ?? targetItem.tarifa_impuesto ?? 8);
+      const impuestoValor =
+        tarifaImpuesto > 0 ? Math.max(0, subtotal - Math.round(subtotal / (1 + tarifaImpuesto / 100))) : 0;
+
+      const { error: updErr } = await supabase
+        .from('pos_orden_items')
+        .update({
+          producto_id: entry.resolvedProductoId || producto_id || targetItem.producto_id,
+          codigo_producto:
+            codigo_producto !== undefined
+              ? String(codigo_producto)
+              : entry.resolvedCodigo ?? targetItem.codigo_producto,
+          nombre_producto:
+            nombre_producto !== undefined
+              ? String(nombre_producto)
+              : entry.resolvedNombre ?? targetItem.nombre_producto,
+          cantidad: cantNum,
+          precio_unitario: precioNum,
+          subtotal,
+          tarifa_impuesto: tarifaImpuesto,
+          impuesto_valor: impuestoValor,
+          ...(notas_comanda !== undefined ? { notas_comanda } : {}),
+          componentes_compuesto: compsArr,
+        })
+        .eq('id', String(targetItem.id));
+
+      if (updErr) throw updErr;
+
+      const updated = await recalcularTotalesOrden(String(orden_id));
+      return NextResponse.json({ success: true, item_id: targetItem.id, ...(updated || {}) });
     }
 
     // 15D. Devolución completa de un ticket facturado (RPC ACID + PIN supervisor)
@@ -3542,6 +3742,285 @@ export async function POST(request: NextRequest) {
         success: true,
         empresa: normalizeEmpresaConfig(updatedEmpresa),
       });
+    }
+
+    // 20D. Guardar configuración de grupo de 3 niveles (Productos -> Categorías -> Opciones)
+    if (action === 'GUARDAR_GRUPO_CONFIGURABLE') {
+      const denied = requireManagerRole();
+      if (denied) return denied;
+
+      const {
+        producto_id,
+        crear_nuevo,
+        es_compuesto = true,
+        es_grupo_menu_dia = false,
+        modo_precio = 'PRECIO_PLATO_BASE',
+        grupos = [],
+      } = body;
+
+      if (modo_precio !== 'PRECIO_PLATO_BASE' && modo_precio !== 'PRECIO_OPCION_PRINCIPAL') {
+        return NextResponse.json(
+          { success: false, error: 'modo_precio inválido.' },
+          { status: 400 }
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      let targetProductoId = producto_id ? String(producto_id).trim() : '';
+
+      if (!targetProductoId && crear_nuevo && typeof crear_nuevo === 'object') {
+        const nombreNuevo = String(crear_nuevo.nombre || '').trim();
+        const codigoNuevo = String(crear_nuevo.codigo || '').trim();
+        const precioTotal = Math.max(0, Math.round(Number(crear_nuevo.precio_total ?? 0)));
+        const tarifa = Number(crear_nuevo.tarifa_impoconsumo ?? 8);
+        const categoria = String(crear_nuevo.categoria || 'PLATOS').trim() || 'PLATOS';
+
+        if (!nombreNuevo || !codigoNuevo) {
+          return NextResponse.json(
+            { success: false, error: 'nombre y codigo son requeridos en crear_nuevo.' },
+            { status: 400 }
+          );
+        }
+
+        const precioNeto = tarifa > 0 ? Math.round(precioTotal / (1 + tarifa / 100)) : precioTotal;
+        const impoconsumo = Math.max(0, precioTotal - precioNeto);
+
+        const { data: insertedProd, error: insProdErr } = await supabase
+          .from('productos_venta')
+          .insert({
+            codigo: codigoNuevo,
+            nombre: nombreNuevo,
+            categoria,
+            precio_total: precioTotal,
+            precio_neto: precioNeto,
+            impoconsumo,
+            tarifa_impoconsumo: tarifa,
+            tarifa_iva: 0,
+            activo: true,
+            requiere_comanda: true,
+            es_compuesto: Boolean(es_compuesto),
+            es_grupo_menu_dia: Boolean(es_grupo_menu_dia),
+            modo_precio,
+            updated_at: nowIso,
+          })
+          .select('id')
+          .single();
+
+        if (insProdErr || !insertedProd?.id) {
+          return NextResponse.json(
+            { success: false, error: insProdErr?.message || 'Error creando producto grupo.' },
+            { status: 500 }
+          );
+        }
+        targetProductoId = String(insertedProd.id);
+      } else if (targetProductoId) {
+        const { data: existingProd, error: findErr } = await supabase
+          .from('productos_venta')
+          .select('id')
+          .eq('id', targetProductoId)
+          .maybeSingle();
+        if (findErr || !existingProd) {
+          return NextResponse.json(
+            { success: false, error: 'Producto de grupo no encontrado.' },
+            { status: 404 }
+          );
+        }
+
+        const { error: updProdErr } = await supabase
+          .from('productos_venta')
+          .update({
+            es_compuesto: Boolean(es_compuesto),
+            es_grupo_menu_dia: Boolean(es_grupo_menu_dia),
+            modo_precio,
+            updated_at: nowIso,
+          })
+          .eq('id', targetProductoId);
+
+        if (updProdErr) {
+          return NextResponse.json(
+            { success: false, error: updProdErr.message },
+            { status: 500 }
+          );
+        }
+      } else {
+        return NextResponse.json(
+          { success: false, error: 'Se requiere producto_id o crear_nuevo.' },
+          { status: 400 }
+        );
+      }
+
+      // Reemplazar categorías y opciones del producto
+      const { data: oldGroups } = await supabase
+        .from('pos_producto_grupos')
+        .select('id')
+        .eq('producto_id', targetProductoId);
+
+      const oldGroupIds = (oldGroups || []).map((g: { id: string }) => g.id).filter(Boolean);
+      if (oldGroupIds.length > 0) {
+        await supabase.from('pos_producto_grupo_opciones').delete().in('grupo_id', oldGroupIds);
+        await supabase.from('pos_producto_grupos').delete().eq('producto_id', targetProductoId);
+      }
+
+      const incomingGroups = Array.isArray(grupos) ? (grupos as Array<Record<string, unknown>>) : [];
+      for (let gIdx = 0; gIdx < incomingGroups.length; gIdx++) {
+        const grp = incomingGroups[gIdx];
+        const grpNombre = String(grp?.nombre || '').trim();
+        if (!grpNombre) continue;
+
+        const { data: insertedGrp, error: insGrpErr } = await supabase
+          .from('pos_producto_grupos')
+          .insert({
+            producto_id: targetProductoId,
+            nombre: grpNombre,
+            orden: Number(grp.orden ?? gIdx + 1),
+            obligatorio: grp.obligatorio !== false,
+            min_selecciones: Math.max(0, Number(grp.min_selecciones ?? 1)),
+            max_selecciones: Math.max(1, Number(grp.max_selecciones ?? 1)),
+            es_paso_precio_principal: Boolean(grp.es_paso_precio_principal),
+          })
+          .select('id')
+          .single();
+
+        if (insGrpErr || !insertedGrp?.id) {
+          return NextResponse.json(
+            { success: false, error: insGrpErr?.message || 'Error guardando categoría de grupo.' },
+            { status: 500 }
+          );
+        }
+
+        const incomingOpts = Array.isArray(grp.opciones)
+          ? (grp.opciones as Array<Record<string, unknown>>)
+          : [];
+        const optRows = incomingOpts
+          .map((op, oIdx) => ({
+            grupo_id: insertedGrp.id,
+            producto_ref_id: op.producto_ref_id ? String(op.producto_ref_id) : null,
+            insumo_ref_id: op.insumo_ref_id ? String(op.insumo_ref_id) : null,
+            nombre: String(op.nombre || '').trim(),
+            codigo_rapido: op.codigo_rapido ? String(op.codigo_rapido).trim() : null,
+            precio_adicional: Math.max(0, Math.round(Number(op.precio_adicional ?? 0))),
+            disponible: op.disponible !== false,
+            orden: Number(op.orden ?? oIdx + 1),
+          }))
+          .filter((r) => r.nombre.length > 0);
+
+        if (optRows.length > 0) {
+          const { error: insOptErr } = await supabase
+            .from('pos_producto_grupo_opciones')
+            .insert(optRows);
+          if (insOptErr) {
+            return NextResponse.json(
+              { success: false, error: insOptErr.message },
+              { status: 500 }
+            );
+          }
+        }
+      }
+
+      // Tocar updated_at nuevamente para garantizar incremento de catalog_version
+      await supabase
+        .from('productos_venta')
+        .update({ updated_at: new Date().toISOString() })
+        .eq('id', targetProductoId);
+
+      // Espejo en empresa_config cuando se edita el grupo raíz MENÚ DEL DÍA
+      if (Boolean(es_grupo_menu_dia)) {
+        const principioGrp = incomingGroups.find((g) =>
+          String(g?.nombre || '').toUpperCase().includes('PRINCIPIO')
+        );
+        const sopaGrp = incomingGroups.find((g) =>
+          String(g?.nombre || '').toUpperCase().includes('SOPA')
+        );
+
+        const empPatch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+        if (principioGrp && Array.isArray(principioGrp.opciones)) {
+          const rawPrincipios = (principioGrp.opciones as Array<Record<string, unknown>>)
+            .filter(
+              (o) =>
+                o.disponible !== false &&
+                String(o.nombre || '').trim().toLowerCase() !== 'sin principio'
+            )
+            .map((o) => ({
+              nombre: String(o.nombre || '').trim(),
+              recargo: Math.max(0, Math.round(Number(o.precio_adicional ?? 0))),
+            }));
+          const detalles = normalizeOpcionesPrincipioDetalle(rawPrincipios);
+          empPatch.opciones_principio_detalles = detalles;
+          empPatch.opciones_principio_menu = detalles.map((d) => d.nombre);
+        }
+        if (sopaGrp && Array.isArray(sopaGrp.opciones)) {
+          const rawSopas = (sopaGrp.opciones as Array<Record<string, unknown>>)
+            .filter(
+              (o) =>
+                o.disponible !== false &&
+                String(o.nombre || '').trim().toLowerCase() !== 'sin sopa'
+            )
+            .map((o) => ({
+              nombre: String(o.nombre || '').trim(),
+              recargo: Math.max(0, Math.round(Number(o.precio_adicional ?? 0))),
+            }));
+          empPatch.opciones_sopa_menu = normalizeOpcionesSopaMenu(rawSopas);
+        }
+
+        await supabase.from('empresa_config').update(empPatch).eq('id', 1);
+      }
+
+      return NextResponse.json({ success: true, producto_id: targetProductoId });
+    }
+
+    // 20E. Convertir plato existente en grupo o revertirlo sin alterar precio/código
+    if (action === 'CONVERTIR_O_REVERTIR_GRUPO') {
+      const denied = requireManagerRole();
+      if (denied) return denied;
+
+      const { producto_id, es_compuesto = true, modo_precio } = body;
+      if (!producto_id) {
+        return NextResponse.json(
+          { success: false, error: 'producto_id es requerido.' },
+          { status: 400 }
+        );
+      }
+
+      const { data: existingProd, error: findErr } = await supabase
+        .from('productos_venta')
+        .select('id, es_grupo_menu_dia')
+        .eq('id', String(producto_id))
+        .maybeSingle();
+
+      if (findErr || !existingProd) {
+        return NextResponse.json(
+          { success: false, error: 'Producto no encontrado.' },
+          { status: 404 }
+        );
+      }
+
+      if (existingProd.es_grupo_menu_dia && !Boolean(es_compuesto)) {
+        return NextResponse.json(
+          { success: false, error: 'El grupo raíz MENÚ DEL DÍA no puede revertirse.' },
+          { status: 400 }
+        );
+      }
+
+      const patch: Record<string, unknown> = {
+        es_compuesto: Boolean(es_compuesto),
+        updated_at: new Date().toISOString(),
+      };
+      if (modo_precio === 'PRECIO_PLATO_BASE' || modo_precio === 'PRECIO_OPCION_PRINCIPAL') {
+        patch.modo_precio = modo_precio;
+      }
+
+      const { data: updatedProd, error: updErr } = await supabase
+        .from('productos_venta')
+        .update(patch)
+        .eq('id', String(producto_id))
+        .select('*')
+        .single();
+
+      if (updErr) {
+        return NextResponse.json({ success: false, error: updErr.message }, { status: 500 });
+      }
+
+      return NextResponse.json({ success: true, producto: updatedProd });
     }
 
 
