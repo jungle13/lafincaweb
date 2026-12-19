@@ -7,6 +7,13 @@ import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero
 import { formatMoney } from '@/lib/formatters';
 import { formatDurationHMS } from '@/lib/empresaConfig';
 import type { ConnectionTransportMode } from '@/lib/comanderoLanClient';
+import {
+  COMANDERO_TABLE_FILTERS,
+  filterComanderoTables,
+  filterOwnedOpenOrders,
+  isMesaOwnedByWaiter,
+  type ComanderoTableStatusFilter,
+} from '@/lib/posMultiTerminal';
 import type { OperarioPos, PosMesa, PosOrden } from '@/components/pos/types';
 
 interface ComanderoTablesScreenProps {
@@ -34,7 +41,7 @@ interface ComanderoTablesScreenProps {
   onCreateParaLlevar: () => void;
 }
 
-type TableFilter = 'TODAS' | 'MIS_MESAS' | 'LIBRES' | 'OCUPADAS';
+type TableFilter = ComanderoTableStatusFilter;
 
 export default function ComanderoTablesScreen({
   waiter,
@@ -76,34 +83,29 @@ export default function ComanderoTablesScreen({
     for (const m of mesas) {
       if (m.zona) set.add(m.zona);
     }
-    set.add('Para Llevar');
+    set.add('Mis Tickets');
     return Array.from(set);
   }, [mesas]);
 
-  const ordenesMostradorAbiertas = useMemo(
+  const misTicketsAbiertos = useMemo(
     () =>
-      ordenes.filter(
-        (o) =>
-          (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA') &&
-          o.canal_venta === 'MOSTRADOR_LLEVAR'
+      filterOwnedOpenOrders(
+        ordenes,
+        waiter.nombre_cajero,
+        Boolean(waiter.acceso_admin_total)
       ),
-    [ordenes]
+    [ordenes, waiter.nombre_cajero, waiter.acceso_admin_total]
   );
 
   const mesasFiltradas = useMemo(() => {
-    return mesas.filter((m) => {
-      if (zonaFiltro === 'Para Llevar') return false;
-      if (zonaFiltro !== 'Todas' && m.zona !== zonaFiltro) return false;
-      const ocupada = m.estado !== 'LIBRE';
-      if (statusFiltro === 'LIBRES') return !ocupada;
-      if (statusFiltro === 'OCUPADAS') return ocupada;
-      if (statusFiltro === 'MIS_MESAS') {
-        const ord = m.orden_activa_id ? ordenById.get(m.orden_activa_id) : undefined;
-        const owner = (ord?.mesero_nombre || m.mesero_actual || '').toLowerCase().trim();
-        return ocupada && owner === waiter.nombre_cajero.toLowerCase().trim();
-      }
-      return true;
-    });
+    if (zonaFiltro === 'Mis Tickets') return [];
+    const byZone = mesas.filter((m) => zonaFiltro === 'Todas' || m.zona === zonaFiltro);
+    return filterComanderoTables(
+      byZone,
+      statusFiltro,
+      waiter.nombre_cajero,
+      (id) => ordenById.get(id)
+    );
   }, [mesas, zonaFiltro, statusFiltro, ordenById, waiter.nombre_cajero]);
 
   return (
@@ -214,25 +216,18 @@ export default function ComanderoTablesScreen({
                 }`}
               >
                 {z}
-                {z === 'Para Llevar' && ordenesMostradorAbiertas.length > 0
-                  ? ` (${ordenesMostradorAbiertas.length})`
+                {z === 'Mis Tickets' && misTicketsAbiertos.length > 0
+                  ? ` (${misTicketsAbiertos.length})`
                   : ''}
               </button>
             );
           })}
         </div>
 
-        {zonaFiltro !== 'Para Llevar' && (
+        {zonaFiltro !== 'Mis Tickets' && (
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center overflow-x-auto eliana-touch-scroll gap-1.5">
-              {(
-                [
-                  { id: 'TODAS', label: 'Todas' },
-                  { id: 'MIS_MESAS', label: 'Mis Mesas' },
-                  { id: 'LIBRES', label: 'Libres' },
-                  { id: 'OCUPADAS', label: 'Ocupadas' },
-                ] as const
-              ).map((f) => (
+              {COMANDERO_TABLE_FILTERS.map((f) => (
                 <button
                   key={f.id}
                   type="button"
@@ -261,7 +256,7 @@ export default function ComanderoTablesScreen({
       </div>
 
       <div className="flex-1 overflow-y-auto p-3">
-        {zonaFiltro === 'Para Llevar' ? (
+        {zonaFiltro === 'Mis Tickets' ? (
           <div className="space-y-3">
             <button
               type="button"
@@ -272,13 +267,13 @@ export default function ComanderoTablesScreen({
               <span>Nuevo Pedido Para Llevar</span>
             </button>
 
-            {ordenesMostradorAbiertas.length === 0 ? (
+            {misTicketsAbiertos.length === 0 ? (
               <div className={`${t.surface} border ${t.border} p-8 text-center text-xs ${t.muted}`}>
-                No hay pedidos para llevar abiertos en este momento.
+                No tienes tickets abiertos asignados en este momento.
               </div>
             ) : (
               <div className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 border-t border-l ${t.border}`}>
-                {ordenesMostradorAbiertas.map((ord) => (
+                {misTicketsAbiertos.map((ord) => (
                   <button
                     key={ord.id}
                     type="button"
@@ -286,9 +281,17 @@ export default function ComanderoTablesScreen({
                     className={`p-4 border-r border-b ${t.border} ${t.surface} text-left flex flex-col justify-between min-h-[100px] cursor-pointer`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-sm">{ord.consecutivo}</span>
-                      <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 bg-amber-500/15 border border-amber-500/40 text-amber-500">
-                        LLEVAR
+                      <span className="font-bold text-sm">
+                        {ord.canal_venta === 'SALON_MESA' && ord.mesa_numero
+                          ? `Mesa ${ord.mesa_numero}`
+                          : ord.consecutivo}
+                      </span>
+                      <span className={`font-mono text-[10px] font-bold px-1.5 py-0.5 border ${
+                        ord.canal_venta === 'SALON_MESA'
+                          ? 'bg-sky-500/15 border-sky-500/40 text-sky-600'
+                          : 'bg-amber-500/15 border-amber-500/40 text-amber-500'
+                      }`}>
+                        {ord.canal_venta === 'SALON_MESA' ? 'MESA' : 'LLEVAR'}
                       </span>
                     </div>
                     <div className="mt-2 flex items-center justify-between text-xs">
@@ -311,10 +314,7 @@ export default function ComanderoTablesScreen({
               const ocupada = m.estado !== 'LIBRE';
               const manualState = !ocupada ? m.estado_manual : null;
               const precuenta = m.estado === 'PRECUENTA_IMPRESA';
-              const isMine =
-                ocupada &&
-                (ord?.mesero_nombre || m.mesero_actual || '').toLowerCase().trim() ===
-                  waiter.nombre_cajero.toLowerCase().trim();
+              const isMine = isMesaOwnedByWaiter(m, ord, waiter.nombre_cajero);
 
               return (
                 <div

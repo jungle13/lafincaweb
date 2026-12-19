@@ -17,6 +17,8 @@ import {
   evaluateCheckoutLock,
   hashWaiterPin,
   isComanderoActionAllowed,
+  isOrderOwnedByWaiter,
+  COMANDERO_OWNED_MUTATION_ACTIONS,
   resolvePendingGroupItemForUpdate,
   validateGroupItemsServerPricing,
 } from '@/lib/posMultiTerminal';
@@ -932,13 +934,21 @@ export async function POST(request: NextRequest) {
     }
     if (isComanderoReq) {
       let itemEstadoForCheck: string | null = null;
-      if (action === 'ANULAR_ITEM_ORDEN' && body.item_id) {
+      let itemOrdenIdForCheck: string | null = null;
+      if (
+        body.item_id &&
+        (action === 'ANULAR_ITEM_ORDEN' ||
+          action === 'ACTUALIZAR_NOTA_ITEM' ||
+          action === 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD' ||
+          action === 'ACTUALIZAR_ITEM_GRUPO_ORDEN')
+      ) {
         const { data: itRow } = await supabase
           .from('pos_orden_items')
-          .select('estado_comanda')
+          .select('estado_comanda, orden_id')
           .eq('id', body.item_id)
           .maybeSingle();
         itemEstadoForCheck = itRow?.estado_comanda || null;
+        itemOrdenIdForCheck = itRow?.orden_id ? String(itRow.orden_id) : null;
       }
       const perm = isComanderoActionAllowed(action, true, itemEstadoForCheck);
       if (!perm.allowed) {
@@ -947,6 +957,38 @@ export async function POST(request: NextRequest) {
           { status: 403 }
         );
       }
+
+      // Validación de propiedad (solo lectura en órdenes ajenas para comanderos)
+      const isPrivilegedActor =
+        reqRole === 'ADMIN' ||
+        reqRole === 'GESTOR' ||
+        Boolean(body.acceso_admin_total) ||
+        ['admin', 'administradora', 'eliana', 'arturo', 'jackeline'].includes(
+          String(cajeroNombre || '').trim().toLowerCase()
+        );
+      if (!isPrivilegedActor && COMANDERO_OWNED_MUTATION_ACTIONS.has(action)) {
+        const targetOrdenId = String(body.orden_id || itemOrdenIdForCheck || '').trim();
+        if (targetOrdenId) {
+          const { data: targetOrd } = await supabase
+            .from('pos_ordenes')
+            .select('id, mesero_nombre, creado_por_usuario')
+            .eq('id', targetOrdenId)
+            .maybeSingle();
+          if (targetOrd && !isOrderOwnedByWaiter(targetOrd, cajeroNombre, false)) {
+            const ownerLabel =
+              String(targetOrd.mesero_nombre || targetOrd.creado_por_usuario || 'otro mesero').trim();
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'FOREIGN_ORDER_READONLY',
+                error: `Mesa asignada a ${ownerLabel} (solo lectura).`,
+              },
+              { status: 403 }
+            );
+          }
+        }
+      }
+
       if (perm.requiresSupervisor) {
         const supCheck = await verifySupervisorPin(body.supervisor_pin);
         if (!supCheck.ok) {

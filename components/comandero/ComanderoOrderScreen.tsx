@@ -768,7 +768,7 @@ export default function ComanderoOrderScreen({
 
       {isForeignOrder && (
         <div className="px-3 py-2 bg-amber-500/15 border-b border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-between gap-2 shrink-0">
-          <span>Solo consulta · Mesa atendida por {orden.mesero_nombre || 'otro mesero'}. Puedes imprimir precuenta.</span>
+          <span>MODO SOLO LECTURA · Mesa asignada a {orden.mesero_nombre || 'otro mesero'}</span>
           <button
             type="button"
             disabled={itemsActivos.length === 0 || busy}
@@ -787,32 +787,7 @@ export default function ComanderoOrderScreen({
 
       {showMoreMenu && (
         <div className={`${t.surface} border-b ${t.border} px-3 py-2 flex items-center gap-2 overflow-x-auto eliana-touch-scroll shrink-0`}>
-          {orden.mesa_numero && !isForeignOrder && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMoreMenu(false);
-                  setTableActionMode('MOVER');
-                }}
-                className={`h-9 px-3 border ${t.secondaryBtn} font-mono text-[10px] font-bold uppercase flex items-center gap-1.5 whitespace-nowrap cursor-pointer`}
-              >
-                <ArrowRightLeft className="w-3.5 h-3.5 text-blue-500" />
-                <span>Cambiar Mesa</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowMoreMenu(false);
-                  setTableActionMode('UNIR');
-                }}
-                className={`h-9 px-3 border ${t.secondaryBtn} font-mono text-[10px] font-bold uppercase flex items-center gap-1.5 whitespace-nowrap cursor-pointer`}
-              >
-                <Merge className="w-3.5 h-3.5 text-emerald-500" />
-                <span>Unir Mesa</span>
-              </button>
-            </>
-          )}
+          {/* WP-04: Cambiar Mesa / Unir Mesa ocultos en COMANDERO_SALON (centralizados en Caja / Admin) */}
           <button
             type="button"
             disabled={itemsActivos.length === 0 || busy}
@@ -1098,13 +1073,17 @@ export default function ComanderoOrderScreen({
                   </div>
                 </button>
 
-                {pendingItem && (
+                {pendingItem && !isForeignOrder && (
                   <div className={`mt-2 pt-2 border-t ${t.border} flex items-center justify-between gap-1`}>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => onChangeQty(pendingItem, -1)}
-                        className={`w-7 h-7 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+                        disabled={isForeignOrder}
+                        onClick={() => {
+                          if (isForeignOrder) return;
+                          onChangeQty(pendingItem, -1);
+                        }}
+                        className={`w-7 h-7 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer disabled:opacity-40`}
                       >
                         <Minus className="w-3.5 h-3.5" />
                       </button>
@@ -1113,15 +1092,21 @@ export default function ComanderoOrderScreen({
                       </span>
                       <button
                         type="button"
-                        onClick={() => onChangeQty(pendingItem, 1)}
-                        className={`w-7 h-7 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+                        disabled={isForeignOrder}
+                        onClick={() => {
+                          if (isForeignOrder) return;
+                          onChangeQty(pendingItem, 1);
+                        }}
+                        className={`w-7 h-7 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer disabled:opacity-40`}
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
                     <button
                       type="button"
+                      disabled={isForeignOrder}
                       onClick={() => {
+                        if (isForeignOrder) return;
                         setNoteTarget(pendingItem);
                         setNoteDraft(
                           deserializeGroupInstanceFromItem(pendingItem)
@@ -1129,7 +1114,7 @@ export default function ComanderoOrderScreen({
                             : pendingItem.notas_comanda || ''
                         );
                       }}
-                      className="h-7 px-2 border border-amber-500/40 bg-amber-500/15 text-amber-500 font-mono text-[10px] font-bold uppercase cursor-pointer"
+                      className="h-7 px-2 border border-amber-500/40 bg-amber-500/15 text-amber-500 font-mono text-[10px] font-bold uppercase cursor-pointer disabled:opacity-40"
                     >
                       +Nota
                     </button>
@@ -1300,51 +1285,57 @@ export default function ComanderoOrderScreen({
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onChangeQty(it, -1)}
-                            className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
-                          >
-                            <Minus className="w-4 h-4" />
-                          </button>
-                          <span className="font-mono font-extrabold text-sm min-w-[24px] text-center">
-                            {it.cantidad}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onChangeQty(it, 1)}
-                            className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
-                          >
-                            <Plus className="w-4 h-4" />
-                          </button>
+                      {!isForeignOrder ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onChangeQty(it, -1)}
+                              className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+                            >
+                              <Minus className="w-4 h-4" />
+                            </button>
+                            <span className="font-mono font-extrabold text-sm min-w-[24px] text-center">
+                              {it.cantidad}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onChangeQty(it, 1)}
+                              className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+                            >
+                              <Plus className="w-4 h-4" />
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNoteTarget(it);
+                                setNoteDraft(
+                                  parsedGroup
+                                    ? extractManualNoteFromComanda(it.notas_comanda)
+                                    : it.notas_comanda || ''
+                                );
+                              }}
+                              className="h-9 px-2.5 border border-amber-500/40 bg-amber-500/15 text-amber-500 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>Nota</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onRemoveItem(it)}
+                              className={`w-9 h-9 border ${t.border} text-rose-500 flex items-center justify-center cursor-pointer`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setNoteTarget(it);
-                              setNoteDraft(
-                                parsedGroup
-                                  ? extractManualNoteFromComanda(it.notas_comanda)
-                                  : it.notas_comanda || ''
-                              );
-                            }}
-                            className="h-9 px-2.5 border border-amber-500/40 bg-amber-500/15 text-amber-500 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                            <span>Nota</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onRemoveItem(it)}
-                            className={`w-9 h-9 border ${t.border} text-rose-500 flex items-center justify-center cursor-pointer`}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                      ) : (
+                        <div className={`font-mono text-[10px] font-bold uppercase ${t.muted}`}>
+                          Cant: {it.cantidad} · Solo lectura
                         </div>
-                      </div>
+                      )}
                     </div>
                     );
                   })}

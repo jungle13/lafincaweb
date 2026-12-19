@@ -179,7 +179,14 @@ import { PosExitConfirmModal, PosOpenShiftGate } from '@/components/pos/PosShift
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScreen';
 import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
-import { isComanderoActionAllowed } from '@/lib/posMultiTerminal';
+import {
+  COMANDERO_TABLE_FILTERS,
+  filterComanderoTables,
+  filterOwnedOpenOrders,
+  isComanderoActionAllowed,
+  isOrderOwnedByWaiter,
+  type ComanderoTableStatusFilter,
+} from '@/lib/posMultiTerminal';
 import { formatDurationHMS, isTauriDesktop } from '@/lib/empresaConfig';
 import { canUserAccessHub } from '@/lib/rbacPermissions';
 
@@ -359,6 +366,7 @@ export default function PosAppShell({
 
   // Navegación / selección
   const [zonaFiltro, setZonaFiltro] = useState('Todas');
+  const [comanderoTableFilter, setComanderoTableFilter] = useState<ComanderoTableStatusFilter>('TODAS');
   const [ordenActivaId, setOrdenActivaId] = useState<string | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [captureInput, setCaptureInput] = useState('');
@@ -1350,10 +1358,35 @@ export default function PosAppShell({
     return ['Todas', ...fromMesas];
   }, [zonasReales, mesas]);
 
+  const ordenesAbiertasStrip = useMemo(() => {
+    if (!isComanderoMode || !activeWaiter?.nombre_cajero) return ordenesAbiertas;
+    const owned = filterOwnedOpenOrders(
+      ordenesAbiertas,
+      activeWaiter.nombre_cajero,
+      Boolean(activeWaiter.acceso_admin_total)
+    );
+    if (ordenActiva && !owned.some((o) => o.id === ordenActiva.id)) {
+      return [ordenActiva, ...owned];
+    }
+    return owned;
+  }, [isComanderoMode, ordenesAbiertas, activeWaiter?.nombre_cajero, activeWaiter?.acceso_admin_total, ordenActiva]);
+
+  const ordenByIdMap = useMemo(() => {
+    const m = new Map<string, PosOrden>();
+    for (const o of ordenes) m.set(o.id, o);
+    return m;
+  }, [ordenes]);
+
   const mesasFiltradas = useMemo(() => {
-    if (zonaFiltro === 'Todas') return mesas;
-    return mesas.filter((m) => m.zona === zonaFiltro);
-  }, [mesas, zonaFiltro]);
+    const byZone = zonaFiltro === 'Todas' ? mesas : mesas.filter((m) => m.zona === zonaFiltro);
+    if (!isComanderoMode) return byZone;
+    return filterComanderoTables(
+      byZone,
+      comanderoTableFilter,
+      activeWaiter?.nombre_cajero,
+      (id) => ordenByIdMap.get(id)
+    );
+  }, [mesas, zonaFiltro, isComanderoMode, comanderoTableFilter, activeWaiter?.nombre_cajero, ordenByIdMap]);
 
   const ordenesDomicilio = useMemo(
     () => ordenes.filter((o) => o.canal_venta === 'DOMICILIO' && o.estado !== 'ANULADA'),
@@ -1437,10 +1470,12 @@ export default function PosAppShell({
 
   const isForeignComanderoOrder = Boolean(
     isComanderoMode &&
-      ordenActiva?.mesero_nombre &&
-      activeWaiter?.nombre_cajero &&
-      ordenActiva.mesero_nombre.trim().toLowerCase() !== activeWaiter.nombre_cajero.trim().toLowerCase() &&
-      !activeWaiter.acceso_admin_total
+      ordenActiva &&
+      !isOrderOwnedByWaiter(
+        ordenActiva,
+        activeWaiter?.nombre_cajero,
+        Boolean(activeWaiter?.acceso_admin_total)
+      )
   );
 
   const openCompoundProductInGroupsRef = useRef<((prod: ProductoVenta) => void) | null>(null);
@@ -3597,7 +3632,7 @@ export default function PosAppShell({
           </div>
 
           <div ref={ticketStripRef} className="bg-zinc-200/80 border-b border-zinc-300 px-3 pt-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0">
-            {ordenesAbiertas.map((ord) => {
+            {ordenesAbiertasStrip.map((ord) => {
               const isSelected = ordenActiva?.id === ord.id;
               const canalTabColor =
                 ord.canal_venta === 'SALON_MESA'
@@ -3691,7 +3726,7 @@ export default function PosAppShell({
                             onOpenChange={setShowTableActionsMenu}
                             onCloseReturnFocus={focusCapture}
                             options={[
-                              ...(posConfig.habilitaMesas
+                              ...(posConfig.habilitaMesas && !isComanderoMode
                                 ? [
                                     {
                                       id: 'CAMBIAR_MESA',
@@ -3724,7 +3759,7 @@ export default function PosAppShell({
                                     },
                                   ] as TableActionOption[]
                                 : []),
-                              ...(ordenActiva.canal_venta !== 'MOSTRADOR_LLEVAR'
+                              ...(ordenActiva.canal_venta !== 'MOSTRADOR_LLEVAR' && !isComanderoMode
                                 ? [
                                     {
                                       id: 'DESASIGNAR_MESA',
@@ -4562,12 +4597,12 @@ export default function PosAppShell({
               {isComanderoMode ? (
                 <button
                   onClick={() => void requestEnviarComanda(false)}
-                  disabled={!ordenActiva || itemsActivos.length === 0 || busyAction}
+                  disabled={!ordenActiva || itemsActivos.length === 0 || busyAction || isForeignComanderoOrder}
                   className="px-6 py-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-base flex items-center gap-2 cursor-pointer"
                 >
                   <ChefHat className="w-5 h-5" />
                   <span className="eliana-kbd px-1.5 py-0.5 rounded bg-white/15 border border-white/25 text-xs font-mono">F6</span>
-                  <span>Enviar Comanda</span>
+                  <span>{isForeignComanderoOrder ? 'Solo Lectura' : 'Enviar Comanda'}</span>
                 </button>
               ) : (
                 <button onClick={() => void requestAbrirModalCobro()} disabled={!ordenActiva || itemsActivos.length === 0 || busyAction} className="px-6 py-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-base flex items-center gap-2 cursor-pointer">
@@ -4627,6 +4662,28 @@ export default function PosAppShell({
               <Plus className="w-4 h-4" /> Venta Mostrador / Para Llevar
             </button>
           </div>
+
+          {isComanderoMode && (
+            <div className="flex items-center gap-1.5 overflow-x-auto eliana-touch-scroll mb-3">
+              {COMANDERO_TABLE_FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => {
+                    setComanderoTableFilter(f.id);
+                    setFocusedMesaIndex(0);
+                  }}
+                  className={`h-8 px-3 border font-mono text-[10px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    comanderoTableFilter === f.id
+                      ? 'bg-[#1D4ED8] border-[#1D4ED8] text-white'
+                      : 'bg-white border-zinc-300 text-zinc-700 hover:bg-zinc-50'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="border-t border-l border-zinc-300 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
             {mesasFiltradas.map((m, mIdx) => {

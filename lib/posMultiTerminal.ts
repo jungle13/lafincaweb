@@ -20,7 +20,103 @@ export const COMANDERO_FORBIDDEN_ACTIONS = new Set([
   'GUARDAR_OPCIONES_MENU_DIA',
   'GUARDAR_GRUPO_CONFIGURABLE',
   'CONVERTIR_O_REVERTIR_GRUPO',
+  'ASIGNAR_MESERO_ORDEN',
+  'CAMBIAR_CANAL_ORDEN',
+  'UNIR_MESAS',
+  'UNIR_MESA_CONTIGUA',
 ]);
+
+export type ComanderoTableStatusFilter = 'TODAS' | 'ASIGNADAS_A_MI' | 'OCUPADAS' | 'LIBRES';
+
+export const COMANDERO_TABLE_FILTERS: ReadonlyArray<{ id: ComanderoTableStatusFilter; label: string }> = [
+  { id: 'TODAS', label: 'TODAS' },
+  { id: 'ASIGNADAS_A_MI', label: 'ASIGNADAS A MÍ' },
+  { id: 'OCUPADAS', label: 'OCUPADAS' },
+  { id: 'LIBRES', label: 'LIBRES' },
+];
+
+export const COMANDERO_OWNED_MUTATION_ACTIONS = new Set([
+  'ABRIR_O_AGREGAR_ORDEN',
+  'ACTUALIZAR_ITEM_PRECIO_CANTIDAD',
+  'ACTUALIZAR_ITEM_GRUPO_ORDEN',
+  'ACTUALIZAR_NOTA_ITEM',
+  'ANULAR_ITEM_ORDEN',
+  'ELIMINAR_ITEM_PENDIENTE',
+  'ACTUALIZAR_CANTIDAD',
+  'ENVIAR_COMANDA',
+  'ANULAR_ORDEN_COMPLETA',
+  'APLICAR_RECARGO_MENU_DIA',
+]);
+
+function normalizePersonKey(name?: string | null): string {
+  return String(name || '').trim().toLowerCase();
+}
+
+export function isOrderOwnedByWaiter(
+  orden: {
+    mesero_nombre?: string | null;
+    cajero_nombre?: string | null;
+    creado_por_usuario?: string | null;
+  } | null | undefined,
+  waiterName: string | null | undefined,
+  isAdmin: boolean = false
+): boolean {
+  if (isAdmin) return true;
+  if (!orden) return true;
+  const owner = normalizePersonKey(orden.mesero_nombre) || normalizePersonKey(orden.creado_por_usuario);
+  if (!owner) return true;
+  const actor = normalizePersonKey(waiterName);
+  if (!actor) return false;
+  return owner === actor;
+}
+
+export function isMesaOwnedByWaiter(
+  mesa: { estado?: string | null; mesero_actual?: string | null; orden_activa_id?: string | null },
+  ordenActiva: { mesero_nombre?: string | null; creado_por_usuario?: string | null } | null | undefined,
+  waiterName: string | null | undefined
+): boolean {
+  if (!mesa || mesa.estado === 'LIBRE') return false;
+  const actor = normalizePersonKey(waiterName);
+  if (!actor) return false;
+  const owner =
+    normalizePersonKey(ordenActiva?.mesero_nombre) ||
+    normalizePersonKey(ordenActiva?.creado_por_usuario) ||
+    normalizePersonKey(mesa.mesero_actual);
+  if (!owner) return false;
+  return owner === actor;
+}
+
+export function filterComanderoTables<
+  T extends { estado?: string | null; mesero_actual?: string | null; orden_activa_id?: string | null }
+>(
+  mesas: ReadonlyArray<T>,
+  statusFilter: ComanderoTableStatusFilter,
+  waiterName: string | null | undefined,
+  getOrderById: (id: string) => { mesero_nombre?: string | null; creado_por_usuario?: string | null } | null | undefined
+): T[] {
+  return mesas.filter((m) => {
+    const ocupada = m.estado !== 'LIBRE';
+    if (statusFilter === 'LIBRES') return !ocupada;
+    if (statusFilter === 'OCUPADAS') return ocupada;
+    if (statusFilter === 'ASIGNADAS_A_MI') {
+      const ord = m.orden_activa_id ? getOrderById(m.orden_activa_id) : undefined;
+      return isMesaOwnedByWaiter(m, ord, waiterName);
+    }
+    return true;
+  });
+}
+
+export function filterOwnedOpenOrders<
+  T extends { estado?: string | null; mesero_nombre?: string | null; cajero_nombre?: string | null; creado_por_usuario?: string | null }
+>(
+  ordenes: ReadonlyArray<T>,
+  waiterName: string | null | undefined,
+  isAdmin: boolean = false
+): T[] {
+  return ordenes.filter(
+    (o) => (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA') && isOrderOwnedByWaiter(o, waiterName, isAdmin)
+  );
+}
 
 export function isComanderoActionAllowed(
   action: string,

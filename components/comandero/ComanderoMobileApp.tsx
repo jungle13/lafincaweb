@@ -25,6 +25,7 @@ import {
   sortAndGroupMenuDelDiaItems,
 } from '@/lib/menuDelDiaClassifier';
 import { resolvePrinterForAction } from '@/lib/posPeripheralManager';
+import { isOrderOwnedByWaiter } from '@/lib/posMultiTerminal';
 import type { ApplyMenuDiaSurchargePayload } from '@/hooks/pos/useMenuDelDiaFlow';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
 import PosTableManualStateModal from '@/components/pos/PosTableManualStateModal';
@@ -1729,12 +1730,10 @@ export default function ComanderoMobileApp() {
           productos={state.productos}
           busy={busy}
           themeMode={themeMode}
-          isForeignOrder={Boolean(
-            activeOrden.mesero_nombre &&
-              activeWaiter.nombre_cajero &&
-              activeOrden.mesero_nombre.trim().toLowerCase() !==
-                activeWaiter.nombre_cajero.trim().toLowerCase() &&
-              !activeWaiter.acceso_admin_total
+          isForeignOrder={!isOrderOwnedByWaiter(
+            activeOrden,
+            activeWaiter.nombre_cajero,
+            Boolean(activeWaiter.acceso_admin_total)
           )}
           onBackToTables={() => setActiveOrdenId(null)}
           onAddProduct={handleAddProduct}

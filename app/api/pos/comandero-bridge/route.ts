@@ -4,6 +4,7 @@ import { getColombiaDateStr } from '@/lib/dateUtils';
 import {
   hashWaiterPin,
   isComanderoActionAllowed,
+  isOrderOwnedByWaiter,
   resolvePendingGroupItemForUpdate,
   validateGroupItemsServerPricing,
 } from '@/lib/posMultiTerminal';
@@ -349,19 +350,26 @@ export async function POST(req: NextRequest) {
     const cajaNombre = terminal!.nombre;
     const cajeroNombre = String(body?.cajero_nombre || 'Mesero').trim();
 
-    const isSameOwnerOrAdmin = async (ordenId: string | null | undefined): Promise<{ ok: true } | { ok: false; owner: string }> => {
+    const isSameOwnerOrAdmin = async (
+      ordenId: string | null | undefined,
+      isActorAdmin?: boolean
+    ): Promise<{ ok: true } | { ok: false; owner: string }> => {
       if (!ordenId) return { ok: true };
+      const lowerActor = cajeroNombre.trim().toLowerCase();
+      const actorIsAdmin =
+        Boolean(isActorAdmin) ||
+        ['admin', 'administradora', 'eliana', 'arturo', 'jackeline'].includes(lowerActor);
+      if (actorIsAdmin) return { ok: true };
       const { data: ord } = await supabase
         .from('pos_ordenes')
-        .select('mesero_nombre')
+        .select('mesero_nombre, creado_por_usuario')
         .eq('id', ordenId)
         .maybeSingle();
-      const owner = String(ord?.mesero_nombre || '').trim();
-      if (!owner) return { ok: true };
-      if (owner.toLowerCase() === cajeroNombre.toLowerCase()) return { ok: true };
-      const lowerActor = cajeroNombre.toLowerCase();
-      if (['admin', 'administradora', 'eliana', 'arturo', 'jackeline'].includes(lowerActor)) return { ok: true };
-      return { ok: false, owner };
+      const owner = String(ord?.mesero_nombre || ord?.creado_por_usuario || '').trim();
+      if (!isOrderOwnedByWaiter(ord, cajeroNombre, actorIsAdmin)) {
+        return { ok: false, owner };
+      }
+      return { ok: true };
     };
 
     const recalcularOrdenBridge = async (ordenId: string) => {
@@ -1015,76 +1023,40 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'CAMBIAR_CANAL_ORDEN') {
-      const { orden_id, canal_venta = 'SALON_MESA', mesa_numero } = body;
-      const own = await isSameOwnerOrAdmin(orden_id);
-      if (!own.ok) {
-        return NextResponse.json(
-          { success: false, error: `Solo ${own.owner} puede mover esta mesa.` },
-          { status: 403 }
-        );
-      }
-      const targetMesa = mesa_numero ? Number(mesa_numero) : null;
-      await supabase
-        .from('pos_mesas')
-        .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
-        .eq('orden_activa_id', orden_id);
-
-      await supabase
-        .from('pos_ordenes')
-        .update({
-          canal_venta,
-          mesa_numero: canal_venta === 'SALON_MESA' ? targetMesa : null,
-          mesas_unidas: canal_venta === 'SALON_MESA' && targetMesa ? [targetMesa] : [],
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', orden_id);
-
-      if (canal_venta === 'SALON_MESA' && targetMesa) {
-        await supabase
-          .from('pos_mesas')
-          .update({
-            estado: 'OCUPADA',
-            orden_activa_id: orden_id,
-            mesero_actual: cajeroNombre,
-            abierta_at: new Date().toISOString(),
-          })
-          .eq('numero', targetMesa);
-      }
-      return NextResponse.json({ success: true });
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'COMANDERO_FORBIDDEN',
+          error: 'Cambiar mesa o canal no está permitido desde Comandero de Salón.',
+        },
+        { status: 403 }
+      );
     }
 
     if (action === 'UNIR_MESA_CONTIGUA') {
-      const { orden_id, mesa_contigua_numero } = body;
-      const own = await isSameOwnerOrAdmin(orden_id);
-      if (!own.ok) {
-        return NextResponse.json(
-          { success: false, error: `Solo ${own.owner} puede unir mesas en esta cuenta.` },
-          { status: 403 }
-        );
-      }
-      const targetNum = Number(mesa_contigua_numero || 0);
-      if (!orden_id || !targetNum) {
-        return NextResponse.json({ success: false, error: 'Datos de unión incompletos' }, { status: 400 });
-      }
-      const { data: ord } = await supabase.from('pos_ordenes').select('mesa_numero, mesas_unidas').eq('id', orden_id).single();
-      const currentList: number[] = Array.isArray(ord?.mesas_unidas) ? ord.mesas_unidas.map(Number) : [];
-      if (ord?.mesa_numero && !currentList.includes(Number(ord.mesa_numero))) currentList.push(Number(ord.mesa_numero));
-      if (!currentList.includes(targetNum)) currentList.push(targetNum);
-      currentList.sort((a, b) => a - b);
-
-      await supabase
-        .from('pos_ordenes')
-        .update({ mesas_unidas: currentList, updated_at: new Date().toISOString() })
-        .eq('id', orden_id);
-      await supabase
-        .from('pos_mesas')
-        .update({ estado: 'OCUPADA', orden_activa_id: orden_id, mesero_actual: cajeroNombre })
-        .eq('numero', targetNum);
-      return NextResponse.json({ success: true, mesas_unidas: currentList });
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'COMANDERO_FORBIDDEN',
+          error: 'Unir mesas no está permitido desde Comandero de Salón.',
+        },
+        { status: 403 }
+      );
     }
 
     if (action === 'ENVIAR_COMANDA') {
       const { orden_id } = body;
+      const own = await isSameOwnerOrAdmin(orden_id);
+      if (!own.ok) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'FOREIGN_ORDER_READONLY',
+            error: `Mesa asignada a ${own.owner || 'otro mesero'} (solo lectura).`,
+          },
+          { status: 403 }
+        );
+      }
       const { data: rpcData, error: rpcErr } = await supabase.rpc('rpc_pos_enviar_comanda', {
         p_orden_id: orden_id,
         p_nota_general: '',

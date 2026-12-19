@@ -796,12 +796,33 @@ impl LanStore {
                     })
                     .sum();
                 let dom = raw_op.get("costo_domicilio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let owner_name = raw_op
+                    .get("mesero_nombre")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        raw_op
+                            .get("creado_por_usuario")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or_else(|| {
+                        raw_op
+                            .get("cajero_nombre")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .map(|s| s.to_string());
                 let new_ord = serde_json::json!({
                     "id": target_id,
                     "consecutivo": "OFF-PEND",
                     "canal_venta": canal,
                     "mesa_numero": mesa_num,
-                    "mesero_nombre": raw_op.get("mesero_nombre").cloned().unwrap_or(serde_json::Value::Null),
+                    "mesero_nombre": owner_name.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
+                    "creado_por_usuario": owner_name.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
                     "estado": "ABIERTA",
                     "subtotal_bruto": sum,
                     "gran_total": sum + dom,
@@ -820,6 +841,9 @@ impl LanStore {
                                 if let Some(mo) = m.as_object_mut() {
                                     mo.insert("estado".to_string(), serde_json::json!("OCUPADA"));
                                     mo.insert("orden_activa_id".to_string(), serde_json::json!(target_id));
+                                    if let Some(ref ow) = owner_name {
+                                        mo.insert("mesero_actual".to_string(), serde_json::json!(ow));
+                                    }
                                 }
                             }
                         }
@@ -1569,13 +1593,103 @@ impl LanStore {
                     | "GUARDAR_OPCIONES_MENU_DIA"
                     | "GUARDAR_GRUPO_CONFIGURABLE"
                     | "CONVERTIR_O_REVERTIR_GRUPO"
+                    | "ASIGNAR_MESERO_ORDEN"
+                    | "CAMBIAR_CANAL_ORDEN"
+                    | "UNIR_MESAS"
+                    | "UNIR_MESA_CONTIGUA"
             )
         {
             return serde_json::json!({
                 "success": false,
                 "code": "COMANDERO_FORBIDDEN",
-                "error": format!("Acción '{}' bloqueada: terminal Comandero no maneja dinero.", action)
+                "error": format!("Acción '{}' bloqueada: terminal Comandero no autorizada.", action)
             });
+        }
+
+        if rol_terminal.eq_ignore_ascii_case("COMANDERO")
+            && matches!(
+                action.as_str(),
+                "ABRIR_O_AGREGAR_ORDEN"
+                    | "ACTUALIZAR_ITEM_PRECIO_CANTIDAD"
+                    | "ACTUALIZAR_ITEM_GRUPO_ORDEN"
+                    | "ACTUALIZAR_NOTA_ITEM"
+                    | "ANULAR_ITEM_ORDEN"
+                    | "ELIMINAR_ITEM_PENDIENTE"
+                    | "ACTUALIZAR_CANTIDAD"
+                    | "ENVIAR_COMANDA"
+                    | "ANULAR_ORDEN_COMPLETA"
+                    | "APLICAR_RECARGO_MENU_DIA"
+            )
+        {
+            let actor_raw = op_json
+                .get("cajero_nombre")
+                .and_then(|v| v.as_str())
+                .or_else(|| op_json.get("mesero_nombre").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .trim();
+            let actor_norm = actor_raw.to_lowercase();
+            let is_admin_actor = op_json
+                .get("acceso_admin_total")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                || matches!(
+                    actor_norm.as_str(),
+                    "admin" | "administradora" | "eliana" | "arturo" | "jackeline"
+                );
+            if !is_admin_actor {
+                let target_ord_id = op_json
+                    .get("orden_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let target_item_id = op_json
+                    .get("item_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if let Some(ordenes) = root.get("ordenes").and_then(|v| v.as_array()) {
+                    let found_ord = if !target_ord_id.is_empty() {
+                        ordenes.iter().find(|o| {
+                            o.get("id").and_then(|i| i.as_str()).unwrap_or("").trim() == target_ord_id
+                        })
+                    } else if !target_item_id.is_empty() {
+                        ordenes.iter().find(|o| {
+                            o.get("items")
+                                .and_then(|a| a.as_array())
+                                .map(|items| {
+                                    items.iter().any(|it| {
+                                        it.get("id").and_then(|i| i.as_str()).unwrap_or("").trim()
+                                            == target_item_id
+                                    })
+                                })
+                                .unwrap_or(false)
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(ord) = found_ord {
+                        let owner = ord
+                            .get("mesero_nombre")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                ord.get("creado_por_usuario")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.trim())
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .unwrap_or("");
+                        if !owner.is_empty() && owner.to_lowercase() != actor_norm {
+                            return serde_json::json!({
+                                "success": false,
+                                "code": "FOREIGN_ORDER_READONLY",
+                                "error": "Mesa asignada a otro mesero (solo lectura)."
+                            });
+                        }
+                    }
+                }
+            }
         }
 
         // Acciones efímeras de candado anti-doble-cobro (no se encolan en pendingOps)
@@ -1801,13 +1915,34 @@ impl LanStore {
                         .map(|it| it.get("subtotal").and_then(|s| s.as_f64()).unwrap_or(0.0))
                         .sum();
                     let dom = op_json.get("costo_domicilio").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let owner_name = op_json
+                        .get("mesero_nombre")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            op_json
+                                .get("creado_por_usuario")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim())
+                                .filter(|s| !s.is_empty())
+                        })
+                        .or_else(|| {
+                            op_json
+                                .get("cajero_nombre")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim())
+                                .filter(|s| !s.is_empty())
+                        })
+                        .map(|s| s.to_string());
                     let new_ord = serde_json::json!({
                         "id": target_id,
                         "consecutivo": consecutivo,
                         "canal_venta": canal,
                         "mesa_numero": mesa_num,
                         "cajero_nombre": op_json.get("cajero_nombre").cloned().unwrap_or(serde_json::json!("Cajero")),
-                        "mesero_nombre": op_json.get("mesero_nombre").cloned().unwrap_or(serde_json::Value::Null),
+                        "mesero_nombre": owner_name.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
+                        "creado_por_usuario": owner_name.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
                         "cliente_nombre": op_json.get("cliente_nombre").cloned().unwrap_or(serde_json::Value::Null),
                         "cliente_telefono": op_json.get("cliente_telefono").cloned().unwrap_or(serde_json::Value::Null),
                         "cliente_direccion": op_json.get("cliente_direccion").cloned().unwrap_or(serde_json::Value::Null),
@@ -1827,12 +1962,42 @@ impl LanStore {
             }
 
             if let Some(m_num) = mesa_num {
+                let mesa_owner = op_json
+                    .get("mesero_nombre")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        op_json
+                            .get("creado_por_usuario")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or_else(|| {
+                        op_json
+                            .get("cajero_nombre")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .map(|s| s.to_string());
                 if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
                     for m in mesas.iter_mut() {
                         if m.get("numero").and_then(|n| n.as_i64()) == Some(m_num) {
                             if let Some(m_obj) = m.as_object_mut() {
                                 m_obj.insert("estado".to_string(), serde_json::json!("OCUPADA"));
                                 m_obj.insert("orden_activa_id".to_string(), serde_json::json!(target_id));
+                                if let Some(ref ow) = mesa_owner {
+                                    let existing_ow = m_obj
+                                        .get("mesero_actual")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .trim();
+                                    if existing_ow.is_empty() {
+                                        m_obj.insert("mesero_actual".to_string(), serde_json::json!(ow));
+                                    }
+                                }
                                 m_obj.insert("estado_manual".to_string(), serde_json::Value::Null);
                                 m_obj.insert("motivo_estado".to_string(), serde_json::Value::Null);
                                 m_obj.insert("estado_manual_por".to_string(), serde_json::Value::Null);
@@ -4466,6 +4631,131 @@ mod tests {
         assert_eq!(items_after[0]["id"].as_str(), Some("it-keep-1"));
         assert_eq!(st_after["ordenes"][0]["subtotal_bruto"].as_f64(), Some(10000.0));
         assert_eq!(st_after["ordenes"][0]["gran_total"].as_f64(), Some(10000.0));
+
+        drop(store);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn lan_store_enforces_comandero_ownership_and_table_action_locks() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_pos_wp04_ownership_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base_dir);
+        let _ = fs::create_dir_all(&base_dir);
+        let tmp_file = base_dir.join("lan_state.json");
+        let store = LanStore::new(tmp_file, None);
+
+        let ord_uuid = "11111111-2222-4333-8444-555555555555";
+        store.write_state(
+            &serde_json::json!({
+                "mesas": [
+                    {"numero": 4, "estado": "LIBRE", "orden_activa_id": null, "mesero_actual": null},
+                    {"numero": 5, "estado": "LIBRE", "orden_activa_id": null, "mesero_actual": null}
+                ],
+                "productos": [{"id": "p1", "nombre": "Bandeja", "requiere_comanda": true}],
+                "categorias": [],
+                "ordenes": [],
+                "pendingOps": []
+            })
+            .to_string(),
+        );
+
+        // (1) Autoasignación de mesero_nombre, creado_por_usuario y mesero_actual al abrir mesa
+        let res_open = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "rol_terminal": "COMANDERO",
+            "orden_id": ord_uuid,
+            "mesa_numero": 4,
+            "cajero_nombre": "  Maria Perez ",
+            "items": [{
+                "id": "it-m1",
+                "producto_id": "p1",
+                "nombre_producto": "Bandeja",
+                "cantidad": 1,
+                "precio_unitario": 20000
+            }]
+        }));
+        assert_eq!(res_open["success"].as_bool(), Some(true));
+        let st_open: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_open["ordenes"][0]["mesero_nombre"].as_str(), Some("Maria Perez"));
+        assert_eq!(st_open["ordenes"][0]["creado_por_usuario"].as_str(), Some("Maria Perez"));
+        assert_eq!(st_open["mesas"][0]["mesero_actual"].as_str(), Some("Maria Perez"));
+
+        // Misma mesera con distinto casing y espacios SÍ puede mutar
+        let res_same = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_NOTA_ITEM",
+            "rol_terminal": "COMANDERO",
+            "orden_id": ord_uuid,
+            "item_id": "it-m1",
+            "cajero_nombre": "maria perez  ",
+            "notas_comanda": "Sin arroz"
+        }));
+        assert_eq!(res_same["success"].as_bool(), Some(true));
+
+        // (2) Otro mesero en COMANDERO recibe FOREIGN_ORDER_READONLY en mutación y comanda
+        for blocked_payload in [
+            serde_json::json!({
+                "action": "ABRIR_O_AGREGAR_ORDEN",
+                "rol_terminal": "COMANDERO",
+                "orden_id": ord_uuid,
+                "mesa_numero": 4,
+                "cajero_nombre": "Carlos Gomez",
+                "items": [{"id": "it-intruder", "nombre_producto": "Jugo", "cantidad": 1, "precio_unitario": 5000}]
+            }),
+            serde_json::json!({
+                "action": "ACTUALIZAR_NOTA_ITEM",
+                "rol_terminal": "COMANDERO",
+                "orden_id": ord_uuid,
+                "item_id": "it-m1",
+                "cajero_nombre": "Carlos Gomez",
+                "notas_comanda": "Hack"
+            }),
+            serde_json::json!({
+                "action": "ENVIAR_COMANDA",
+                "rol_terminal": "COMANDERO",
+                "orden_id": ord_uuid,
+                "cajero_nombre": "Carlos Gomez"
+            }),
+        ] {
+            let r = store.apply_and_queue_action(blocked_payload);
+            assert_eq!(r["success"].as_bool(), Some(false));
+            assert_eq!(r["code"].as_str(), Some("FOREIGN_ORDER_READONLY"));
+        }
+
+        // (3) Bloqueo en COMANDERO de CAMBIAR_CANAL_ORDEN / UNIR_MESAS / ASIGNAR_MESERO_ORDEN
+        for act in ["CAMBIAR_CANAL_ORDEN", "UNIR_MESAS", "ASIGNAR_MESERO_ORDEN"] {
+            let r = store.apply_and_queue_action(serde_json::json!({
+                "action": act,
+                "rol_terminal": "COMANDERO",
+                "orden_id": ord_uuid,
+                "mesa_numero": 5,
+                "mesero_nombre": "Carlos Gomez",
+                "cajero_nombre": "Maria Perez"
+            }));
+            assert_eq!(r["success"].as_bool(), Some(false));
+            assert_eq!(r["code"].as_str(), Some("COMANDERO_FORBIDDEN"));
+        }
+
+        // Caja principal (CAJA_COBRO) conserva acceso total para reasignar y trasladar
+        let res_caja_assign = store.apply_and_queue_action(serde_json::json!({
+            "action": "ASIGNAR_MESERO_ORDEN",
+            "rol_terminal": "CAJA_COBRO",
+            "orden_id": ord_uuid,
+            "mesero_nombre": "Carlos Gomez",
+            "cajero_nombre": "Cajera Principal"
+        }));
+        assert_eq!(res_caja_assign["success"].as_bool(), Some(true));
+        let res_caja_move = store.apply_and_queue_action(serde_json::json!({
+            "action": "CAMBIAR_CANAL_ORDEN",
+            "rol_terminal": "CAJA_COBRO",
+            "orden_id": ord_uuid,
+            "canal_venta": "SALON_MESA",
+            "mesa_numero": 5,
+            "cajero_nombre": "Cajera Principal"
+        }));
+        assert_eq!(res_caja_move["success"].as_bool(), Some(true));
 
         drop(store);
         let _ = fs::remove_dir_all(&base_dir);
