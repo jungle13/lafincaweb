@@ -71,6 +71,7 @@ import {
   lanWaitChange,
   minimizeDesktopApp,
   closeDesktopApp,
+  exportLocalBackupNow,
   openCashDrawer,
   printThermalTicket,
   printRawEscPosRemote,
@@ -3093,11 +3094,16 @@ export default function PosAppShell({
           setShiftError(null);
           try {
             let data: any = null;
+            const shiftSesionId = generatePosUuid();
+            const shiftPayload = {
+              ...payload,
+              sesion_id: shiftSesionId,
+            };
             try {
               const res = await posFetch('/api/pos', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'ABRIR_TURNO_CAJA', ...payload }),
+                body: JSON.stringify({ action: 'ABRIR_TURNO_CAJA', ...shiftPayload }),
                 timeoutMs: 8000,
               });
               data = await res.json();
@@ -3106,14 +3112,15 @@ export default function PosAppShell({
                 ? { username: user.username, name: user.name || user.username }
                 : await authenticateOffline(
                     payload.cashier_username,
-                    payload.cashier_password
+                    payload.cashier_password,
+                    operarios
                   );
               if (!offlineCashier) {
                 throw new Error('Usuario o contraseña del cajero incorrectos (validación offline).');
               }
-              data = await lanPostAction(posConfig.ipCajaPrincipal, {
+              data = await lanPostAction(effectiveLanHost, {
                 action: 'ABRIR_TURNO_CAJA',
-                ...payload,
+                ...shiftPayload,
                 cajero_nombre: offlineCashier.name.toUpperCase(),
                 usuario_username: offlineCashier.username.toLowerCase(),
               });
@@ -5467,6 +5474,9 @@ export default function PosAppShell({
               });
               if (tipo === 'CIERRE_PARCIAL_TURNO') {
                 setForceBlankCashierAfterCut(true);
+              }
+              if (res?.lan || res?.offline || !isOnline) {
+                void exportLocalBackupNow().catch(() => {});
               }
               await fetchPosState();
               notify('ok', `${tipo === 'CIERRE_TOTAL_CAJA' ? 'Cierre Total (Z)' : 'Cierre Parcial (X)'} ejecutado.`);

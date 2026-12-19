@@ -69,7 +69,7 @@ interface SubcategoriaPosOption {
   grupo_pos: 'INSUMOS_COSTOS' | 'GASTOS' | 'PAGO_TURNO' | 'PRESTAMOS_VALES' | null;
 }
 
-const SALIDAS_CACHE_KEY = 'pos_salidas_catalog_cache_v2';
+const SALIDAS_CACHE_KEY = 'eliana_pos_salidas_catalog_v1';
 const DEFAULT_GASTOS_POS_6 = [
   'Gastos Servicios Públicos',
   'Gastos Telefonía',
@@ -196,16 +196,23 @@ export default function PosCashFlowModal({
     if (mode !== 'SALIDA') return;
     let active = true;
     try {
-      localStorage.removeItem('pos_salidas_catalog_cache_v1');
       const cached = localStorage.getItem(SALIDAS_CACHE_KEY);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed.subcategoriasPos)) setSubcategoriasPos(parsed.subcategoriasPos);
         if (Array.isArray(parsed.insumos)) setInsumos(parsed.insumos);
         if (Array.isArray(parsed.empleados)) setEmpleados(parsed.empleados);
+        if (Array.isArray(parsed.conceptosGastoRecientes)) setConceptosRecientes(parsed.conceptosGastoRecientes);
+        if (Array.isArray(parsed.categoriasGastoRecientes)) setCategoriasExtra(parsed.categoriasGastoRecientes);
+        if (Array.isArray(parsed.categoriasContables)) setCategoriasContables(parsed.categoriasContables);
       }
     } catch {
       // ignore
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return () => {
+        active = false;
+      };
     }
     posFetch('/api/pos?scope=salidas_catalog', { cache: 'no-store' })
       .then((r) => r.json())
@@ -225,6 +232,9 @@ export default function PosCashFlowModal({
             JSON.stringify({
               insumos: d.insumos || [],
               empleados: d.empleados || [],
+              conceptosGastoRecientes: d.conceptosGastoRecientes || [],
+              categoriasGastoRecientes: d.categoriasGastoRecientes || [],
+              categoriasContables: d.categoriasContables || [],
               subcategoriasPos: d.subcategoriasPos || [],
             })
           );

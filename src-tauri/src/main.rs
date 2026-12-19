@@ -212,6 +212,97 @@ fn iso_utc_from_ms(ms: u128) -> String {
     )
 }
 
+fn colombia_hhmm_from_ms(ms: u128) -> String {
+    let total_secs = (ms / 1000) as i64 - (5 * 3600);
+    let secs_of_day = total_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    format!("{:02}:{:02}", hour, minute)
+}
+
+fn yymmdd_from_fecha(fecha: &str) -> String {
+    let clean = fecha.replace('-', "");
+    if clean.len() >= 6 {
+        clean[clean.len() - 6..].to_string()
+    } else {
+        clean
+    }
+}
+
+fn round_cop_50(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0.0 {
+        return 0.0;
+    }
+    ((value / 50.0).round() * 50.0).max(0.0)
+}
+
+fn is_valid_uuid_v4(s: &str) -> bool {
+    let bytes = s.trim().as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (i, &b) in bytes.iter().enumerate() {
+        match i {
+            8 | 13 | 18 | 23 => {
+                if b != b'-' {
+                    return false;
+                }
+            }
+            14 => {
+                if b != b'4' {
+                    return false;
+                }
+            }
+            19 => {
+                if !matches!(b, b'8' | b'9' | b'a' | b'b' | b'A' | b'B') {
+                    return false;
+                }
+            }
+            _ => {
+                if !b.is_ascii_hexdigit() {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn generate_uuid_v4() -> String {
+    static UUID_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = UUID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut s1 = (nanos as u64) ^ seq.wrapping_mul(0x9e3779b97f4a7c15);
+    let mut s2 = ((nanos >> 64) as u64)
+        ^ (std::process::id() as u64).wrapping_mul(0xbf58476d1ce4e5b9)
+        ^ seq.wrapping_mul(0x94d049bb133111eb);
+    let splitmix = |x: &mut u64| -> u64 {
+        *x = x.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = *x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    };
+    let hi = splitmix(&mut s1);
+    let lo = splitmix(&mut s2);
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&hi.to_le_bytes());
+    b[8..].copy_from_slice(&lo.to_le_bytes());
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3],
+        b[4], b[5],
+        b[6], b[7],
+        b[8], b[9],
+        b[10], b[11], b[12], b[13], b[14], b[15]
+    )
+}
+
 impl LanStore {
     fn new(file_path: PathBuf, local_db: Option<local_db::LocalPosDb>) -> Self {
         let initial_raw = local_db
@@ -463,11 +554,36 @@ impl LanStore {
                             None
                         });
                     if let Some(obj) = root.as_object_mut() {
+                        let active_ses_id = ses_for_caja
+                            .as_ref()
+                            .and_then(|s| s.get("id").and_then(|v| v.as_str()))
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        let (sal_ses, ent_ses, ab_ses, dev_ses) = {
+                            let resolve_ses_metric = |map_key: &str| -> Option<f64> {
+                                let map = obj.get(map_key).and_then(|v| v.as_object())?;
+                                if let Some(ref sid) = active_ses_id {
+                                    return Some(map.get(sid).and_then(|v| v.as_f64()).unwrap_or(0.0));
+                                }
+                                if !map.is_empty() {
+                                    return Some(0.0);
+                                }
+                                None
+                            };
+                            (
+                                resolve_ses_metric("salidasPorSesion"),
+                                resolve_ses_metric("entradasPorSesion"),
+                                resolve_ses_metric("abonosPorSesion"),
+                                resolve_ses_metric("devolucionesPorSesion"),
+                            )
+                        };
                         obj.insert(
                             "sesionActiva".to_string(),
                             ses_for_caja.unwrap_or(serde_json::Value::Null),
                         );
-                        if let Some(sal) = sal_for_caja {
+                        if let Some(v) = sal_ses {
+                            obj.insert("salidasDiaCaja".to_string(), serde_json::json!(v));
+                        } else if let Some(sal) = sal_for_caja {
                             obj.insert("salidasDiaCaja".to_string(), serde_json::json!(sal));
                         } else if obj
                             .get("salidasPorCaja")
@@ -476,6 +592,15 @@ impl LanStore {
                             .unwrap_or(false)
                         {
                             obj.insert("salidasDiaCaja".to_string(), serde_json::json!(0));
+                        }
+                        if let Some(v) = ent_ses {
+                            obj.insert("entradasEfectivoHoy".to_string(), serde_json::json!(v));
+                        }
+                        if let Some(v) = ab_ses {
+                            obj.insert("abonosEfectivoHoy".to_string(), serde_json::json!(v));
+                        }
+                        if let Some(v) = dev_ses {
+                            obj.insert("devolucionesEfectivoHoy".to_string(), serde_json::json!(v));
                         }
                         if let Some(closed) = closed_for_caja {
                             obj.insert("jornadaCerradaTotal".to_string(), serde_json::json!(closed));
@@ -1654,7 +1779,1117 @@ impl LanStore {
             Self::apply_menu_dia_surcharge_on_root(root, raw_op, Some(id_map));
         } else if action == "ACTUALIZAR_ITEM_GRUPO_ORDEN" {
             Self::apply_update_group_item_on_root(root, raw_op, Some(id_map));
+        } else if action == "ABRIR_TURNO_CAJA" {
+            let caja_nombre = raw_op
+                .get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CAJA PRINCIPAL")
+                .trim();
+            let raw_sid = raw_op
+                .get("sesion_id")
+                .or_else(|| raw_op.get("temp_sesion_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let ses_id = if is_valid_uuid_v4(raw_sid) {
+                raw_sid.to_lowercase()
+            } else {
+                resolve_id(raw_sid)
+            };
+            if !ses_id.is_empty() && is_valid_uuid_v4(&ses_id) {
+                let ts_ms = raw_op
+                    .get("queuedAt")
+                    .and_then(|v| v.as_u64())
+                    .map(|u| u as u128)
+                    .unwrap_or_else(now_millis);
+                let fecha_op = raw_op
+                    .get("fecha")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| colombia_date_str_from_ms(ts_ms));
+                let hora_ap = raw_op
+                    .get("hora_apertura")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| colombia_hhmm_from_ms(ts_ms));
+                let iso_now = raw_op
+                    .get("client_created_at")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| iso_utc_from_ms(ts_ms));
+                let _ = Self::apply_abrir_turno_on_root(
+                    root,
+                    raw_op,
+                    caja_nombre,
+                    &ses_id,
+                    &fecha_op,
+                    &hora_ap,
+                    &iso_now,
+                );
+            }
+        } else if action == "MOVIMIENTO_EFECTIVO_CAJA" {
+            let caja_nombre = raw_op
+                .get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CAJA PRINCIPAL")
+                .trim();
+            let ts_ms = raw_op
+                .get("queuedAt")
+                .and_then(|v| v.as_u64())
+                .map(|u| u as u128)
+                .unwrap_or_else(now_millis);
+            let fecha_op = raw_op
+                .get("fecha")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| colombia_date_str_from_ms(ts_ms));
+            let hora_op = colombia_hhmm_from_ms(ts_ms);
+            let iso_now = raw_op
+                .get("client_created_at")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| iso_utc_from_ms(ts_ms));
+            let consec_opt = raw_op
+                .get("consecutivo_offline")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let op_id_ref = raw_op
+                .get("op_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("off-mov");
+            let _ = Self::apply_movimiento_efectivo_on_root(
+                root,
+                raw_op,
+                caja_nombre,
+                &fecha_op,
+                &hora_op,
+                &iso_now,
+                op_id_ref,
+                consec_opt.as_deref(),
+            );
+        } else if action == "REGISTRAR_APERTURA_CAJON_SIN_VENTA" {
+            let caja_nombre = raw_op
+                .get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CAJA PRINCIPAL")
+                .trim();
+            let ts_ms = raw_op
+                .get("queuedAt")
+                .and_then(|v| v.as_u64())
+                .map(|u| u as u128)
+                .unwrap_or_else(now_millis);
+            let iso_now = raw_op
+                .get("client_created_at")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| iso_utc_from_ms(ts_ms));
+            let ac_cons = raw_op
+                .get("consecutivo_offline")
+                .or_else(|| raw_op.get("consecutivo"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("AC-OFF-0000");
+            let op_id_ref = raw_op
+                .get("op_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("off-ac");
+            Self::apply_apertura_cajon_on_root(root, raw_op, caja_nombre, ac_cons, &iso_now, op_id_ref);
+        } else if action == "REGISTRAR_ABONO_CREDITO" {
+            let caja_nombre = raw_op
+                .get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CAJA PRINCIPAL")
+                .trim();
+            let ts_ms = raw_op
+                .get("queuedAt")
+                .and_then(|v| v.as_u64())
+                .map(|u| u as u128)
+                .unwrap_or_else(now_millis);
+            let hora_op = colombia_hhmm_from_ms(ts_ms);
+            Self::apply_abono_credito_on_root(root, raw_op, caja_nombre, &hora_op);
+        } else if action == "DEVOLVER_ITEM_FACTURADO" || action == "DEVOLVER_TICKET_COMPLETO" {
+            let caja_nombre = raw_op
+                .get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CAJA PRINCIPAL")
+                .trim();
+            let ts_ms = raw_op
+                .get("queuedAt")
+                .and_then(|v| v.as_u64())
+                .map(|u| u as u128)
+                .unwrap_or_else(now_millis);
+            let fecha_op = raw_op
+                .get("fecha")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| colombia_date_str_from_ms(ts_ms));
+            let hora_op = colombia_hhmm_from_ms(ts_ms);
+            let iso_now = raw_op
+                .get("client_created_at")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| iso_utc_from_ms(ts_ms));
+            let op_id_ref = raw_op
+                .get("op_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("off-dev");
+            Self::apply_devolucion_on_root(
+                root,
+                raw_op,
+                action == "DEVOLVER_TICKET_COMPLETO",
+                caja_nombre,
+                &fecha_op,
+                &hora_op,
+                &iso_now,
+                op_id_ref,
+            );
+        } else if action == "CIERRE_PARCIAL_TURNO" || action == "CIERRE_TOTAL_CAJA" {
+            let caja_nombre = raw_op
+                .get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CAJA PRINCIPAL")
+                .trim();
+            let ts_ms = raw_op
+                .get("queuedAt")
+                .and_then(|v| v.as_u64())
+                .map(|u| u as u128)
+                .unwrap_or_else(now_millis);
+            let hora_cierre = raw_op
+                .get("hora_cierre")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| colombia_hhmm_from_ms(ts_ms));
+            let _ = Self::apply_cierre_turno_on_root(
+                root,
+                raw_op,
+                caja_nombre,
+                action == "CIERRE_TOTAL_CAJA",
+                &hora_cierre,
+            );
         }
+    }
+
+    fn is_jornada_cerrada_for_caja(
+        root: &serde_json::Value,
+        caja_nombre: &str,
+        caja_id: Option<&str>,
+    ) -> bool {
+        let Some(map) = root.get("jornadaCerradaPorCaja").and_then(|v| v.as_object()) else {
+            return false;
+        };
+        if let Some(cid) = caja_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some((_, v)) = map.iter().find(|(k, _)| k.eq_ignore_ascii_case(cid)) {
+                return v.as_bool().unwrap_or(false);
+            }
+        }
+        map.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(caja_nombre))
+            .and_then(|(_, v)| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    fn resolve_active_session_id_for_caja(
+        root: &serde_json::Value,
+        caja_nombre: &str,
+        op_json: &serde_json::Value,
+    ) -> String {
+        for key in ["sesion_caja_id", "sesion_id", "temp_sesion_id"] {
+            if let Some(s) = op_json.get(key).and_then(|v| v.as_str()) {
+                let clean = s.trim();
+                if !clean.is_empty() {
+                    return clean.to_string();
+                }
+            }
+        }
+        if let Some(map) = root.get("sesionesPorCaja").and_then(|v| v.as_object()) {
+            if let Some((_, ses)) = map.iter().find(|(k, v)| {
+                k.eq_ignore_ascii_case(caja_nombre)
+                    || v.get("caja_nombre")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.eq_ignore_ascii_case(caja_nombre))
+                        .unwrap_or(false)
+            }) {
+                if let Some(sid) = ses.get("id").and_then(|v| v.as_str()) {
+                    let clean = sid.trim();
+                    if !clean.is_empty() {
+                        return clean.to_string();
+                    }
+                }
+            }
+        }
+        root.get("sesionActiva")
+            .and_then(|s| s.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    }
+
+    fn compute_next_turno_numero(
+        root: &serde_json::Value,
+        fecha: &str,
+        caja_nombre: &str,
+        caja_id: Option<&str>,
+    ) -> i64 {
+        let mut max_turno = 0i64;
+        for arr_key in ["sesiones", "sesionesHoy"] {
+            if let Some(arr) = root.get(arr_key).and_then(|v| v.as_array()) {
+                for s in arr {
+                    let s_fecha = s.get("fecha").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if !s_fecha.is_empty() && s_fecha != fecha {
+                        continue;
+                    }
+                    let same_caja = if let (Some(cid), Some(scid)) = (
+                        caja_id.map(|x| x.trim()).filter(|x| !x.is_empty()),
+                        s.get("caja_id").and_then(|v| v.as_str()).map(|x| x.trim()).filter(|x| !x.is_empty()),
+                    ) {
+                        cid.eq_ignore_ascii_case(scid)
+                    } else {
+                        s.get("caja_nombre")
+                            .and_then(|v| v.as_str())
+                            .map(|c| c.eq_ignore_ascii_case(caja_nombre))
+                            .unwrap_or(false)
+                    };
+                    if same_caja {
+                        let t = s.get("numero_turno").and_then(|v| v.as_i64()).unwrap_or(0);
+                        if t > max_turno {
+                            max_turno = t;
+                        }
+                    }
+                }
+            }
+        }
+        max_turno + 1
+    }
+
+    fn upsert_session_in_arrays(root: &mut serde_json::Value, ses_obj: serde_json::Value) {
+        let sid = ses_obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if let Some(obj) = root.as_object_mut() {
+            for arr_key in ["sesiones", "sesionesHoy"] {
+                let arr = obj
+                    .entry(arr_key.to_string())
+                    .or_insert_with(|| serde_json::json!([]));
+                if let Some(a) = arr.as_array_mut() {
+                    if !sid.is_empty() {
+                        if let Some(existing) = a
+                            .iter_mut()
+                            .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(&sid))
+                        {
+                            *existing = ses_obj.clone();
+                            continue;
+                        }
+                    }
+                    a.push(ses_obj.clone());
+                }
+            }
+        }
+    }
+
+    fn bump_session_map_value(
+        root: &mut serde_json::Value,
+        map_key: &str,
+        ses_id: &str,
+        delta: f64,
+    ) -> f64 {
+        if ses_id.is_empty() {
+            return delta;
+        }
+        if let Some(obj) = root.as_object_mut() {
+            let map = obj
+                .entry(map_key.to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(m) = map.as_object_mut() {
+                let prev = m.get(ses_id).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let next = (prev + delta).max(0.0);
+                m.insert(ses_id.to_string(), serde_json::json!(next));
+                return next;
+            }
+        }
+        delta
+    }
+
+    fn push_flujo_efectivo_row(
+        root: &mut serde_json::Value,
+        hora: &str,
+        movimiento: &str,
+        monto: f64,
+        efectivo_en_caja: f64,
+    ) {
+        if let Some(obj) = root.as_object_mut() {
+            let arr = obj
+                .entry("flujoEfectivoDetallado".to_string())
+                .or_insert_with(|| serde_json::json!([]));
+            if let Some(a) = arr.as_array_mut() {
+                a.push(serde_json::json!({
+                    "hora": hora,
+                    "movimiento": movimiento,
+                    "monto": monto,
+                    "efectivo_en_caja": efectivo_en_caja
+                }));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_evento_turno(
+        root: &mut serde_json::Value,
+        id: &str,
+        tipo_alerta: &str,
+        nivel_riesgo: &str,
+        caja_nombre: &str,
+        usuario_cajero: &str,
+        orden_consecutivo: Option<&str>,
+        mesa_numero: Option<i64>,
+        valor_afectado: f64,
+        descripcion: &str,
+        created_at: &str,
+    ) {
+        if let Some(obj) = root.as_object_mut() {
+            let arr = obj
+                .entry("eventosTurno".to_string())
+                .or_insert_with(|| serde_json::json!([]));
+            if let Some(a) = arr.as_array_mut() {
+                if !id.is_empty() && a.iter().any(|e| e.get("id").and_then(|v| v.as_str()) == Some(id)) {
+                    return;
+                }
+                a.push(serde_json::json!({
+                    "id": id,
+                    "tipo_alerta": tipo_alerta,
+                    "nivel_riesgo": nivel_riesgo,
+                    "caja_nombre": caja_nombre,
+                    "usuario_cajero": usuario_cajero,
+                    "orden_consecutivo": orden_consecutivo,
+                    "mesa_numero": mesa_numero,
+                    "valor_afectado": valor_afectado,
+                    "descripcion": descripcion,
+                    "created_at": created_at
+                }));
+            }
+        }
+    }
+
+    fn apply_abrir_turno_on_root(
+        root: &mut serde_json::Value,
+        op_json: &serde_json::Value,
+        req_caja_nombre: &str,
+        ses_id: &str,
+        fecha: &str,
+        hora_apertura: &str,
+        iso_now: &str,
+    ) -> Result<serde_json::Value, String> {
+        let caja_id_opt = op_json
+            .get("caja_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        if Self::is_jornada_cerrada_for_caja(root, req_caja_nombre, caja_id_opt) {
+            return Err(format!(
+                "La jornada de '{}' ya fue cerrada definitivamente (CERRADA_TOTAL). No se puede abrir otro turno hoy.",
+                req_caja_nombre
+            ));
+        }
+        let numero_turno = Self::compute_next_turno_numero(root, fecha, req_caja_nombre, caja_id_opt);
+        let cajero = op_json
+            .get("cajero_nombre")
+            .and_then(|v| v.as_str())
+            .unwrap_or("CAJERO");
+        let usuario_username = op_json
+            .get("usuario_username")
+            .and_then(|v| v.as_str())
+            .or_else(|| op_json.get("cashier_username").and_then(|v| v.as_str()))
+            .unwrap_or("");
+        let base = op_json
+            .get("efectivo_inicial")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let ses_obj = serde_json::json!({
+            "id": ses_id,
+            "fecha": fecha,
+            "hora_apertura": hora_apertura,
+            "created_at": iso_now,
+            "caja_id": caja_id_opt,
+            "caja_nombre": req_caja_nombre,
+            "cajero_nombre": cajero,
+            "usuario_username": usuario_username,
+            "efectivo_inicial": base,
+            "base_inicial": base,
+            "estado": "ABIERTA",
+            "numero_turno": numero_turno
+        });
+        if let Some(obj) = root.as_object_mut() {
+            obj.insert("sesionActiva".to_string(), ses_obj.clone());
+            // Al abrir un nuevo turno, limpiar acumuladores activos para que arranque estrictamente en $0
+            obj.insert("salidasDiaCaja".to_string(), serde_json::json!(0.0));
+            obj.insert("entradasEfectivoHoy".to_string(), serde_json::json!(0.0));
+            obj.insert("abonosEfectivoHoy".to_string(), serde_json::json!(0.0));
+            obj.insert("devolucionesEfectivoHoy".to_string(), serde_json::json!(0.0));
+            let sal_map = obj
+                .entry("salidasPorCaja".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(sm) = sal_map.as_object_mut() {
+                let stale_keys: Vec<String> = sm
+                    .keys()
+                    .filter(|k| k.eq_ignore_ascii_case(req_caja_nombre))
+                    .cloned()
+                    .collect();
+                for k in stale_keys {
+                    sm.remove(&k);
+                }
+                sm.insert(req_caja_nombre.to_string(), serde_json::json!(0.0));
+            }
+            let by_caja = obj
+                .entry("sesionesPorCaja".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(map) = by_caja.as_object_mut() {
+                let stale_keys: Vec<String> = map
+                    .keys()
+                    .filter(|k| k.eq_ignore_ascii_case(req_caja_nombre))
+                    .cloned()
+                    .collect();
+                for k in stale_keys {
+                    map.remove(&k);
+                }
+                map.insert(req_caja_nombre.to_string(), ses_obj.clone());
+            }
+            // Inicializar mapas por sesión en $0 para el nuevo turno
+            for map_key in [
+                "salidasPorSesion",
+                "entradasPorSesion",
+                "abonosPorSesion",
+                "devolucionesPorSesion",
+            ] {
+                let m_val = obj
+                    .entry(map_key.to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(m) = m_val.as_object_mut() {
+                    m.entry(ses_id.to_string()).or_insert_with(|| serde_json::json!(0.0));
+                }
+            }
+        }
+        Self::upsert_session_in_arrays(root, ses_obj.clone());
+        Ok(ses_obj)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_movimiento_efectivo_on_root(
+        root: &mut serde_json::Value,
+        op_json: &serde_json::Value,
+        req_caja_nombre: &str,
+        fecha_op: &str,
+        hora_op: &str,
+        iso_now: &str,
+        op_id: &str,
+        recibo_consecutivo: Option<&str>,
+    ) -> Option<serde_json::Value> {
+        let tipo = op_json
+            .get("tipo")
+            .and_then(|v| v.as_str())
+            .unwrap_or("SALIDA")
+            .trim()
+            .to_uppercase();
+        let monto = op_json.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
+        let cajero = op_json
+            .get("cajero_nombre")
+            .and_then(|v| v.as_str())
+            .unwrap_or("CAJERO");
+        let concepto = op_json
+            .get("concepto")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let ses_id = Self::resolve_active_session_id_for_caja(root, req_caja_nombre, op_json);
+
+        let base_inicial = root
+            .get("sesionActiva")
+            .and_then(|s| s.get("efectivo_inicial").or_else(|| s.get("base_inicial")))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+
+        if tipo == "ENTRADA" {
+            let next_ses_ent = Self::bump_session_map_value(root, "entradasPorSesion", &ses_id, monto);
+            if let Some(obj) = root.as_object_mut() {
+                obj.insert("entradasEfectivoHoy".to_string(), serde_json::json!(next_ses_ent));
+            }
+            let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
+            let ef_en_caja = totals
+                .get("efectivoEsperado")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let mov_label = if concepto.trim().is_empty() {
+                "Entrada de efectivo (F7)".to_string()
+            } else {
+                format!("Entrada (F7): {}", concepto.trim())
+            };
+            Self::push_flujo_efectivo_row(root, hora_op, &mov_label, monto, ef_en_caja);
+            Self::push_evento_turno(
+                root,
+                op_id,
+                "ENTRADA_EFECTIVO_CAJA",
+                "BAJO",
+                req_caja_nombre,
+                cajero,
+                None,
+                None,
+                monto,
+                &mov_label,
+                iso_now,
+            );
+            return None;
+        }
+
+        // SALIDA (F8) — estrictamente aislada por sesion_caja_id
+        let next_ses_sal = Self::bump_session_map_value(root, "salidasPorSesion", &ses_id, monto);
+        if let Some(obj) = root.as_object_mut() {
+            obj.insert("salidasDiaCaja".to_string(), serde_json::json!(next_ses_sal));
+            let sal_map = obj
+                .entry("salidasPorCaja".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(sm) = sal_map.as_object_mut() {
+                sm.insert(req_caja_nombre.to_string(), serde_json::json!(next_ses_sal));
+            }
+        }
+        let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
+        let ef_en_caja = totals
+            .get("efectivoEsperado")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let rc_off = recibo_consecutivo
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("RC-OFF-{}-0000", yymmdd_from_fecha(fecha_op)));
+        let mov_label = if concepto.trim().is_empty() {
+            format!("Salida {} (F8)", rc_off)
+        } else {
+            format!("Salida {} (F8): {}", rc_off, concepto.trim())
+        };
+        Self::push_flujo_efectivo_row(root, hora_op, &mov_label, -monto, ef_en_caja);
+        Some(serde_json::json!({
+            "consecutivo": rc_off,
+            "fecha": fecha_op,
+            "hora": hora_op,
+            "cajaNombre": req_caja_nombre,
+            "cajeroNombre": cajero,
+            "clasificacion": op_json.get("clasificacion").and_then(|v| v.as_str()).unwrap_or("Gasto Operativo"),
+            "categoria": op_json.get("categoria").and_then(|v| v.as_str()).unwrap_or(""),
+            "concepto": concepto,
+            "beneficiario": op_json.get("descripcion_beneficiario").and_then(|v| v.as_str()).unwrap_or(""),
+            "valor": monto
+        }))
+    }
+
+    fn apply_apertura_cajon_on_root(
+        root: &mut serde_json::Value,
+        op_json: &serde_json::Value,
+        req_caja_nombre: &str,
+        ac_consecutivo: &str,
+        iso_now: &str,
+        op_id: &str,
+    ) {
+        let cajero = op_json
+            .get("cajero_nombre")
+            .and_then(|v| v.as_str())
+            .unwrap_or("CAJERO");
+        let motivo = op_json
+            .get("motivo")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Apertura manual de cajón sin venta");
+        let desc = format!("{} — {}", ac_consecutivo, motivo);
+        Self::push_evento_turno(
+            root,
+            op_id,
+            "APERTURA_CAJON_SIN_VENTA",
+            "MEDIO",
+            req_caja_nombre,
+            cajero,
+            Some(ac_consecutivo),
+            None,
+            0.0,
+            &desc,
+            iso_now,
+        );
+    }
+
+    fn apply_abono_credito_on_root(
+        root: &mut serde_json::Value,
+        op_json: &serde_json::Value,
+        req_caja_nombre: &str,
+        hora_op: &str,
+    ) {
+        let metodo = op_json
+            .get("metodo_pago")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_uppercase();
+        let monto = op_json.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
+        if metodo != "EFECTIVO" || monto <= 0.0 {
+            return;
+        }
+        let ses_id = Self::resolve_active_session_id_for_caja(root, req_caja_nombre, op_json);
+        let next_ab = Self::bump_session_map_value(root, "abonosPorSesion", &ses_id, monto);
+        if let Some(obj) = root.as_object_mut() {
+            obj.insert("abonosEfectivoHoy".to_string(), serde_json::json!(next_ab));
+        }
+        let base_inicial = root
+            .get("sesionActiva")
+            .and_then(|s| s.get("efectivo_inicial").or_else(|| s.get("base_inicial")))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
+        let ef_en_caja = totals
+            .get("efectivoEsperado")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let cliente = op_json
+            .get("cliente_nombre")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Cliente");
+        Self::push_flujo_efectivo_row(
+            root,
+            hora_op,
+            &format!("Abono crédito (Efectivo): {}", cliente),
+            monto,
+            ef_en_caja,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_devolucion_on_root(
+        root: &mut serde_json::Value,
+        op_json: &serde_json::Value,
+        is_full_ticket: bool,
+        req_caja_nombre: &str,
+        fecha_op: &str,
+        hora_op: &str,
+        iso_now: &str,
+        op_id: &str,
+    ) {
+        let ses_id = Self::resolve_active_session_id_for_caja(root, req_caja_nombre, op_json);
+        let metodo = op_json
+            .get("metodo_reembolso")
+            .and_then(|v| v.as_str())
+            .unwrap_or("EFECTIVO")
+            .trim()
+            .to_uppercase();
+        let ord_id = op_json
+            .get("orden_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let item_id = op_json
+            .get("item_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let cant_dev = op_json
+            .get("cantidad_devuelta")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.0)
+            .max(0.0);
+        let motivo = op_json
+            .get("motivo")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let afecta_costo = op_json
+            .get("afecta_costo")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+
+        // Resolver consecutivo y valor por defecto desde la orden si no vino valor_devuelto_manual
+        let mut ord_cons = String::new();
+        let mut prod_name = if is_full_ticket {
+            "TICKET COMPLETO".to_string()
+        } else {
+            "Ítem devuelto".to_string()
+        };
+        let mut derived_val = 0.0;
+        if let Some(ordenes) = root.get("ordenes").and_then(|v| v.as_array()) {
+            if let Some(ord) = ordenes
+                .iter()
+                .find(|o| o.get("id").and_then(|v| v.as_str()).unwrap_or("") == ord_id)
+            {
+                ord_cons = ord
+                    .get("consecutivo")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if is_full_ticket {
+                    derived_val = ord
+                        .get("gran_total")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                } else if let Some(ref iid) = item_id {
+                    if let Some(it) = ord
+                        .get("items")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| {
+                            arr.iter().find(|i| i.get("id").and_then(|v| v.as_str()) == Some(iid))
+                        })
+                    {
+                        prod_name = it
+                            .get("nombre_producto")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Ítem devuelto")
+                            .to_string();
+                        let pu = it
+                            .get("precio_unitario")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        derived_val = pu * cant_dev;
+                    }
+                }
+            }
+        }
+        let valor_dev = op_json
+            .get("valor_devuelto_manual")
+            .or_else(|| op_json.get("valor_devuelto"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(derived_val)
+            .max(0.0);
+
+        if metodo == "EFECTIVO" && valor_dev > 0.0 {
+            let next_dev = Self::bump_session_map_value(root, "devolucionesPorSesion", &ses_id, valor_dev);
+            if let Some(obj) = root.as_object_mut() {
+                obj.insert("devolucionesEfectivoHoy".to_string(), serde_json::json!(next_dev));
+            }
+            let base_inicial = root
+                .get("sesionActiva")
+                .and_then(|s| s.get("efectivo_inicial").or_else(|| s.get("base_inicial")))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
+            let ef_en_caja = totals
+                .get("efectivoEsperado")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            Self::push_flujo_efectivo_row(
+                root,
+                hora_op,
+                &format!("Devolución {} ({})", ord_cons, prod_name),
+                -valor_dev,
+                ef_en_caja,
+            );
+        }
+
+        if let Some(obj) = root.as_object_mut() {
+            let arr = obj
+                .entry("devolucionesDia".to_string())
+                .or_insert_with(|| serde_json::json!([]));
+            if let Some(a) = arr.as_array_mut() {
+                if !op_id.is_empty() && a.iter().any(|d| d.get("id").and_then(|v| v.as_str()) == Some(op_id)) {
+                    return;
+                }
+                a.push(serde_json::json!({
+                    "id": op_id,
+                    "fecha": fecha_op,
+                    "orden_id": ord_id,
+                    "orden_consecutivo": ord_cons,
+                    "caja_nombre": req_caja_nombre,
+                    "sesion_caja_id": if ses_id.is_empty() { serde_json::Value::Null } else { serde_json::json!(ses_id) },
+                    "item_id": item_id,
+                    "nombre_producto": prod_name,
+                    "cantidad_devuelta": cant_dev,
+                    "valor_devuelto": valor_dev,
+                    "metodo_reembolso": metodo,
+                    "motivo": motivo,
+                    "afecta_costo": afecta_costo,
+                    "created_at": iso_now
+                }));
+            }
+        }
+    }
+
+    fn compute_shift_totals_on_root(
+        root: &serde_json::Value,
+        ses_id: &str,
+        caja_nombre: &str,
+        base_inicial: f64,
+    ) -> serde_json::Value {
+        let mut ventas_efectivo = 0.0;
+        let mut ventas_datafono = 0.0;
+        let mut ventas_transferencia = 0.0;
+        let mut ventas_credito = 0.0;
+        let mut total_propinas = 0.0;
+
+        if let Some(ordenes) = root.get("ordenes").and_then(|v| v.as_array()) {
+            for ord in ordenes {
+                if ord.get("estado").and_then(|v| v.as_str()) != Some("FACTURADA") {
+                    continue;
+                }
+                let metodo = ord
+                    .get("metodo_pago")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if metodo == "CONSUMO_INTERNO" {
+                    continue;
+                }
+                let ord_ses = ord
+                    .get("sesion_caja_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let matches_session = if !ses_id.is_empty() {
+                    if !ord_ses.is_empty() {
+                        ord_ses == ses_id
+                    } else {
+                        false
+                    }
+                } else {
+                    ord.get("caja_nombre")
+                        .and_then(|v| v.as_str())
+                        .map(|c| c.eq_ignore_ascii_case(caja_nombre))
+                        .unwrap_or(true)
+                };
+                if !matches_session {
+                    continue;
+                }
+                // Nota: pago_efectivo ya incluye la porción en efectivo de propina cobrada en PosCheckoutModal;
+                // por eso NO se suma propina aparte a efectivo_esperado (coincide 100% con PosCashCutView y rpc_calcular_cierre_caja).
+                ventas_efectivo += ord.get("pago_efectivo").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                ventas_datafono += ord.get("pago_datafono").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                ventas_transferencia += ord.get("pago_transferencia").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                ventas_credito += ord.get("pago_credito").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                total_propinas += ord.get("propina").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            }
+        }
+
+        let read_ses_or_top = |map_key: &str, top_key: &str| -> f64 {
+            if let Some(map) = root.get(map_key).and_then(|v| v.as_object()) {
+                if !ses_id.is_empty() {
+                    return map.get(ses_id).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                }
+                if !map.is_empty() {
+                    return 0.0;
+                }
+            }
+            root.get(top_key).and_then(|v| v.as_f64()).unwrap_or(0.0)
+        };
+
+        let entradas_efectivo = read_ses_or_top("entradasPorSesion", "entradasEfectivoHoy");
+        let abonos_efectivo = read_ses_or_top("abonosPorSesion", "abonosEfectivoHoy");
+        let devoluciones_efectivo = read_ses_or_top("devolucionesPorSesion", "devolucionesEfectivoHoy");
+        let salidas_caja = if let Some(map) = root.get("salidasPorSesion").and_then(|v| v.as_object()) {
+            if !ses_id.is_empty() {
+                map.get(ses_id).and_then(|v| v.as_f64()).unwrap_or(0.0)
+            } else {
+                0.0
+            }
+        } else {
+            root.get("salidasPorCaja")
+                .and_then(|v| v.as_object())
+                .and_then(|m| {
+                    m.iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(caja_nombre))
+                        .and_then(|(_, v)| v.as_f64())
+                })
+                .unwrap_or_else(|| root.get("salidasDiaCaja").and_then(|v| v.as_f64()).unwrap_or(0.0))
+        };
+
+        let total_vendido = ventas_efectivo + ventas_datafono + ventas_transferencia + ventas_credito;
+        let efectivo_esperado_raw = (base_inicial
+            + ventas_efectivo
+            + abonos_efectivo
+            + entradas_efectivo
+            - salidas_caja
+            - devoluciones_efectivo)
+            .max(0.0);
+        let efectivo_esperado = round_cop_50(efectivo_esperado_raw);
+
+        serde_json::json!({
+            "baseInicial": base_inicial,
+            "ventasEfectivo": ventas_efectivo,
+            "ventasDatafono": ventas_datafono,
+            "ventasTransf": ventas_transferencia,
+            "ventasCredito": ventas_credito,
+            "totalPropinas": total_propinas,
+            "totalAbonosEfectivo": abonos_efectivo,
+            "totalEntradasEfectivo": entradas_efectivo,
+            "totalDevolucionesEfectivo": devoluciones_efectivo,
+            "totalSalidasCaja": salidas_caja,
+            "totalVendidoPos": total_vendido,
+            "totalVendido": total_vendido,
+            "efectivoEsperado": efectivo_esperado
+        })
+    }
+
+    fn apply_cierre_turno_on_root(
+        root: &mut serde_json::Value,
+        op_json: &serde_json::Value,
+        req_caja_nombre: &str,
+        is_total: bool,
+        hora_cierre: &str,
+    ) -> Result<serde_json::Value, String> {
+        // Protección Fase 2 WP-08: bloquear Corte Z mientras existan domicilios EN_DOMICILIO_POR_COBRAR
+        if is_total {
+            let pending_dom_count = root
+                .get("ordenes")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|o| {
+                            let est = o.get("estado").and_then(|v| v.as_str()).unwrap_or("");
+                            let est_dom = o.get("estado_domicilio").and_then(|v| v.as_str()).unwrap_or("");
+                            (est == "ABIERTA" || est == "PRECUENTA") && est_dom == "EN_DOMICILIO_POR_COBRAR"
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+            if pending_dom_count > 0 {
+                return Err(format!(
+                    "No se puede ejecutar Corte Z: existen {} domicilio(s) en ruta pendientes por cobrar (EN_DOMICILIO_POR_COBRAR).",
+                    pending_dom_count
+                ));
+            }
+        }
+
+        let next_ses_estado = if is_total { "CERRADA_TOTAL" } else { "CERRADA_PARCIAL" };
+        let tipo_cierre = if is_total { "TOTAL" } else { "PARCIAL" };
+        let ef_contado = op_json
+            .get("efectivo_contado")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let dat_contado = op_json
+            .get("datafonos_contados")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let trf_contado = op_json
+            .get("transferencias_contadas")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let obs_cierre = op_json
+            .get("observaciones")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        let ses_id = Self::resolve_active_session_id_for_caja(root, req_caja_nombre, op_json);
+        let base_inicial = root
+            .get("sesiones")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter().find(|s| {
+                    (!ses_id.is_empty() && s.get("id").and_then(|v| v.as_str()) == Some(&ses_id))
+                        || (s.get("estado").and_then(|e| e.as_str()) == Some("ABIERTA")
+                            && s.get("caja_nombre")
+                                .and_then(|c| c.as_str())
+                                .map(|c| c.eq_ignore_ascii_case(req_caja_nombre))
+                                .unwrap_or(false))
+                })
+            })
+            .or_else(|| root.get("sesionActiva"))
+            .and_then(|s| s.get("efectivo_inicial").or_else(|| s.get("base_inicial")))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+
+        let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
+        let ventas_ef = totals["ventasEfectivo"].as_f64().unwrap_or(0.0);
+        let ventas_dat = totals["ventasDatafono"].as_f64().unwrap_or(0.0);
+        let ventas_trf = totals["ventasTransf"].as_f64().unwrap_or(0.0);
+        let ventas_cred = totals["ventasCredito"].as_f64().unwrap_or(0.0);
+        let total_propinas = totals["totalPropinas"].as_f64().unwrap_or(0.0);
+        let total_vendido = totals["totalVendido"].as_f64().unwrap_or(0.0);
+        let total_salidas = totals["totalSalidasCaja"].as_f64().unwrap_or(0.0);
+        let abonos_ef = totals["totalAbonosEfectivo"].as_f64().unwrap_or(0.0);
+        let entradas_ef = totals["totalEntradasEfectivo"].as_f64().unwrap_or(0.0);
+        let dev_ef = totals["totalDevolucionesEfectivo"].as_f64().unwrap_or(0.0);
+        let ef_esperado = totals["efectivoEsperado"].as_f64().unwrap_or(0.0);
+        let diferencia = ef_contado - ef_esperado;
+
+        if let Some(obj) = root.as_object_mut() {
+            for arr_key in ["sesiones", "sesionesHoy"] {
+                if let Some(sesiones) = obj.get_mut(arr_key).and_then(|s| s.as_array_mut()) {
+                    if let Some(target) = sesiones.iter_mut().find(|s| {
+                        let id_match = !ses_id.is_empty()
+                            && s.get("id").and_then(|v| v.as_str()) == Some(&ses_id);
+                        let open_match = s.get("estado").and_then(|e| e.as_str()) == Some("ABIERTA")
+                            && s.get("caja_nombre")
+                                .and_then(|c| c.as_str())
+                                .map(|c| c.eq_ignore_ascii_case(req_caja_nombre))
+                                .unwrap_or(true);
+                        id_match || open_match
+                    }) {
+                        if let Some(s_obj) = target.as_object_mut() {
+                            s_obj.insert("estado".to_string(), serde_json::json!(next_ses_estado));
+                            s_obj.insert("tipo_cierre".to_string(), serde_json::json!(tipo_cierre));
+                            s_obj.insert("ventas_efectivo".to_string(), serde_json::json!(ventas_ef));
+                            s_obj.insert("ventas_datafono".to_string(), serde_json::json!(ventas_dat));
+                            s_obj.insert("ventas_transferencia".to_string(), serde_json::json!(ventas_trf));
+                            s_obj.insert("ventas_credito".to_string(), serde_json::json!(ventas_cred));
+                            s_obj.insert("total_propinas".to_string(), serde_json::json!(total_propinas));
+                            s_obj.insert("total_vendido".to_string(), serde_json::json!(total_vendido));
+                            s_obj.insert("total_salidas_calc".to_string(), serde_json::json!(total_salidas));
+                            s_obj.insert("total_salidas".to_string(), serde_json::json!(total_salidas));
+                            s_obj.insert("abonos_efectivo".to_string(), serde_json::json!(abonos_ef));
+                            s_obj.insert("entradas_efectivo".to_string(), serde_json::json!(entradas_ef));
+                            s_obj.insert("devoluciones_efectivo".to_string(), serde_json::json!(dev_ef));
+                            s_obj.insert("efectivo_esperado".to_string(), serde_json::json!(ef_esperado));
+                            s_obj.insert("efectivo_cierre".to_string(), serde_json::json!(ef_contado));
+                            s_obj.insert("diferencia_cuadre".to_string(), serde_json::json!(diferencia));
+                            s_obj.insert("valor_datafonos".to_string(), serde_json::json!(dat_contado));
+                            s_obj.insert("valor_otros_medios".to_string(), serde_json::json!(trf_contado));
+                            s_obj.insert("hora_cierre".to_string(), serde_json::json!(hora_cierre));
+                            if !obs_cierre.is_empty() {
+                                s_obj.insert("observaciones".to_string(), serde_json::json!(obs_cierre));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(map) = obj.get_mut("sesionesPorCaja").and_then(|v| v.as_object_mut()) {
+                let keys_to_remove: Vec<String> = map
+                    .keys()
+                    .filter(|k| k.eq_ignore_ascii_case(req_caja_nombre))
+                    .cloned()
+                    .collect();
+                for k in keys_to_remove {
+                    map.remove(&k);
+                }
+            }
+            obj.insert("sesionActiva".to_string(), serde_json::Value::Null);
+            // Limpiar acumuladores activos del turno saliente
+            obj.insert("salidasDiaCaja".to_string(), serde_json::json!(0.0));
+            obj.insert("entradasEfectivoHoy".to_string(), serde_json::json!(0.0));
+            obj.insert("abonosEfectivoHoy".to_string(), serde_json::json!(0.0));
+            obj.insert("devolucionesEfectivoHoy".to_string(), serde_json::json!(0.0));
+            if let Some(sm) = obj.get_mut("salidasPorCaja").and_then(|v| v.as_object_mut()) {
+                sm.insert(req_caja_nombre.to_string(), serde_json::json!(0.0));
+            }
+            let closed_map = obj
+                .entry("jornadaCerradaPorCaja".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(cm) = closed_map.as_object_mut() {
+                cm.insert(req_caja_nombre.to_string(), serde_json::json!(is_total));
+            }
+        }
+
+        Ok(serde_json::json!({
+            "tipoCierre": tipo_cierre,
+            "baseInicial": base_inicial,
+            "ventasEfectivo": ventas_ef,
+            "ventasDatafono": ventas_dat,
+            "ventasTransf": ventas_trf,
+            "ventasCredito": ventas_cred,
+            "totalAbonosEfectivo": abonos_ef,
+            "totalEntradasEfectivo": entradas_ef,
+            "totalDevolucionesEfectivo": dev_ef,
+            "totalVendidoPos": total_vendido,
+            "totalVendido": total_vendido,
+            "totalSalidasCaja": total_salidas,
+            "efectivoEsperado": ef_esperado,
+            "efectivoContado": ef_contado,
+            "diferenciaEfectivo": diferencia
+        }))
     }
 
     fn compute_included_tax(subtotal: f64, tarifa: f64) -> f64 {
@@ -2550,48 +3785,58 @@ impl LanStore {
         let mut extra_resp = serde_json::Map::new();
 
         if action == "ABRIR_TURNO_CAJA" {
-            let ses_id = format!("off-ses-{}-{}", ts, seq);
-            let caja_nombre = req_caja_nombre.as_str();
-            let cajero = op_json
-                .get("cajero_nombre")
+            let incoming_sid = op_json
+                .get("sesion_id")
                 .and_then(|v| v.as_str())
-                .unwrap_or("CAJERO");
-            let usuario_username = op_json
-                .get("usuario_username")
-                .and_then(|v| v.as_str())
-                .or_else(|| op_json.get("cashier_username").and_then(|v| v.as_str()))
+                .map(|s| s.trim())
                 .unwrap_or("");
-            let base = op_json
-                .get("efectivo_inicial")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let ses_obj = serde_json::json!({
-                "id": ses_id,
-                "caja_nombre": caja_nombre,
-                "cajero_nombre": cajero,
-                "usuario_username": usuario_username,
-                "efectivo_inicial": base,
-                "estado": "ABIERTA",
-                "numero_turno": 1
-            });
-            if let Some(obj) = root.as_object_mut() {
-                obj.insert("sesionActiva".to_string(), ses_obj.clone());
-                let by_caja = obj
-                    .entry("sesionesPorCaja")
-                    .or_insert_with(|| serde_json::json!({}));
-                if let Some(map) = by_caja.as_object_mut() {
-                    map.insert(caja_nombre.to_string(), ses_obj.clone());
+            let ses_id = if is_valid_uuid_v4(incoming_sid) {
+                incoming_sid.to_lowercase()
+            } else {
+                generate_uuid_v4()
+            };
+            let fecha_op = op_json
+                .get("fecha")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| colombia_date_str_from_ms(ts));
+            let hora_ap = op_json
+                .get("hora_apertura")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| colombia_hhmm_from_ms(ts));
+            let iso_now = op_json
+                .get("client_created_at")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| iso_utc_from_ms(ts));
+            let caja_nombre = req_caja_nombre.as_str();
+            let ses_obj = match Self::apply_abrir_turno_on_root(
+                &mut root,
+                &op_json,
+                caja_nombre,
+                &ses_id,
+                &fecha_op,
+                &hora_ap,
+                &iso_now,
+            ) {
+                Ok(s) => s,
+                Err(msg) => {
+                    return serde_json::json!({
+                        "success": false,
+                        "code": "JORNADA_CERRADA_TOTAL",
+                        "error": msg
+                    });
                 }
-                let arr = obj
-                    .entry("sesiones")
-                    .or_insert_with(|| serde_json::json!([]))
-                    .as_array_mut();
-                if let Some(a) = arr {
-                    a.push(ses_obj.clone());
-                }
-            }
+            };
             if let Some(op_obj) = op_json.as_object_mut() {
+                op_obj.insert("sesion_id".to_string(), serde_json::json!(ses_id));
                 op_obj.insert("temp_sesion_id".to_string(), serde_json::json!(ses_id));
+                op_obj.insert("fecha".to_string(), serde_json::json!(fecha_op));
+                op_obj.insert("hora_apertura".to_string(), serde_json::json!(hora_ap));
             }
             extra_resp.insert("sesion".to_string(), ses_obj);
         } else if action == "ABRIR_O_AGREGAR_ORDEN" {
@@ -3639,87 +4884,141 @@ impl LanStore {
             extra_resp.insert("mesa".to_string(), updated_mesa);
         } else if action == "CIERRE_PARCIAL_TURNO" || action == "CIERRE_TOTAL_CAJA" {
             let is_total = action == "CIERRE_TOTAL_CAJA";
-            let next_ses_estado = if is_total { "CERRADA_TOTAL" } else { "CERRADA_PARCIAL" };
-            let ef_contado = op_json.get("efectivo_contado").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let dat_contado = op_json.get("datafonos_contados").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let trf_contado = op_json.get("transferencias_contadas").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let obs_cierre = op_json.get("observaciones").and_then(|v| v.as_str()).unwrap_or("");
-            if let Some(obj) = root.as_object_mut() {
-                if let Some(map) = obj.get_mut("sesionesPorCaja").and_then(|v| v.as_object_mut()) {
-                    let keys_to_remove: Vec<String> = map
-                        .keys()
-                        .filter(|k| k.eq_ignore_ascii_case(&req_caja_nombre))
-                        .cloned()
-                        .collect();
-                    for k in keys_to_remove {
-                        map.remove(&k);
-                    }
+            let hora_cierre = colombia_hhmm_from_ms(ts);
+            let resumen = match Self::apply_cierre_turno_on_root(
+                &mut root,
+                &op_json,
+                &req_caja_nombre,
+                is_total,
+                &hora_cierre,
+            ) {
+                Ok(r) => r,
+                Err(msg) => {
+                    return serde_json::json!({
+                        "success": false,
+                        "code": "DOMICILIOS_POR_COBRAR_PENDIENTES",
+                        "error": msg
+                    });
                 }
-                obj.insert("sesionActiva".to_string(), serde_json::Value::Null);
-                let closed_map = obj
-                    .entry("jornadaCerradaPorCaja")
-                    .or_insert_with(|| serde_json::json!({}));
-                if let Some(cm) = closed_map.as_object_mut() {
-                    cm.insert(req_caja_nombre.clone(), serde_json::json!(is_total));
+            };
+            if let Some(op_obj) = op_json.as_object_mut() {
+                op_obj.insert("hora_cierre".to_string(), serde_json::json!(hora_cierre));
+            }
+            extra_resp.insert("resumen".to_string(), resumen);
+        } else if action == "MOVIMIENTO_EFECTIVO_CAJA" {
+            let tipo = op_json
+                .get("tipo")
+                .and_then(|v| v.as_str())
+                .unwrap_or("SALIDA")
+                .trim()
+                .to_uppercase();
+            let fecha_op = op_json
+                .get("fecha")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| colombia_date_str_from_ms(ts));
+            let hora_op = colombia_hhmm_from_ms(ts);
+            let iso_now = op_json
+                .get("client_created_at")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| iso_utc_from_ms(ts));
+            let active_ses = Self::resolve_active_session_id_for_caja(&root, &req_caja_nombre, &op_json);
+            if let Some(op_obj) = op_json.as_object_mut() {
+                if !active_ses.is_empty() && op_obj.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
+                    op_obj.insert("sesion_caja_id".to_string(), serde_json::json!(active_ses));
                 }
-                if let Some(sesiones) = obj.get_mut("sesiones").and_then(|s| s.as_array_mut()) {
-                    if let Some(last) = sesiones.iter_mut().find(|s| {
-                        s.get("estado").and_then(|e| e.as_str()) == Some("ABIERTA")
-                            && s.get("caja_nombre")
-                                .and_then(|c| c.as_str())
-                                .map(|c| c.eq_ignore_ascii_case(&req_caja_nombre))
-                                .unwrap_or(true)
-                    }) {
-                        if let Some(s_obj) = last.as_object_mut() {
-                            s_obj.insert("estado".to_string(), serde_json::json!(next_ses_estado));
-                            s_obj.insert("tipo_cierre".to_string(), serde_json::json!(if is_total { "TOTAL" } else { "PARCIAL" }));
-                            s_obj.insert("efectivo_cierre".to_string(), serde_json::json!(ef_contado));
-                            s_obj.insert("valor_datafonos".to_string(), serde_json::json!(dat_contado));
-                            s_obj.insert("valor_otros_medios".to_string(), serde_json::json!(trf_contado));
-                            if !obs_cierre.is_empty() {
-                                s_obj.insert("observaciones".to_string(), serde_json::json!(obs_cierre));
-                            }
-                        }
-                    }
+                op_obj.insert("fecha".to_string(), serde_json::json!(fecha_op));
+                // Preservar idempotency_key intacto si vino desde el cliente
+                if !idemp.is_empty() {
+                    op_obj.insert("idempotency_key".to_string(), serde_json::json!(idemp));
                 }
             }
-        } else if action == "MOVIMIENTO_EFECTIVO_CAJA" {
-            let tipo = op_json.get("tipo").and_then(|v| v.as_str()).unwrap_or("SALIDA");
-            let monto = op_json.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            if tipo == "SALIDA" {
-                let prev = root
-                    .get("salidasDiaCaja")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0);
-                if let Some(obj) = root.as_object_mut() {
-                    obj.insert("salidasDiaCaja".to_string(), serde_json::json!(prev + monto));
-                    let sal_map = obj
-                        .entry("salidasPorCaja")
-                        .or_insert_with(|| serde_json::json!({}));
-                    if let Some(sm) = sal_map.as_object_mut() {
-                        let prev_caja = sm
-                            .iter()
-                            .find(|(k, _)| k.eq_ignore_ascii_case(&req_caja_nombre))
-                            .and_then(|(_, v)| v.as_f64())
-                            .unwrap_or(0.0);
-                        sm.insert(req_caja_nombre.clone(), serde_json::json!(prev_caja + monto));
-                    }
+            let rc_off = if tipo == "SALIDA" {
+                let sal_seq = self.next_persistent_seq("salidas_offline");
+                let cons = format!("RC-OFF-{}-{:04}", yymmdd_from_fecha(&fecha_op), sal_seq);
+                if let Some(op_obj) = op_json.as_object_mut() {
+                    op_obj.insert("consecutivo_offline".to_string(), serde_json::json!(cons));
                 }
-                let rc_off = format!("RC-OFF-{:04}", seq % 10000);
-                let recibo = serde_json::json!({
-                    "consecutivo": rc_off,
-                    "fecha": "OFFLINE",
-                    "hora": "LOCAL",
-                    "cajaNombre": op_json.get("caja_nombre").and_then(|v| v.as_str()).unwrap_or("CAJA"),
-                    "cajeroNombre": op_json.get("cajero_nombre").and_then(|v| v.as_str()).unwrap_or("CAJERO"),
-                    "clasificacion": op_json.get("clasificacion").and_then(|v| v.as_str()).unwrap_or("Gasto Operativo"),
-                    "categoria": op_json.get("categoria").and_then(|v| v.as_str()).unwrap_or(""),
-                    "concepto": op_json.get("concepto").and_then(|v| v.as_str()).unwrap_or(""),
-                    "beneficiario": op_json.get("descripcion_beneficiario").and_then(|v| v.as_str()).unwrap_or(""),
-                    "valor": monto
-                });
+                Some(cons)
+            } else {
+                None
+            };
+            if let Some(recibo) = Self::apply_movimiento_efectivo_on_root(
+                &mut root,
+                &op_json,
+                &req_caja_nombre,
+                &fecha_op,
+                &hora_op,
+                &iso_now,
+                &op_id,
+                rc_off.as_deref(),
+            ) {
                 extra_resp.insert("recibo".to_string(), recibo);
             }
+        } else if action == "REGISTRAR_APERTURA_CAJON_SIN_VENTA" {
+            let fecha_op = op_json
+                .get("fecha")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| colombia_date_str_from_ms(ts));
+            let iso_now = op_json
+                .get("client_created_at")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| iso_utc_from_ms(ts));
+            let ac_seq = self.next_persistent_seq("aperturas_cajon_offline");
+            let ac_cons = format!("AC-OFF-{}-{:04}", yymmdd_from_fecha(&fecha_op), ac_seq);
+            if let Some(op_obj) = op_json.as_object_mut() {
+                op_obj.insert("consecutivo_offline".to_string(), serde_json::json!(ac_cons));
+                op_obj.insert("consecutivo".to_string(), serde_json::json!(ac_cons));
+            }
+            Self::apply_apertura_cajon_on_root(&mut root, &op_json, &req_caja_nombre, &ac_cons, &iso_now, &op_id);
+            extra_resp.insert("consecutivo".to_string(), serde_json::json!(ac_cons));
+        } else if action == "REGISTRAR_ABONO_CREDITO" {
+            let hora_op = colombia_hhmm_from_ms(ts);
+            let active_ses = Self::resolve_active_session_id_for_caja(&root, &req_caja_nombre, &op_json);
+            if let Some(op_obj) = op_json.as_object_mut() {
+                if !active_ses.is_empty() && op_obj.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
+                    op_obj.insert("sesion_caja_id".to_string(), serde_json::json!(active_ses));
+                }
+            }
+            Self::apply_abono_credito_on_root(&mut root, &op_json, &req_caja_nombre, &hora_op);
+        } else if action == "DEVOLVER_ITEM_FACTURADO" || action == "DEVOLVER_TICKET_COMPLETO" {
+            let fecha_op = op_json
+                .get("fecha")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| colombia_date_str_from_ms(ts));
+            let hora_op = colombia_hhmm_from_ms(ts);
+            let iso_now = op_json
+                .get("client_created_at")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| iso_utc_from_ms(ts));
+            let active_ses = Self::resolve_active_session_id_for_caja(&root, &req_caja_nombre, &op_json);
+            if let Some(op_obj) = op_json.as_object_mut() {
+                if !active_ses.is_empty() && op_obj.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
+                    op_obj.insert("sesion_caja_id".to_string(), serde_json::json!(active_ses));
+                }
+                op_obj.insert("fecha".to_string(), serde_json::json!(fecha_op));
+            }
+            Self::apply_devolucion_on_root(
+                &mut root,
+                &op_json,
+                action == "DEVOLVER_TICKET_COMPLETO",
+                &req_caja_nombre,
+                &fecha_op,
+                &hora_op,
+                &iso_now,
+                &op_id,
+            );
         }
 
         if let Some(op_obj) = op_json.as_object_mut() {
@@ -6616,5 +7915,382 @@ mod tests {
         );
         assert_eq!(root["ordenes"][0]["observaciones"].as_str(), Some("Enviar cubiertos"));
         assert_eq!(root["ordenes"][0]["estado_domicilio"].as_str(), Some("EN_COCINA"));
+    }
+
+    #[test]
+    fn test_wp_off_05_shifts_uuid_v4_cashflow_cuts_and_isolation() {
+        let dir = std::env::temp_dir().join(format!("eliana_wp_off_05_{}", now_millis()));
+        let _ = fs::create_dir_all(&dir);
+        let db = local_db::LocalPosDb::open(dir.join("pos.db")).expect("open sqlite");
+        let store = LanStore::new(dir.join("state.json"), Some(db));
+
+        // 1) Abrir Turno 1 sin sesion_id -> debe generar UUID v4 válido (nunca off-ses-*)
+        let open1 = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_TURNO_CAJA",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "ANA",
+            "efectivo_inicial": 100000.0
+        }));
+        assert_eq!(open1["success"].as_bool(), Some(true));
+        let ses1_id = open1["sesion"]["id"].as_str().unwrap().to_string();
+        assert!(is_valid_uuid_v4(&ses1_id), "sesion_id debe ser UUID v4 válido: {}", ses1_id);
+        assert!(!ses1_id.starts_with("off-ses-"));
+        assert_eq!(open1["sesion"]["numero_turno"].as_i64(), Some(1));
+        assert!(open1["sesion"]["fecha"].as_str().unwrap().len() == 10);
+        assert!(open1["sesion"]["hora_apertura"].as_str().unwrap().contains(':'));
+
+        // 2) Venta en efectivo con propina incluida en pago_efectivo (NO debe sumarse doble)
+        let ord_id = generate_uuid_v4();
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": ord_id,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "canal_venta": "SALON_MESA",
+            "mesa_numero": 1,
+            "item": {
+                "id": generate_uuid_v4(),
+                "producto_id": "p1",
+                "nombre_producto": "Almuerzo",
+                "cantidad": 1,
+                "precio_unitario": 50000,
+                "tarifa_impuesto": 8
+            }
+        }));
+        let fac_res = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": ord_id,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": ses1_id,
+            "metodo_pago": "EFECTIVO",
+            "pago_efectivo": 55000.0,
+            "pago_datafono": 0.0,
+            "pago_transferencia": 0.0,
+            "pago_credito": 0.0,
+            "propina": 5000.0,
+            "descuento": 0.0
+        }));
+        assert_eq!(fac_res["success"].as_bool(), Some(true));
+
+        // 3) Entrada F7 con idempotency_key preservado
+        let idemp_f7 = "f7-idemp-key-001";
+        let f7_res = store.apply_and_queue_action(serde_json::json!({
+            "action": "MOVIMIENTO_EFECTIVO_CAJA",
+            "tipo": "ENTRADA",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": ses1_id,
+            "cajero_nombre": "ANA",
+            "monto": 20000.0,
+            "concepto": "Base adicional",
+            "idempotency_key": idemp_f7
+        }));
+        assert_eq!(f7_res["success"].as_bool(), Some(true));
+
+        // 4) Salida F8 con consecutivo RC-OFF-{YYMMDD}-{SEQ:04}
+        let f8_res = store.apply_and_queue_action(serde_json::json!({
+            "action": "MOVIMIENTO_EFECTIVO_CAJA",
+            "tipo": "SALIDA",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": ses1_id,
+            "cajero_nombre": "ANA",
+            "monto": 15000.0,
+            "concepto": "Hielo"
+        }));
+        assert_eq!(f8_res["success"].as_bool(), Some(true));
+        let rc_cons = f8_res["recibo"]["consecutivo"].as_str().unwrap();
+        assert!(rc_cons.starts_with("RC-OFF-"), "Consecutivo F8 inválido: {}", rc_cons);
+
+        // 5) Apertura manual de cajón sin venta -> AC-OFF-{YYMMDD}-{SEQ:04}
+        let ac_res = store.apply_and_queue_action(serde_json::json!({
+            "action": "REGISTRAR_APERTURA_CAJON_SIN_VENTA",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "ANA",
+            "motivo": "Cambio billete"
+        }));
+        assert_eq!(ac_res["success"].as_bool(), Some(true));
+        assert!(ac_res["consecutivo"].as_str().unwrap().starts_with("AC-OFF-"));
+
+        // 6) Abono crédito efectivo (+10030 para probar redondeo round_cop_50)
+        let ab_res = store.apply_and_queue_action(serde_json::json!({
+            "action": "REGISTRAR_ABONO_CREDITO",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": ses1_id,
+            "cliente_nombre": "PEDRO",
+            "metodo_pago": "EFECTIVO",
+            "monto": 10030.0
+        }));
+        assert_eq!(ab_res["success"].as_bool(), Some(true));
+
+        // 7) Devolución en efectivo (-5000)
+        let dev_res = store.apply_and_queue_action(serde_json::json!({
+            "action": "DEVOLVER_ITEM_FACTURADO",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": ses1_id,
+            "orden_id": ord_id,
+            "cantidad_devuelta": 1,
+            "valor_devuelto_manual": 5000.0,
+            "metodo_reembolso": "EFECTIVO",
+            "motivo": "Error"
+        }));
+        assert_eq!(dev_res["success"].as_bool(), Some(true));
+
+        // 8) Corte X Turno 1:
+        // raw = 100000 + 55000 (propina ya incluida) + 10030 + 20000 - 15000 - 5000 = 165030
+        // round_cop_50(165030) = 165050
+        let cut_x = store.apply_and_queue_action(serde_json::json!({
+            "action": "CIERRE_PARCIAL_TURNO",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_id": ses1_id,
+            "efectivo_contado": 165000.0
+        }));
+        assert_eq!(cut_x["success"].as_bool(), Some(true));
+        assert_eq!(cut_x["resumen"]["tipoCierre"].as_str(), Some("PARCIAL"));
+        assert_eq!(cut_x["resumen"]["efectivoEsperado"].as_f64(), Some(165050.0));
+        assert_eq!(cut_x["resumen"]["diferenciaEfectivo"].as_f64(), Some(-50.0));
+        assert_eq!(cut_x["resumen"]["totalVendido"].as_f64(), Some(55000.0));
+
+        // Verificar que F7 conservó idempotency_key en pendingOps
+        let pending_val: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let has_f7_idemp = pending_val["pendingOps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| {
+                op.get("action").and_then(|v| v.as_str()) == Some("MOVIMIENTO_EFECTIVO_CAJA")
+                    && op.get("tipo").and_then(|v| v.as_str()) == Some("ENTRADA")
+                    && op.get("idempotency_key").and_then(|v| v.as_str()) == Some(idemp_f7)
+            });
+        assert!(has_f7_idemp, "F7 ENTRADA debe conservar idempotency_key en pendingOps");
+
+        // Verificar registros en sesionesHoy, eventosTurno y devolucionesDia
+        let st_after_x: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_after_x["sesionesHoy"][0]["estado"].as_str(), Some("CERRADA_PARCIAL"));
+        assert_eq!(st_after_x["sesionesHoy"][0]["total_propinas"].as_f64(), Some(5000.0));
+        assert_eq!(st_after_x["sesionesHoy"][0]["total_salidas_calc"].as_f64(), Some(15000.0));
+        assert_eq!(st_after_x["devolucionesDia"].as_array().unwrap().len(), 1);
+        assert!(st_after_x["eventosTurno"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["tipo_alerta"].as_str() == Some("ENTRADA_EFECTIVO_CAJA")));
+        assert!(st_after_x["eventosTurno"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["tipo_alerta"].as_str() == Some("APERTURA_CAJON_SIN_VENTA")));
+
+        // 9) Abrir Turno 2 con UUID v4 explícito -> acumuladores en $0 y numero_turno == 2
+        let ses2_id = generate_uuid_v4();
+        let open2 = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_TURNO_CAJA",
+            "sesion_id": ses2_id,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "LUIS",
+            "efectivo_inicial": 50000.0
+        }));
+        assert_eq!(open2["success"].as_bool(), Some(true));
+        assert_eq!(open2["sesion"]["id"].as_str(), Some(ses2_id.as_str()));
+        assert_eq!(open2["sesion"]["numero_turno"].as_i64(), Some(2));
+        let st_t2: serde_json::Value = serde_json::from_str(
+            &store.read_state_for_caja_id_opts_since(Some("CAJA PRINCIPAL"), None, false, None),
+        )
+        .unwrap();
+        assert_eq!(st_t2["salidasDiaCaja"].as_f64(), Some(0.0));
+        assert_eq!(st_t2["entradasEfectivoHoy"].as_f64(), Some(0.0));
+        assert_eq!(st_t2["abonosEfectivoHoy"].as_f64(), Some(0.0));
+        assert_eq!(st_t2["devolucionesEfectivoHoy"].as_f64(), Some(0.0));
+
+        // 10) Guardia WP-08: domicilio EN_DOMICILIO_POR_COBRAR bloquea Corte Z
+        let dom_id = generate_uuid_v4();
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": dom_id,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "canal_venta": "DOMICILIO",
+            "cliente_nombre": "MARIA",
+            "cliente_telefono": "3001234567",
+            "direccion_entrega": "Cra 1 #2-3",
+            "item": {
+                "id": generate_uuid_v4(),
+                "producto_id": "p2",
+                "nombre_producto": "Sopa",
+                "cantidad": 1,
+                "precio_unitario": 10000,
+                "tarifa_impuesto": 8
+            }
+        }));
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_DATOS_DOMICILIO",
+            "orden_id": dom_id,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cliente_nombre": "MARIA",
+            "cliente_telefono": "3001234567",
+            "cliente_direccion": "Cra 1 #2-3",
+            "costo_domicilio": 0
+        }));
+        let disp_dom = store.apply_and_queue_action(serde_json::json!({
+            "action": "DESPACHAR_DOMICILIO_CONTRAENTREGA",
+            "orden_id": dom_id,
+            "caja_nombre": "CAJA PRINCIPAL"
+        }));
+        assert_eq!(disp_dom["success"].as_bool(), Some(true));
+        let blocked_z = store.apply_and_queue_action(serde_json::json!({
+            "action": "CIERRE_TOTAL_CAJA",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_id": ses2_id,
+            "efectivo_contado": 50000.0
+        }));
+        assert_eq!(blocked_z["success"].as_bool(), Some(false));
+        assert_eq!(blocked_z["code"].as_str(), Some("DOMICILIOS_POR_COBRAR_PENDIENTES"));
+
+        // Cobrar domicilio en efectivo y ejecutar Corte Z
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": dom_id,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": ses2_id,
+            "metodo_pago": "EFECTIVO",
+            "pago_efectivo": 10000.0
+        }));
+        let cut_z = store.apply_and_queue_action(serde_json::json!({
+            "action": "CIERRE_TOTAL_CAJA",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_id": ses2_id,
+            "efectivo_contado": 60000.0
+        }));
+        assert_eq!(cut_z["success"].as_bool(), Some(true));
+        assert_eq!(cut_z["resumen"]["tipoCierre"].as_str(), Some("TOTAL"));
+        assert_eq!(cut_z["resumen"]["efectivoEsperado"].as_f64(), Some(60000.0));
+        assert_eq!(cut_z["resumen"]["diferenciaEfectivo"].as_f64(), Some(0.0));
+
+        // 11) Rechazar apertura tras CERRADA_TOTAL
+        let reopen_blocked = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_TURNO_CAJA",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "OTRO",
+            "efectivo_inicial": 0.0
+        }));
+        assert_eq!(reopen_blocked["success"].as_bool(), Some(false));
+        assert_eq!(reopen_blocked["code"].as_str(), Some("JORNADA_CERRADA_TOTAL"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_wp_off_05_apply_pending_overlay_preserves_shift_and_cashflow() {
+        let mut root = serde_json::json!({
+            "sesiones": [],
+            "sesionesHoy": [],
+            "sesionesPorCaja": {},
+            "ordenes": [],
+            "eventosTurno": [],
+            "flujoEfectivoDetallado": [],
+            "devolucionesDia": []
+        });
+        let id_map = serde_json::Map::new();
+        let del_items = std::collections::HashSet::new();
+        let del_gids = std::collections::HashSet::new();
+        let sid = generate_uuid_v4();
+
+        LanStore::apply_pending_overlay(
+            &mut root,
+            &serde_json::json!({
+                "action": "ABRIR_TURNO_CAJA",
+                "sesion_id": sid,
+                "caja_nombre": "CAJA PRINCIPAL",
+                "cajero_nombre": "ANA",
+                "efectivo_inicial": 80000.0,
+                "fecha": "2026-12-19",
+                "hora_apertura": "08:00"
+            }),
+            &id_map,
+            &del_items,
+            &del_gids,
+        );
+        LanStore::apply_pending_overlay(
+            &mut root,
+            &serde_json::json!({
+                "op_id": "op-f7",
+                "action": "MOVIMIENTO_EFECTIVO_CAJA",
+                "tipo": "ENTRADA",
+                "caja_nombre": "CAJA PRINCIPAL",
+                "sesion_caja_id": sid,
+                "monto": 20000.0,
+                "concepto": "Fondo"
+            }),
+            &id_map,
+            &del_items,
+            &del_gids,
+        );
+        LanStore::apply_pending_overlay(
+            &mut root,
+            &serde_json::json!({
+                "op_id": "op-f8",
+                "action": "MOVIMIENTO_EFECTIVO_CAJA",
+                "tipo": "SALIDA",
+                "caja_nombre": "CAJA PRINCIPAL",
+                "sesion_caja_id": sid,
+                "monto": 10000.0,
+                "concepto": "Bolsa",
+                "consecutivo_offline": "RC-OFF-261219-0001"
+            }),
+            &id_map,
+            &del_items,
+            &del_gids,
+        );
+        LanStore::apply_pending_overlay(
+            &mut root,
+            &serde_json::json!({
+                "op_id": "op-ac",
+                "action": "REGISTRAR_APERTURA_CAJON_SIN_VENTA",
+                "caja_nombre": "CAJA PRINCIPAL",
+                "consecutivo_offline": "AC-OFF-261219-0001",
+                "motivo": "Cambio"
+            }),
+            &id_map,
+            &del_items,
+            &del_gids,
+        );
+        LanStore::apply_pending_overlay(
+            &mut root,
+            &serde_json::json!({
+                "op_id": "op-ab",
+                "action": "REGISTRAR_ABONO_CREDITO",
+                "caja_nombre": "CAJA PRINCIPAL",
+                "sesion_caja_id": sid,
+                "metodo_pago": "EFECTIVO",
+                "monto": 5000.0
+            }),
+            &id_map,
+            &del_items,
+            &del_gids,
+        );
+        LanStore::apply_pending_overlay(
+            &mut root,
+            &serde_json::json!({
+                "op_id": "op-dev",
+                "action": "DEVOLVER_ITEM_FACTURADO",
+                "caja_nombre": "CAJA PRINCIPAL",
+                "sesion_caja_id": sid,
+                "orden_id": "ord-1",
+                "valor_devuelto_manual": 2000.0,
+                "metodo_reembolso": "EFECTIVO"
+            }),
+            &id_map,
+            &del_items,
+            &del_gids,
+        );
+
+        assert_eq!(root["sesionActiva"]["id"].as_str(), Some(sid.as_str()));
+        assert_eq!(root["entradasEfectivoHoy"].as_f64(), Some(20000.0));
+        assert_eq!(root["salidasDiaCaja"].as_f64(), Some(10000.0));
+        assert_eq!(root["abonosEfectivoHoy"].as_f64(), Some(5000.0));
+        assert_eq!(root["devolucionesEfectivoHoy"].as_f64(), Some(2000.0));
+        assert_eq!(root["devolucionesDia"].as_array().unwrap().len(), 1);
+        assert!(root["eventosTurno"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["tipo_alerta"].as_str() == Some("APERTURA_CAJON_SIN_VENTA")));
+        assert!(root["flujoEfectivoDetallado"].as_array().unwrap().len() >= 4);
     }
 }
