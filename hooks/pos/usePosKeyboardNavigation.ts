@@ -21,9 +21,13 @@ import {
   deserializeGroupInstanceFromItem,
   extractManualNoteFromComanda,
 } from '@/lib/posGroupComposerEngine';
+import {
+  getPosMesaGridColumns,
+  moveTableScreenFocus,
+} from '@/lib/tableGridKeyboardEngine';
 
 export type PosNavZone = 'SEARCH' | 'CATEGORIES' | 'MENU_STEPS' | 'PRODUCTS' | 'TICKET';
-export type MesasNavZone = 'NONE' | 'ZONES' | 'TABLES' | 'MOSTRADOR';
+export type MesasNavZone = 'ZONES' | 'TABLES' | 'MOSTRADOR';
 export type DomNavMode = 'NEW_BTN' | 'CARDS';
 export type ReenviarComandaFocusBtn = 'CANCEL' | 'CONFIRM';
 
@@ -94,6 +98,11 @@ export interface UsePosKeyboardNavigationContext {
   mesas: PosMesa[];
   setMesas: React.Dispatch<React.SetStateAction<PosMesa[]>>;
   mesasFiltradas: PosMesa[];
+  mesaSearchInputRef?: React.RefObject<HTMLInputElement | null>;
+  mesaQuery?: string;
+  onMesaQueryDigit?: (digit: string) => void;
+  onMesaQueryBackspace?: () => void;
+  onMesaQueryClear?: () => void;
   ordenesDomicilio: PosOrden[];
   setOrdenes: React.Dispatch<React.SetStateAction<PosOrden[]>>;
   setOrdenActivaId: React.Dispatch<React.SetStateAction<string | null>>;
@@ -428,7 +437,7 @@ export function createPosKeyDownHandler(
     if (e.key === 'F2' && !e.shiftKey && ctx.posConfig.habilitaMesas) {
       e.preventDefault();
       ctx.setActiveTab('MESAS');
-      setters.setMesasNavZone('NONE');
+      setters.setMesasNavZone('ZONES');
       setters.setFocusedMesaIndex(0);
       return;
     }
@@ -662,10 +671,34 @@ export function createPosKeyDownHandler(
     }
 
     // Navegación por teclado exclusiva en módulo F2: MESAS
-    if (ctx.activeTab === 'MESAS' && ctx.posConfig.habilitaMesas && !isAnyModalOpen && !isTextArea && !isOtherInput) {
+    if (ctx.activeTab === 'MESAS' && ctx.posConfig.habilitaMesas && !isAnyModalOpen) {
+      const isMesaSearchInput = Boolean(ctx.mesaSearchInputRef?.current && target === ctx.mesaSearchInputRef.current);
+      if (isTextArea || (isOtherInput && !isMesaSearchInput)) {
+        return;
+      }
+
       const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
-      const mesaCols = w >= 1280 ? 6 : w >= 768 ? 5 : w >= 640 ? 4 : 2;
+      const mesaCols = getPosMesaGridColumns(w);
       const zonaIdx = Math.max(0, ctx.zonasDisponibles.indexOf(ctx.zonaFiltro));
+
+      if (e.key === 'Escape' && ctx.mesaQuery) {
+        e.preventDefault();
+        ctx.onMesaQueryClear?.();
+        return;
+      }
+
+      if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (isMesaSearchInput) return;
+        e.preventDefault();
+        ctx.onMesaQueryDigit?.(e.key);
+        return;
+      }
+
+      if (e.key === 'Backspace' && !isMesaSearchInput && ctx.mesaQuery) {
+        e.preventDefault();
+        ctx.onMesaQueryBackspace?.();
+        return;
+      }
 
       if (e.key === 'Tab') {
         e.preventDefault();
@@ -673,17 +706,22 @@ export function createPosKeyDownHandler(
           setters.setMesasNavZone('MOSTRADOR');
           ctx.ventaMostradorBtnRef.current?.focus();
         } else {
-          setters.setMesasNavZone('NONE');
+          setters.setMesasNavZone('ZONES');
           ctx.ventaMostradorBtnRef.current?.blur();
+          ctx.zonaBtnRefs.current[zonaIdx]?.scrollIntoView({
+            inline: 'nearest',
+            block: 'nearest',
+            behavior: 'smooth',
+          });
         }
         return;
       }
-      if (e.key === 'Enter' && cur.mesasNavZone === 'MOSTRADOR') {
+      if (e.key === 'Enter' && cur.mesasNavZone === 'MOSTRADOR' && !isMesaSearchInput) {
         e.preventDefault();
         ctx.handleNuevaVentaMostrador();
         return;
       }
-      if (e.key === 'Enter' && cur.mesasNavZone === 'TABLES') {
+      if (e.key === 'Enter' && (cur.mesasNavZone === 'TABLES' || isMesaSearchInput)) {
         const m = ctx.mesasFiltradas[cur.focusedMesaIndex];
         if (m) {
           e.preventDefault();
@@ -691,70 +729,51 @@ export function createPosKeyDownHandler(
         }
         return;
       }
-      if (e.key === 'ArrowDown') {
+      if (
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowRight' ||
+        e.key === 'ArrowLeft'
+      ) {
         e.preventDefault();
-        if (cur.mesasNavZone === 'NONE' || cur.mesasNavZone === 'MOSTRADOR') {
+        if (cur.mesasNavZone === 'MOSTRADOR') {
           ctx.ventaMostradorBtnRef.current?.blur();
-          setters.setMesasNavZone('ZONES');
-          ctx.zonaBtnRefs.current[zonaIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-        } else if (cur.mesasNavZone === 'ZONES' && ctx.mesasFiltradas.length > 0) {
-          setters.setMesasNavZone('TABLES');
-          setters.setFocusedMesaIndex(0);
-          ctx.mesaCardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
-        } else if (cur.mesasNavZone === 'TABLES' && ctx.mesasFiltradas.length > 0) {
-          const nextIdx = Math.min(ctx.mesasFiltradas.length - 1, cur.focusedMesaIndex + mesaCols);
-          setters.setFocusedMesaIndex(nextIdx);
-          ctx.mesaCardRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
         }
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        if (cur.mesasNavZone === 'TABLES') {
-          if (cur.focusedMesaIndex < mesaCols) {
-            setters.setMesasNavZone('ZONES');
-            ctx.zonaBtnRefs.current[zonaIdx]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-          } else {
-            const prevIdx = cur.focusedMesaIndex - mesaCols;
-            setters.setFocusedMesaIndex(prevIdx);
-            ctx.mesaCardRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
+        const currentZone = cur.mesasNavZone === 'TABLES' ? 'TABLES' : 'FILTERS';
+        const next = moveTableScreenFocus(
+          {
+            zone: currentZone,
+            filterIdx: zonaIdx,
+            tableIdx: cur.focusedMesaIndex,
+          },
+          e.key,
+          {
+            filtersCount: ctx.zonasDisponibles.length,
+            tablesCount: ctx.mesasFiltradas.length,
+            cols: mesaCols,
           }
+        );
+
+        if (next.zone === 'FILTERS') {
+          setters.setMesasNavZone('ZONES');
+          if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && ctx.zonasDisponibles[next.filterIdx]) {
+            ctx.setZonaFiltro(ctx.zonasDisponibles[next.filterIdx]);
+            setters.setFocusedMesaIndex(0);
+          }
+          ctx.zonaBtnRefs.current[next.filterIdx]?.scrollIntoView({
+            inline: 'nearest',
+            block: 'nearest',
+            behavior: 'smooth',
+          });
+        } else {
+          setters.setMesasNavZone('TABLES');
+          setters.setFocusedMesaIndex(next.tableIdx);
+          ctx.mesaCardRefs.current[next.tableIdx]?.scrollIntoView({
+            block: 'nearest',
+            behavior: 'smooth',
+          });
         }
         return;
-      }
-      if (e.key === 'ArrowRight') {
-        if (cur.mesasNavZone === 'ZONES' && ctx.zonasDisponibles.length > 0) {
-          e.preventDefault();
-          const nextZ = Math.min(ctx.zonasDisponibles.length - 1, zonaIdx + 1);
-          ctx.setZonaFiltro(ctx.zonasDisponibles[nextZ]);
-          setters.setFocusedMesaIndex(0);
-          ctx.zonaBtnRefs.current[nextZ]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-          return;
-        }
-        if (cur.mesasNavZone === 'TABLES' && ctx.mesasFiltradas.length > 0) {
-          e.preventDefault();
-          const nextIdx = Math.min(ctx.mesasFiltradas.length - 1, cur.focusedMesaIndex + 1);
-          setters.setFocusedMesaIndex(nextIdx);
-          ctx.mesaCardRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
-      }
-      if (e.key === 'ArrowLeft') {
-        if (cur.mesasNavZone === 'ZONES' && ctx.zonasDisponibles.length > 0) {
-          e.preventDefault();
-          const prevZ = Math.max(0, zonaIdx - 1);
-          ctx.setZonaFiltro(ctx.zonasDisponibles[prevZ]);
-          setters.setFocusedMesaIndex(0);
-          ctx.zonaBtnRefs.current[prevZ]?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
-          return;
-        }
-        if (cur.mesasNavZone === 'TABLES' && ctx.mesasFiltradas.length > 0) {
-          e.preventDefault();
-          const prevIdx = Math.max(0, cur.focusedMesaIndex - 1);
-          setters.setFocusedMesaIndex(prevIdx);
-          ctx.mesaCardRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
-          return;
-        }
       }
       return;
     }
@@ -1188,7 +1207,7 @@ export function createPosKeyDownHandler(
 export function usePosKeyboardNavigation(context: UsePosKeyboardNavigationContext) {
   const [navZone, setNavZone] = useState<PosNavZone>('SEARCH');
   const [focusedProductIndex, setFocusedProductIndex] = useState(0);
-  const [mesasNavZone, setMesasNavZone] = useState<MesasNavZone>('NONE');
+  const [mesasNavZone, setMesasNavZone] = useState<MesasNavZone>('ZONES');
   const [focusedMesaIndex, setFocusedMesaIndex] = useState(0);
   const [domNavMode, setDomNavMode] = useState<DomNavMode>('NEW_BTN');
   const [focusedDomIdx, setFocusedDomIdx] = useState(0);

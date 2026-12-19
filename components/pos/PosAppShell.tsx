@@ -90,6 +90,10 @@ import {
 import ElianaModalScope from '@/components/ui/ElianaModalScope';
 import { usePosKeyboardNavigation } from '@/hooks/pos/usePosKeyboardNavigation';
 import {
+  findMatchingTableIndex,
+  nextTableDigitBuffer,
+} from '@/lib/tableGridKeyboardEngine';
+import {
   authenticateOffline,
   clearDesktopAuthSession,
   posFetch,
@@ -367,6 +371,7 @@ export default function PosAppShell({
   // Navegación / selección
   const [zonaFiltro, setZonaFiltro] = useState('Todas');
   const [comanderoTableFilter, setComanderoTableFilter] = useState<ComanderoTableStatusFilter>('TODAS');
+  const [mesaQuery, setMesaQuery] = useState('');
   const [ordenActivaId, setOrdenActivaId] = useState<string | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [captureInput, setCaptureInput] = useState('');
@@ -394,6 +399,12 @@ export default function PosAppShell({
   const ventaMostradorBtnRef = useRef<HTMLButtonElement | null>(null);
   const zonaBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const mesaCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const mesaSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const lastMesaDigitAtRef = useRef<number>(0);
+  const pendingScrollMesaNumRef = useRef<number | null>(null);
+  const mesaQueryDigitRef = useRef<((digit: string) => void) | null>(null);
+  const mesaQueryBackspaceRef = useRef<(() => void) | null>(null);
+  const mesaQueryClearRef = useRef<(() => void) | null>(null);
 
   const [lastPayment, setLastPayment] = useState<LastPaymentMemory>({
     total: 0,
@@ -2060,6 +2071,11 @@ export default function PosAppShell({
     mesas,
     setMesas,
     mesasFiltradas,
+    mesaSearchInputRef,
+    mesaQuery,
+    onMesaQueryDigit: (digit) => mesaQueryDigitRef.current?.(digit),
+    onMesaQueryBackspace: () => mesaQueryBackspaceRef.current?.(),
+    onMesaQueryClear: () => mesaQueryClearRef.current?.(),
     ordenesDomicilio,
     setOrdenes,
     setOrdenActivaId,
@@ -2157,6 +2173,71 @@ export default function PosAppShell({
   principioModalSetterRef.current = setPrincipioModalTarget;
   reenviarComandaFocusSetterRef.current = setReenviarComandaFocusBtn;
   focusedAsignarMesaIdxSetterRef.current = setFocusedAsignarMesaIdx;
+
+  const resolveAndFocusMesaQuery = useCallback(
+    (rawQuery: string) => {
+      const digits = rawQuery.replace(/\D/g, '');
+      if (!digits) return;
+
+      const idxInFiltered = findMatchingTableIndex(mesasFiltradas, digits);
+      if (idxInFiltered >= 0) {
+        pendingScrollMesaNumRef.current = null;
+        setMesasNavZone('TABLES');
+        setFocusedMesaIndex(idxInFiltered);
+        window.requestAnimationFrame(() => {
+          mesaCardRefs.current[idxInFiltered]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        });
+        return;
+      }
+
+      const idxInAll = findMatchingTableIndex(mesas, digits);
+      if (idxInAll >= 0) {
+        pendingScrollMesaNumRef.current = mesas[idxInAll].numero;
+        setZonaFiltro('Todas');
+        if (isComanderoMode) {
+          setComanderoTableFilter('TODAS');
+        }
+        setMesasNavZone('TABLES');
+      }
+    },
+    [isComanderoMode, mesas, mesasFiltradas, setFocusedMesaIndex, setMesasNavZone]
+  );
+
+  mesaQueryDigitRef.current = (digit: string) => {
+    const now = Date.now();
+    const nextQ = nextTableDigitBuffer(mesaQuery, digit, now - lastMesaDigitAtRef.current);
+    lastMesaDigitAtRef.current = now;
+    setMesaQuery(nextQ);
+    resolveAndFocusMesaQuery(nextQ);
+  };
+
+  mesaQueryBackspaceRef.current = () => {
+    const nextQ = mesaQuery.slice(0, -1);
+    lastMesaDigitAtRef.current = nextQ ? Date.now() : 0;
+    setMesaQuery(nextQ);
+    if (nextQ) {
+      resolveAndFocusMesaQuery(nextQ);
+    }
+  };
+
+  mesaQueryClearRef.current = () => {
+    setMesaQuery('');
+    lastMesaDigitAtRef.current = 0;
+    pendingScrollMesaNumRef.current = null;
+  };
+
+  useEffect(() => {
+    const targetNum = pendingScrollMesaNumRef.current;
+    if (targetNum === null) return;
+    const idx = mesasFiltradas.findIndex((m) => Number(m.numero) === targetNum);
+    if (idx < 0) return;
+    pendingScrollMesaNumRef.current = null;
+    setMesasNavZone('TABLES');
+    setFocusedMesaIndex(idx);
+    window.requestAnimationFrame(() => {
+      mesaCardRefs.current[idx]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+  }, [mesasFiltradas, setFocusedMesaIndex, setMesasNavZone]);
 
   const openCompoundProductInGroups = useCallback(
     (prod: ProductoVenta, batchQty?: 1 | 2 | 3 | 4 | 5) => {
@@ -4654,13 +4735,45 @@ export default function PosAppShell({
                 );
               })}
             </div>
-            <button
-              ref={ventaMostradorBtnRef}
-              onClick={handleNuevaVentaMostrador}
-              className="h-9 sm:h-8 px-4 bg-blue-600 hover:bg-blue-700 text-white font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
-            >
-              <Plus className="w-4 h-4" /> Venta Mostrador / Para Llevar
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="relative flex items-center h-9 sm:h-8 w-[108px] sm:w-[124px] border border-zinc-300 bg-white">
+                <Search className="w-3.5 h-3.5 ml-2 text-zinc-400 shrink-0" />
+                <input
+                  ref={mesaSearchInputRef}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={mesaQuery}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '');
+                    lastMesaDigitAtRef.current = digits ? Date.now() : 0;
+                    setMesaQuery(digits);
+                    if (digits) resolveAndFocusMesaQuery(digits);
+                  }}
+                  placeholder="Mesa #"
+                  aria-label="Buscar mesa por número"
+                  className="w-full h-full bg-transparent px-1.5 pr-6 font-mono text-[11px] font-bold text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+                />
+                {mesaQuery && (
+                  <button
+                    type="button"
+                    onClick={() => mesaQueryClearRef.current?.()}
+                    aria-label="Limpiar búsqueda de mesa"
+                    className="absolute right-1 p-0.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                ref={ventaMostradorBtnRef}
+                onClick={handleNuevaVentaMostrador}
+                className="h-9 sm:h-8 px-4 bg-blue-600 hover:bg-blue-700 text-white font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" /> Venta Mostrador / Para Llevar
+              </button>
+            </div>
           </div>
 
           {isComanderoMode && (

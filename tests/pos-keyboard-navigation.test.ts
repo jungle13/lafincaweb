@@ -92,7 +92,7 @@ function createHarness(overrides: Partial<UsePosKeyboardNavigationContext> = {})
     current: {
       navZone: 'TICKET',
       focusedProductIndex: 0,
-      mesasNavZone: 'NONE',
+      mesasNavZone: 'ZONES',
       focusedMesaIndex: 0,
       domNavMode: 'NEW_BTN',
       focusedDomIdx: 0,

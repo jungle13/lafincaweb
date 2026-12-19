@@ -1,12 +1,20 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
-import { ChefHat, Clock, Download, FileText, LogOut, Moon, Plus, Printer, RefreshCw, Sun, Utensils } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChefHat, Clock, Download, FileText, LogOut, Moon, Plus, Printer, RefreshCw, Search, Sun, Utensils, X } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero/comanderoTheme';
 import { formatMoney } from '@/lib/formatters';
 import { formatDurationHMS } from '@/lib/empresaConfig';
 import type { ConnectionTransportMode } from '@/lib/comanderoLanClient';
+import { hasActiveModalNavLayer } from '@/lib/elianaKeyboardNavEngine';
+import {
+  findMatchingTableIndex,
+  getComanderoMesaGridColumns,
+  moveTableScreenFocus,
+  nextTableDigitBuffer,
+  type TableScreenFocusZone,
+} from '@/lib/tableGridKeyboardEngine';
 import {
   COMANDERO_TABLE_FILTERS,
   filterComanderoTables,
@@ -71,6 +79,16 @@ export default function ComanderoTablesScreen({
 
   const [zonaFiltro, setZonaFiltro] = useState('Todas');
   const [statusFiltro, setStatusFiltro] = useState<TableFilter>('TODAS');
+  const [mesaQuery, setMesaQuery] = useState('');
+  const [focusZone, setFocusZone] = useState<TableScreenFocusZone>('FILTERS');
+  const [focusedFilterIdx, setFocusedFilterIdx] = useState(0);
+  const [focusedTableIdx, setFocusedTableIdx] = useState(0);
+
+  const mesaSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const mesaRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const filterBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const lastDigitAtRef = useRef<number>(0);
+  const pendingScrollMesaNumRef = useRef<number | null>(null);
 
   const ordenById = useMemo(() => {
     const map = new Map<string, PosOrden>();
@@ -107,6 +125,210 @@ export default function ComanderoTablesScreen({
       (id) => ordenById.get(id)
     );
   }, [mesas, zonaFiltro, statusFiltro, ordenById, waiter.nombre_cajero]);
+
+  const openMesaCard = useCallback(
+    (mesa: PosMesa) => {
+      const ocupada = mesa.estado !== 'LIBRE';
+      const manualState = !ocupada ? mesa.estado_manual : null;
+      if (manualState && onManageManualTableState) {
+        onManageManualTableState(mesa);
+      } else {
+        onSelectMesa(mesa);
+      }
+    },
+    [onManageManualTableState, onSelectMesa]
+  );
+
+  const resolveAndFocusMesaQuery = useCallback(
+    (rawQuery: string) => {
+      const digits = rawQuery.replace(/\D/g, '');
+      if (!digits) return;
+
+      const idxInFiltered =
+        zonaFiltro !== 'Mis Tickets' ? findMatchingTableIndex(mesasFiltradas, digits) : -1;
+      if (idxInFiltered >= 0) {
+        pendingScrollMesaNumRef.current = null;
+        setFocusZone('TABLES');
+        setFocusedTableIdx(idxInFiltered);
+        window.requestAnimationFrame(() => {
+          mesaRefs.current[idxInFiltered]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        });
+        return;
+      }
+
+      const idxInAll = findMatchingTableIndex(mesas, digits);
+      if (idxInAll >= 0) {
+        const matchedMesa = mesas[idxInAll];
+        pendingScrollMesaNumRef.current = matchedMesa.numero;
+        setZonaFiltro('Todas');
+        setStatusFiltro('TODAS');
+        setFocusedFilterIdx(0);
+        setFocusZone('TABLES');
+      }
+    },
+    [mesas, mesasFiltradas, zonaFiltro]
+  );
+
+  useEffect(() => {
+    setFocusedTableIdx((prev) => {
+      if (mesasFiltradas.length === 0) return 0;
+      return Math.min(prev, mesasFiltradas.length - 1);
+    });
+  }, [mesasFiltradas.length]);
+
+  useEffect(() => {
+    const targetNum = pendingScrollMesaNumRef.current;
+    if (targetNum === null || zonaFiltro === 'Mis Tickets') return;
+    const idx = mesasFiltradas.findIndex((m) => Number(m.numero) === targetNum);
+    if (idx < 0) return;
+    pendingScrollMesaNumRef.current = null;
+    setFocusZone('TABLES');
+    setFocusedTableIdx(idx);
+    window.requestAnimationFrame(() => {
+      mesaRefs.current[idx]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    });
+  }, [mesasFiltradas, zonaFiltro]);
+
+  const latestNavRef = useRef({
+    mesaQuery,
+    zonaFiltro,
+    focusZone,
+    focusedFilterIdx,
+    focusedTableIdx,
+    mesasFiltradas,
+    resolveAndFocusMesaQuery,
+    openMesaCard,
+  });
+  latestNavRef.current = {
+    mesaQuery,
+    zonaFiltro,
+    focusZone,
+    focusedFilterIdx,
+    focusedTableIdx,
+    mesasFiltradas,
+    resolveAndFocusMesaQuery,
+    openMesaCard,
+  };
+
+  useEffect(() => {
+    const isModalOrSheetOpen = () => {
+      if (hasActiveModalNavLayer()) return true;
+      return Boolean(
+        document.querySelector('[role="dialog"], [aria-modal="true"], .fixed.inset-0[class*="z-"]')
+      );
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isModalOrSheetOpen()) return;
+
+      const target = e.target as HTMLElement | null;
+      const isMesaInput = target === mesaSearchInputRef.current;
+      const tag = target?.tagName;
+      const isOtherEditable =
+        !isMesaInput &&
+        (tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          Boolean(target?.isContentEditable));
+      if (isOtherEditable) return;
+
+      const cur = latestNavRef.current;
+
+      if (e.key === 'Escape') {
+        if (cur.mesaQuery) {
+          e.preventDefault();
+          setMesaQuery('');
+          lastDigitAtRef.current = 0;
+          pendingScrollMesaNumRef.current = null;
+        }
+        return;
+      }
+
+      if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (isMesaInput) return;
+        e.preventDefault();
+        const now = Date.now();
+        const nextQuery = nextTableDigitBuffer(cur.mesaQuery, e.key, now - lastDigitAtRef.current);
+        lastDigitAtRef.current = now;
+        setMesaQuery(nextQuery);
+        cur.resolveAndFocusMesaQuery(nextQuery);
+        return;
+      }
+
+      if (e.key === 'Backspace' && !isMesaInput && cur.mesaQuery.length > 0) {
+        e.preventDefault();
+        const nextQuery = cur.mesaQuery.slice(0, -1);
+        lastDigitAtRef.current = nextQuery ? Date.now() : 0;
+        setMesaQuery(nextQuery);
+        if (nextQuery) {
+          cur.resolveAndFocusMesaQuery(nextQuery);
+        }
+        return;
+      }
+
+      if (cur.zonaFiltro === 'Mis Tickets') return;
+
+      if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight'
+      ) {
+        e.preventDefault();
+        const w = typeof window !== 'undefined' ? window.innerWidth : 768;
+        const cols = getComanderoMesaGridColumns(w);
+        const next = moveTableScreenFocus(
+          {
+            zone: cur.focusZone,
+            filterIdx: cur.focusedFilterIdx,
+            tableIdx: cur.focusedTableIdx,
+          },
+          e.key,
+          {
+            filtersCount: COMANDERO_TABLE_FILTERS.length,
+            tablesCount: cur.mesasFiltradas.length,
+            cols,
+          }
+        );
+        setFocusZone(next.zone);
+        setFocusedFilterIdx(next.filterIdx);
+        setFocusedTableIdx(next.tableIdx);
+
+        if (next.zone === 'FILTERS') {
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+            const nextFilter = COMANDERO_TABLE_FILTERS[next.filterIdx];
+            if (nextFilter) setStatusFiltro(nextFilter.id);
+          }
+          window.requestAnimationFrame(() => {
+            filterBtnRefs.current[next.filterIdx]?.scrollIntoView({
+              inline: 'nearest',
+              block: 'nearest',
+              behavior: 'smooth',
+            });
+          });
+        } else {
+          window.requestAnimationFrame(() => {
+            mesaRefs.current[next.tableIdx]?.scrollIntoView({
+              block: 'nearest',
+              behavior: 'smooth',
+            });
+          });
+        }
+        return;
+      }
+
+      if (e.key === 'Enter' && (cur.focusZone === 'TABLES' || isMesaInput)) {
+        const mesa = cur.mesasFiltradas[cur.focusedTableIdx];
+        if (mesa) {
+          e.preventDefault();
+          cur.openMesaCard(mesa);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   return (
     <div
@@ -226,31 +448,78 @@ export default function ComanderoTablesScreen({
 
         {zonaFiltro !== 'Mis Tickets' && (
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center overflow-x-auto eliana-touch-scroll gap-1.5">
-              {COMANDERO_TABLE_FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setStatusFiltro(f.id)}
-                  className={`px-2.5 h-8 border font-mono text-[10px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
-                    statusFiltro === f.id
-                      ? 'bg-[#1D4ED8] border-[#1D4ED8] text-white'
-                      : `${t.secondaryBtn} ${t.muted}`
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
+            <div className="flex items-center overflow-x-auto eliana-touch-scroll gap-1.5 min-w-0">
+              {COMANDERO_TABLE_FILTERS.map((f, fIdx) => {
+                const isFilterFocused = focusZone === 'FILTERS' && focusedFilterIdx === fIdx;
+                return (
+                  <button
+                    key={f.id}
+                    ref={(el) => {
+                      filterBtnRefs.current[fIdx] = el;
+                    }}
+                    type="button"
+                    onClick={() => {
+                      setStatusFiltro(f.id);
+                      setFocusedFilterIdx(fIdx);
+                      setFocusZone('FILTERS');
+                      setFocusedTableIdx(0);
+                    }}
+                    className={`px-2.5 h-8 border font-mono text-[10px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
+                      statusFiltro === f.id
+                        ? 'bg-[#1D4ED8] border-[#1D4ED8] text-white'
+                        : `${t.secondaryBtn} ${t.muted}`
+                    } ${isFilterFocused ? 'ring-2 ring-blue-500 ring-offset-1' : ''}`}
+                  >
+                    {f.label}
+                  </button>
+                );
+              })}
             </div>
 
-            <button
-              type="button"
-              onClick={onCreateParaLlevar}
-              className={`h-8 px-2.5 ${t.primaryBtn} font-mono text-[10px] font-bold uppercase flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer`}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Llevar</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div className={`relative flex items-center h-8 w-[92px] sm:w-[110px] border ${t.border} ${t.panel}`}>
+                <Search className={`w-3.5 h-3.5 ml-2 shrink-0 ${t.muted}`} />
+                <input
+                  ref={mesaSearchInputRef}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={mesaQuery}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '');
+                    lastDigitAtRef.current = digits ? Date.now() : 0;
+                    setMesaQuery(digits);
+                    if (digits) resolveAndFocusMesaQuery(digits);
+                  }}
+                  placeholder="Mesa #"
+                  aria-label="Buscar mesa por número"
+                  className={`w-full h-full bg-transparent px-1.5 pr-6 font-mono text-[11px] font-bold ${t.text} placeholder:${t.muted} focus:outline-none`}
+                />
+                {mesaQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMesaQuery('');
+                      lastDigitAtRef.current = 0;
+                      pendingScrollMesaNumRef.current = null;
+                    }}
+                    aria-label="Limpiar búsqueda de mesa"
+                    className={`absolute right-1 p-0.5 ${t.muted} cursor-pointer`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={onCreateParaLlevar}
+                className={`h-8 px-2.5 ${t.primaryBtn} font-mono text-[10px] font-bold uppercase flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Llevar</span>
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -309,49 +578,51 @@ export default function ComanderoTablesScreen({
           </div>
         ) : (
           <div className={`grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 border-t border-l ${t.border}`}>
-            {mesasFiltradas.map((m) => {
+            {mesasFiltradas.map((m, mIdx) => {
               const ord = m.orden_activa_id ? ordenById.get(m.orden_activa_id) : undefined;
               const ocupada = m.estado !== 'LIBRE';
               const manualState = !ocupada ? m.estado_manual : null;
               const precuenta = m.estado === 'PRECUENTA_IMPRESA';
               const isMine = isMesaOwnedByWaiter(m, ord, waiter.nombre_cajero);
+              const isFocused = focusZone === 'TABLES' && focusedTableIdx === mIdx;
 
               return (
                 <div
                   key={m.id}
+                  ref={(el) => {
+                    mesaRefs.current[mIdx] = el;
+                  }}
                   role="button"
                   tabIndex={0}
                   onClick={() => {
-                    if (manualState && onManageManualTableState) {
-                      onManageManualTableState(m);
-                    } else {
-                      onSelectMesa(m);
-                    }
+                    setFocusZone('TABLES');
+                    setFocusedTableIdx(mIdx);
+                    openMesaCard(m);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      if (manualState && onManageManualTableState) {
-                        onManageManualTableState(m);
-                      } else {
-                        onSelectMesa(m);
-                      }
+                      setFocusZone('TABLES');
+                      setFocusedTableIdx(mIdx);
+                      openMesaCard(m);
                     }
                   }}
                   className={`p-3.5 border-r border-b ${t.border} text-left flex flex-col justify-between min-h-[118px] cursor-pointer transition-colors ${
-                    precuenta
-                      ? `${t.surface} shadow-[inset_0_0_0_2px_#2563EB]`
-                      : ocupada
-                        ? isMine
-                          ? `${t.surface} shadow-[inset_0_0_0_2px_${t.isDark ? '#F4F4F6' : '#111111'}]`
-                          : `${t.panel} shadow-[inset_0_0_0_2px_#71717A]`
-                        : manualState === 'OCUPADA_PAGADA'
-                          ? `${t.surface} shadow-[inset_0_0_0_2px_#4F46E5]`
-                          : manualState === 'RESERVADA'
-                            ? `${t.surface} shadow-[inset_0_0_0_2px_#D97706]`
-                            : manualState === 'FUERA_SERVICIO'
-                              ? `${t.panel} opacity-75 shadow-[inset_0_0_0_2px_#71717A]`
-                              : t.surface
+                    isFocused
+                      ? `${t.surface} shadow-[inset_0_0_0_3px_#2563EB]`
+                      : precuenta
+                        ? `${t.surface} shadow-[inset_0_0_0_2px_#2563EB]`
+                        : ocupada
+                          ? isMine
+                            ? `${t.surface} shadow-[inset_0_0_0_2px_${t.isDark ? '#F4F4F6' : '#111111'}]`
+                            : `${t.panel} shadow-[inset_0_0_0_2px_#71717A]`
+                          : manualState === 'OCUPADA_PAGADA'
+                            ? `${t.surface} shadow-[inset_0_0_0_2px_#4F46E5]`
+                            : manualState === 'RESERVADA'
+                              ? `${t.surface} shadow-[inset_0_0_0_2px_#D97706]`
+                              : manualState === 'FUERA_SERVICIO'
+                                ? `${t.panel} opacity-75 shadow-[inset_0_0_0_2px_#71717A]`
+                                : t.surface
                   }`}
                 >
                   <div className="flex items-start justify-between gap-1.5">
