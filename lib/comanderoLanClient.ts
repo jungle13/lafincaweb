@@ -337,16 +337,33 @@ export function isLanCurrentlyIsolated(nowMs = Date.now()): boolean {
   return lanIsolatedUntilMs > nowMs;
 }
 
-export function markLanFailureForCircuitBreaker(hasCloudToken: boolean, nowMs = Date.now()): void {
+export function markLanFailureForCircuitBreaker(cloudReachable: boolean, nowMs = Date.now()): void {
   consecutiveLanFailures += 1;
-  if (hasCloudToken && consecutiveLanFailures >= 3) {
+  if (cloudReachable && consecutiveLanFailures >= 3) {
+    lanIsolatedUntilMs = nowMs + 25_000;
+  } else if (!cloudReachable) {
+    lanIsolatedUntilMs = 0;
+  }
+}
+
+function recordLanFailureOnly(): void {
+  consecutiveLanFailures += 1;
+}
+
+function isolateLanAfterConfirmedCloudFallback(nowMs = Date.now()): void {
+  if (consecutiveLanFailures >= 3) {
     lanIsolatedUntilMs = nowMs + 25_000;
   }
+}
+
+function clearLanIsolationWindowOnly(): void {
+  lanIsolatedUntilMs = 0;
 }
 
 export function resetLanIsolationState(): void {
   consecutiveLanFailures = 0;
   lanIsolatedUntilMs = 0;
+  lastAutoHealTs = 0;
 }
 
 function maybeTriggerSilentLanRecoveryProbe(cfg: ComanderoLanConfig): void {
@@ -374,8 +391,9 @@ export async function triggerLanAutoHeal(
   if (autoHealRunning) return null;
   autoHealRunning = true;
   try {
-    const parts = normalizeHostIp(cfg.hostIp).split('.');
-    const currentPrefix = parts.length === 4 ? `${parts[0]}.${parts[1]}.${parts[2]}` : '';
+    const cleanHost = normalizeHostIp(cfg.hostIp);
+    const parts = cleanHost.split('.').filter((p) => /^\d+$/.test(p));
+    const currentPrefix = parts.length >= 3 ? parts.slice(0, 3).join('.') : '';
     const prefixes = currentPrefix
       ? [currentPrefix, ...AUTO_HEAL_SUBNETS.filter((p) => p !== currentPrefix)]
       : AUTO_HEAL_SUBNETS;
@@ -518,6 +536,7 @@ export async function fetchComanderoStateSmart(
 
   // 1. Intentar LAN directa si tenemos IP y el router Wi-Fi no presenta AP Isolation activo
   const nowStart = Date.now();
+  let lanAttemptFailed = false;
   const skipLanForIsolation = hasCloudToken && isLanCurrentlyIsolated(nowStart);
   if (hasLanHost && !skipLanForIsolation) {
     const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
@@ -554,9 +573,11 @@ export async function fetchComanderoStateSmart(
           isLite: Boolean(options?.lite),
         };
       }
-      markLanFailureForCircuitBreaker(hasCloudToken);
+      lanAttemptFailed = true;
+      recordLanFailureOnly();
     } catch {
-      markLanFailureForCircuitBreaker(hasCloudToken);
+      lanAttemptFailed = true;
+      recordLanFailureOnly();
     }
   } else if (hasLanHost && hasCloudToken && lanIsolatedUntilMs > 0 && nowStart >= lanIsolatedUntilMs - 5000) {
     maybeTriggerSilentLanRecoveryProbe(cfg);
@@ -582,6 +603,9 @@ export async function fetchComanderoStateSmart(
         };
       }
       if (res.ok && data?.success) {
+        if (lanAttemptFailed) {
+          isolateLanAfterConfirmedCloudFallback();
+        }
         const normalized = normalizeStatePayload(data);
         const principalIp = data?.principalIpLocal ? normalizeHostIp(String(data.principalIpLocal)) : '';
         if (principalIp && principalIp !== cfg.hostIp) {
@@ -598,13 +622,16 @@ export async function fetchComanderoStateSmart(
           cajaPrincipalOnline: principalOnline,
         };
       }
+      // Si la nube también falla (sin internet), no congelar LAN
+      clearLanIsolationWindowOnly();
     } catch {
-      // Sin internet ni LAN
+      // Sin internet ni LAN: mantener lanIsolatedUntilMs = 0 para reintentar LAN de inmediato
+      clearLanIsolationWindowOnly();
     }
   }
 
   const now = Date.now();
-  if (hasLanHost && !hasCloudToken && consecutiveLanFailures >= 2 && now - lastAutoHealTs > 15000) {
+  if (hasLanHost && consecutiveLanFailures >= 2 && now - lastAutoHealTs > 15000) {
     lastAutoHealTs = now;
     void triggerLanAutoHeal(cfg, onIpAutoHealed);
   }
@@ -652,6 +679,7 @@ export async function sendComanderoOpSmart(
     ...payload,
   };
 
+  let lanOpFailed = false;
   const skipOpLan = hasCloudToken && isLanCurrentlyIsolated();
   if (hasLanHost && !skipOpLan) {
     const baseUrl = buildLanBaseUrl(cfg.hostIp, cfg.port);
@@ -665,21 +693,54 @@ export async function sendComanderoOpSmart(
         },
         hasCloudToken ? 2200 : 3500
       );
-      const data = await res.json().catch(() => ({}));
+      let hasValidJson = false;
+      let data: Record<string, unknown> = {};
+      try {
+        const parsed = await res.json();
+        if (parsed && typeof parsed === 'object') {
+          hasValidJson = true;
+          data = parsed as Record<string, unknown>;
+        }
+      } catch {
+        hasValidJson = false;
+      }
+
       if (res.ok && data?.success !== false) {
         resetLanIsolationState();
         return { success: true, ...data };
       }
-      if (!hasCloudToken) {
+
+      const isNotPrimaryError =
+        res.status === 421 || String(data?.code || '').toUpperCase() === 'NOT_PRIMARY_SERVER';
+      const isBusinessHttpStatus =
+        res.status === 400 ||
+        res.status === 401 ||
+        res.status === 403 ||
+        res.status === 404 ||
+        res.status === 409 ||
+        res.status === 422;
+
+      if (!isNotPrimaryError && (isBusinessHttpStatus || (hasValidJson && data?.success === false))) {
+        resetLanIsolationState();
         return {
           success: false,
-          code: data?.code,
-          error: data?.error || `Error HTTP ${res.status}`,
+          code: data?.code ? String(data.code) : undefined,
+          error: data?.error ? String(data.error) : `Error HTTP ${res.status}`,
         };
       }
-      markLanFailureForCircuitBreaker(hasCloudToken);
+
+      if (!hasCloudToken && !isNotPrimaryError) {
+        return {
+          success: false,
+          code: data?.code ? String(data.code) : undefined,
+          error: data?.error ? String(data.error) : `Error HTTP ${res.status}`,
+        };
+      }
+      lanOpFailed = true;
+      recordLanFailureOnly();
     } catch {
-      markLanFailureForCircuitBreaker(hasCloudToken);
+      lanOpFailed = true;
+      recordLanFailureOnly();
     }
   }
 
@@ -697,14 +758,19 @@ export async function sendComanderoOpSmart(
       );
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.success !== false) {
+        if (lanOpFailed) {
+          isolateLanAfterConfirmedCloudFallback();
+        }
         return { success: true, ...data };
       }
+      clearLanIsolationWindowOnly();
       return {
         success: false,
         code: data?.code,
         error: data?.error || `Error HTTP ${res.status}`,
       };
     } catch {
+      clearLanIsolationWindowOnly();
       return {
         success: false,
         code: 'WAITING_ESTABLISHMENT_WIFI',
@@ -732,6 +798,7 @@ export async function printComandaSmart(
 
   const jobKey = `cmd-${cfg.deviceId || 'term'}-${ordenId || 'test'}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const effectiveHostIp = options?.overrideHostIp || cfg.hostIp;
+  let lanPrintFailed = false;
   const skipPrintLan = Boolean(cfg.deviceToken) && isLanCurrentlyIsolated();
   if (effectiveHostIp && !skipPrintLan) {
     const baseUrl = buildLanBaseUrl(effectiveHostIp, cfg.port);
@@ -750,9 +817,11 @@ export async function printComandaSmart(
         resetLanIsolationState();
         return { success: true };
       }
-      markLanFailureForCircuitBreaker(Boolean(cfg.deviceToken));
+      lanPrintFailed = true;
+      recordLanFailureOnly();
     } catch {
-      markLanFailureForCircuitBreaker(Boolean(cfg.deviceToken));
+      lanPrintFailed = true;
+      recordLanFailureOnly();
     }
   }
 
@@ -782,9 +851,16 @@ export async function printComandaSmart(
         4500
       );
       const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.success) return { success: true };
+      if (res.ok && data?.success) {
+        if (lanPrintFailed) {
+          isolateLanAfterConfirmedCloudFallback();
+        }
+        return { success: true };
+      }
+      clearLanIsolationWindowOnly();
       return { success: false, error: data?.error || 'Error enviando comanda a impresora.' };
     } catch {
+      clearLanIsolationWindowOnly();
       return { success: false, error: 'Sin conexión para imprimir comanda.' };
     }
   }

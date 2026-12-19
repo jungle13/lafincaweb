@@ -5170,6 +5170,77 @@ fn is_allowed_lan_printer_target(target: &str) -> bool {
     }
 }
 
+const LAN_PRINT_DEDUP_TTL_SECS: u64 = 30;
+
+#[derive(Default)]
+struct PrintJobDedupCache {
+    entries: std::collections::HashMap<String, std::time::Instant>,
+}
+
+impl PrintJobDedupCache {
+    fn purge_expired(&mut self, now: std::time::Instant, ttl: std::time::Duration) {
+        self.entries.retain(|_, ts| now.saturating_duration_since(*ts) < ttl);
+    }
+
+    fn check_and_record(
+        &mut self,
+        raw_key: &str,
+        now: std::time::Instant,
+        ttl: std::time::Duration,
+    ) -> bool {
+        let key = raw_key.trim();
+        if key.is_empty() {
+            return false;
+        }
+        self.purge_expired(now, ttl);
+        if self.entries.contains_key(key) {
+            return true;
+        }
+        self.entries.insert(key.to_string(), now);
+        false
+    }
+
+    fn release(&mut self, raw_key: &str) {
+        let key = raw_key.trim();
+        if !key.is_empty() {
+            self.entries.remove(key);
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+fn lan_print_dedup_cache() -> &'static Mutex<PrintJobDedupCache> {
+    static CACHE: std::sync::OnceLock<Mutex<PrintJobDedupCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(PrintJobDedupCache::default()))
+}
+
+fn claim_lan_print_job_key(raw_key: &str) -> bool {
+    if raw_key.trim().is_empty() {
+        return false;
+    }
+    let Ok(mut guard) = lan_print_dedup_cache().lock() else {
+        return false;
+    };
+    guard.check_and_record(
+        raw_key,
+        std::time::Instant::now(),
+        std::time::Duration::from_secs(LAN_PRINT_DEDUP_TTL_SECS),
+    )
+}
+
+fn release_lan_print_job_key(raw_key: &str) {
+    if raw_key.trim().is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = lan_print_dedup_cache().lock() {
+        guard.release(raw_key);
+    }
+}
+
 fn decode_query_param(raw: &str) -> String {
     let plus_fixed = raw.replace('+', " ");
     let mut out: Vec<u8> = Vec::with_capacity(plus_fixed.len());
@@ -5452,10 +5523,21 @@ fn handle_lan_connection(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
+            let job_key = val
+                .get("job_key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if !is_allowed_lan_printer_target(&printer_ip) {
                 (
                     "403 Forbidden",
                     serde_json::json!({ "success": false, "error": "IP de impresora fuera de red local privada." }).to_string(),
+                )
+            } else if claim_lan_print_job_key(&job_key) {
+                (
+                    "200 OK",
+                    serde_json::json!({ "success": true, "deduplicated": true }).to_string(),
                 )
             } else {
                 match print_escpos_ticket(printer_ip, content) {
@@ -5463,10 +5545,13 @@ fn handle_lan_connection(
                         "200 OK",
                         serde_json::json!({ "success": true, "message": msg }).to_string(),
                     ),
-                    Err(err) => (
-                        "200 OK",
-                        serde_json::json!({ "success": false, "error": err }).to_string(),
-                    ),
+                    Err(err) => {
+                        release_lan_print_job_key(&job_key);
+                        (
+                            "200 OK",
+                            serde_json::json!({ "success": false, "error": err }).to_string(),
+                        )
+                    }
                 }
             }
         } else {
@@ -8292,5 +8377,36 @@ mod tests {
             .iter()
             .any(|e| e["tipo_alerta"].as_str() == Some("APERTURA_CAJON_SIN_VENTA")));
         assert!(root["flujoEfectivoDetallado"].as_array().unwrap().len() >= 4);
+    }
+
+    #[test]
+    fn lan_print_dedup_cache_handles_ttl_distinct_and_empty_keys() {
+        use std::time::{Duration, Instant};
+
+        let mut cache = PrintJobDedupCache::default();
+        let ttl = Duration::from_secs(30);
+        let t0 = Instant::now();
+
+        // Clave vacía o solo espacios nunca debe bloquearse
+        assert!(!cache.check_and_record("", t0, ttl));
+        assert!(!cache.check_and_record("   ", t0, ttl));
+        assert!(!cache.check_and_record("", t0 + Duration::from_secs(1), ttl));
+        assert_eq!(cache.len(), 0);
+
+        // Primera impresión con job_key válido se acepta; reintento dentro de 30s se deduplica
+        assert!(!cache.check_and_record("cmd-job-1", t0, ttl));
+        assert!(cache.check_and_record("cmd-job-1", t0 + Duration::from_secs(10), ttl));
+
+        // Clave distinta no se bloquea
+        assert!(!cache.check_and_record("cmd-job-2", t0 + Duration::from_secs(10), ttl));
+        assert!(cache.check_and_record("cmd-job-2", t0 + Duration::from_secs(20), ttl));
+
+        // Al insertar pasada la ventana de 30s, se purgan las expiradas y la clave vuelve a aceptarse
+        assert!(!cache.check_and_record("cmd-job-1", t0 + Duration::from_secs(31), ttl));
+        assert_eq!(cache.len(), 2); // cmd-job-2 expiró solo cuando pasen 40s, cmd-job-1 se renovó
+
+        // Tras release (por error de impresión), permite reintentar inmediatamente
+        cache.release("cmd-job-1");
+        assert!(!cache.check_and_record("cmd-job-1", t0 + Duration::from_secs(32), ttl));
     }
 }

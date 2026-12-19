@@ -143,6 +143,7 @@ interface ComanderoMyMovementsModalProps {
   deviceToken?: string;
   deviceId?: string;
   localOrdenesFallback?: PosOrden[];
+  preferLocalOnly?: boolean;
   onClose: () => void;
 }
 
@@ -154,6 +155,7 @@ export default function ComanderoMyMovementsModal({
   deviceToken = '',
   deviceId = '',
   localOrdenesFallback,
+  preferLocalOnly = false,
   onClose,
 }: ComanderoMyMovementsModalProps) {
   const [fecha, setFecha] = useState(() => getColombiaDateStr());
@@ -169,9 +171,34 @@ export default function ComanderoMyMovementsModal({
 
   const fetchMovements = useCallback(async () => {
     if (!isOpen || !waiterName) return;
-    setLoading(true);
     setError(null);
     setUsingLocalFallback(false);
+
+    const applyLocalSnapshot = () => {
+      const snap = buildLocalWaiterMovements(localOrdenesFallback || [], waiterName, fecha);
+      setOrdenes(snap.ordenes);
+      setTotalCobrado(snap.totalCobrado);
+      setTotalSinCobrar(snap.totalSinCobrar);
+      setCounts({
+        total: snap.cantidadTotal,
+        cobrados: snap.cantidadCobrados,
+        sinCobrar: snap.cantidadSinCobrar,
+        comandados: snap.cantidadComandados,
+        cancelados: snap.cantidadCancelados,
+      });
+      setUsingLocalFallback(true);
+      setError(null);
+    };
+
+    if (preferLocalOnly && Array.isArray(localOrdenesFallback)) {
+      applyLocalSnapshot();
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 2500) : null;
     try {
       const base = cloudUrl ? cloudUrl.replace(/\/+$/, '') : '';
       const url = `${base}/api/pos/mis-movimientos?fecha=${encodeURIComponent(fecha)}&usuario=${encodeURIComponent(waiterName)}`;
@@ -181,7 +208,11 @@ export default function ComanderoMyMovementsModal({
         headers['X-Eliana-Device-Token'] = deviceToken;
         headers['X-Eliana-Device-Id'] = deviceId;
       }
-      const res = await fetch(url, { headers, cache: 'no-store' });
+      const res = await fetch(url, {
+        headers,
+        cache: 'no-store',
+        signal: controller?.signal,
+      });
       const data = await res.json();
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || 'No se pudieron consultar tus movimientos.');
@@ -215,26 +246,15 @@ export default function ComanderoMyMovementsModal({
       });
     } catch (err: unknown) {
       if (Array.isArray(localOrdenesFallback)) {
-        const snap = buildLocalWaiterMovements(localOrdenesFallback, waiterName, fecha);
-        setOrdenes(snap.ordenes);
-        setTotalCobrado(snap.totalCobrado);
-        setTotalSinCobrar(snap.totalSinCobrar);
-        setCounts({
-          total: snap.cantidadTotal,
-          cobrados: snap.cantidadCobrados,
-          sinCobrar: snap.cantidadSinCobrar,
-          comandados: snap.cantidadComandados,
-          cancelados: snap.cantidadCancelados,
-        });
-        setUsingLocalFallback(true);
-        setError(null);
+        applyLocalSnapshot();
       } else {
         setError(err instanceof Error ? err.message : 'Error consultando movimientos');
       }
     } finally {
+      if (timeoutId) clearTimeout(timeoutId);
       setLoading(false);
     }
-  }, [isOpen, waiterName, fecha, cloudUrl, deviceToken, deviceId, localOrdenesFallback]);
+  }, [isOpen, waiterName, fecha, cloudUrl, deviceToken, deviceId, localOrdenesFallback, preferLocalOnly]);
 
   useEffect(() => {
     if (isOpen) void fetchMovements();

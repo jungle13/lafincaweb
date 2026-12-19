@@ -67,7 +67,7 @@ import {
   type ComposerGeneratedItemPayload,
   type PromotedGroupItemUpdate,
 } from '@/lib/posGroupComposerEngine';
-import { formatThermalTicket } from '@/lib/posHardwareBridge';
+import { formatPeripheralTestSlip, formatThermalTicket } from '@/lib/posHardwareBridge';
 import localManifestJson from '@/config/pos-release-manifest.json';
 import { compareSemver } from '@/lib/posUpdater';
 import type {
@@ -93,6 +93,7 @@ export default function ComanderoMobileApp() {
     return !cfg.boundCajaId || (!cfg.deviceToken && !cfg.hostIp);
   });
   const [transportMode, setTransportMode] = useState<ConnectionTransportMode>('WAITING_ESTABLISHMENT_WIFI');
+  const [lastCloudAttemptFailed, setLastCloudAttemptFailed] = useState(false);
   const [consecutiveMisses, setConsecutiveMisses] = useState(0);
   const [state, setState] = useState<ComanderoLanState>({
     mesas: [],
@@ -186,6 +187,9 @@ export default function ComanderoMobileApp() {
     const fetchStartedAtMs = Date.now();
     const res = await fetchComanderoStateSmart(lanConfig, handleIpAutoHealed, { lite: useLite });
     setTransportMode(res.transport);
+    if (res.transport === 'CLOUD_CONNECTED') {
+      setLastCloudAttemptFailed(false);
+    }
     if (res.unboundByAdmin) {
       const cleared: ComanderoLanConfig = {
         ...lanConfig,
@@ -344,20 +348,32 @@ export default function ComanderoMobileApp() {
   useEffect(() => {
     let active = true;
     const base = String(lanConfig.cloudUrl || 'https://lafincaweb.vercel.app').replace(/\/+$/, '');
-    fetch(`${base}/api/empresa`, { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
+    const fetchWithAbort = (url: string, timeoutMs = 3000): Promise<Response> => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      return fetch(url, { cache: 'no-store', signal: controller?.signal }).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+    };
+
+    fetchWithAbort(`${base}/api/empresa`, 3000)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('empresa_http_error'))))
       .then((d) => {
         if (!active || !d?.empresa) return;
+        setLastCloudAttemptFailed(false);
         const emp = saveCachedEmpresaConfig(d.empresa);
         syncEmpresaToPosConfig(emp);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setLastCloudAttemptFailed(true);
+      });
 
     const checkApkVersion = () => {
-      fetch(`${base}/api/pos/version`, { cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
+      fetchWithAbort(`${base}/api/pos/version`, 3000)
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error('version_http_error'))))
         .then((v) => {
           if (!active || !v?.appVersion) return;
+          setLastCloudAttemptFailed(false);
           const localVer = String((localManifestJson as { appVersion?: string }).appVersion || '0.0.0');
           if (compareSemver(String(v.appVersion), localVer) > 0) {
             setApkUpdateInfo({
@@ -368,7 +384,9 @@ export default function ComanderoMobileApp() {
             setApkUpdateInfo(null);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (active) setLastCloudAttemptFailed(true);
+        });
     };
     checkApkVersion();
     const verTimer = setInterval(checkApkVersion, 30 * 60 * 1000);
@@ -1594,12 +1612,35 @@ export default function ComanderoMobileApp() {
     if (!activeWaiter || testingPrint) return;
     setTestingPrint(true);
     try {
-      const res = await sendComanderoOpSmart(lanConfig, 'PROBAR_IMPRESION_TERMINAL', {
-        cajero_nombre: activeWaiter.nombre_cajero,
+      const currentCaja =
+        (state.cajasCatalogo || []).find((c) => c.id === lanConfig.boundCajaId) || null;
+      const resolvedCmdPrinter = resolvePrinterForAction({
+        purpose: 'COMANDA',
+        currentCaja,
+        cajasCatalogo: state.cajasCatalogo || [],
+        dispositivos: state.dispositivos || [],
+        fallbackConfig: DEFAULT_ELIANA_POS_CONFIG,
       });
+      const printerName = resolvedCmdPrinter.dispositivo?.nombre || 'Impresora de Comandas';
+      const printerAddr = resolvedCmdPrinter.direccion || '';
+      const testSlip = formatPeripheralTestSlip({
+        nombre: `${lanConfig.boundCajaNombre || 'Comandero'} -> ${printerName}`,
+        conexion: resolvedCmdPrinter.targetLanHost ? 'LAN_DIRECTA' : 'PUENTE_COMANDERO',
+        direccion: printerAddr || 'DEFAULT',
+        anchoMm: resolvedCmdPrinter.anchoPapel,
+      });
+      const res = await printComandaSmart(
+        lanConfig,
+        testSlip,
+        printerAddr,
+        'test',
+        'COCINA',
+        resolvedCmdPrinter.targetLanHost
+          ? { overrideHostIp: resolvedCmdPrinter.targetLanHost }
+          : undefined
+      );
       if (res.success) {
-        const pName = String(res.printerName || 'Impresora de Comandas');
-        notify('ok', `Ticket de prueba enviado a ${pName}.`);
+        notify('ok', `Ticket de prueba enviado a ${printerName}.`);
       } else {
         notify('err', res.error || 'No se pudo enviar la prueba de impresión.');
       }
@@ -1969,6 +2010,10 @@ export default function ComanderoMobileApp() {
           deviceToken={lanConfig.deviceToken}
           deviceId={lanConfig.deviceId}
           localOrdenesFallback={state.ordenes}
+          preferLocalOnly={
+            (typeof navigator !== 'undefined' && !navigator.onLine) ||
+            (transportMode === 'LAN_CONNECTED' && lastCloudAttemptFailed)
+          }
           onClose={() => setShowMyMovements(false)}
         />
       )}
