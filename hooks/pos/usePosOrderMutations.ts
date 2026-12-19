@@ -2049,7 +2049,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       setBusyAction(true);
       setMandatoryWaitLabel('Registrando cobro atómico y liberando mesa...');
       try {
-        await executePosAction('FACTURAR_ORDEN', {
+        const res = await executePosAction('FACTURAR_ORDEN', {
           orden_id: resolvedOrdenId,
           metodo_pago: payload.metodo_pago,
           pago_efectivo: payload.pago_efectivo,
@@ -2068,10 +2068,13 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           motivo_ocupacion_post_pago: payload.motivo_ocupacion_post_pago,
         });
 
+        const returnedOrden = res?.orden as PosOrden | undefined;
+        const finalConsecutivo = returnedOrden?.consecutivo || ordenActiva.consecutivo;
+
         const ticketData: ThermalTicketData = {
           titulo: isConsumo ? 'VALE DE CONSUMO INTERNO' : 'FACTURA DE VENTA POS',
           subtitulo: isConsumo ? `SIN COBRO EN CAJA (${payload.area_consumo})` : undefined,
-          consecutivo: ordenActiva.consecutivo,
+          consecutivo: finalConsecutivo,
           fecha: new Date().toLocaleString('es-CO'),
           caja: cajaNombre,
           cajero: cajeroNombre,
@@ -2112,7 +2115,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
             total: totalFinal,
             pagoCon: payload.efectivo_recibido || totalFinal,
             cambio: cambioEntregado,
-            consecutivo: ordenActiva.consecutivo,
+            consecutivo: finalConsecutivo,
             ticketData,
           };
           setLastPayment(memory);
@@ -2124,7 +2127,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         }
 
         const closedOrderId = ordenActiva.id;
-        const closedConsecutivo = ordenActiva.consecutivo;
+        const closedConsecutivo = finalConsecutivo;
         const snapshotOrdenForTables = ordenActiva;
         setShowCobroModal(false);
         activeOrdenIdSyncRef.current = null;
@@ -2132,7 +2135,13 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         setOrdenes((prev) =>
           prev.map((o) =>
             o.id === closedOrderId
-              ? { ...o, estado: 'FACTURADA', metodo_pago: payload.metodo_pago, gran_total: totalFinal }
+              ? {
+                  ...o,
+                  consecutivo: finalConsecutivo,
+                  estado: 'FACTURADA',
+                  metodo_pago: payload.metodo_pago,
+                  gran_total: totalFinal,
+                }
               : o
           )
         );
@@ -2741,7 +2750,11 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       enqueueOrderMutation(null, async () => {
         try {
           const realItemId = optimisticItemIdMapRef.current[itemId] || itemId;
+          const resolvedOrdenId = targetOrdenId
+            ? optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId
+            : undefined;
           await executePosAction('ACTUALIZAR_NOTA_ITEM', {
+            orden_id: resolvedOrdenId,
             item_id: realItemId,
             notas_comanda: nextNoteForServer,
           });
