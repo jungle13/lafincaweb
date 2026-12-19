@@ -64,9 +64,12 @@ import {
   lanAckPendingOps,
   lanGetIdMap,
   lanGetPendingOps,
+  lanGetQuarantinedOps,
   lanGetState,
   lanMergeIdMap,
   lanPostAction,
+  lanQuarantinePendingOp,
+  lanRetryQuarantinedOps,
   lanSyncSnapshot,
   lanWaitChange,
   minimizeDesktopApp,
@@ -301,7 +304,7 @@ export default function PosAppShell({
   const fallbackUser = user?.name || user?.username || 'Cajero Principal';
   const canEditProducts = user?.role !== 'OPERATIVO_POS';
 
-  const failedLanOpRetriesRef = useRef<Map<string, number>>(new Map());
+  const failedLanOpRetriesRef = useRef<Map<string, { count: number; nextRetryAt: number }>>(new Map());
   const fetchPosInFlightRef = useRef(false);
   const inFlightPosMutationsRef = useRef(0);
   const debouncedPosSyncRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -331,6 +334,8 @@ export default function PosAppShell({
   const [lanConnected, setLanConnected] = useState(false);
   const [syncingProgress, setSyncingProgress] = useState<{ current: number; total: number } | null>(null);
   const [pendingLanCount, setPendingLanCount] = useState(0);
+  const [quarantinedOpsCount, setQuarantinedOpsCount] = useState(0);
+  const [oldestPendingAgeHours, setOldestPendingAgeHours] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState(false);
 
@@ -1181,6 +1186,30 @@ export default function PosAppShell({
     // Solo la Caja Principal drena la cola LAN hacia Supabase para evitar duplicados multi-caja
     const isPrincipal = posConfig.rolTerminal === 'PRINCIPAL';
     const lanOps = isPrincipal ? await lanGetPendingOps(effectiveLanHost) : [];
+    if (isPrincipal) {
+      const qInfo = await lanGetQuarantinedOps(effectiveLanHost);
+      setQuarantinedOpsCount(qInfo.count);
+    }
+    const nowMs = Date.now();
+    let maxAgeHrs = 0;
+    for (const op of lanOps) {
+      const rawTs = (op.queuedAt as string) || (op.client_created_at as string) || '';
+      const parsedTs = rawTs ? Date.parse(rawTs) : NaN;
+      if (Number.isFinite(parsedTs)) {
+        maxAgeHrs = Math.max(maxAgeHrs, (nowMs - parsedTs) / (1000 * 60 * 60));
+      }
+    }
+    for (const op of offlineQueue) {
+      const rawTs =
+        (op as { queuedAt?: string; createdAt?: string }).queuedAt ||
+        (op as { createdAt?: string }).createdAt ||
+        (typeof op.payload?.client_created_at === 'string' ? op.payload.client_created_at : '');
+      const parsedTs = rawTs ? Date.parse(rawTs) : NaN;
+      if (Number.isFinite(parsedTs)) {
+        maxAgeHrs = Math.max(maxAgeHrs, (nowMs - parsedTs) / (1000 * 60 * 60));
+      }
+    }
+    setOldestPendingAgeHours(maxAgeHrs);
     const totalOps = lanOps.length + offlineQueue.length;
 
     if (totalOps > 0) {
@@ -1204,7 +1233,18 @@ export default function PosAppShell({
       const chunkSize = 25;
       for (let offset = 0; offset < lanOps.length; offset += chunkSize) {
         const chunk = lanOps.slice(offset, offset + chunkSize);
-        const preparedChunk = chunk.map((rawOp) => {
+        const readyChunk = chunk.filter((rawOp) => {
+          const opId = typeof rawOp.op_id === 'string' ? rawOp.op_id : '';
+          if (!opId) return true;
+          const retryMeta = failedLanOpRetriesRef.current.get(opId);
+          return !retryMeta || Date.now() >= retryMeta.nextRetryAt;
+        });
+        if (readyChunk.length === 0) {
+          processed += chunk.length;
+          setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
+          continue;
+        }
+        const preparedChunk = readyChunk.map((rawOp) => {
           const payload = { ...rawOp };
           const tempOrdenId = typeof payload.temp_orden_id === 'string' ? payload.temp_orden_id : '';
           const tempSesionId = typeof payload.temp_sesion_id === 'string' ? payload.temp_sesion_id : '';
@@ -1231,36 +1271,52 @@ export default function PosAppShell({
           if (batchRes.ok && batchData?.success) {
             const batchAcked = Array.isArray(batchData.ackedOpIds) ? (batchData.ackedOpIds as string[]) : [];
             for (const aid of batchAcked) {
-              if (aid) ackedIds.push(aid);
+              if (aid) {
+                ackedIds.push(aid);
+                failedLanOpRetriesRef.current.delete(aid);
+              }
             }
+            const skippedSet = new Set<string>(
+              Array.isArray(batchData.skippedOps)
+                ? (batchData.skippedOps as Array<{ op_id?: string }>)
+                    .map((s) => (typeof s?.op_id === 'string' ? s.op_id : ''))
+                    .filter(Boolean)
+                : []
+            );
             if (Array.isArray(batchData.failedOps)) {
-              const deadLetters: Array<{ op_id: string; status: number; error?: string; at: string }> = [];
-              for (const fop of batchData.failedOps as Array<{ op_id?: string; status?: number; error?: string }>) {
+              for (const fop of batchData.failedOps as Array<{ op_id?: string; status?: number; error?: string; skipped?: boolean }>) {
                 const opId = typeof fop?.op_id === 'string' ? fop.op_id : '';
                 const status = typeof fop?.status === 'number' ? fop.status : 0;
-                if (opId && status >= 400 && status < 500) {
-                  const nextTries = (failedLanOpRetriesRef.current.get(opId) ?? 0) + 1;
-                  failedLanOpRetriesRef.current.set(opId, nextTries);
-                  if (nextTries >= 3) {
-                    ackedIds.push(opId);
-                    failedLanOpRetriesRef.current.delete(opId);
-                    deadLetters.push({
+                // Nunca contar como fallo ni cuarentenar ops omitidas por freno de dependencia o errores de red/5xx
+                if (!opId || fop?.skipped || skippedSet.has(opId)) continue;
+                if (status >= 400 && status < 500) {
+                  const prev = failedLanOpRetriesRef.current.get(opId);
+                  const nextTries = (prev?.count ?? 0) + 1;
+                  if (nextTries >= 5) {
+                    const qRes = await lanQuarantinePendingOp(effectiveLanHost, {
                       op_id: opId,
-                      status,
-                      error: fop?.error,
-                      at: new Date().toISOString(),
+                      reason: fop?.error || `HTTP ${status}`,
+                      http_status: status,
+                    });
+                    if (qRes.success) {
+                      failedLanOpRetriesRef.current.delete(opId);
+                      if (typeof qRes.quarantinedCount === 'number') {
+                        setQuarantinedOpsCount(qRes.quarantinedCount);
+                      } else {
+                        setQuarantinedOpsCount((c) => c + 1);
+                      }
+                      notify(
+                        'err',
+                        `Operación ${opId} enviada a cuarentena SQLite tras 5 intentos (sin pérdida de datos).`
+                      );
+                    }
+                  } else {
+                    const backoffMs = Math.min(60000, 4000 * Math.pow(2, nextTries - 1));
+                    failedLanOpRetriesRef.current.set(opId, {
+                      count: nextTries,
+                      nextRetryAt: Date.now() + backoffMs,
                     });
                   }
-                }
-              }
-              if (deadLetters.length > 0) {
-                try {
-                  const prevRaw = localStorage.getItem('eliana_pos_dead_letter_v1');
-                  const prevArr = prevRaw ? (JSON.parse(prevRaw) as unknown[]) : [];
-                  const merged = [...(Array.isArray(prevArr) ? prevArr : []), ...deadLetters].slice(-100);
-                  localStorage.setItem('eliana_pos_dead_letter_v1', JSON.stringify(merged));
-                } catch {
-                  // ignore storage errors
                 }
               }
             }
@@ -3727,6 +3783,52 @@ export default function PosAppShell({
           </div>
         )}
       </header>
+
+      {(quarantinedOpsCount > 0 || oldestPendingAgeHours >= 24) && !isLanHostedWeb && (
+        <div
+          className={`shrink-0 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs border-b ${
+            quarantinedOpsCount > 0
+              ? 'bg-red-50 text-red-900 border-red-200'
+              : 'bg-amber-50 text-amber-900 border-amber-200'
+          }`}
+        >
+          <span className="font-semibold">
+            {quarantinedOpsCount > 0
+              ? `${quarantinedOpsCount} operación(es) en cuarentena SQLite (payload preservado, requiere revisión).`
+              : `Aviso: la operación pendiente más antigua lleva más de ${Math.floor(oldestPendingAgeHours)} horas sin sincronizar.`}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {quarantinedOpsCount > 0 && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await lanRetryQuarantinedOps(effectiveLanHost);
+                  if (res.success) {
+                    setQuarantinedOpsCount(res.quarantinedCount ?? 0);
+                    setPendingLanCount(res.pendingCount ?? 0);
+                    notify('ok', `Reincorporadas ${res.requeuedCount ?? 0} operación(es) para reintento.`);
+                    void syncBidirectionalWithCloud();
+                  }
+                }}
+                className="px-2.5 py-1 rounded border border-red-300 bg-white text-red-800 font-bold hover:bg-red-100 cursor-pointer"
+              >
+                Reintentar cuarentena
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                void exportLocalBackupNow()
+                  .then(() => notify('ok', 'Respaldo local .db/.csv exportado.'))
+                  .catch(() => notify('err', 'No se pudo exportar respaldo local.'));
+              }}
+              className="px-2.5 py-1 rounded border border-amber-300 bg-white text-amber-900 font-bold hover:bg-amber-100 cursor-pointer"
+            >
+              Exportar respaldo .db/.csv
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ==================== F1: VENTAS (Keep-Alive DOM 0ms) ==================== */}
       <div className={activeTab === 'VENTAS' ? 'flex-1 flex flex-col min-h-0 overflow-hidden' : 'hidden'}>

@@ -122,6 +122,10 @@ impl LocalPosDb {
         )
         .map_err(|e| format!("Error inicializando esquema SQLite local: {}", e))?;
 
+        // Migraciones idempotentes de columnas de cuarentena (cero-pérdida de payload)
+        let _ = conn.execute("ALTER TABLE sync_outbox ADD COLUMN quarantined_at_ms INTEGER", []);
+        let _ = conn.execute("ALTER TABLE sync_outbox ADD COLUMN quarantine_http_status INTEGER", []);
+
         Ok(Self {
             db_path,
             conn: Arc::new(Mutex::new(conn)),
@@ -286,6 +290,174 @@ impl LocalPosDb {
             }
         }
         let _ = tx.commit();
+    }
+
+    pub fn quarantine_outbox_op(
+        &self,
+        op_id: &str,
+        fallback_payload_json: Option<&str>,
+        reason: &str,
+        http_status: Option<i64>,
+    ) -> bool {
+        let clean_id = op_id.trim();
+        if clean_id.is_empty() {
+            return false;
+        }
+        let ts = now_ms();
+        let Ok(mut guard) = self.conn.lock() else {
+            return false;
+        };
+        let Ok(tx) = guard.transaction() else {
+            return false;
+        };
+        let updated = tx
+            .execute(
+                "UPDATE sync_outbox
+                 SET status = 'QUARANTINE',
+                     last_error = ?2,
+                     quarantined_at_ms = ?3,
+                     quarantine_http_status = ?4,
+                     retries = retries + 1
+                 WHERE op_id = ?1",
+                params![clean_id, reason, ts, http_status],
+            )
+            .unwrap_or(0);
+        if updated == 0 {
+            if let Some(raw_payload) = fallback_payload_json {
+                let parsed = serde_json::from_str::<serde_json::Value>(raw_payload).ok();
+                let action = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("action"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("UNKNOWN")
+                    .to_string();
+                let idemp = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("idempotency_key"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("quarantine:{}", clean_id));
+                let _ = tx.execute(
+                    "INSERT INTO sync_outbox (
+                        op_id, idempotency_key, action, payload_json, status, retries,
+                        next_retry_ms, last_error, created_at_ms, quarantined_at_ms, quarantine_http_status
+                     ) VALUES (?1, ?2, ?3, ?4, 'QUARANTINE', 1, 0, ?5, ?6, ?6, ?7)
+                     ON CONFLICT(op_id) DO UPDATE SET
+                        status = 'QUARANTINE',
+                        last_error = excluded.last_error,
+                        quarantined_at_ms = excluded.quarantined_at_ms,
+                        quarantine_http_status = excluded.quarantine_http_status",
+                    params![clean_id, idemp, action, raw_payload, reason, ts, http_status],
+                );
+            } else {
+                return false;
+            }
+        }
+        tx.commit().is_ok()
+    }
+
+    pub fn get_quarantined_ops(&self) -> Vec<serde_json::Value> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT op_id, action, payload_json, last_error, quarantined_at_ms,
+                    quarantine_http_status, retries, created_at_ms
+             FROM sync_outbox
+             WHERE status = 'QUARANTINE'
+             ORDER BY seq ASC",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |row| {
+            let op_id: String = row.get(0)?;
+            let action: String = row.get(1)?;
+            let payload_json: String = row.get(2)?;
+            let reason: Option<String> = row.get(3).ok();
+            let quarantined_at_ms: Option<i64> = row.get(4).ok();
+            let http_status: Option<i64> = row.get(5).ok();
+            let retries: i64 = row.get(6).unwrap_or(0);
+            let created_at_ms: i64 = row.get(7).unwrap_or(0);
+            let payload_val: serde_json::Value = serde_json::from_str(&payload_json)
+                .unwrap_or_else(|_| serde_json::json!({ "raw": payload_json }));
+            Ok(serde_json::json!({
+                "op_id": op_id,
+                "action": action,
+                "payload": payload_val,
+                "reason": reason.unwrap_or_default(),
+                "http_status": http_status,
+                "quarantined_at_ms": quarantined_at_ms.unwrap_or(0),
+                "retries": retries,
+                "created_at_ms": created_at_ms,
+            }))
+        });
+        match rows {
+            Ok(iter) => iter.flatten().collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn retry_quarantined_ops(&self, op_id: Option<&str>) -> Vec<serde_json::Value> {
+        let Ok(mut guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(tx) = guard.transaction() else {
+            return Vec::new();
+        };
+        let mut restored: Vec<(String, String)> = Vec::new();
+        if let Some(target_id) = op_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Ok(mut stmt) = tx.prepare(
+                "SELECT op_id, payload_json FROM sync_outbox
+                 WHERE status = 'QUARANTINE' AND op_id = ?1
+                 ORDER BY seq ASC",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![target_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                }) {
+                    for r in rows.flatten() {
+                        restored.push(r);
+                    }
+                }
+            }
+            if !restored.is_empty() {
+                let _ = tx.execute(
+                    "UPDATE sync_outbox
+                     SET status = 'PENDING', next_retry_ms = 0, quarantined_at_ms = NULL
+                     WHERE status = 'QUARANTINE' AND op_id = ?1",
+                    params![target_id],
+                );
+            }
+        } else {
+            if let Ok(mut stmt) = tx.prepare(
+                "SELECT op_id, payload_json FROM sync_outbox
+                 WHERE status = 'QUARANTINE'
+                 ORDER BY seq ASC",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                }) {
+                    for r in rows.flatten() {
+                        restored.push(r);
+                    }
+                }
+            }
+            if !restored.is_empty() {
+                let _ = tx.execute(
+                    "UPDATE sync_outbox
+                     SET status = 'PENDING', next_retry_ms = 0, quarantined_at_ms = NULL
+                     WHERE status = 'QUARANTINE'",
+                    [],
+                );
+            }
+        }
+        if tx.commit().is_err() {
+            return Vec::new();
+        }
+        restored
+            .into_iter()
+            .filter_map(|(_, raw)| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .collect()
     }
 
     pub fn get_status(&self) -> LocalDbStatus {
@@ -488,6 +660,60 @@ mod tests {
             assert_eq!(db2.next_persistent_seq("off_op_seq"), 4);
             assert_eq!(db2.next_persistent_seq("off_op_seq"), 5);
             assert_eq!(db2.next_persistent_seq("rc_off_seq"), 2);
+        }
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_quarantine_persist_reopen_and_retry_without_payload_loss() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_sqlite_quarantine_test_{}_{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = fs::remove_dir_all(&base_dir);
+        let db_path = base_dir.join("eliana_pos_local.db");
+
+        let original_payload = serde_json::json!({
+            "op_id": "op-q-1",
+            "idempotency_key": "idemp-q-1",
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "22222222-2222-4222-8222-222222222222",
+            "consecutivo_offline": "OFF-C1-261219-0007",
+            "gran_total": 45000,
+            "observaciones": "Sin cebolla"
+        })
+        .to_string();
+
+        {
+            let db = LocalPosDb::open(db_path.clone()).expect("open sqlite 1");
+            db.enqueue_outbox("op-q-1", "idemp-q-1", "FACTURAR_ORDEN", &original_payload);
+            assert_eq!(db.get_status().pending_outbox_count, 1);
+
+            let ok = db.quarantine_outbox_op("op-q-1", None, "HTTP 400: Error de prueba", Some(400));
+            assert!(ok);
+            assert_eq!(db.get_status().pending_outbox_count, 0);
+        }
+
+        // Reabrir DB desde disco (simula reinicio de Windows)
+        {
+            let db2 = LocalPosDb::open(db_path.clone()).expect("open sqlite 2");
+            assert_eq!(db2.get_status().pending_outbox_count, 0);
+            let q = db2.get_quarantined_ops();
+            assert_eq!(q.len(), 1);
+            assert_eq!(q[0]["op_id"], "op-q-1");
+            assert_eq!(q[0]["http_status"], 400);
+            assert_eq!(q[0]["payload"]["consecutivo_offline"], "OFF-C1-261219-0007");
+            assert_eq!(q[0]["payload"]["observaciones"], "Sin cebolla");
+            assert_eq!(q[0]["payload"]["gran_total"], 45000);
+
+            let restored = db2.retry_quarantined_ops(Some("op-q-1"));
+            assert_eq!(restored.len(), 1);
+            assert_eq!(restored[0]["op_id"], "op-q-1");
+            assert_eq!(restored[0]["gran_total"], 45000);
+            assert_eq!(db2.get_quarantined_ops().len(), 0);
+            assert_eq!(db2.get_status().pending_outbox_count, 1);
         }
 
         let _ = fs::remove_dir_all(&base_dir);

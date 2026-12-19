@@ -1,6 +1,6 @@
 # PROJECT_CONTEXT — ELIANA POS / La Finca (Mapa Vivo)
 
-> **Última actualización:** 2026-12-18 (F2 `WP-09`)
+> **Última actualización:** 2026-12-19 (Offline-First LAN `WP-OFF-01..07`)
 > **Propósito:** Índice canónico de arquitectura, rutas, esquema SQL y reglas de negocio vigentes en el repositorio para evitar escaneos globales y retrabajos.
 
 ---
@@ -49,8 +49,8 @@
 - **CRM, Ventas e Informes:** `app/crm/page.tsx`, `app/api/crm/route.ts`, `components/pos/PosCrmOrdersModule.tsx`, `app/ventas/page.tsx`, `services/ventasService.ts`, `app/informes/page.tsx`, `components/informes/ReportsStudioView.tsx`.
 
 ### 2.7 Puente Local, Impresión ESC/POS y Hardware (Tauri 2.0 / Rust)
-- **Backend Rust:** `src-tauri/src/main.rs` (servidor HTTP LAN en puerto `:4545`, `LanStore` en RAM + disco, long-polling por `lanVersion`, proxy HTTP nativo, lectura serial `read_scale_weight`, bloqueo de cierre con `OpenShiftState`, auto-updater), `src-tauri/src/winspool_native.rs` (enrutador dual TCP raw `:9100` y Windows Spooler `usb:`/`win:`/`spool:` con codificación `CP850` y pulso RJ11 multipin), `src-tauri/src/local_db.rs` (SQLite `LocalPosDb`: `kv_snapshot`, `local_ordenes`, `local_sesiones_caja`, `local_movimientos_caja`, exportación de backups `.db`/`.csv`).
-- **Puente Frontend:** `lib/posHardwareBridge.ts`, `lib/posPeripheralManager.ts`, `lib/thermal58Layout.ts`, `lib/terminalIdentity.ts`.
+- **Backend Rust:** `src-tauri/src/main.rs` (servidor HTTP LAN en puerto `:4545`, identidad persistida en `lan_node_config.json`, `LanStore` en RAM + disco con deduplicación `/lan/print`, cuarentena cero-pérdida `GET /lan/pending/quarantine` + `POST /lan/pending/quarantine` + `POST /lan/pending/retry-quarantine`, long-polling por `lanVersion`, proxy HTTP nativo, lectura serial `read_scale_weight`, bloqueo de cierre con `OpenShiftState`, auto-updater), `src-tauri/src/winspool_native.rs` (enrutador dual TCP raw `:9100` y Windows Spooler `usb:`/`win:`/`spool:` con codificación `CP850` y pulso RJ11 multipin), `src-tauri/src/local_db.rs` (SQLite `LocalPosDb`: `kv_snapshot`, `local_ordenes`, `local_sesiones_caja`, `local_movimientos_caja`, `sync_outbox` con `status = 'QUARANTINE'`, `local_counters` para secuencias monótonas `OFF-...`/`RC-OFF-...`, exportación de backups `.db`/`.csv`).
+- **Puente Frontend:** `lib/posHardwareBridge.ts` (incluye `lanQuarantinePendingOp`, `lanGetQuarantinedOps`, `lanRetryQuarantinedOps`), `lib/posPeripheralManager.ts`, `lib/thermal58Layout.ts`, `lib/terminalIdentity.ts`.
 
 ---
 
@@ -120,3 +120,8 @@
 - **Fórmula Canónica de Arqueo (PostgreSQL):**
   `efectivo_esperado = round_cop_50(MAX(0, efectivo_inicial + ventas_efectivo + abonos_credito_efectivo + entradas_efectivo - salidas_caja_menor - devoluciones_efectivo))`.
   Si `ABS(efectivo_contado - efectivo_esperado) > 2000`, el RPC inserta automáticamente alerta `DESCUADRE_ARQUEO_CIEGO` (`ALTO`, o `CRITICO` si `>= 20000`) en `pos_auditoria_eventos`.
+
+### 4.6 Operación Offline-First LAN (`:4545`) y Reconciliación ACID (`WP-OFF-01..07`)
+- **Identidad y Secuencias Persistentes:** `lan_node_config.json` preserva `rolTerminal` (`PRINCIPAL`/`SECUNDARIA`) e `ipCajaPrincipal`; `local_counters` en SQLite genera consecutivos monótonos `OFF-{CAJA}-{AAMMDD}-{SEQ}` y `RC-OFF-{AAMMDD}-{SEQ}` sin reiniciarse tras reboot.
+- **Push-Before-Pull y Trazabilidad:** `PosAppShell.tsx` drena la cola local antes de aplicar snapshots de la nube. `SYNC_OUTBOX_BATCH` en `app/api/pos/route.ts` remapea `temp_sesion_id`/`sesion_id` y `orden_id`, preserva fecha contable `D1` al reconectar en `D2`, deduplica `ABRIR_TURNO_CAJA` (UUID v4) y `ENTRADA` F7 (`idempotency_key`), y anexa `[REF-OFFLINE: ...]` de forma idempotente en `pos_ordenes.observaciones`.
+- **Freno de Dependencia y Cuarentena Cero-Pérdida:** Si una operación falla en un lote, las dependientes de la misma orden/sesión se omiten (`skippedOps`) sin contar fallo `4xx`. Tras 5 rechazos `4xx` con backoff, la op se mueve a `sync_outbox.status = 'QUARANTINE'` (`/lan/pending/quarantine`) sin perder payload, con banner en UI para reintentar o exportar `.db`/`.csv` y alerta preventiva tras `24h`.

@@ -1108,6 +1108,8 @@ export async function POST(request: NextRequest) {
       const rawPass = String(body.password || body.password_caja || body.password_pin || '').trim();
       const rawUser = String(body.cashier_username || body.username || body.usuario_username || '').trim();
       const cashierPass = String(body.cashier_password || '').trim();
+      const rawSesionId = String(body.sesion_id || '').trim();
+      const isValidUuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(rawSesionId);
 
       // Resolver caja desde pos_cajas (por caja_id, device_id o nombre)
       let targetCajaRow: any = null;
@@ -1120,6 +1122,23 @@ export async function POST(request: NextRequest) {
       } else if (cajaNombre) {
         const { data } = await supabase.from('pos_cajas').select('*').ilike('nombre', cajaNombre).eq('activa', true).maybeSingle();
         targetCajaRow = data;
+      }
+
+      // Idempotencia pura por sesion_id UUID v4
+      if (isValidUuidV4) {
+        const { data: existingSesion } = await supabase
+          .from('libro_caja_sesiones')
+          .select('*')
+          .eq('id', rawSesionId)
+          .maybeSingle();
+        if (existingSesion) {
+          return NextResponse.json({
+            success: true,
+            deduplicated: true,
+            sesion: existingSesion,
+            caja: targetCajaRow,
+          });
+        }
       }
 
       const effectiveCajaNombre = targetCajaRow?.nombre || cajaNombre;
@@ -1249,6 +1268,52 @@ export async function POST(request: NextRequest) {
           cargo: resolvedCargo,
           permissions: resolvedPermissions,
         });
+      } else if (isAlreadyBoundToThisDevice && (rawUser || String(body.cajero_nombre || '').trim())) {
+        // Modo drenaje outbox respaldado por device_id vinculado a la caja + usuario válido en libro_caja_usuarios
+        const lookupUsername = rawUser || '';
+        const lookupNombre = String(body.cajero_nombre || '').trim();
+        let dbUser: any = null;
+        if (lookupUsername) {
+          const { data: byUser } = await supabase
+            .from('libro_caja_usuarios')
+            .select('*')
+            .ilike('username', lookupUsername)
+            .eq('activo', true)
+            .limit(1);
+          dbUser = byUser?.[0] || null;
+        }
+        if (!dbUser && lookupNombre) {
+          const { data: byName } = await supabase
+            .from('libro_caja_usuarios')
+            .select('*')
+            .ilike('nombre_cajero', lookupNombre)
+            .eq('activo', true)
+            .limit(1);
+          dbUser = byName?.[0] || null;
+        }
+        if (!dbUser) {
+          return NextResponse.json(
+            { success: false, error: 'Usuario del turno offline no encontrado o inactivo.' },
+            { status: 403 }
+          );
+        }
+        const cargoName = String(dbUser.cargo_area || 'Servicio').trim();
+        const { data: cargosData } = await supabase.from('pos_cargos').select('*');
+        const cargoRec = (cargosData || []).find(
+          (c: any) => String(c.nombre || '').trim().toLowerCase() === cargoName.toLowerCase()
+        ) as Partial<CargoPermissions> | undefined;
+        const perms = resolveEffectivePermissions({
+          username: dbUser.username,
+          role: dbUser.rol_sistema,
+          cargoArea: cargoName,
+          cargoRecord: cargoRec,
+          override: (dbUser.permisos_override as Partial<CargoPermissions> | null) || null,
+        });
+        resolvedCajeroNombre = dbUser.nombre_cajero || dbUser.username;
+        resolvedUsername = String(dbUser.username).trim().toLowerCase();
+        resolvedRole = normalizeSystemRole(dbUser.rol_sistema || dbUser.rol, resolvedUsername);
+        resolvedCargo = cargoName;
+        resolvedPermissions = perms;
       } else if (targetCajaRow && reqSession) {
         const sessionPerms = resolveEffectivePermissions({
           username: reqSession.username,
@@ -1287,18 +1352,23 @@ export async function POST(request: NextRequest) {
 
       const nextTurno = Number(prevSesiones?.[0]?.numero_turno || 0) + 1;
 
+      const insertSesionPayload: Record<string, unknown> = {
+        fecha: body.fecha || todayStr,
+        caja_nombre: effectiveCajaNombre,
+        cajero_nombre: resolvedCajeroNombre.toUpperCase(),
+        usuario_username: resolvedUsername,
+        efectivo_inicial: efectivoInicial,
+        estado: 'ABIERTA',
+        numero_turno: nextTurno,
+        hora_apertura: body.hora_apertura || new Date().toISOString(),
+      };
+      if (isValidUuidV4) {
+        insertSesionPayload.id = rawSesionId;
+      }
+
       const { data: sesion, error } = await supabase
         .from('libro_caja_sesiones')
-        .insert({
-          fecha: todayStr,
-          caja_nombre: effectiveCajaNombre,
-          cajero_nombre: resolvedCajeroNombre.toUpperCase(),
-          usuario_username: resolvedUsername,
-          efectivo_inicial: efectivoInicial,
-          estado: 'ABIERTA',
-          numero_turno: nextTurno,
-          hora_apertura: new Date().toISOString(),
-        })
+        .insert(insertSesionPayload)
         .select('*')
         .single();
 
@@ -1880,9 +1950,26 @@ export async function POST(request: NextRequest) {
       if (rpcErr) throw rpcErr;
 
       if (body.orden_id) {
+        const consecutivoOffline =
+          typeof body.consecutivo_offline === 'string' ? body.consecutivo_offline.trim() : '';
+        const refTag = consecutivoOffline ? `[REF-OFFLINE: ${consecutivoOffline}]` : '';
+        const ordUpdatePayload: Record<string, unknown> = {
+          bloqueada_cobro_por: null,
+          bloqueada_cobro_hasta: null,
+        };
+        if (refTag) {
+          const prevObs = String(rpcRes?.orden?.observaciones || '').trim();
+          if (!prevObs.includes(refTag)) {
+            const mergedObs = prevObs ? `${prevObs} ${refTag}` : refTag;
+            ordUpdatePayload.observaciones = mergedObs;
+            if (rpcRes?.orden) {
+              rpcRes.orden.observaciones = mergedObs;
+            }
+          }
+        }
         await supabase
           .from('pos_ordenes')
-          .update({ bloqueada_cobro_por: null, bloqueada_cobro_hasta: null })
+          .update(ordUpdatePayload)
           .eq('id', body.orden_id);
         if (!body.mantener_mesa_ocupada) {
           await supabase
@@ -2113,6 +2200,26 @@ export async function POST(request: NextRequest) {
       const periodoId = `per-${todayStr.slice(0, 7)}`;
 
       if (isEntrada) {
+        const idempKey =
+          typeof body.idempotency_key === 'string' && body.idempotency_key.trim()
+            ? body.idempotency_key.trim()
+            : null;
+        if (idempKey) {
+          const { data: existingEntrada } = await supabase
+            .from('pos_auditoria_eventos')
+            .select('id, valor_afectado')
+            .eq('tipo_alerta', 'ENTRADA_EFECTIVO_CAJA')
+            .filter('metadata->>idempotency_key', 'eq', idempKey)
+            .maybeSingle();
+          if (existingEntrada) {
+            return NextResponse.json({
+              success: true,
+              deduplicated: true,
+              tipo,
+              monto: Number(existingEntrada.valor_afectado || valor),
+            });
+          }
+        }
         const { error: errEnt } = await supabase.from('pos_auditoria_eventos').insert({
           fecha: todayStr,
           caja_nombre: cajaNombre,
@@ -2123,6 +2230,7 @@ export async function POST(request: NextRequest) {
           nivel_riesgo: 'BAJO',
           valor_afectado: valor,
           descripcion: `Entrada de efectivo (+$${valor.toLocaleString('es-CO')}) en ${cajaNombre}: ${conceptoTexto} (${cajeroNombre}).`,
+          ...(idempKey ? { metadata: { idempotency_key: idempKey } } : {}),
         });
         if (errEnt) throw errEnt;
         return NextResponse.json({ success: true, tipo, monto: valor });
@@ -4257,7 +4365,9 @@ export async function POST(request: NextRequest) {
       const ops = Array.isArray(body.ops) ? body.ops.slice(0, 25) : [];
       const ackedOpIds: string[] = [];
       const failedOps: Array<{ op_id: string; status?: number; error: string }> = [];
+      const skippedOps: Array<{ op_id: string; reason: string; entity: string }> = [];
       const idMap: Record<string, string> = {};
+      const blockedEntities = new Set<string>();
 
       const internalUrl = request.url;
       const forwardHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -4265,17 +4375,62 @@ export async function POST(request: NextRequest) {
       const cookieHdr = request.headers.get('cookie');
       if (cookieHdr) forwardHeaders['cookie'] = cookieHdr;
 
+      const extractEntityKeys = (opObj: Record<string, unknown>): string[] => {
+        const keys: string[] = [];
+        for (const f of ['orden_id', 'temp_orden_id', 'orden_origen_id', 'orden_destino_id']) {
+          const val = typeof opObj[f] === 'string' ? opObj[f].trim() : '';
+          if (val) keys.push(`orden:${val}`);
+        }
+        for (const f of ['sesion_caja_id', 'sesion_id', 'temp_sesion_id']) {
+          const val = typeof opObj[f] === 'string' ? opObj[f].trim() : '';
+          if (val) keys.push(`sesion:${val}`);
+        }
+        return keys;
+      };
+
       for (const rawOp of ops) {
         if (!rawOp || typeof rawOp !== 'object' || !rawOp.action) continue;
         const opId = String(rawOp.op_id || '');
+        const resolvedOp: Record<string, unknown> = { ...rawOp };
+
+        // Remapear IDs de órdenes y sesiones usando idMap acumulado en el lote
+        for (const field of [
+          'orden_id',
+          'temp_orden_id',
+          'orden_origen_id',
+          'orden_destino_id',
+          'sesion_caja_id',
+          'sesion_id',
+        ]) {
+          const val = resolvedOp[field];
+          if (typeof val === 'string' && idMap[val]) {
+            resolvedOp[field] = idMap[val];
+          }
+        }
+        if (typeof rawOp.temp_orden_id === 'string' && idMap[rawOp.temp_orden_id]) {
+          resolvedOp.orden_id = idMap[rawOp.temp_orden_id];
+        }
+        if (typeof rawOp.temp_sesion_id === 'string' && idMap[rawOp.temp_sesion_id]) {
+          resolvedOp.sesion_id = idMap[rawOp.temp_sesion_id];
+          resolvedOp.sesion_caja_id = idMap[rawOp.temp_sesion_id];
+        }
+
+        // Freno de dependencia por entidad: omitir si una operación previa de la misma orden/sesión falló en este lote
+        const entityKeys = [
+          ...extractEntityKeys(rawOp as Record<string, unknown>),
+          ...extractEntityKeys(resolvedOp),
+        ];
+        const blockedBy = entityKeys.find((k) => blockedEntities.has(k));
+        if (blockedBy) {
+          skippedOps.push({
+            op_id: opId,
+            entity: blockedBy,
+            reason: `Omitida por dependencia bloqueada (${blockedBy})`,
+          });
+          continue;
+        }
+
         try {
-          const resolvedOp: Record<string, unknown> = { ...rawOp };
-          if (typeof resolvedOp.orden_id === 'string' && idMap[resolvedOp.orden_id]) {
-            resolvedOp.orden_id = idMap[resolvedOp.orden_id];
-          }
-          if (typeof resolvedOp.temp_orden_id === 'string' && idMap[resolvedOp.temp_orden_id]) {
-            resolvedOp.orden_id = idMap[resolvedOp.temp_orden_id];
-          }
           const subReq = new NextRequest(internalUrl, {
             method: 'POST',
             headers: forwardHeaders,
@@ -4286,14 +4441,25 @@ export async function POST(request: NextRequest) {
           if (subRes.ok && subData?.success !== false) {
             if (opId) ackedOpIds.push(opId);
             if (subData?.orden?.id) {
+              const newOrdId = String(subData.orden.id);
               if (typeof rawOp.temp_orden_id === 'string' && rawOp.temp_orden_id) {
-                idMap[rawOp.temp_orden_id] = String(subData.orden.id);
+                idMap[rawOp.temp_orden_id] = newOrdId;
               }
               if (typeof rawOp.orden_id === 'string' && rawOp.orden_id) {
-                idMap[rawOp.orden_id] = String(subData.orden.id);
+                idMap[rawOp.orden_id] = newOrdId;
+              }
+            }
+            if (subData?.sesion?.id) {
+              const newSesId = String(subData.sesion.id);
+              if (typeof rawOp.temp_sesion_id === 'string' && rawOp.temp_sesion_id) {
+                idMap[rawOp.temp_sesion_id] = newSesId;
+              }
+              if (typeof rawOp.sesion_id === 'string' && rawOp.sesion_id) {
+                idMap[rawOp.sesion_id] = newSesId;
               }
             }
           } else {
+            for (const k of entityKeys) blockedEntities.add(k);
             failedOps.push({
               op_id: opId,
               status: subRes.status,
@@ -4301,6 +4467,7 @@ export async function POST(request: NextRequest) {
             });
           }
         } catch (batchErr: any) {
+          for (const k of entityKeys) blockedEntities.add(k);
           failedOps.push({ op_id: opId, error: batchErr?.message || 'Error en lote outbox' });
         }
       }
@@ -4309,6 +4476,7 @@ export async function POST(request: NextRequest) {
         success: true,
         ackedOpIds,
         failedOps,
+        skippedOps,
         idMap,
       });
     }

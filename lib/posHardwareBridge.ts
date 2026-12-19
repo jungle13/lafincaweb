@@ -1293,6 +1293,94 @@ export async function lanAckPendingOps(
   }
 }
 
+export interface LanQuarantinedOp {
+  op_id: string;
+  action: string;
+  payload: Record<string, unknown>;
+  reason: string;
+  http_status?: number | null;
+  quarantined_at?: string;
+  quarantined_at_ms?: number;
+  retries?: number;
+  created_at_ms?: number;
+}
+
+export async function lanQuarantinePendingOp(
+  ipCajaPrincipal: string,
+  params: {
+    op_id: string;
+    reason: string;
+    http_status?: number | null;
+    quarantined_at?: string;
+  }
+): Promise<{ success: boolean; remaining?: number; quarantinedCount?: number }> {
+  try {
+    const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/pending/quarantine`, {
+      method: 'POST',
+      headers: getLanHeaders(),
+      body: JSON.stringify({
+        op_id: params.op_id,
+        reason: params.reason,
+        http_status: params.http_status ?? null,
+        quarantined_at: params.quarantined_at ?? new Date().toISOString(),
+      }),
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return { success: false };
+    return (await res.json()) as {
+      success: boolean;
+      remaining?: number;
+      quarantinedCount?: number;
+    };
+  } catch {
+    return { success: false };
+  }
+}
+
+export async function lanGetQuarantinedOps(
+  ipCajaPrincipal: string
+): Promise<{ count: number; quarantinedOps: LanQuarantinedOp[] }> {
+  try {
+    const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/pending/quarantine`, {
+      headers: getLanHeaders(),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return { count: 0, quarantinedOps: [] };
+    const data = (await res.json()) as {
+      count?: number;
+      quarantinedOps?: LanQuarantinedOp[];
+    };
+    const list = Array.isArray(data.quarantinedOps) ? data.quarantinedOps : [];
+    return { count: typeof data.count === 'number' ? data.count : list.length, quarantinedOps: list };
+  } catch {
+    return { count: 0, quarantinedOps: [] };
+  }
+}
+
+export async function lanRetryQuarantinedOps(
+  ipCajaPrincipal: string,
+  opId?: string
+): Promise<{ success: boolean; requeuedCount?: number; pendingCount?: number; quarantinedCount?: number }> {
+  try {
+    const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/pending/retry-quarantine`, {
+      method: 'POST',
+      headers: getLanHeaders(),
+      body: JSON.stringify(opId ? { op_id: opId } : {}),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return { success: false };
+    return (await res.json()) as {
+      success: boolean;
+      requeuedCount?: number;
+      pendingCount?: number;
+      quarantinedCount?: number;
+    };
+  } catch {
+    return { success: false };
+  }
+}
+
 export async function lanGetIdMap(ipCajaPrincipal: string): Promise<Record<string, string>> {
   try {
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/id-map`, {
