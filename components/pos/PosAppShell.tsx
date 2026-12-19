@@ -59,7 +59,7 @@ import {
   syncEmpresaToPosConfig,
   type ElianaPosConfig,
 } from '@/lib/posConfig';
-import { saveCachedEmpresaConfig } from '@/lib/empresaConfig';
+import { loadCachedEmpresaConfig, saveCachedEmpresaConfig, type EmpresaConfig } from '@/lib/empresaConfig';
 import {
   lanAckPendingOps,
   lanGetIdMap,
@@ -104,6 +104,7 @@ import {
   authenticateOffline,
   clearDesktopAuthSession,
   posFetch,
+  requiresSupervisorPinOffline,
   verifySupervisorPinOffline,
 } from '@/lib/posApiClient';
 import PosBusyIndicator from '@/components/ui/PosBusyIndicator';
@@ -580,6 +581,11 @@ export default function PosAppShell({
       ? activeWaiter.nombre_cajero
       : sesionActiva?.cajero_nombre || fallbackUser;
 
+  const empresaConfigRef = useRef<EmpresaConfig | null>(null);
+  if (empresaConfigRef.current === null && typeof window !== 'undefined') {
+    empresaConfigRef.current = loadCachedEmpresaConfig();
+  }
+
   useEffect(() => {
     let active = true;
     posFetch('/api/empresa', { cache: 'no-store', timeoutMs: 4500 })
@@ -587,6 +593,7 @@ export default function PosAppShell({
       .then((d) => {
         if (!active || !d?.empresa) return;
         const emp = saveCachedEmpresaConfig(d.empresa);
+        empresaConfigRef.current = emp;
         const synced = syncEmpresaToPosConfig(emp);
         setPosConfig(synced);
       })
@@ -710,6 +717,7 @@ export default function PosAppShell({
     setGananciaEstimadaHoy(Number(data.gananciaEstimadaHoy || 0));
     if (Array.isArray(data.movimientosInventario)) setMovimientosInventario(data.movimientosInventario as InventarioMovimiento[]);
     if (Array.isArray(data.operarios)) setOperarios(data.operarios as OperarioPos[]);
+    if (Array.isArray(data.clientes)) setClientesDomicilioCache(data.clientes as PosCliente[]);
     if (Array.isArray(data.categorias)) setCategorias(data.categorias as PosCategoria[]);
     if (Array.isArray(data.zonas)) setZonasReales(data.zonas as Array<{ id: string; nombre: string }>);
     if (Array.isArray(data.dispositivos)) setDispositivos(data.dispositivos as PosDispositivo[]);
@@ -788,9 +796,19 @@ export default function PosAppShell({
         applyPosPayload(data, fetchStartedAtMs);
         setIsOnline(true);
         setLanConnected(false);
-        if (posConfig.rolTerminal === 'PRINCIPAL') {
+        const shouldMirrorToLocalLan =
+          posConfig.rolTerminal === 'PRINCIPAL' ||
+          (isTauriDesktop() && effectiveLanHost === '127.0.0.1:4545');
+        if (shouldMirrorToLocalLan) {
           // Rust LanStore::write_state fusiona el snapshot preservando catálogos y re-aplicando pendingOps
-          void lanSyncSnapshot(effectiveLanHost, data);
+          const empresaSnap =
+            (data.empresaConfig && typeof data.empresaConfig === 'object'
+              ? data.empresaConfig
+              : empresaConfigRef.current || loadCachedEmpresaConfig());
+          const snapshotWithEmpresa = { ...data, empresaConfig: empresaSnap };
+          void lanSyncSnapshot(effectiveLanHost, snapshotWithEmpresa);
+        }
+        if (posConfig.rolTerminal === 'PRINCIPAL') {
 
           if (Array.isArray(data.impresionesRemotasPendientes) && data.impresionesRemotasPendientes.length > 0) {
             const printedIds: string[] = [];
@@ -1060,7 +1078,31 @@ export default function PosAppShell({
           return { success: true, offline: true };
         };
 
+        const ensureSupervisorPinOffline = async () => {
+          if (!requiresSupervisorPinOffline(action, fullPayload, latestOrdenesRef.current)) {
+            return;
+          }
+          const existingPin =
+            typeof fullPayload.supervisor_pin === 'string'
+              ? fullPayload.supervisor_pin.trim()
+              : '';
+          if (existingPin) {
+            const supOk = await verifySupervisorPinOffline(existingPin, operarios);
+            if (!supOk.ok) {
+              throw new Error('PIN de supervisor inválido en modo offline.');
+            }
+            fullPayload.supervisor_pin = existingPin;
+            return;
+          }
+          const pin = await requestSupervisorPin(action);
+          if (!pin) throw new Error('Operación cancelada: requiere PIN de Supervisor.');
+          const supOk = await verifySupervisorPinOffline(pin, operarios);
+          if (!supOk.ok) throw new Error('PIN de supervisor inválido en modo offline.');
+          fullPayload.supervisor_pin = pin.trim();
+        };
+
         if (!navigator.onLine || !isOnline || lanConnected || isLanHostedWeb) {
+          await ensureSupervisorPinOffline();
           return await runLanFallback();
         }
 
@@ -1092,19 +1134,7 @@ export default function PosAppShell({
             (err instanceof Error && /network|fetch|timeout|failed to fetch|aborted/i.test(err.message));
           if (isAbortOrNetwork) {
             cloudFailureStreakRef.current += 1;
-            if (
-              action === 'ANULAR_ITEM_ORDEN' ||
-              action === 'ANULAR_ORDEN_COMPLETA' ||
-              action === 'DEVOLVER_ITEM_FACTURADO' ||
-              action === 'DEVOLVER_TICKET_COMPLETO' ||
-              action === 'REGISTRAR_APERTURA_CAJON_SIN_VENTA'
-            ) {
-              const pin = await requestSupervisorPin(action);
-              if (!pin) throw new Error('Operación cancelada: requiere PIN de Supervisor.');
-              const supOk = await verifySupervisorPinOffline(pin, operarios);
-              if (!supOk.ok) throw new Error('PIN de supervisor inválido en modo offline.');
-              fullPayload.supervisor_pin = pin;
-            }
+            await ensureSupervisorPinOffline();
             return await runLanFallback();
           }
           throw err;
@@ -1825,6 +1855,9 @@ export default function PosAppShell({
       return;
     }
     setTimeout(() => domTelefonoInputRef.current?.focus(), 60);
+    if (!isOnline || lanConnected) {
+      return;
+    }
     posFetch('/api/admin-pos/clientes')
       .then((r) => r.json())
       .then((d) => {
@@ -1833,7 +1866,7 @@ export default function PosAppShell({
         }
       })
       .catch(() => {});
-  }, [showDomicilioModal]);
+  }, [showDomicilioModal, isOnline, lanConnected]);
 
   const handleDomTelefonoChange = useCallback(
     (rawVal: string) => {
@@ -1852,6 +1885,10 @@ export default function PosAppShell({
         if (localMatch.direccion) setDomDireccion(localMatch.direccion);
         return;
       }
+      if (!isOnline || lanConnected) {
+        setDomClienteEncontrado(null);
+        return;
+      }
       posFetch(`/api/admin-pos/clientes?telefono=${encodeURIComponent(digits)}`)
         .then((r) => r.json())
         .then((d) => {
@@ -1866,7 +1903,7 @@ export default function PosAppShell({
         })
         .catch(() => {});
     },
-    [clientesDomicilioCache]
+    [clientesDomicilioCache, isOnline, lanConnected]
   );
 
   const handleCambiarTicketDireccion = useCallback(

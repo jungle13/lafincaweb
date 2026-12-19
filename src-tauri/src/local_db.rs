@@ -113,6 +113,11 @@ impl LocalPosDb {
                 created_at_ms INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_sync_outbox_status ON sync_outbox (status, seq);
+
+            CREATE TABLE IF NOT EXISTS local_counters (
+                key TEXT PRIMARY KEY,
+                last_val INTEGER NOT NULL
+            );
             "#,
         )
         .map_err(|e| format!("Error inicializando esquema SQLite local: {}", e))?;
@@ -224,6 +229,33 @@ impl LocalPosDb {
         }
 
         let _ = tx.commit();
+    }
+
+    pub fn next_persistent_seq(&self, counter_key: &str) -> u64 {
+        let clean_key = counter_key.trim();
+        if clean_key.is_empty() {
+            return 0;
+        }
+        let Ok(mut guard) = self.conn.lock() else {
+            return 0;
+        };
+        let Ok(tx) = guard.transaction() else {
+            return 0;
+        };
+        let next_val: Result<i64, _> = tx.query_row(
+            "INSERT INTO local_counters (key, last_val) VALUES (?1, 1)
+             ON CONFLICT(key) DO UPDATE SET last_val = last_val + 1
+             RETURNING last_val",
+            params![clean_key],
+            |row| row.get(0),
+        );
+        let Ok(val) = next_val else {
+            return 0;
+        };
+        if tx.commit().is_err() {
+            return 0;
+        }
+        if val > 0 { val as u64 } else { 0 }
     }
 
     pub fn enqueue_outbox(&self, op_id: &str, idempotency_key: &str, action: &str, payload_json: &str) {
@@ -429,6 +461,35 @@ mod tests {
         assert_eq!(st2.pending_outbox_count, 0);
 
         drop(db);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_local_counters_persistent_monotonic_seq() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_sqlite_counter_test_{}_{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = fs::remove_dir_all(&base_dir);
+        let db_path = base_dir.join("eliana_pos_local.db");
+
+        {
+            let db = LocalPosDb::open(db_path.clone()).expect("open sqlite wal 1");
+            assert_eq!(db.next_persistent_seq("off_op_seq"), 1);
+            assert_eq!(db.next_persistent_seq("off_op_seq"), 2);
+            assert_eq!(db.next_persistent_seq("rc_off_seq"), 1);
+            assert_eq!(db.next_persistent_seq("off_op_seq"), 3);
+        }
+
+        // Reabrir desde disco sin reiniciar a 1
+        {
+            let db2 = LocalPosDb::open(db_path.clone()).expect("open sqlite wal 2");
+            assert_eq!(db2.next_persistent_seq("off_op_seq"), 4);
+            assert_eq!(db2.next_persistent_seq("off_op_seq"), 5);
+            assert_eq!(db2.next_persistent_seq("rc_off_seq"), 2);
+        }
+
         let _ = fs::remove_dir_all(&base_dir);
     }
 }

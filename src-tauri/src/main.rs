@@ -240,6 +240,16 @@ impl LanStore {
         }
     }
 
+    fn next_persistent_seq(&self, counter_key: &str) -> u64 {
+        if let Some(ref db) = self.local_db {
+            let val = db.next_persistent_seq(counter_key);
+            if val > 0 {
+                return val;
+            }
+        }
+        next_off_seq()
+    }
+
     fn read_raw_cached(&self) -> String {
         if let Ok(guard) = self.ram_cache.read() {
             if !guard.is_empty() {
@@ -516,6 +526,58 @@ impl LanStore {
         (pending, bytes)
     }
 
+    fn prune_old_synced_orders_in_state(
+        root: &mut serde_json::Value,
+        pending_ops: &[serde_json::Value],
+        id_map: &serde_json::Map<String, serde_json::Value>,
+        active_fecha: &str,
+    ) {
+        let mut referenced_ids: HashSet<String> = HashSet::new();
+        for op in pending_ops {
+            for field in ["orden_id", "temp_orden_id", "orden_origen_id", "orden_destino_id"] {
+                if let Some(raw_id) = op.get(field).and_then(|v| v.as_str()) {
+                    let clean = raw_id.trim();
+                    if !clean.is_empty() {
+                        referenced_ids.insert(clean.to_string());
+                        if let Some(mapped) = id_map.get(clean).and_then(|v| v.as_str()) {
+                            let mapped_clean = mapped.trim();
+                            if !mapped_clean.is_empty() {
+                                referenced_ids.insert(mapped_clean.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+            ordenes.retain(|ord| {
+                let estado = ord
+                    .get("estado")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_uppercase();
+                // Conservar siempre órdenes ABIERTA o PRECUENTA sin importar fecha
+                if estado == "ABIERTA" || estado == "PRECUENTA" {
+                    return true;
+                }
+                // Conservar cualquier orden referenciada en pendingOps
+                let id = ord.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if !id.is_empty() && referenced_ids.contains(id) {
+                    return true;
+                }
+                // Conservar todas las órdenes de la fecha operativa actual (o sin fecha)
+                let fecha = ord.get("fecha").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if fecha.is_empty() || fecha == active_fecha {
+                    return true;
+                }
+                // Purgar del JSON en RAM únicamente FACTURADA o ANULADA de fechas pasadas no pendientes
+                estado != "FACTURADA" && estado != "ANULADA"
+            });
+        }
+    }
+
     fn write_state(&self, content: &str) {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let existing_raw = self.read_raw_cached();
@@ -627,6 +689,20 @@ impl LanStore {
                     );
                 }
             }
+
+            let active_fecha = next_root
+                .get("fecha")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| colombia_date_str_from_ms(now_millis()));
+            Self::prune_old_synced_orders_in_state(
+                &mut next_root,
+                &preserved_ops,
+                &preserved_id_map,
+                &active_fecha,
+            );
 
             if let Ok(merged) = serde_json::to_string(&next_root) {
                 self.write_atomic(&merged);
@@ -1677,7 +1753,7 @@ impl LanStore {
         };
 
         let ts = now_millis();
-        let seq = next_off_seq();
+        let seq = self.next_persistent_seq("off_op_seq");
         let op_id = format!("off-op-{}-{}", ts, seq);
         let next_ver = root.get("lanVersion").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
 
@@ -1803,7 +1879,7 @@ impl LanStore {
             }
         }
 
-        let seq = next_off_seq();
+        let seq = self.next_persistent_seq("off_op_seq");
         let ts = now_millis();
         let op_id = format!("off-op-{}-{}", ts, seq);
         let action = op_json
@@ -5593,5 +5669,112 @@ mod tests {
 
         drop(store);
         let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_lan_store_persistent_seq_across_reopen() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "la-finca-wp-off-03-seq-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = fs::remove_dir_all(&base_dir);
+        fs::create_dir_all(&base_dir).unwrap();
+        let db_path = base_dir.join("eliana_pos_local.db");
+        let snap_path = base_dir.join("lan_state.json");
+
+        {
+            let db = local_db::LocalPosDb::open(db_path.clone()).expect("open sqlite 1");
+            let store = LanStore::new(snap_path.clone(), Some(db));
+            let s1 = store.next_persistent_seq("off_op_seq");
+            let s2 = store.next_persistent_seq("off_op_seq");
+            assert_eq!(s1, 1);
+            assert_eq!(s2, 2);
+            let r1 = store.apply_and_queue_action(serde_json::json!({
+                "action": "ABRIR_O_AGREGAR_ORDEN",
+                "mesa_numero": 1,
+                "items": [{ "nombre_producto": "Bandeja", "cantidad": 1, "precio_unitario": 25000 }]
+            }));
+            assert_eq!(r1["orden"]["consecutivo"].as_str(), Some("OFF-0003"));
+        }
+
+        // Cerrar y reabrir completamente
+        {
+            let db2 = local_db::LocalPosDb::open(db_path.clone()).expect("open sqlite 2");
+            let store2 = LanStore::new(snap_path.clone(), Some(db2));
+            let r2 = store2.apply_and_queue_action(serde_json::json!({
+                "action": "ABRIR_O_AGREGAR_ORDEN",
+                "mesa_numero": 2,
+                "items": [{ "nombre_producto": "Churrasco", "cantidad": 1, "precio_unitario": 38000 }]
+            }));
+            assert_eq!(r2["orden"]["consecutivo"].as_str(), Some("OFF-0004"));
+        }
+
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_lan_store_write_state_prunes_only_old_synced_orders() {
+        let tmp_file = std::env::temp_dir().join(format!(
+            "eliana_wp_off_03_prune_{}_{}.json",
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = fs::remove_file(&tmp_file);
+        let store = LanStore::new(tmp_file.clone(), None);
+
+        // Sembrar pendingOps que referencian dos órdenes viejas sincronizadas (origen y destino / orden_id)
+        store.write_atomic(
+            &serde_json::json!({
+                "success": true,
+                "lanVersion": 1,
+                "ordenes": [],
+                "pendingOps": [
+                    { "op_id": "op-1", "action": "ACTUALIZAR_NOTA_ORDEN", "orden_id": "ord-old-pending-id" },
+                    { "op_id": "op-2", "action": "UNIR_MESAS", "orden_origen_id": "ord-old-origen", "orden_destino_id": "ord-old-destino" }
+                ],
+                "idMap": {}
+            })
+            .to_string(),
+        );
+
+        let active_fecha = "2026-12-19";
+        let incoming = serde_json::json!({
+            "success": true,
+            "fecha": active_fecha,
+            "ordenes": [
+                { "id": "ord-old-facturada", "fecha": "2026-12-10", "estado": "FACTURADA" },
+                { "id": "ord-old-anulada", "fecha": "2026-12-11", "estado": "ANULADA" },
+                { "id": "ord-today-facturada", "fecha": active_fecha, "estado": "FACTURADA" },
+                { "id": "ord-today-anulada", "fecha": active_fecha, "estado": "ANULADA" },
+                { "id": "ord-old-abierta", "fecha": "2026-12-05", "estado": "ABIERTA" },
+                { "id": "ord-old-precuenta", "fecha": "2026-12-06", "estado": "PRECUENTA" },
+                { "id": "ord-old-pending-id", "fecha": "2026-12-07", "estado": "FACTURADA" },
+                { "id": "ord-old-origen", "fecha": "2026-12-08", "estado": "ANULADA" },
+                { "id": "ord-old-destino", "fecha": "2026-12-09", "estado": "FACTURADA" }
+            ],
+            "mesas": []
+        });
+
+        store.write_state(&incoming.to_string());
+        let saved: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let ids: Vec<&str> = saved["ordenes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o["id"].as_str())
+            .collect();
+
+        assert!(!ids.contains(&"ord-old-facturada"));
+        assert!(!ids.contains(&"ord-old-anulada"));
+        assert!(ids.contains(&"ord-today-facturada"));
+        assert!(ids.contains(&"ord-today-anulada"));
+        assert!(ids.contains(&"ord-old-abierta"));
+        assert!(ids.contains(&"ord-old-precuenta"));
+        assert!(ids.contains(&"ord-old-pending-id"));
+        assert!(ids.contains(&"ord-old-origen"));
+        assert!(ids.contains(&"ord-old-destino"));
+
+        let _ = fs::remove_file(&tmp_file);
     }
 }

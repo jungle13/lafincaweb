@@ -2,7 +2,7 @@
 
 import { isTauriDesktop } from '@/lib/posHardwareBridge';
 import { sha256HexSafe } from '@/lib/sha256Pure';
-import type { CargoPermissions } from '@/lib/rbacPermissions';
+import { SUPER_ADMIN_USERNAMES, type CargoPermissions } from '@/lib/rbacPermissions';
 
 export const DESKTOP_TOKEN_KEY = 'eliana_desktop_auth_token_v1';
 export const OFFLINE_SESSION_KEY = 'eliana_cached_session_v1';
@@ -103,9 +103,25 @@ export async function sha256Hex(input: string): Promise<string> {
   return sha256HexSafe(input);
 }
 
+export interface OfflineOperarioFallback {
+  id: string;
+  username?: string;
+  nombre_cajero?: string;
+  rol_sistema?: string;
+  acceso_admin_total?: boolean;
+  acceso_pos_caja?: boolean;
+  pin_hash?: string;
+}
+
+function isSuperAdminUsername(username?: string): boolean {
+  const clean = (username || '').trim().toLowerCase();
+  return !!clean && (SUPER_ADMIN_USERNAMES as readonly string[]).includes(clean);
+}
+
 export async function authenticateOffline(
   username: string,
-  password: string
+  password: string,
+  operariosFallback?: OfflineOperarioFallback[]
 ): Promise<CachedSessionUser | null> {
   if (typeof window === 'undefined') return null;
   const cleanUser = username.trim().toLowerCase();
@@ -114,19 +130,53 @@ export async function authenticateOffline(
 
   try {
     const raw = localStorage.getItem(OFFLINE_USERS_KEY);
-    if (!raw) return null;
-    const users = JSON.parse(raw) as OfflineUserRecord[];
-    const hash = await sha256Hex(`${cleanUser}:${cleanPass}`);
-    const found = users.find((u) => u.username === cleanUser && u.passHash === hash);
-    if (!found) return null;
-    const session: CachedSessionUser = {
-      username: found.username,
-      name: found.name,
-      role: found.role,
-      cachedAt: Date.now(),
-    };
-    localStorage.setItem(OFFLINE_SESSION_KEY, JSON.stringify(session));
-    return session;
+    if (raw) {
+      const users = JSON.parse(raw) as OfflineUserRecord[];
+      const hash = await sha256Hex(`${cleanUser}:${cleanPass}`);
+      const found = users.find((u) => u.username === cleanUser && u.passHash === hash);
+      if (found) {
+        const session: CachedSessionUser = {
+          username: found.username,
+          name: found.name,
+          role: found.role,
+          cachedAt: Date.now(),
+        };
+        localStorage.setItem(OFFLINE_SESSION_KEY, JSON.stringify(session));
+        return session;
+      }
+    }
+
+    // Relevo de cajero offline vía operariosFallback (ej. Corte X sin sesión previa en localStorage)
+    if (Array.isArray(operariosFallback) && operariosFallback.length > 0) {
+      for (const op of operariosFallback) {
+        if (!op.pin_hash) continue;
+        if (!op.acceso_pos_caja && !op.acceso_admin_total && !isSuperAdminUsername(op.username)) {
+          continue;
+        }
+        const opUser = (op.username || '').trim().toLowerCase();
+        if (opUser !== cleanUser) continue;
+        const expectedPinHash = await sha256Hex(`pospin:${op.id}:${cleanPass}`);
+        if (op.pin_hash === expectedPinHash) {
+          const derivedRole: CachedSessionUser['role'] =
+            op.acceso_admin_total || op.rol_sistema === 'ADMIN' || isSuperAdminUsername(op.username)
+              ? 'ADMIN'
+              : op.rol_sistema === 'GESTOR'
+                ? 'GESTOR'
+                : op.rol_sistema === 'BODEGA'
+                  ? 'BODEGA'
+                  : 'OPERATIVO_POS';
+          const session: CachedSessionUser = {
+            username: opUser,
+            name: op.nombre_cajero || op.username || opUser,
+            role: derivedRole,
+            cachedAt: Date.now(),
+          };
+          localStorage.setItem(OFFLINE_SESSION_KEY, JSON.stringify(session));
+          return session;
+        }
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -134,12 +184,7 @@ export async function authenticateOffline(
 
 export async function verifySupervisorPinOffline(
   pin: string,
-  operariosFallback?: Array<{
-    id: string;
-    nombre_cajero?: string;
-    rol_sistema?: string;
-    pin_hash?: string;
-  }>
+  operariosFallback?: OfflineOperarioFallback[]
 ): Promise<{ ok: true; supervisorNombre: string } | { ok: false }> {
   if (typeof window === 'undefined') return { ok: false };
   const cleanPin = pin.trim();
@@ -149,7 +194,11 @@ export async function verifySupervisorPinOffline(
     if (raw) {
       const users = JSON.parse(raw) as OfflineUserRecord[];
       for (const u of users) {
-        if (u.role !== 'ADMIN' && u.role !== 'GESTOR') continue;
+        const hasAdminPriv =
+          u.role === 'ADMIN' ||
+          u.role === 'GESTOR' ||
+          isSuperAdminUsername(u.username);
+        if (!hasAdminPriv) continue;
         const expectedPinHash = await sha256Hex(`pin:${u.username}:${cleanPin}`);
         const expectedPassHash = await sha256Hex(`${u.username}:${cleanPin}`);
         if (u.pinHash === expectedPinHash || u.passHash === expectedPassHash) {
@@ -159,11 +208,16 @@ export async function verifySupervisorPinOffline(
     }
     if (Array.isArray(operariosFallback) && operariosFallback.length > 0) {
       for (const op of operariosFallback) {
-        if (op.rol_sistema !== 'ADMIN' && op.rol_sistema !== 'GESTOR') continue;
+        const hasAdminPriv =
+          op.rol_sistema === 'ADMIN' ||
+          op.rol_sistema === 'GESTOR' ||
+          op.acceso_admin_total === true ||
+          isSuperAdminUsername(op.username);
+        if (!hasAdminPriv) continue;
         if (!op.pin_hash) continue;
         const expectedWaiterPinHash = await sha256Hex(`pospin:${op.id}:${cleanPin}`);
         if (op.pin_hash === expectedWaiterPinHash) {
-          return { ok: true, supervisorNombre: op.nombre_cajero || 'Supervisor' };
+          return { ok: true, supervisorNombre: op.nombre_cajero || op.username || 'Supervisor' };
         }
       }
     }
@@ -171,6 +225,69 @@ export async function verifySupervisorPinOffline(
   } catch {
     return { ok: false };
   }
+}
+
+export function requiresSupervisorPinOffline(
+  action: string,
+  payload: Record<string, unknown>,
+  ordenes?: Array<{
+    id?: string;
+    items?: Array<{
+      id?: string;
+      estado_comanda?: string;
+      notas_comanda?: string | null;
+    }>;
+  }>
+): boolean {
+  if (
+    action === 'DEVOLVER_ITEM_FACTURADO' ||
+    action === 'DEVOLVER_TICKET_COMPLETO' ||
+    action === 'REGISTRAR_APERTURA_CAJON_SIN_VENTA'
+  ) {
+    return true;
+  }
+
+  const isCommandedState = (estado: unknown): boolean => {
+    const up = String(estado || '').trim().toUpperCase();
+    return up === 'COMANDADO' || up === 'ENTREGADO';
+  };
+
+  if (action === 'ANULAR_ITEM_ORDEN') {
+    if (isCommandedState(payload.estado_comanda)) {
+      return true;
+    }
+    const targetItemId = String(payload.item_id || '').trim();
+    const targetOrdenId = String(payload.orden_id || '').trim();
+    if (!targetItemId || !Array.isArray(ordenes)) {
+      return false;
+    }
+    const candidateOrders = targetOrdenId
+      ? ordenes.filter((o) => String(o.id || '').trim() === targetOrdenId)
+      : ordenes;
+    for (const ord of candidateOrders) {
+      if (!Array.isArray(ord.items)) continue;
+      for (const it of ord.items) {
+        if (String(it.id || '').trim() === targetItemId) {
+          return isCommandedState(it.estado_comanda);
+        }
+      }
+    }
+    return false;
+  }
+
+  if (action === 'ANULAR_ORDEN_COMPLETA') {
+    const targetOrdenId = String(payload.orden_id || '').trim();
+    if (!targetOrdenId || !Array.isArray(ordenes)) {
+      return false;
+    }
+    const ord = ordenes.find((o) => String(o.id || '').trim() === targetOrdenId);
+    if (!ord || !Array.isArray(ord.items)) {
+      return false;
+    }
+    return ord.items.some((it) => isCommandedState(it.estado_comanda));
+  }
+
+  return false;
 }
 
 function getDeviceTokenFromBinding(): string | null {
