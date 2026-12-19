@@ -87,6 +87,10 @@ import {
   reconcileServerOrdersWithTombstonesAndInFlight,
   sanitizeOrderGeneralNote,
   updateOptimisticItemQtyOrPrice,
+  buildSnapshotPayloadWithReconciledOrders,
+  shouldBlockCloudPayloadForPendingOutbox,
+  shouldPreserveLocalOrdersOverStaleSnapshot,
+  shouldReconcileLanStateAfterMutation,
   updateOptimisticOrderNote,
   type DeletedItemTombstone,
 } from '@/lib/posOptimisticEngine';
@@ -367,6 +371,14 @@ export default function PosAppShell({
   const inFlightOrderIdsRef = useRef<Set<string>>(new Set());
   const deletedItemTombstonesRef = useRef<Map<string, DeletedItemTombstone>>(new Map());
   const lastOrderMutationAtRef = useRef<number>(0);
+  const syncBidirectionalInFlightRef = useRef(false);
+  const syncBidirectionalFnRef = useRef<(() => Promise<void>) | null>(null);
+  const offlineQueueRef = useRef<OfflineOp[]>([]);
+  const pendingLanCountRef = useRef<number>(0);
+  const latestOrdenesRef = useRef<PosOrden[]>([]);
+  offlineQueueRef.current = offlineQueue;
+  pendingLanCountRef.current = pendingLanCount;
+  latestOrdenesRef.current = ordenes;
   const lanVersionRef = useRef<number>(1);
   const lastCatalogVersionRef = useRef<string | null>(null);
   const serverCursorRef = useRef<string | null>(null);
@@ -617,29 +629,42 @@ export default function PosAppShell({
     }
   }, []);
 
-  const applyPosPayload = useCallback((data: Record<string, unknown>, fetchStartedAtMs = Date.now()) => {
-    if (typeof data.lanVersion === 'number' && data.lanVersion > 0) {
-      lanVersionRef.current = data.lanVersion;
-    }
-    if (typeof data.serverCursor === 'string' && data.serverCursor) {
-      serverCursorRef.current = data.serverCursor;
-    }
-    if (Array.isArray(data.mesas)) {
-      setMesas(data.mesas as PosMesa[]);
-    }
-    if (Array.isArray(data.ordenes)) {
-      const serverOrds = data.ordenes as PosOrden[];
-      setOrdenes((prev) =>
-        reconcileServerOrdersWithTombstonesAndInFlight({
-          localOrders: prev,
+  const applyPosPayload = useCallback(
+    (
+      data: Record<string, unknown>,
+      fetchStartedAtMs = Date.now(),
+      opts?: { persistSnapshot?: boolean }
+    ) => {
+      if (typeof data.lanVersion === 'number' && data.lanVersion > 0) {
+        lanVersionRef.current = data.lanVersion;
+      }
+      if (typeof data.serverCursor === 'string' && data.serverCursor) {
+        serverCursorRef.current = data.serverCursor;
+      }
+      if (Array.isArray(data.mesas)) {
+        setMesas(data.mesas as PosMesa[]);
+      }
+      if (Array.isArray(data.ordenes)) {
+        const serverOrds = data.ordenes as PosOrden[];
+        const reconciled = reconcileServerOrdersWithTombstonesAndInFlight({
+          localOrders: latestOrdenesRef.current,
           serverOrders: serverOrds,
           inFlightOrderIds: inFlightOrderIdsRef.current,
           tombstones: deletedItemTombstonesRef.current,
           fetchStartedAtMs,
           lastLocalMutationAtMs: lastOrderMutationAtRef.current,
-        })
-      );
-    }
+        });
+        latestOrdenesRef.current = reconciled;
+        setOrdenes(reconciled);
+        if (opts?.persistSnapshot) {
+          try {
+            const snap = buildSnapshotPayloadWithReconciledOrders(data, reconciled);
+            localStorage.setItem('eliana_pos_snapshot_v1', JSON.stringify(snap));
+          } catch {
+            // ignore quota error
+          }
+        }
+      }
     const incomingCatalogVer =
       typeof data.catalogVersion === 'string' && data.catalogVersion
         ? data.catalogVersion
@@ -738,12 +763,32 @@ export default function PosAppShell({
       const data = await res.json();
       if (data.success) {
         cloudFailureStreakRef.current = 0;
+        if (posConfig.rolTerminal === 'PRINCIPAL') {
+          const ops = await lanGetPendingOps(effectiveLanHost);
+          pendingLanCountRef.current = ops.length;
+          setPendingLanCount(ops.length);
+          const mustBlockCloud = shouldBlockCloudPayloadForPendingOutbox({
+            rolTerminal: posConfig.rolTerminal,
+            pendingLanCount: pendingLanCountRef.current,
+            offlineQueueLength: offlineQueueRef.current.length,
+            lanPendingOpsLength: ops.length,
+          });
+          if (mustBlockCloud) {
+            if (!syncBidirectionalInFlightRef.current) {
+              void syncBidirectionalFnRef.current?.();
+            }
+            const lanPendingView = await lanGetState(effectiveLanHost, cajaNombre);
+            if (lanPendingView) {
+              applyPosPayload(lanPendingView, fetchStartedAtMs, { persistSnapshot: true });
+              setLanConnected(true);
+            }
+            return;
+          }
+        }
         applyPosPayload(data, fetchStartedAtMs);
         setIsOnline(true);
         setLanConnected(false);
         if (posConfig.rolTerminal === 'PRINCIPAL') {
-          const ops = await lanGetPendingOps(effectiveLanHost);
-          setPendingLanCount(ops.length);
           // Rust LanStore::write_state fusiona el snapshot preservando catálogos y re-aplicando pendingOps
           void lanSyncSnapshot(effectiveLanHost, data);
 
@@ -805,16 +850,25 @@ export default function PosAppShell({
         }
       }
       if (lanData) {
-        applyPosPayload(lanData);
+        applyPosPayload(lanData, fetchStartedAtMs, { persistSnapshot: true });
         setLanConnected(true);
         const ops = await lanGetPendingOps(effectiveLanHost);
+        pendingLanCountRef.current = ops.length;
         setPendingLanCount(ops.length);
       } else {
         let restoredLocal = false;
         try {
           const rawSnap = localStorage.getItem('eliana_pos_snapshot_v1');
           if (rawSnap) {
-            applyPosPayload(JSON.parse(rawSnap));
+            const parsedSnap = JSON.parse(rawSnap) as Record<string, unknown>;
+            const preserveLocalOrders = shouldPreserveLocalOrdersOverStaleSnapshot({
+              offlineQueueLength: offlineQueueRef.current.length,
+              localOrdersCount: latestOrdenesRef.current.length,
+            });
+            const safeSnap = preserveLocalOrders
+              ? { ...parsedSnap, ordenes: undefined }
+              : parsedSnap;
+            applyPosPayload(safeSnap, fetchStartedAtMs);
             restoredLocal = true;
           }
         } catch {
@@ -947,6 +1001,14 @@ export default function PosAppShell({
           cajero_nombre: cajeroNombre,
           rol_terminal: isComanderoMode ? 'COMANDERO' : posConfig.rolTerminal,
           ...payload,
+          fecha:
+            typeof payload.fecha === 'string' && payload.fecha.trim()
+              ? payload.fecha
+              : getColombiaDateStr(),
+          client_created_at:
+            typeof payload.client_created_at === 'string' && payload.client_created_at.trim()
+              ? payload.client_created_at
+              : new Date().toISOString(),
           ...(idempKey ? { idempotency_key: idempKey } : {}),
         };
 
@@ -974,9 +1036,15 @@ export default function PosAppShell({
               setIsOnline(false);
               setLanConnected(true);
             }
+            pendingLanCountRef.current += 1;
             setPendingLanCount((c) => c + 1);
-            const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
-            if (freshLan) applyPosPayload(freshLan);
+            if (shouldReconcileLanStateAfterMutation(inFlightPosMutationsRef.current)) {
+              const lanFetchStartedAtMs = Date.now();
+              const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
+              if (freshLan) {
+                applyPosPayload(freshLan, lanFetchStartedAtMs, { persistSnapshot: true });
+              }
+            }
             return { ...lanRes, success: true, lan: true };
           }
           const queued: OfflineOp = {
@@ -984,7 +1052,8 @@ export default function PosAppShell({
             action,
             payload: fullPayload,
           };
-          const updated = [...offlineQueue, queued];
+          const updated = [...offlineQueueRef.current, queued];
+          offlineQueueRef.current = updated;
           setOfflineQueue(updated);
           localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(updated));
           notify('ok', `Guardado en respaldo local (${updated.length} en cola).`);
@@ -1066,15 +1135,17 @@ export default function PosAppShell({
   );
 
   const syncBidirectionalWithCloud = useCallback(async () => {
-    if (syncingProgress || isLanHostedWeb) return;
+    if (syncBidirectionalInFlightRef.current || syncingProgress || isLanHostedWeb) return;
+    syncBidirectionalInFlightRef.current = true;
     try {
-      const healthRes = await posFetch('/api/health', { timeoutMs: 3500 });
-      if (!healthRes.ok) return;
-    } catch {
-      return;
-    }
+      try {
+        const healthRes = await posFetch('/api/health', { timeoutMs: 3500 });
+        if (!healthRes.ok) return;
+      } catch {
+        return;
+      }
 
-    setIsOnline(true);
+      setIsOnline(true);
 
     // Solo la Caja Principal drena la cola LAN hacia Supabase para evitar duplicados multi-caja
     const isPrincipal = posConfig.rolTerminal === 'PRINCIPAL';
@@ -1187,6 +1258,7 @@ export default function PosAppShell({
         await lanAckPendingOps(effectiveLanHost, ackedIds);
       }
       const afterAckOps = isPrincipal ? await lanGetPendingOps(effectiveLanHost) : [];
+      pendingLanCountRef.current = afterAckOps.length;
       setPendingLanCount(afterAckOps.length);
 
       // Paso 1B: Drenar cola residual en localStorage
@@ -1209,6 +1281,7 @@ export default function PosAppShell({
           remainingLocal.push(op);
         }
       }
+      offlineQueueRef.current = remainingLocal;
       setOfflineQueue(remainingLocal);
       localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingLocal));
       setSyncingProgress(null);
@@ -1220,7 +1293,12 @@ export default function PosAppShell({
 
     // Paso 2 (PULL): Descargar estado actualizado desde el servidor solo si la cola quedó limpia
     await fetchPosState('full');
+    } finally {
+      syncBidirectionalInFlightRef.current = false;
+    }
   }, [syncingProgress, isLanHostedWeb, posConfig.rolTerminal, effectiveLanHost, offlineQueue, notify, fetchPosState]);
+
+  syncBidirectionalFnRef.current = syncBidirectionalWithCloud;
 
   useEffect(() => {
     if (isLanHostedWeb) return;

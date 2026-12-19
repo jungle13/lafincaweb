@@ -859,3 +859,55 @@ export function reconcileServerOrdersWithTombstonesAndInFlight(params: {
 
   return merged;
 }
+
+/**
+ * Regla estricta Push-Before-Pull (WP-OFF-02):
+ * En Caja Principal, jamás aplicar el snapshot crudo de la nube sobre React
+ * mientras existan mutaciones pendientes en LanStore o en offlineQueue.
+ */
+export function shouldBlockCloudPayloadForPendingOutbox(params: {
+  rolTerminal: string;
+  pendingLanCount: number;
+  offlineQueueLength: number;
+  lanPendingOpsLength: number;
+}): boolean {
+  if (params.rolTerminal !== 'PRINCIPAL') return false;
+  return (
+    params.pendingLanCount > 0 ||
+    params.offlineQueueLength > 0 ||
+    params.lanPendingOpsLength > 0
+  );
+}
+
+/**
+ * Evita rebote visual en ráfagas de clics rápidos durante fallback LAN.
+ * Solo se debe leer y reconciliar `lanGetState` cuando no hay otras mutaciones en vuelo.
+ */
+export function shouldReconcileLanStateAfterMutation(inFlightMutations: number): boolean {
+  return inFlightMutations <= 1;
+}
+
+/**
+ * Construye el snapshot a persistir en `localStorage['eliana_pos_snapshot_v1']`
+ * usando siempre las órdenes ya reconciliadas (con tombstones e in-flight respetados).
+ */
+export function buildSnapshotPayloadWithReconciledOrders(
+  rawPayload: Record<string, unknown>,
+  reconciledOrders: PosOrden[]
+): Record<string, unknown> {
+  return {
+    ...rawPayload,
+    ordenes: reconciledOrders,
+  };
+}
+
+/**
+ * Si existen operaciones pendientes en `offlineQueue` (fallback extremo),
+ * no permitir que un snapshot viejo en `localStorage` borre órdenes locales en React.
+ */
+export function shouldPreserveLocalOrdersOverStaleSnapshot(params: {
+  offlineQueueLength: number;
+  localOrdersCount: number;
+}): boolean {
+  return params.offlineQueueLength > 0 && params.localOrdersCount > 0;
+}

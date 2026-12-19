@@ -176,6 +176,42 @@ fn now_millis() -> u128 {
         .unwrap_or(0)
 }
 
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m as u32, d as u32)
+}
+
+fn colombia_date_str_from_ms(ms: u128) -> String {
+    let total_secs = (ms / 1000) as i64 - (5 * 3600);
+    let days = total_secs.div_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+fn iso_utc_from_ms(ms: u128) -> String {
+    let total_secs = (ms / 1000) as i64;
+    let rem_ms = (ms % 1000) as u32;
+    let days = total_secs.div_euclid(86_400);
+    let secs_of_day = total_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        y, m, d, hour, minute, second, rem_ms
+    )
+}
+
 impl LanStore {
     fn new(file_path: PathBuf, local_db: Option<local_db::LocalPosDb>) -> Self {
         let initial_raw = local_db
@@ -921,9 +957,34 @@ impl LanStore {
                             .filter(|s| !s.is_empty())
                     })
                     .map(|s| s.to_string());
+                let ord_fecha = raw_op
+                    .get("fecha")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| colombia_date_str_from_ms(now_millis()));
+                let ord_created_at = raw_op
+                    .get("client_created_at")
+                    .or_else(|| raw_op.get("created_at"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| iso_utc_from_ms(now_millis()));
+                let ord_caja_nombre = raw_op
+                    .get("caja_nombre")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "Caja 1".to_string());
                 let new_ord = serde_json::json!({
                     "id": target_id,
                     "consecutivo": "OFF-PEND",
+                    "fecha": ord_fecha,
+                    "created_at": ord_created_at,
+                    "caja_nombre": ord_caja_nombre,
                     "canal_venta": canal,
                     "mesa_numero": mesa_num,
                     "mesero_nombre": owner_name.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
@@ -2123,9 +2184,34 @@ impl LanStore {
                                 .filter(|s| !s.is_empty())
                         })
                         .map(|s| s.to_string());
+                    let ord_fecha = op_json
+                        .get("fecha")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| colombia_date_str_from_ms(ts));
+                    let ord_created_at = op_json
+                        .get("client_created_at")
+                        .or_else(|| op_json.get("created_at"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| iso_utc_from_ms(ts));
+                    let ord_caja_nombre = op_json
+                        .get("caja_nombre")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| req_caja_nombre.clone());
                     let new_ord = serde_json::json!({
                         "id": target_id,
                         "consecutivo": consecutivo,
+                        "fecha": ord_fecha,
+                        "created_at": ord_created_at,
+                        "caja_nombre": ord_caja_nombre,
                         "canal_venta": canal,
                         "mesa_numero": mesa_num,
                         "cajero_nombre": op_json.get("cajero_nombre").cloned().unwrap_or(serde_json::json!("Cajero")),
@@ -5433,6 +5519,77 @@ mod tests {
         assert_eq!(st_overlay["ordenes"][0]["estado_domicilio"].as_str(), Some("EN_DOMICILIO_POR_COBRAR"));
         assert_eq!(st_overlay["ordenes"][0]["costo_domicilio"].as_f64(), Some(4000.0));
         assert_eq!(st_overlay["ordenes"][0]["gran_total"].as_f64(), Some(24000.0));
+
+        drop(store);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn offline_abrir_o_agregar_orden_preserves_uuid_fecha_created_at_and_caja_nombre() {
+        let base_dir = std::env::temp_dir().join(format!("la-finca-wp-off-02-{}", now_millis()));
+        let _ = fs::create_dir_all(&base_dir);
+        let store = LanStore::new(base_dir.join("lan_state.json"), None);
+        store.write_state(
+            &serde_json::json!({
+                "success": true,
+                "ordenes": [],
+                "mesas": [{ "numero": 7, "estado": "LIBRE" }],
+                "productos": [],
+                "categorias": [],
+                "zonas": [],
+                "operarios": []
+            })
+            .to_string(),
+        );
+
+        let ord_uuid = "11111111-2222-4333-8444-555555555555";
+        let expected_fecha = "2026-12-19";
+        let expected_created_at = "2026-12-19T18:25:00.123Z";
+        let expected_caja = "CAJA PRINCPIAL PRUEBAS";
+
+        let resp = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": ord_uuid,
+            "canal_venta": "SALON_MESA",
+            "mesa_numero": 7,
+            "caja_nombre": expected_caja,
+            "cajero_nombre": "Eliana",
+            "fecha": expected_fecha,
+            "client_created_at": expected_created_at,
+            "items": [{
+                "id": "it-off-1",
+                "nombre_producto": "Punta de Anca",
+                "cantidad": 1,
+                "precio_unitario": 42000
+            }]
+        }));
+        assert_eq!(resp["success"].as_bool(), Some(true));
+        let st_after_queue: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let ord1 = &st_after_queue["ordenes"][0];
+        assert_eq!(ord1["id"].as_str(), Some(ord_uuid));
+        assert_eq!(ord1["fecha"].as_str(), Some(expected_fecha));
+        assert_eq!(ord1["created_at"].as_str(), Some(expected_created_at));
+        assert_eq!(ord1["caja_nombre"].as_str(), Some(expected_caja));
+
+        // Simular snapshot cloud vacío que dispara apply_pending_overlay
+        store.write_state(
+            &serde_json::json!({
+                "success": true,
+                "ordenes": [],
+                "mesas": [{ "numero": 7, "estado": "LIBRE" }],
+                "productos": [],
+                "categorias": [],
+                "zonas": [],
+                "operarios": []
+            })
+            .to_string(),
+        );
+        let st_after_overlay: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let ord2 = &st_after_overlay["ordenes"][0];
+        assert_eq!(ord2["id"].as_str(), Some(ord_uuid));
+        assert_eq!(ord2["fecha"].as_str(), Some(expected_fecha));
+        assert_eq!(ord2["created_at"].as_str(), Some(expected_created_at));
+        assert_eq!(ord2["caja_nombre"].as_str(), Some(expected_caja));
 
         drop(store);
         let _ = fs::remove_dir_all(&base_dir);

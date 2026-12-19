@@ -525,12 +525,12 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         : extraOpts?.consolidate !== false;
 
       if (!targetOrdenId) {
-        const tempOrdId = `opt-ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        targetOrdenId = tempOrdId;
-        activeOrdenIdSyncRef.current = tempOrdId;
-        setOrdenActivaId(tempOrdId);
+        const newOrdUuid = generatePosUuid();
+        targetOrdenId = newOrdUuid;
+        activeOrdenIdSyncRef.current = newOrdUuid;
+        setOrdenActivaId(newOrdUuid);
         const optimisticOrder = createOptimisticOrderBase({
-          id: tempOrdId,
+          id: newOrdUuid,
           cajaNombre,
           cajeroNombre,
           canalVenta: targetCanal,
@@ -538,7 +538,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           items: [
             {
               ...itemBase,
-              orden_id: tempOrdId,
+              orden_id: newOrdUuid,
               subtotal: Math.round(cantidad * unitPrice),
               estado_comanda: 'PENDIENTE',
             },
@@ -714,19 +714,19 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       let consolidatedTarget: PosOrdenItem | null = null;
 
       if (!targetOrdenId) {
-        const tempOrdId = `opt-ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        targetOrdenId = tempOrdId;
-        activeOrdenIdSyncRef.current = tempOrdId;
-        setOrdenActivaId(tempOrdId);
+        const newOrdUuid = generatePosUuid();
+        targetOrdenId = newOrdUuid;
+        activeOrdenIdSyncRef.current = newOrdUuid;
+        setOrdenActivaId(newOrdUuid);
         const optimisticOrder = createOptimisticOrderBase({
-          id: tempOrdId,
+          id: newOrdUuid,
           cajaNombre,
           cajeroNombre,
           canalVenta: targetCanal,
           mesaNumero: targetMesaNum,
           items: prepared.map((p) => ({
             ...p.itemBase,
-            orden_id: tempOrdId,
+            orden_id: newOrdUuid,
             subtotal: Math.round(p.itemBase.cantidad * p.itemBase.precio_unitario),
             estado_comanda: 'PENDIENTE' as const,
           })),
