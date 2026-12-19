@@ -226,11 +226,13 @@ function createHarness(initial?: {
         domDireccion: '',
         setDomDireccion: vi.fn(),
         domCostoEnvio: 0,
+        setDomCostoEnvio: vi.fn(),
         domRepartidor: '',
         setDomRepartidor: vi.fn(),
-        setDomDistanciaInfo: vi.fn(),
         domModoConversion: false,
         setDomModoConversion: vi.fn(),
+        domModoEdicion: false,
+        setDomModoEdicion: vi.fn(),
         setShowDomicilioModal: vi.fn(),
       });
       return React.createElement('div');

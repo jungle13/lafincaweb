@@ -880,6 +880,62 @@ impl LanStore {
                     }
                 }
             }
+        } else if action == "ACTUALIZAR_DATOS_DOMICILIO" {
+            let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
+                    if let Some(o_obj) = ord.as_object_mut() {
+                        if let Some(v) = raw_op.get("cliente_nombre") {
+                            let s = v.as_str().unwrap_or("").trim();
+                            o_obj.insert("cliente_nombre".to_string(), if s.is_empty() { serde_json::Value::Null } else { serde_json::json!(s) });
+                        }
+                        if let Some(v) = raw_op.get("cliente_telefono") {
+                            let s = v.as_str().unwrap_or("").trim();
+                            o_obj.insert("cliente_telefono".to_string(), if s.is_empty() { serde_json::Value::Null } else { serde_json::json!(s) });
+                        }
+                        if let Some(v) = raw_op.get("cliente_direccion") {
+                            let s = v.as_str().unwrap_or("").trim();
+                            o_obj.insert("cliente_direccion".to_string(), if s.is_empty() { serde_json::Value::Null } else { serde_json::json!(s) });
+                        }
+                        if let Some(v) = raw_op.get("domiciliario_nombre") {
+                            let s = v.as_str().unwrap_or("").trim();
+                            o_obj.insert("domiciliario_nombre".to_string(), if s.is_empty() { serde_json::Value::Null } else { serde_json::json!(s) });
+                        }
+                        if let Some(cd) = raw_op.get("costo_domicilio").and_then(|v| v.as_f64()) {
+                            let clean_cd = cd.max(0.0).round();
+                            o_obj.insert("costo_domicilio".to_string(), serde_json::json!(clean_cd));
+                        }
+                        let sub = o_obj
+                            .get("items")
+                            .and_then(|v| v.as_array())
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter(|it| it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "ANULADO")
+                                    .map(|it| it.get("subtotal").and_then(|x| x.as_f64()).unwrap_or(0.0))
+                                    .sum::<f64>()
+                            })
+                            .unwrap_or_else(|| o_obj.get("subtotal_bruto").and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        let desc = o_obj.get("descuento").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let prop = o_obj.get("propina").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let dom = o_obj.get("costo_domicilio").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        o_obj.insert("subtotal_bruto".to_string(), serde_json::json!(sub.round()));
+                        o_obj.insert("gran_total".to_string(), serde_json::json!((sub - desc + prop + dom).max(0.0).round()));
+                    }
+                }
+            }
+        } else if action == "DESPACHAR_DOMICILIO_CONTRAENTREGA" {
+            let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
+                    if let Some(o_obj) = ord.as_object_mut() {
+                        o_obj.insert("estado".to_string(), serde_json::json!("PRECUENTA"));
+                        o_obj.insert("estado_domicilio".to_string(), serde_json::json!("EN_DOMICILIO_POR_COBRAR"));
+                        let cnt = o_obj.get("precuenta_impresa_veces").and_then(|v| v.as_i64()).unwrap_or(0);
+                        o_obj.insert("precuenta_impresa_veces".to_string(), serde_json::json!(cnt + 1));
+                    }
+                }
+            }
         } else if action == "ACTUALIZAR_NOTA_ORDEN" {
             let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
             let obs_val = raw_op
@@ -2105,6 +2161,85 @@ impl LanStore {
             }
             extra_resp.insert("comandados".to_string(), serde_json::Value::Array(comandados));
             extra_resp.insert("porEstacion".to_string(), serde_json::Value::Object(por_estacion));
+        } else if action == "ACTUALIZAR_DATOS_DOMICILIO" {
+            let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes
+                    .iter_mut()
+                    .find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id)
+                {
+                    if let Some(o_obj) = ord.as_object_mut() {
+                        if let Some(v) = op_json.get("cliente_nombre") {
+                            let s = v.as_str().unwrap_or("").trim();
+                            o_obj.insert("cliente_nombre".to_string(), if s.is_empty() { serde_json::Value::Null } else { serde_json::json!(s) });
+                        }
+                        if let Some(v) = op_json.get("cliente_telefono") {
+                            let s = v.as_str().unwrap_or("").trim();
+                            o_obj.insert("cliente_telefono".to_string(), if s.is_empty() { serde_json::Value::Null } else { serde_json::json!(s) });
+                        }
+                        if let Some(v) = op_json.get("cliente_direccion") {
+                            let s = v.as_str().unwrap_or("").trim();
+                            o_obj.insert("cliente_direccion".to_string(), if s.is_empty() { serde_json::Value::Null } else { serde_json::json!(s) });
+                        }
+                        if let Some(v) = op_json.get("domiciliario_nombre") {
+                            let s = v.as_str().unwrap_or("").trim();
+                            o_obj.insert("domiciliario_nombre".to_string(), if s.is_empty() { serde_json::Value::Null } else { serde_json::json!(s) });
+                        }
+                        if let Some(cd) = op_json.get("costo_domicilio").and_then(|v| v.as_f64()) {
+                            let clean_cd = cd.max(0.0).round();
+                            o_obj.insert("costo_domicilio".to_string(), serde_json::json!(clean_cd));
+                        }
+                        let sub = o_obj
+                            .get("items")
+                            .and_then(|v| v.as_array())
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter(|it| it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "ANULADO")
+                                    .map(|it| it.get("subtotal").and_then(|x| x.as_f64()).unwrap_or(0.0))
+                                    .sum::<f64>()
+                            })
+                            .unwrap_or_else(|| o_obj.get("subtotal_bruto").and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        let desc = o_obj.get("descuento").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let prop = o_obj.get("propina").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let dom = o_obj.get("costo_domicilio").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        o_obj.insert("subtotal_bruto".to_string(), serde_json::json!(sub.round()));
+                        o_obj.insert("gran_total".to_string(), serde_json::json!((sub - desc + prop + dom).max(0.0).round()));
+                        extra_resp.insert("orden".to_string(), serde_json::Value::Object(o_obj.clone()));
+                    }
+                }
+            }
+        } else if action == "DESPACHAR_DOMICILIO_CONTRAENTREGA" {
+            let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            let mut missing_data = false;
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes
+                    .iter_mut()
+                    .find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id)
+                {
+                    if let Some(o_obj) = ord.as_object_mut() {
+                        let nom = o_obj.get("cliente_nombre").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        let tel = o_obj.get("cliente_telefono").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        let dir = o_obj.get("cliente_direccion").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        if nom.is_empty() || tel.is_empty() || dir.is_empty() {
+                            missing_data = true;
+                        } else {
+                            o_obj.insert("estado".to_string(), serde_json::json!("PRECUENTA"));
+                            o_obj.insert("estado_domicilio".to_string(), serde_json::json!("EN_DOMICILIO_POR_COBRAR"));
+                            let cnt = o_obj.get("precuenta_impresa_veces").and_then(|v| v.as_i64()).unwrap_or(0);
+                            o_obj.insert("precuenta_impresa_veces".to_string(), serde_json::json!(cnt + 1));
+                            extra_resp.insert("orden".to_string(), serde_json::Value::Object(o_obj.clone()));
+                        }
+                    }
+                }
+            }
+            if missing_data {
+                return serde_json::json!({
+                    "success": false,
+                    "code": "MISSING_DELIVERY_DATA",
+                    "error": "Faltan datos obligatorios de envío (nombre, teléfono y dirección) para despachar contraentrega."
+                });
+            }
         } else if action == "ACTUALIZAR_NOTA_ORDEN" {
             let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
             let obs_val = op_json
@@ -4957,6 +5092,121 @@ mod tests {
         assert_eq!(ok_clear["success"].as_bool(), Some(true));
         let st_cleared: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
         assert!(st_cleared["ordenes"][0]["observaciones"].is_null());
+
+        drop(store);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_wp08_domicilio_update_and_contraentrega_overlay() {
+        let base_dir = std::env::temp_dir().join(format!("eliana_wp08_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_dir);
+        let tmp_file = base_dir.join("lan_state.json");
+        let store = LanStore::new(tmp_file, None);
+
+        let ord_uuid = "11111111-2222-3333-4444-555555555555";
+        store.write_state(
+            &serde_json::json!({
+                "ordenes": [{
+                    "id": ord_uuid,
+                    "consecutivo": "DOM-1",
+                    "canal_venta": "DOMICILIO",
+                    "estado": "ABIERTA",
+                    "estado_domicilio": "RECIBIDO",
+                    "cliente_nombre": null,
+                    "cliente_telefono": null,
+                    "cliente_direccion": null,
+                    "domiciliario_nombre": null,
+                    "subtotal_bruto": 20000,
+                    "descuento": 0,
+                    "propina": 0,
+                    "costo_domicilio": 0,
+                    "gran_total": 20000,
+                    "precuenta_impresa_veces": 0,
+                    "items": [
+                        { "id": "it-1", "nombre_producto": "Bandeja", "cantidad": 1, "precio_unitario": 20000, "subtotal": 20000, "estado_comanda": "PENDIENTE" }
+                    ]
+                }],
+                "mesas": [],
+                "productos": [],
+                "categorias": [],
+                "zonas": [],
+                "operarios": []
+            })
+            .to_string(),
+        );
+
+        // Intentar despachar contraentrega sin datos de envío debe rechazarse
+        let fail_dispatch = store.apply_and_queue_action(serde_json::json!({
+            "action": "DESPACHAR_DOMICILIO_CONTRAENTREGA",
+            "orden_id": ord_uuid
+        }));
+        assert_eq!(fail_dispatch["success"].as_bool(), Some(false));
+        assert_eq!(fail_dispatch["code"].as_str(), Some("MISSING_DELIVERY_DATA"));
+
+        // Actualizar datos de envío y costo_domicilio = 4000 -> gran_total debe subir a 24000
+        let upd_res = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_DATOS_DOMICILIO",
+            "orden_id": ord_uuid,
+            "cliente_nombre": "Carlos Ruiz",
+            "cliente_telefono": "3105551234",
+            "cliente_direccion": "Cra 80 # 14-20",
+            "domiciliario_nombre": "Pedro Moto",
+            "costo_domicilio": 4000
+        }));
+        assert_eq!(upd_res["success"].as_bool(), Some(true));
+        let st_upd: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_upd["ordenes"][0]["costo_domicilio"].as_f64(), Some(4000.0));
+        assert_eq!(st_upd["ordenes"][0]["gran_total"].as_f64(), Some(24000.0));
+        assert_eq!(st_upd["ordenes"][0]["cliente_nombre"].as_str(), Some("Carlos Ruiz"));
+
+        // Despachar contraentrega con datos completos -> PRECUENTA + EN_DOMICILIO_POR_COBRAR
+        let disp_res = store.apply_and_queue_action(serde_json::json!({
+            "action": "DESPACHAR_DOMICILIO_CONTRAENTREGA",
+            "orden_id": ord_uuid
+        }));
+        assert_eq!(disp_res["success"].as_bool(), Some(true));
+        let st_disp: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_disp["ordenes"][0]["estado"].as_str(), Some("PRECUENTA"));
+        assert_eq!(st_disp["ordenes"][0]["estado_domicilio"].as_str(), Some("EN_DOMICILIO_POR_COBRAR"));
+        assert_eq!(st_disp["ordenes"][0]["precuenta_impresa_veces"].as_i64(), Some(1));
+
+        // Simular re-hidratación desde la nube con estado viejo -> overlay debe preservar cambios y gran_total
+        store.write_state(
+            &serde_json::json!({
+                "ordenes": [{
+                    "id": ord_uuid,
+                    "consecutivo": "DOM-1",
+                    "canal_venta": "DOMICILIO",
+                    "estado": "ABIERTA",
+                    "estado_domicilio": "RECIBIDO",
+                    "cliente_nombre": null,
+                    "cliente_telefono": null,
+                    "cliente_direccion": null,
+                    "domiciliario_nombre": null,
+                    "subtotal_bruto": 20000,
+                    "descuento": 0,
+                    "propina": 0,
+                    "costo_domicilio": 0,
+                    "gran_total": 20000,
+                    "precuenta_impresa_veces": 0,
+                    "items": [
+                        { "id": "it-1", "nombre_producto": "Bandeja", "cantidad": 1, "precio_unitario": 20000, "subtotal": 20000, "estado_comanda": "PENDIENTE" }
+                    ]
+                }],
+                "mesas": [],
+                "productos": [],
+                "categorias": [],
+                "zonas": [],
+                "operarios": []
+            })
+            .to_string(),
+        );
+        let st_overlay: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_overlay["ordenes"][0]["estado"].as_str(), Some("PRECUENTA"));
+        assert_eq!(st_overlay["ordenes"][0]["estado_domicilio"].as_str(), Some("EN_DOMICILIO_POR_COBRAR"));
+        assert_eq!(st_overlay["ordenes"][0]["costo_domicilio"].as_f64(), Some(4000.0));
+        assert_eq!(st_overlay["ordenes"][0]["gran_total"].as_f64(), Some(24000.0));
 
         drop(store);
         let _ = fs::remove_dir_all(&base_dir);

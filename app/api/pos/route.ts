@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 import {
   fetchHierarchyTree,
   resolveClassificationForContext,
@@ -1643,6 +1644,116 @@ export async function POST(request: NextRequest) {
         .update({
           estado_domicilio,
           ...(domiciliario_nombre ? { domiciliario_nombre } : {}),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', orden_id)
+        .select('*')
+        .single();
+      if (error) throw error;
+      return NextResponse.json({ success: true, orden: data });
+    }
+
+    // 6a. WP-08: Actualizar datos de domicilio en cualquier momento y recalcular gran_total + impoconsumo 8%
+    if (action === 'ACTUALIZAR_DATOS_DOMICILIO') {
+      const {
+        orden_id,
+        cliente_nombre,
+        cliente_telefono,
+        cliente_direccion,
+        domiciliario_nombre,
+        costo_domicilio,
+      } = body;
+      if (!orden_id) {
+        return NextResponse.json({ error: 'orden_id es obligatorio.' }, { status: 400 });
+      }
+      const { data: existingOrd, error: ordErr } = await supabase
+        .from('pos_ordenes')
+        .select('id, descuento, propina, costo_domicilio, canal_venta, estado')
+        .eq('id', orden_id)
+        .single();
+      if (ordErr || !existingOrd) {
+        return NextResponse.json({ error: 'Orden no encontrada.' }, { status: 404 });
+      }
+      const { data: itemsData } = await supabase
+        .from('pos_orden_items')
+        .select('subtotal, tarifa_impuesto, estado_comanda')
+        .eq('orden_id', orden_id);
+      const activeItems = (itemsData || []).filter((it) => it.estado_comanda !== 'ANULADO');
+      const subtotalBruto = activeItems.reduce((acc, it) => acc + Math.max(0, Math.round(Number(it.subtotal || 0))), 0);
+      const nextDomCost =
+        costo_domicilio !== undefined && costo_domicilio !== null
+          ? Math.max(0, Math.round(Number(costo_domicilio) || 0))
+          : Math.max(0, Math.round(Number(existingOrd.costo_domicilio || 0)));
+      const disc = calcularDiscriminacionImpoconsumo({
+        items: activeItems.map((it) => ({
+          subtotal: Number(it.subtotal || 0),
+          tarifaImpoconsumo: Number(it.tarifa_impuesto ?? 8),
+        })),
+        descuento: Number(existingOrd.descuento || 0),
+        costoDomicilio: nextDomCost,
+        propina: Number(existingOrd.propina || 0),
+      });
+
+      const patch: Record<string, unknown> = {
+        costo_domicilio: nextDomCost,
+        subtotal_bruto: subtotalBruto,
+        impoconsumo: disc.impoconsumo8,
+        gran_total: disc.totalFinal,
+        updated_at: new Date().toISOString(),
+      };
+      if (cliente_nombre !== undefined) patch.cliente_nombre = String(cliente_nombre || '').trim() || null;
+      if (cliente_telefono !== undefined) patch.cliente_telefono = String(cliente_telefono || '').trim() || null;
+      if (cliente_direccion !== undefined) patch.cliente_direccion = String(cliente_direccion || '').trim() || null;
+      if (domiciliario_nombre !== undefined) patch.domiciliario_nombre = String(domiciliario_nombre || '').trim() || null;
+
+      const { data, error } = await supabase
+        .from('pos_ordenes')
+        .update(patch)
+        .eq('id', orden_id)
+        .select('*')
+        .single();
+      if (error) throw error;
+      return NextResponse.json({ success: true, orden: data });
+    }
+
+    // 6a-bis. WP-08: Despachar domicilio contraentrega sin registrar pago ni abrir cajón
+    if (action === 'DESPACHAR_DOMICILIO_CONTRAENTREGA') {
+      const { orden_id } = body;
+      if (!orden_id) {
+        return NextResponse.json({ error: 'orden_id es obligatorio.' }, { status: 400 });
+      }
+      const { data: ordRow, error: ordErr } = await supabase
+        .from('pos_ordenes')
+        .select('*')
+        .eq('id', orden_id)
+        .single();
+      if (ordErr || !ordRow) {
+        return NextResponse.json({ error: 'Orden de domicilio no encontrada.' }, { status: 404 });
+      }
+      if (ordRow.estado === 'FACTURADA' || ordRow.estado === 'ANULADA') {
+        return NextResponse.json(
+          { error: 'La orden ya está cerrada y no puede despacharse contraentrega.' },
+          { status: 409 }
+        );
+      }
+      const nom = String(ordRow.cliente_nombre || '').trim();
+      const tel = String(ordRow.cliente_telefono || '').trim();
+      const dir = String(ordRow.cliente_direccion || '').trim();
+      if (!nom || !tel || !dir) {
+        return NextResponse.json(
+          {
+            error: 'Faltan datos obligatorios de envío (nombre, teléfono y dirección) para despachar contraentrega.',
+            code: 'MISSING_DELIVERY_DATA',
+          },
+          { status: 400 }
+        );
+      }
+      const { data, error } = await supabase
+        .from('pos_ordenes')
+        .update({
+          estado: 'PRECUENTA',
+          estado_domicilio: 'EN_DOMICILIO_POR_COBRAR',
+          precuenta_impresa_veces: Number(ordRow.precuenta_impresa_veces || 0) + 1,
           updated_at: new Date().toISOString(),
         })
         .eq('id', orden_id)

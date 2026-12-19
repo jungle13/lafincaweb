@@ -25,6 +25,8 @@ import {
   type PromotedGroupItemUpdate,
 } from '@/lib/posGroupComposerEngine';
 import { evaluateCheckoutLock } from '@/lib/posMultiTerminal';
+import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
+import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatOrdenMesasLabel, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
 import { enqueueThermalPrintJob, type ThermalTicketData } from '@/lib/posHardwareBridge';
 import {
@@ -149,12 +151,15 @@ export interface UsePosOrderMutationsParams {
   domDireccion: string;
   setDomDireccion: React.Dispatch<React.SetStateAction<string>>;
   domCostoEnvio: number;
+  setDomCostoEnvio: React.Dispatch<React.SetStateAction<number>>;
   domRepartidor: string;
   setDomRepartidor: React.Dispatch<React.SetStateAction<string>>;
-  setDomDistanciaInfo: React.Dispatch<React.SetStateAction<string>>;
   domModoConversion: boolean;
   setDomModoConversion: React.Dispatch<React.SetStateAction<boolean>>;
+  domModoEdicion: boolean;
+  setDomModoEdicion: React.Dispatch<React.SetStateAction<boolean>>;
   setShowDomicilioModal: React.Dispatch<React.SetStateAction<boolean>>;
+  setShowDomicilioChargeModeModal?: React.Dispatch<React.SetStateAction<boolean>>;
   onSetNavZone?: (zone: PosNavZone) => void;
   onOpenPrincipioModal?: (target: { itemId: string; ordenId: string; productName: string }) => void;
   onOpenCompoundGroup?: (prod: ProductoVenta) => void;
@@ -240,12 +245,15 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     domDireccion,
     setDomDireccion,
     domCostoEnvio,
+    setDomCostoEnvio,
     domRepartidor,
     setDomRepartidor,
-    setDomDistanciaInfo,
     domModoConversion,
     setDomModoConversion,
+    domModoEdicion,
+    setDomModoEdicion,
     setShowDomicilioModal,
+    setShowDomicilioChargeModeModal,
     onSetNavZone,
     onOpenPrincipioModal,
     onOpenCompoundGroup,
@@ -1816,7 +1824,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     setOrdenes,
   ]);
 
-  const abrirModalCobro = useCallback(() => {
+  const abrirModalCobroDirecto = useCallback(() => {
     if (isComanderoMode) {
       notify('err', 'Esta terminal es Comandero de Salón y no puede cobrar cuentas.');
       return;
@@ -1848,6 +1856,159 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     ordenActiva,
     setShowCobroModal,
   ]);
+
+  const abrirModalCobro = useCallback(() => {
+    if (isComanderoMode) {
+      notify('err', 'Esta terminal es Comandero de Salón y no puede cobrar cuentas.');
+      return;
+    }
+    if (!ordenActiva || itemsActivos.length === 0) {
+      notify('err', 'Agrega al menos un artículo antes de cobrar.');
+      return;
+    }
+    const localLock = evaluateCheckoutLock(ordenActiva, cajaNombre);
+    if (!localLock.ok) {
+      notify('err', localLock.error || 'Esta cuenta está siendo cobrada en otra caja.');
+      return;
+    }
+    if (
+      ordenActiva.canal_venta === 'DOMICILIO' &&
+      ordenActiva.estado_domicilio !== 'EN_DOMICILIO_POR_COBRAR' &&
+      setShowDomicilioChargeModeModal
+    ) {
+      setShowDomicilioChargeModeModal(true);
+      return;
+    }
+    abrirModalCobroDirecto();
+  }, [
+    abrirModalCobroDirecto,
+    cajaNombre,
+    isComanderoMode,
+    itemsActivos.length,
+    notify,
+    ordenActiva,
+    setShowDomicilioChargeModeModal,
+  ]);
+
+  const printComprobanteDomicilio = useCallback(
+    (ordenTarget: PosOrden) => {
+      const itemsOrd = (ordenTarget.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
+      const domCost = Math.max(0, Math.round(Number(ordenTarget.costo_domicilio || 0)));
+      const desc = Math.max(0, Math.round(Number(ordenTarget.descuento || 0)));
+      const disc = calcularDiscriminacionImpoconsumo({
+        items: itemsOrd.map((it) => ({
+          subtotal: Number(it.subtotal || 0),
+          tarifaImpoconsumo: Number(it.tarifa_impuesto ?? 8),
+        })),
+        descuento: desc,
+        costoDomicilio: domCost,
+        propina: 0,
+      });
+      const roundedCash = roundToColombianCash50(disc.totalFinal).rounded;
+      const ticketData: ThermalTicketData = {
+        titulo: 'COMPROBANTE DOMICILIO',
+        subtitulo: '*** COBRO CONTRAENTREGA (PENDIENTE EN CAJA) ***',
+        consecutivo: ordenTarget.consecutivo,
+        fecha: new Date().toLocaleString('es-CO'),
+        caja: cajaNombre,
+        cajero: cajeroNombre,
+        canal: 'DOMICILIO',
+        clienteNombre: ordenTarget.cliente_nombre || undefined,
+        clienteTelefono: ordenTarget.cliente_telefono || undefined,
+        clienteDireccion: ordenTarget.cliente_direccion || undefined,
+        domiciliarioNombre: ordenTarget.domiciliario_nombre || undefined,
+        notaGeneral: ordenTarget.observaciones || undefined,
+        items: itemsOrd.map((it) => ({
+          nombre: it.nombre_producto,
+          cantidad: Number(it.cantidad || 1),
+          precioUnitario: Number(it.precio_unitario || 0),
+          subtotal: Number(it.subtotal || 0),
+          nota: it.notas_comanda || undefined,
+          componentes: it.componentes_compuesto || undefined,
+        })),
+        subtotal: Math.max(0, Math.round(Number(ordenTarget.subtotal_bruto || 0))),
+        descuento: desc,
+        costoDomicilio: domCost,
+        total: disc.totalFinal,
+        resumenImpoconsumo: {
+          baseGravable8: disc.baseGravable8,
+          impoconsumo8: disc.impoconsumo8,
+          excluido0: disc.excluido0,
+          propina0: 0,
+        },
+        footer: `TOTAL A COBRAR (Ef. red. $50): $${roundedCash.toLocaleString('es-CO')} · NO ES FACTURA`,
+      };
+      // Contraentrega jamás abre el cajón RJ11
+      enqueueThermalPrintJob(`Domicilio ${ordenTarget.consecutivo}`, () => safePrintTicket(ticketData));
+    },
+    [cajaNombre, cajeroNombre, safePrintTicket]
+  );
+
+  const handleDespacharContraentrega = useCallback(
+    (ordenOverride?: PosOrden) => {
+      const target = ordenOverride || ordenActiva;
+      if (!target) return;
+      const nom = String(target.cliente_nombre || '').trim();
+      const tel = String(target.cliente_telefono || '').trim();
+      const dir = String(target.cliente_direccion || '').trim();
+      if (!nom || !tel || !dir) {
+        setShowDomicilioChargeModeModal?.(false);
+        setDomNombre(nom);
+        setDomTelefono(tel);
+        setDomDireccion(dir);
+        setDomCostoEnvio(Math.max(0, Number(target.costo_domicilio || 0)));
+        setDomRepartidor(target.domiciliario_nombre || '');
+        setDomModoConversion(false);
+        setDomModoEdicion(true);
+        setShowDomicilioModal(true);
+        notify('err', 'Completa nombre, teléfono y dirección antes de despachar contraentrega.');
+        return;
+      }
+
+      const targetOrdenId = target.id;
+      const nextOrden: PosOrden = {
+        ...target,
+        estado: 'PRECUENTA',
+        estado_domicilio: 'EN_DOMICILIO_POR_COBRAR',
+        precuenta_impresa_veces: Number(target.precuenta_impresa_veces || 0) + 1,
+      };
+      setShowDomicilioChargeModeModal?.(false);
+      setOrdenes((prev) => prev.map((o) => (o.id === targetOrdenId ? nextOrden : o)));
+      // Jamás llamar openCashDrawer() en despacho contraentrega
+      printComprobanteDomicilio(nextOrden);
+      notify('ok', `Domicilio ${target.consecutivo} despachado contraentrega (pendiente en caja).`);
+
+      enqueueOrderMutation(targetOrdenId, async () => {
+        try {
+          await executePosAction('DESPACHAR_DOMICILIO_CONTRAENTREGA', {
+            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+          });
+        } catch (e: unknown) {
+          notify('err', e instanceof Error ? e.message : 'Error despachando contraentrega');
+          await fetchPosState('live');
+        }
+      });
+    },
+    [
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      notify,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      printComprobanteDomicilio,
+      setDomCostoEnvio,
+      setDomDireccion,
+      setDomModoConversion,
+      setDomModoEdicion,
+      setDomNombre,
+      setDomRepartidor,
+      setDomTelefono,
+      setOrdenes,
+      setShowDomicilioChargeModeModal,
+      setShowDomicilioModal,
+    ]
+  );
 
   const cerrarModalCobro = useCallback(() => {
     setShowCobroModal(false);
@@ -2209,137 +2370,177 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     ]
   );
 
-  const handleCrearDomicilio = useCallback(() => {
-    if (!domNombre.trim() || !domTelefono.trim() || !domDireccion.trim()) {
-      notify('err', 'Nombre, teléfono y dirección son obligatorios.');
-      return;
-    }
-    const cleanNombre = domNombre.trim();
-    const cleanTel = domTelefono.trim();
-    const cleanDir = domDireccion.trim();
-    const cleanRep = domRepartidor.trim() || null;
-    const cleanEnvio = domCostoEnvio;
-    const isConv = Boolean(domModoConversion && ordenActiva);
+  const handleCrearDomicilio = useCallback(
+    (options?: { allowEmpty?: boolean }) => {
+      const allowEmpty = Boolean(options?.allowEmpty);
+      const isEdit = Boolean(domModoEdicion && ordenActiva);
+      const isConv = Boolean(domModoConversion && ordenActiva && !isEdit);
 
-    setShowDomicilioModal(false);
-    setDomModoConversion(false);
-    setDomNombre('');
-    setDomTelefono('');
-    setDomDireccion('');
-    setDomRepartidor('');
-    setDomDistanciaInfo('');
-    focusCapture();
+      if (!allowEmpty && !isEdit && (!domNombre.trim() || !domTelefono.trim() || !domDireccion.trim())) {
+        notify('err', 'Nombre, teléfono y dirección son obligatorios (o usa "Crear Ticket Domicilio Ahora").');
+        return;
+      }
+      const cleanNombre = domNombre.trim();
+      const cleanTel = domTelefono.trim();
+      const cleanDir = domDireccion.trim();
+      const cleanRep = domRepartidor.trim() || null;
+      const cleanEnvio = Math.max(0, Math.round(Number(domCostoEnvio || 0)));
 
-    if (isConv && ordenActiva) {
-      const targetOrdenId = ordenActiva.id;
-      const next = moveOrChangeOptimisticOrderChannel({
-        ordenes,
-        mesas,
-        ordenId: targetOrdenId,
-        canalVenta: 'DOMICILIO',
-        clienteNombre: cleanNombre,
-        clienteTelefono: cleanTel,
-        clienteDireccion: cleanDir,
-        costoDomicilio: cleanEnvio,
-        domiciliarioNombre: cleanRep,
-        cajeroNombre,
-      });
-      setOrdenes(next.ordenes);
-      setMesas(next.mesas);
-      notify('ok', 'Ticket convertido a Domicilio conservando sus productos.');
+      setShowDomicilioModal(false);
+      setDomModoConversion(false);
+      setDomModoEdicion(false);
+      setDomNombre('');
+      setDomTelefono('');
+      setDomDireccion('');
+      setDomRepartidor('');
+      setDomCostoEnvio(0);
+      focusCapture();
 
-      enqueueOrderMutation(targetOrdenId, async () => {
-        try {
-          await executePosAction('CAMBIAR_CANAL_ORDEN', {
-            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-            canal_venta: 'DOMICILIO',
-            cliente_nombre: cleanNombre,
-            cliente_telefono: cleanTel,
-            cliente_direccion: cleanDir,
-            costo_domicilio: cleanEnvio,
-            domiciliario_nombre: cleanRep,
-          });
-        } catch (e: unknown) {
-          notify('err', e instanceof Error ? e.message : 'Error convirtiendo a domicilio');
-          await fetchPosState('live');
-        }
-      });
-    } else {
-      const newUuid = generatePosUuid();
-      const domOrd = createOptimisticOrderBase({
-        id: newUuid,
-        cajaNombre,
-        cajeroNombre,
-        canalVenta: 'DOMICILIO',
-        clienteNombre: cleanNombre,
-        clienteTelefono: cleanTel,
-        clienteDireccion: cleanDir,
-        domiciliarioNombre: cleanRep,
-        costoDomicilio: cleanEnvio,
-      });
-      activeOrdenIdSyncRef.current = newUuid;
-      setOrdenes((prev) => [domOrd, ...prev]);
-      setOrdenActivaId(newUuid);
-      setActiveTab('VENTAS');
-      notify('ok', 'Domicilio creado.');
-
-      enqueueOrderMutation(newUuid, async () => {
-        try {
-          const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
-            orden_id: newUuid,
-            canal_venta: 'DOMICILIO',
-            cliente_nombre: cleanNombre,
-            cliente_telefono: cleanTel,
-            cliente_direccion: cleanDir,
-            costo_domicilio: cleanEnvio,
-            domiciliario_nombre: cleanRep,
-            items: [],
-          });
-          const resOrden = res.orden as PosOrden | undefined;
-          if (resOrden?.id && resOrden.id !== newUuid) {
-            optimisticOrderIdMapRef.current[newUuid] = String(resOrden.id);
-            if (activeOrdenIdSyncRef.current === newUuid) {
-              activeOrdenIdSyncRef.current = String(resOrden.id);
-              setOrdenActivaId(String(resOrden.id));
-            }
+      if (isEdit && ordenActiva) {
+        const targetOrdenId = ordenActiva.id;
+        setOrdenes((prev) =>
+          prev.map((o) => {
+            if (o.id !== targetOrdenId) return o;
+            return recalculateOrderTotals({
+              ...o,
+              cliente_nombre: cleanNombre || null,
+              cliente_telefono: cleanTel || null,
+              cliente_direccion: cleanDir || null,
+              domiciliario_nombre: cleanRep,
+              costo_domicilio: cleanEnvio,
+            });
+          })
+        );
+        notify('ok', 'Datos de domicilio actualizados.');
+        enqueueOrderMutation(targetOrdenId, async () => {
+          try {
+            await executePosAction('ACTUALIZAR_DATOS_DOMICILIO', {
+              orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+              cliente_nombre: cleanNombre,
+              cliente_telefono: cleanTel,
+              cliente_direccion: cleanDir,
+              domiciliario_nombre: cleanRep,
+              costo_domicilio: cleanEnvio,
+            });
+          } catch (e: unknown) {
+            notify('err', e instanceof Error ? e.message : 'Error actualizando datos de domicilio');
+            await fetchPosState('live');
           }
-        } catch (e: unknown) {
-          notify('err', e instanceof Error ? e.message : 'Error creando domicilio');
-          await fetchPosState('live');
-        }
-      });
-    }
-  }, [
-    activeOrdenIdSyncRef,
-    cajaNombre,
-    cajeroNombre,
-    domCostoEnvio,
-    domDireccion,
-    domModoConversion,
-    domNombre,
-    domRepartidor,
-    domTelefono,
-    enqueueOrderMutation,
-    executePosAction,
-    fetchPosState,
-    focusCapture,
-    mesas,
-    notify,
-    optimisticOrderIdMapRef,
-    ordenActiva,
-    ordenes,
-    setActiveTab,
-    setDomDireccion,
-    setDomDistanciaInfo,
-    setDomModoConversion,
-    setDomNombre,
-    setDomRepartidor,
-    setDomTelefono,
-    setMesas,
-    setOrdenActivaId,
-    setOrdenes,
-    setShowDomicilioModal,
-  ]);
+        });
+      } else if (isConv && ordenActiva) {
+        const targetOrdenId = ordenActiva.id;
+        const next = moveOrChangeOptimisticOrderChannel({
+          ordenes,
+          mesas,
+          ordenId: targetOrdenId,
+          canalVenta: 'DOMICILIO',
+          clienteNombre: cleanNombre,
+          clienteTelefono: cleanTel,
+          clienteDireccion: cleanDir,
+          costoDomicilio: cleanEnvio,
+          domiciliarioNombre: cleanRep,
+          cajeroNombre,
+        });
+        setOrdenes(next.ordenes);
+        setMesas(next.mesas);
+        notify('ok', 'Ticket convertido a Domicilio conservando sus productos.');
+
+        enqueueOrderMutation(targetOrdenId, async () => {
+          try {
+            await executePosAction('CAMBIAR_CANAL_ORDEN', {
+              orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+              canal_venta: 'DOMICILIO',
+              cliente_nombre: cleanNombre,
+              cliente_telefono: cleanTel,
+              cliente_direccion: cleanDir,
+              costo_domicilio: cleanEnvio,
+              domiciliario_nombre: cleanRep,
+            });
+          } catch (e: unknown) {
+            notify('err', e instanceof Error ? e.message : 'Error convirtiendo a domicilio');
+            await fetchPosState('live');
+          }
+        });
+      } else {
+        const newUuid = generatePosUuid();
+        const domOrd = createOptimisticOrderBase({
+          id: newUuid,
+          cajaNombre,
+          cajeroNombre,
+          canalVenta: 'DOMICILIO',
+          clienteNombre: cleanNombre || undefined,
+          clienteTelefono: cleanTel || undefined,
+          clienteDireccion: cleanDir || undefined,
+          domiciliarioNombre: cleanRep,
+          costoDomicilio: cleanEnvio,
+        });
+        activeOrdenIdSyncRef.current = newUuid;
+        setOrdenes((prev) => [domOrd, ...prev]);
+        setOrdenActivaId(newUuid);
+        setActiveTab('VENTAS');
+        notify('ok', allowEmpty ? 'Ticket de domicilio abierto ($0 envío). Agrega los platos.' : 'Domicilio creado.');
+
+        enqueueOrderMutation(newUuid, async () => {
+          try {
+            const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
+              orden_id: newUuid,
+              canal_venta: 'DOMICILIO',
+              cliente_nombre: cleanNombre || null,
+              cliente_telefono: cleanTel || null,
+              cliente_direccion: cleanDir || null,
+              costo_domicilio: cleanEnvio,
+              domiciliario_nombre: cleanRep,
+              items: [],
+            });
+            const resOrden = res.orden as PosOrden | undefined;
+            if (resOrden?.id && resOrden.id !== newUuid) {
+              optimisticOrderIdMapRef.current[newUuid] = String(resOrden.id);
+              if (activeOrdenIdSyncRef.current === newUuid) {
+                activeOrdenIdSyncRef.current = String(resOrden.id);
+                setOrdenActivaId(String(resOrden.id));
+              }
+            }
+          } catch (e: unknown) {
+            notify('err', e instanceof Error ? e.message : 'Error creando domicilio');
+            await fetchPosState('live');
+          }
+        });
+      }
+    },
+    [
+      activeOrdenIdSyncRef,
+      cajaNombre,
+      cajeroNombre,
+      domCostoEnvio,
+      domDireccion,
+      domModoConversion,
+      domModoEdicion,
+      domNombre,
+      domRepartidor,
+      domTelefono,
+      enqueueOrderMutation,
+      executePosAction,
+      fetchPosState,
+      focusCapture,
+      mesas,
+      notify,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      ordenes,
+      setActiveTab,
+      setDomCostoEnvio,
+      setDomDireccion,
+      setDomModoConversion,
+      setDomModoEdicion,
+      setDomNombre,
+      setDomRepartidor,
+      setDomTelefono,
+      setMesas,
+      setOrdenActivaId,
+      setOrdenes,
+      setShowDomicilioModal,
+    ]
+  );
 
   const handleMoverMesa = useCallback(
     async (mesaDestino: PosMesa) => {
@@ -2652,7 +2853,10 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     handleEnviarComanda,
     handleImprimirPrecuenta,
     abrirModalCobro,
+    abrirModalCobroDirecto,
     cerrarModalCobro,
+    printComprobanteDomicilio,
+    handleDespacharContraentrega,
     executeConfirmarCobro,
     handleConfirmarCobro,
     openAsignarMesaModal,

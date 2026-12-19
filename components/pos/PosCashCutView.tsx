@@ -41,6 +41,7 @@ interface PosCashCutViewProps {
   consumosInternosHoy: PosOrden[];
   eventosTurno: EventoTurno[];
   ordenesTurno?: PosOrden[];
+  domiciliosAbiertos?: PosOrden[];
   busyAction: boolean;
   onOpenDrawerForCount?: () => Promise<void> | void;
   onExecuteCierre: (
@@ -50,6 +51,47 @@ interface PosCashCutViewProps {
     datafonosContados?: number,
     transferenciasContadas?: number
   ) => Promise<CierreResumen | null>;
+}
+
+export function getDomiciliosPorCobrar(ordenes: ReadonlyArray<PosOrden>): PosOrden[] {
+  const seen = new Set<string>();
+  return ordenes.filter((o) => {
+    if (!o?.id || seen.has(o.id)) return false;
+    const isContraentregaActiva =
+      o.canal_venta === 'DOMICILIO' &&
+      (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA') &&
+      o.estado_domicilio === 'EN_DOMICILIO_POR_COBRAR';
+    if (!isContraentregaActiva) return false;
+    seen.add(o.id);
+    return true;
+  });
+}
+
+export function evaluateCashCutDomicilioGuard(params: {
+  modoCorte: 'CAJERO_X' | 'DIA_Z';
+  domiciliosPorCobrarCount: number;
+  confirmadoDomiciliosX: boolean;
+}): { allowed: boolean; requiresConfirmation: boolean; blocked: boolean; reason?: string } {
+  if (params.domiciliosPorCobrarCount <= 0) {
+    return { allowed: true, requiresConfirmation: false, blocked: false };
+  }
+  if (params.modoCorte === 'DIA_Z') {
+    return {
+      allowed: false,
+      requiresConfirmation: false,
+      blocked: true,
+      reason: `No puedes ejecutar el Corte Z mientras existan ${params.domiciliosPorCobrarCount} domicilio(s) contraentrega por cobrar.`,
+    };
+  }
+  if (!params.confirmadoDomiciliosX) {
+    return {
+      allowed: false,
+      requiresConfirmation: true,
+      blocked: false,
+      reason: `Confirma explícitamente el traspaso de ${params.domiciliosPorCobrarCount} domicilio(s) contraentrega al siguiente turno.`,
+    };
+  }
+  return { allowed: true, requiresConfirmation: true, blocked: false };
 }
 
 export default function PosCashCutView({
@@ -71,6 +113,7 @@ export default function PosCashCutView({
   consumosInternosHoy,
   eventosTurno,
   ordenesTurno = [],
+  domiciliosAbiertos = [],
   busyAction,
   onOpenDrawerForCount,
   onExecuteCierre,
@@ -82,7 +125,26 @@ export default function PosCashCutView({
   const [datafonosContados, setDatafonosContados] = useState<number | null>(null);
   const [transfContadas, setTransfContadas] = useState<number | null>(null);
   const [obsCierre, setObsCierre] = useState('');
+  const [confirmadoDomiciliosX, setConfirmadoDomiciliosX] = useState(false);
   const [ultimoCierreResumen, setUltimoCierreResumen] = useState<CierreResumen | null>(null);
+
+  const domiciliosPorCobrar = useMemo(
+    () => getDomiciliosPorCobrar([...domiciliosAbiertos, ...ordenesTurno]),
+    [domiciliosAbiertos, ordenesTurno]
+  );
+  const totalDomiciliosPorCobrar = useMemo(
+    () => domiciliosPorCobrar.reduce((acc, o) => acc + Math.max(0, Number(o.gran_total || 0)), 0),
+    [domiciliosPorCobrar]
+  );
+  const domicilioCutGuard = useMemo(
+    () =>
+      evaluateCashCutDomicilioGuard({
+        modoCorte,
+        domiciliosPorCobrarCount: domiciliosPorCobrar.length,
+        confirmadoDomiciliosX,
+      }),
+    [modoCorte, domiciliosPorCobrar.length, confirmadoDomiciliosX]
+  );
 
   const handleManualOpenDrawer = async () => {
     if (onOpenDrawerForCount) {
@@ -282,7 +344,7 @@ export default function PosCashCutView({
   };
 
   const handleRunCierre = async () => {
-    if (!efectivoTouched) return;
+    if (!efectivoTouched || !domicilioCutGuard.allowed) return;
     const tipo = modoCorte === 'DIA_Z' ? 'CIERRE_TOTAL_CAJA' : 'CIERRE_PARCIAL_TURNO';
     const datVal = datafonosContados !== null ? datafonosContados : resumenDia.totalDatafono;
     const trfVal = transfContadas !== null ? transfContadas : resumenDia.totalTransferencia;
@@ -489,6 +551,46 @@ export default function PosCashCutView({
                   </button>
                 </div>
 
+                {domiciliosPorCobrar.length > 0 && (
+                  <div
+                    className={`p-3 rounded-lg border text-xs space-y-2 ${
+                      modoCorte === 'DIA_Z'
+                        ? 'bg-red-50 border-red-300 text-red-950'
+                        : 'bg-amber-50 border-amber-300 text-amber-950'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          modoCorte === 'DIA_Z' ? 'text-red-600' : 'text-amber-600'
+                        }`}
+                      />
+                      <div className="space-y-0.5">
+                        <div className="font-bold">
+                          {domiciliosPorCobrar.length} domicilio(s) contraentrega por cobrar ·{' '}
+                          <span className="tabular-nums">{formatMoney(totalDomiciliosPorCobrar)}</span>
+                        </div>
+                        <p className="text-[11px] leading-snug">
+                          {modoCorte === 'DIA_Z'
+                            ? 'Corte Z bloqueado: debes liquidar o anular cada domicilio en EN_DOMICILIO_POR_COBRAR antes del cierre definitivo.'
+                            : 'Estas órdenes seguirán abiertas y se traspasarán al siguiente turno al confirmar.'}
+                        </p>
+                      </div>
+                    </div>
+                    {modoCorte === 'CAJERO_X' && (
+                      <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer select-none pt-1 border-t border-amber-200/80">
+                        <input
+                          type="checkbox"
+                          checked={confirmadoDomiciliosX}
+                          onChange={(e) => setConfirmadoDomiciliosX(e.target.checked)}
+                          className="rounded border-amber-400"
+                        />
+                        Confirmo entregar el turno con {domiciliosPorCobrar.length} domicilio(s) contraentrega pendientes.
+                      </label>
+                    )}
+                  </div>
+                )}
+
                 {modoCorte === 'DIA_Z' && mesasAbiertasCount > 0 && (
                   <div className="p-2 rounded bg-amber-50 border border-amber-300 text-amber-900 text-[11px] flex items-center gap-1.5">
                     <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
@@ -551,7 +653,7 @@ export default function PosCashCutView({
                 <button
                   type="button"
                   onClick={handleRunCierre}
-                  disabled={busyAction || !efectivoTouched}
+                  disabled={busyAction || !efectivoTouched || !domicilioCutGuard.allowed}
                   className="w-full py-2.5 rounded-md bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-bold text-xs cursor-pointer"
                 >
                   {modoCorte === 'DIA_Z'

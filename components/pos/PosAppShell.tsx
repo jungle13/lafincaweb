@@ -153,6 +153,8 @@ import { shouldOpenDrawerOnReturn } from '@/lib/posReturnsEngine';
 import PosManualDrawerModal from '@/components/pos/PosManualDrawerModal';
 import PosUncommandedKitchenModal from '@/components/pos/PosUncommandedKitchenModal';
 import PosConfirmSendComandaModal from '@/components/pos/PosConfirmSendComandaModal';
+import { PosDomicilioChargeModeModal } from '@/components/pos/PosDomicilioChargeModeModal';
+import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import PosLiveDuration from '@/components/pos/PosLiveDuration';
 import PosCrmOrdersModule from '@/components/pos/PosCrmOrdersModule';
 import type { CrmPedidoRecord } from '@/components/crm/CrmClientBitacoraView';
@@ -430,10 +432,11 @@ export default function PosAppShell({
   const [asignarTel, setAsignarTel] = useState('');
 
   const [showDomicilioModal, setShowDomicilioModal] = useState(false);
+  const [showDomicilioChargeModeModal, setShowDomicilioChargeModeModal] = useState(false);
   const [domNombre, setDomNombre] = useState('');
   const [domTelefono, setDomTelefono] = useState('');
   const [domDireccion, setDomDireccion] = useState('');
-  const [domCostoEnvio, setDomCostoEnvio] = useState(4000);
+  const [domCostoEnvio, setDomCostoEnvio] = useState(0);
   const [domRepartidor, setDomRepartidor] = useState('');
   const [clientesDomicilioCache, setClientesDomicilioCache] = useState<PosCliente[]>([]);
   const [domClienteEncontrado, setDomClienteEncontrado] = useState<PosCliente | null>(null);
@@ -471,10 +474,9 @@ export default function PosAppShell({
   const [showAsignarMesaModal, setShowAsignarMesaModal] = useState(false);
   const asignarMesaBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [domModoConversion, setDomModoConversion] = useState(false);
+  const [domModoEdicion, setDomModoEdicion] = useState(false);
   const [showAsignarMeseroModal, setShowAsignarMeseroModal] = useState(false);
   const [showReenviarComandaModal, setShowReenviarComandaModal] = useState(false);
-  const [domDistanciaInfo, setDomDistanciaInfo] = useState<string>('');
-  const [calcDomLoading, setCalcDomLoading] = useState(false);
   const [notaItemTarget, setNotaItemTarget] = useState<PosOrdenItem | null>(null);
   const [notaItemText, setNotaItemText] = useState('');
   const [showNotaOrdenModal, setShowNotaOrdenModal] = useState(false);
@@ -1522,7 +1524,10 @@ export default function PosAppShell({
     handleEnviarComanda,
     handleImprimirPrecuenta,
     abrirModalCobro,
+    abrirModalCobroDirecto,
     cerrarModalCobro,
+    printComprobanteDomicilio,
+    handleDespacharContraentrega,
     handleConfirmarCobro,
     openAsignarMesaModal,
     handleAsignarMesaSeleccionada,
@@ -1601,12 +1606,15 @@ export default function PosAppShell({
     domDireccion,
     setDomDireccion,
     domCostoEnvio,
+    setDomCostoEnvio,
     domRepartidor,
     setDomRepartidor,
-    setDomDistanciaInfo,
     domModoConversion,
     setDomModoConversion,
+    domModoEdicion,
+    setDomModoEdicion,
     setShowDomicilioModal,
+    setShowDomicilioChargeModeModal,
     onSetNavZone: (zone) => navZoneSetterRef.current(zone),
     onOpenPrincipioModal: (target) => principioModalSetterRef.current(target),
     onOpenCompoundGroup: (prod) => openCompoundProductInGroupsRef.current?.(prod),
@@ -3779,6 +3787,11 @@ export default function PosAppShell({
                       Abono {formatMoney(pagadoParcialOrd)} · Falta {formatMoney(faltaOrd)}
                     </span>
                   )}
+                  {ord.canal_venta === 'DOMICILIO' && ord.estado_domicilio === 'EN_DOMICILIO_POR_COBRAR' && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500 text-white text-[10px] font-extrabold uppercase tracking-tight">
+                      CONTRAENTREGA · POR COBRAR
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -3887,6 +3900,21 @@ export default function PosAppShell({
                                 : []),
                               ...(ordenActiva.canal_venta === 'DOMICILIO'
                                 ? [
+                                    {
+                                      id: 'EDITAR_DATOS_DOMICILIO',
+                                      label: 'Editar Datos Envío / Costo',
+                                      onSelect: () => {
+                                        setShowMobileTicketActions(false);
+                                        setDomNombre(ordenActiva.cliente_nombre || '');
+                                        setDomTelefono(ordenActiva.cliente_telefono || '');
+                                        setDomDireccion(ordenActiva.cliente_direccion || '');
+                                        setDomCostoEnvio(Math.max(0, Number(ordenActiva.costo_domicilio || 0)));
+                                        setDomRepartidor(ordenActiva.domiciliario_nombre || '');
+                                        setDomModoConversion(false);
+                                        setDomModoEdicion(true);
+                                        setShowDomicilioModal(true);
+                                      },
+                                    },
                                     {
                                       id: 'ASIGNAR_DOMICILIARIO',
                                       label: ordenActiva.domiciliario_nombre
@@ -5030,7 +5058,16 @@ export default function PosAppShell({
               </p>
             </div>
             <button
-              onClick={() => setShowDomicilioModal(true)}
+              onClick={() => {
+                setDomNombre('');
+                setDomTelefono('');
+                setDomDireccion('');
+                setDomCostoEnvio(0);
+                setDomRepartidor('');
+                setDomModoConversion(false);
+                setDomModoEdicion(false);
+                setShowDomicilioModal(true);
+              }}
               className={`px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer ${
                 domNavMode === 'NEW_BTN' ? 'ring-2 ring-blue-400 ring-offset-2' : ''
               }`}
@@ -5070,7 +5107,13 @@ export default function PosAppShell({
                           Caja: {dom.caja_nombre}
                         </span>
                       )}
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-zinc-700">{dom.estado_domicilio || dom.estado}</span>
+                      {dom.estado_domicilio === 'EN_DOMICILIO_POR_COBRAR' ? (
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500 text-white uppercase tracking-tight">
+                          CONTRAENTREGA · POR COBRAR
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-zinc-700">{dom.estado_domicilio || dom.estado}</span>
+                      )}
                     </div>
                   </div>
                   <div className="mt-2 text-xs font-semibold text-zinc-800">{dom.cliente_nombre}</div>
@@ -5092,6 +5135,29 @@ export default function PosAppShell({
                       >
                         {dom.domiciliario_nombre ? 'Cambiar Rep.' : 'Asignar Domiciliario'}
                       </button>
+                    )}
+                    {dom.estado !== 'FACTURADA' && dom.estado_domicilio === 'EN_DOMICILIO_POR_COBRAR' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            activeOrdenIdSyncRef.current = dom.id;
+                            setOrdenActivaId(dom.id);
+                            setActiveTab('VENTAS');
+                            setShowCobroModal(true);
+                          }}
+                          className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Liquidar Pago (F12)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => printComprobanteDomicilio(dom)}
+                          className="px-2.5 py-1 rounded bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-semibold cursor-pointer"
+                        >
+                          Reimprimir Guía
+                        </button>
+                      </>
                     )}
                     {dom.estado !== 'FACTURADA' && (
                       <button onClick={() => { setOrdenActivaId(dom.id); setActiveTab('VENTAS'); }} className="px-2.5 py-1 rounded bg-zinc-900 text-white text-xs font-semibold cursor-pointer">Abrir (F1)</button>
@@ -5258,6 +5324,7 @@ export default function PosAppShell({
           consumosInternosHoy={consumosInternosHoy}
           eventosTurno={eventosTurno}
           ordenesTurno={ordenesFacturadasHoy}
+          domiciliosAbiertos={ordenesAbiertas}
           busyAction={busyAction}
           onExecuteCierre={async (tipo, contado, obs, datafonosContados, transfContadas) => {
             setBusyAction(true);
@@ -6224,17 +6291,33 @@ export default function PosAppShell({
             <div className="flex items-center justify-between border-b border-zinc-200 pb-2.5">
               <div>
                 <h3 className="font-bold text-base text-zinc-900">
-                  {domModoConversion ? 'Pasar Ticket a Domicilio' : 'Nuevo Pedido a Domicilio'}
+                  {domModoEdicion
+                    ? 'Editar Datos de Envío / Domicilio'
+                    : domModoConversion
+                      ? 'Pasar Ticket a Domicilio'
+                      : 'Nuevo Pedido a Domicilio'}
                 </h3>
-                <p className="text-[11px] text-zinc-500">Origen: Av. Pasoancho con 72 esquina, Cali</p>
+                <p className="text-[11px] text-zinc-500">
+                  Captura manual ágil · El costo de envío inicia en $0 COP
+                </p>
               </div>
-              <button onClick={() => { setShowDomicilioModal(false); setDomModoConversion(false); }} className="p-1 text-zinc-500 cursor-pointer"><X className="w-5 h-5" /></button>
+              <button
+                onClick={() => {
+                  setShowDomicilioModal(false);
+                  setDomModoConversion(false);
+                  setDomModoEdicion(false);
+                  setDomCostoEnvio(0);
+                }}
+                className="p-1 text-zinc-500 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="text-[11px] font-bold text-zinc-700 block mb-1">
-                  Celular / WhatsApp (ID único) *
+                  Celular / WhatsApp (ID único)
                 </label>
                 <input
                   ref={domTelefonoInputRef}
@@ -6247,7 +6330,7 @@ export default function PosAppShell({
               </div>
               <div>
                 <label className="text-[11px] font-bold text-zinc-700 block mb-1">
-                  Nombre del cliente *
+                  Nombre del cliente
                 </label>
                 <input
                   type="text"
@@ -6267,57 +6350,28 @@ export default function PosAppShell({
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="Dirección completa en Cali (Ej: Cra 80 # 14-20)"
-                  value={domDireccion}
-                  onChange={(e) => setDomDireccion(e.target.value)}
-                  className="flex-1 px-3 py-2.5 border border-zinc-300 rounded-xl text-sm"
-                />
-                <button
-                  type="button"
-                  disabled={calcDomLoading || domDireccion.trim().length < 4}
-                  onClick={async () => {
-                    setCalcDomLoading(true);
-                    setDomDistanciaInfo('');
-                    try {
-                      const res = await posFetch('/api/pos/distancia-domicilio', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ direccion: domDireccion }),
-                      });
-                      const data = await res.json();
-                      if (!res.ok || !data?.success) {
-                        setDomDistanciaInfo(data?.error || 'No se pudo calcular distancia.');
-                      } else {
-                        setDomCostoEnvio(Number(data.tarifaSugerida || 4000));
-                        setDomDistanciaInfo(
-                          `${data.distanciaKm} km · ~${data.duracionMin} min · Sugerido: ${formatMoney(data.tarifaSugerida)}`
-                        );
-                      }
-                    } catch {
-                      setDomDistanciaInfo('Error calculando distancia.');
-                    } finally {
-                      setCalcDomLoading(false);
-                    }
-                  }}
-                  className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
-                >
-                  {calcDomLoading ? 'Calculando...' : 'Calcular Distancia'}
-                </button>
-              </div>
-              {domDistanciaInfo && (
-                <p className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5">
-                  {domDistanciaInfo}
-                </p>
-              )}
+            <div>
+              <label className="block text-xs font-bold text-zinc-700 mb-1">
+                Dirección de entrega
+              </label>
+              <input
+                type="text"
+                placeholder="Ej: Cra 80 # 14-20, Apto 302"
+                value={domDireccion}
+                onChange={(e) => setDomDireccion(e.target.value)}
+                className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm"
+              />
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-zinc-700 mb-1">Valor Domicilio ($)</label>
-              <input type="number" value={domCostoEnvio} onChange={(e) => setDomCostoEnvio(Number(e.target.value || 0))} placeholder="Valor domicilio" className={`w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-bold ${noSpinnerClass}`} />
+              <label className="block text-xs font-bold text-zinc-700 mb-1">Valor Domicilio ($ COP)</label>
+              <CurrencyInput
+                value={domCostoEnvio}
+                onValueChange={(num: number) => setDomCostoEnvio(Math.max(0, Math.round(num || 0)))}
+                allowEmpty={false}
+                placeholder="0"
+                className="w-full px-3 py-2.5 border border-zinc-300 rounded-xl text-sm font-bold tabular-nums"
+              />
             </div>
 
             <div>
@@ -6361,12 +6415,45 @@ export default function PosAppShell({
               )}
             </div>
 
-            <button onClick={handleCrearDomicilio} className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm cursor-pointer">
-              Crear Domicilio
-            </button>
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={() => handleCrearDomicilio({ allowEmpty: domModoEdicion })}
+                className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm cursor-pointer"
+              >
+                {domModoEdicion
+                  ? 'Guardar Datos de Domicilio'
+                  : domModoConversion
+                    ? 'Convertir a Domicilio'
+                    : 'Crear Domicilio'}
+              </button>
+              {!domModoEdicion && !domModoConversion && (
+                <button
+                  type="button"
+                  onClick={() => handleCrearDomicilio({ allowEmpty: true })}
+                  className="w-full py-2.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-900 font-bold text-xs cursor-pointer"
+                >
+                  Crear Ticket Domicilio Ahora (agregar platos primero)
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
+
+      <PosDomicilioChargeModeModal
+        isOpen={Boolean(showDomicilioChargeModeModal && ordenActiva)}
+        orden={ordenActiva}
+        busy={busyAction}
+        onClose={() => setShowDomicilioChargeModeModal(false)}
+        onSelectPagoInmediato={() => {
+          setShowDomicilioChargeModeModal(false);
+          abrirModalCobroDirecto();
+        }}
+        onSelectContraentrega={() => {
+          handleDespacharContraentrega();
+        }}
+      />
 
       {showTableTransferModal && ordenActiva && (
         <PosTableTransferModal
