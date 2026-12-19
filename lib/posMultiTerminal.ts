@@ -200,6 +200,67 @@ export function isLoopbackOrSelfLanHost(targetIpPort: string, selfLocalIp?: stri
   return false;
 }
 
+function stripHostToIpv4Parts(raw: string | null | undefined): number[] | null {
+  const clean = String(raw || '')
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .split(':')[0]
+    .trim()
+    .replace(/\.$/, '');
+  if (!clean) return null;
+  const parts = clean.split('.');
+  if (parts.length !== 4 && parts.length !== 3) return null;
+  const nums: number[] = [];
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const n = Number(p);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return nums;
+}
+
+/**
+ * Compara los 3 primeros octetos IPv4 (/24) limpiando protocolo y puerto (ej. `:4545`).
+ * Retorna `false` si cualquiera de las entradas no es una dirección IPv4 válida.
+ */
+export function isSameIpv4Subnet24(ipA: string, ipB: string): boolean {
+  const partsA = stripHostToIpv4Parts(ipA);
+  const partsB = stripHostToIpv4Parts(ipB);
+  if (!partsA || !partsB || partsA.length !== 4 || partsB.length !== 4) return false;
+  return partsA[0] === partsB[0] && partsA[1] === partsB[1] && partsA[2] === partsB[2];
+}
+
+/**
+ * Extrae el prefijo de exactamente 3 octetos IPv4 (ej. `192.168.80.18:4545` -> `192.168.80`)
+ * apto para `discoverPrimaryServerOnSubnet`. Retorna `null` si no es IPv4 válida.
+ */
+export function extractIpv4Subnet24Prefix(hostOrIp: string | null | undefined): string | null {
+  const parts = stripHostToIpv4Parts(hostOrIp);
+  if (!parts || parts.length < 3) return null;
+  return `${parts[0]}.${parts[1]}.${parts[2]}`;
+}
+
+/**
+ * Ordena las sesiones de caja priorizando la caja activa (comparación case-insensitive)
+ * y luego por `numero_turno` descendente, evitando depender del literal `"PRINCIPAL"`.
+ */
+export function sortSesionesByActiveCaja<T extends { caja_nombre?: string | null; numero_turno?: number | null }>(
+  sesiones: ReadonlyArray<T>,
+  activeCajaNombre?: string | null
+): T[] {
+  const activeKey = String(activeCajaNombre || '').trim().toLowerCase();
+  return [...sesiones].sort((a, b) => {
+    const aIsCurrent =
+      activeKey.length > 0 && String(a.caja_nombre || '').trim().toLowerCase() === activeKey ? 0 : 1;
+    const bIsCurrent =
+      activeKey.length > 0 && String(b.caja_nombre || '').trim().toLowerCase() === activeKey ? 0 : 1;
+    if (aIsCurrent !== bIsCurrent) return aIsCurrent - bIsCurrent;
+    return Number(b.numero_turno || 1) - Number(a.numero_turno || 1);
+  });
+}
+
 import { sha256HexSafe } from './sha256Pure';
 
 export async function hashWaiterPin(userId: string, pin: string): Promise<string> {

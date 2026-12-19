@@ -57,6 +57,7 @@ export interface ElianaPosConfig {
   rolTerminal: RolTerminal;
   nombreCaja: string;
   ipCajaPrincipal: string;
+  forzarNodoPrincipalLocal?: boolean;
   urlServidorNube: string;
   lanSharedKey?: string;
   requierePinMeseroComandero?: boolean;

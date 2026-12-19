@@ -26,7 +26,7 @@ struct LanServerHealth {
     store_path: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct LanNodeConfig {
     rol_terminal: String,
     caja_nombre: String,
@@ -47,10 +47,29 @@ impl Default for LanNodeConfig {
     }
 }
 
+fn load_lan_node_config_from_path(path: &std::path::Path) -> LanNodeConfig {
+    match fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str::<LanNodeConfig>(&raw).unwrap_or_else(|_| LanNodeConfig::default()),
+        Err(_) => LanNodeConfig::default(),
+    }
+}
+
+fn save_lan_node_config_to_path(path: &std::path::Path, cfg: &LanNodeConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_file_name("lan_node_config.json.tmp");
+    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 struct LanHealthState {
     health: Arc<Mutex<LanServerHealth>>,
     store: LanStore,
     node_config: Arc<Mutex<LanNodeConfig>>,
+    config_path: PathBuf,
 }
 
 #[tauri::command]
@@ -62,7 +81,7 @@ fn configure_lan_node(
     default_printer_ip: Option<String>,
     establishment_node_id: Option<String>,
 ) {
-    if let Ok(mut cfg) = state.node_config.lock() {
+    let snapshot = if let Ok(mut cfg) = state.node_config.lock() {
         let clean_rol = rol_terminal.trim().to_uppercase();
         cfg.rol_terminal = if clean_rol.is_empty() {
             "PRINCIPAL".to_string()
@@ -82,6 +101,12 @@ fn configure_lan_node(
         if !clean_node.is_empty() {
             cfg.establishment_node_id = clean_node;
         }
+        Some(cfg.clone())
+    } else {
+        None
+    };
+    if let Some(cfg_to_save) = snapshot {
+        let _ = save_lan_node_config_to_path(&state.config_path, &cfg_to_save);
     }
 }
 
@@ -278,6 +303,16 @@ impl LanStore {
         lite_mode: bool,
         since_version: Option<u64>,
     ) -> String {
+        self.read_state_for_caja_id_opts_since(caja_nombre, None, lite_mode, since_version)
+    }
+
+    fn read_state_for_caja_id_opts_since(
+        &self,
+        caja_nombre: Option<&str>,
+        caja_id: Option<&str>,
+        lite_mode: bool,
+        since_version: Option<u64>,
+    ) -> String {
         let cur_ver = self.current_version();
         if let Some(sv) = since_version {
             if sv > 0 && sv == cur_ver {
@@ -290,51 +325,121 @@ impl LanStore {
             }
         }
         let raw = self.read_raw_cached();
-        let needs_transform = lite_mode || caja_nombre.map(|c| !c.trim().is_empty()).unwrap_or(false);
+        let clean_caja_opt = caja_nombre.map(|c| c.trim()).filter(|c| !c.is_empty());
+        let clean_id_opt = caja_id.map(|c| c.trim()).filter(|c| !c.is_empty());
+        let needs_transform = lite_mode || clean_caja_opt.is_some() || clean_id_opt.is_some();
         if needs_transform {
             if let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(caja) = caja_nombre {
-                    let clean_caja = caja.trim();
-                    if !clean_caja.is_empty() {
-                        let ses_for_caja = root
-                            .get("sesionesPorCaja")
-                            .and_then(|m| m.as_object())
-                            .and_then(|map| {
-                                map.iter()
-                                    .find(|(k, _)| k.eq_ignore_ascii_case(clean_caja))
-                                    .map(|(_, v)| v.clone())
-                            });
-                        let sal_for_caja = root
+                if clean_caja_opt.is_some() || clean_id_opt.is_some() {
+                    let mut matched_session_key: Option<String> = None;
+                    let ses_for_caja = root
+                        .get("sesionesPorCaja")
+                        .and_then(|m| m.as_object())
+                        .and_then(|map| {
+                            if let Some(cid) = clean_id_opt {
+                                if let Some((k, v)) = map.iter().find(|(k, v)| {
+                                    k.eq_ignore_ascii_case(cid)
+                                        || v.get("caja_id")
+                                            .and_then(|x| x.as_str())
+                                            .map(|s| s.eq_ignore_ascii_case(cid))
+                                            .unwrap_or(false)
+                                }) {
+                                    matched_session_key = Some(k.clone());
+                                    return Some(v.clone());
+                                }
+                            }
+                            if let Some(cname) = clean_caja_opt {
+                                if let Some((k, v)) = map.iter().find(|(k, v)| {
+                                    k.eq_ignore_ascii_case(cname)
+                                        || v.get("caja_nombre")
+                                            .and_then(|x| x.as_str())
+                                            .map(|s| s.eq_ignore_ascii_case(cname))
+                                            .unwrap_or(false)
+                                }) {
+                                    matched_session_key = Some(k.clone());
+                                    return Some(v.clone());
+                                }
+                            }
+                            None
+                        });
+                    let sal_for_caja = root
+                        .get("salidasPorCaja")
+                        .and_then(|m| m.as_object())
+                        .and_then(|map| {
+                            if let Some(cid) = clean_id_opt {
+                                if let Some((_, v)) =
+                                    map.iter().find(|(k, _)| k.eq_ignore_ascii_case(cid))
+                                {
+                                    return v.as_f64();
+                                }
+                            }
+                            if let Some(ref sk) = matched_session_key {
+                                if let Some((_, v)) =
+                                    map.iter().find(|(k, _)| k.eq_ignore_ascii_case(sk))
+                                {
+                                    return v.as_f64();
+                                }
+                            }
+                            if let Some(cname) = clean_caja_opt {
+                                if let Some((_, v)) =
+                                    map.iter().find(|(k, _)| k.eq_ignore_ascii_case(cname))
+                                {
+                                    return v.as_f64();
+                                }
+                            }
+                            None
+                        });
+                    let closed_for_caja = root
+                        .get("jornadaCerradaPorCaja")
+                        .and_then(|m| m.as_object())
+                        .and_then(|map| {
+                            if let Some(cid) = clean_id_opt {
+                                if let Some((_, v)) =
+                                    map.iter().find(|(k, _)| k.eq_ignore_ascii_case(cid))
+                                {
+                                    return v.as_bool();
+                                }
+                            }
+                            if let Some(ref sk) = matched_session_key {
+                                if let Some((_, v)) =
+                                    map.iter().find(|(k, _)| k.eq_ignore_ascii_case(sk))
+                                {
+                                    return v.as_bool();
+                                }
+                            }
+                            if let Some(cname) = clean_caja_opt {
+                                if let Some((_, v)) =
+                                    map.iter().find(|(k, _)| k.eq_ignore_ascii_case(cname))
+                                {
+                                    return v.as_bool();
+                                }
+                            }
+                            None
+                        });
+                    if let Some(obj) = root.as_object_mut() {
+                        obj.insert(
+                            "sesionActiva".to_string(),
+                            ses_for_caja.unwrap_or(serde_json::Value::Null),
+                        );
+                        if let Some(sal) = sal_for_caja {
+                            obj.insert("salidasDiaCaja".to_string(), serde_json::json!(sal));
+                        } else if obj
                             .get("salidasPorCaja")
-                            .and_then(|m| m.as_object())
-                            .and_then(|map| {
-                                map.iter()
-                                    .find(|(k, _)| k.eq_ignore_ascii_case(clean_caja))
-                                    .and_then(|(_, v)| v.as_f64())
-                            });
-                        let closed_for_caja = root
+                            .and_then(|v| v.as_object())
+                            .map(|m| !m.is_empty())
+                            .unwrap_or(false)
+                        {
+                            obj.insert("salidasDiaCaja".to_string(), serde_json::json!(0));
+                        }
+                        if let Some(closed) = closed_for_caja {
+                            obj.insert("jornadaCerradaTotal".to_string(), serde_json::json!(closed));
+                        } else if obj
                             .get("jornadaCerradaPorCaja")
-                            .and_then(|m| m.as_object())
-                            .and_then(|map| {
-                                map.iter()
-                                    .find(|(k, _)| k.eq_ignore_ascii_case(clean_caja))
-                                    .and_then(|(_, v)| v.as_bool())
-                            });
-                        if let Some(obj) = root.as_object_mut() {
-                            obj.insert(
-                                "sesionActiva".to_string(),
-                                ses_for_caja.unwrap_or(serde_json::Value::Null),
-                            );
-                            if let Some(sal) = sal_for_caja {
-                                obj.insert("salidasDiaCaja".to_string(), serde_json::json!(sal));
-                            } else if obj.get("salidasPorCaja").and_then(|v| v.as_object()).map(|m| !m.is_empty()).unwrap_or(false) {
-                                obj.insert("salidasDiaCaja".to_string(), serde_json::json!(0));
-                            }
-                            if let Some(closed) = closed_for_caja {
-                                obj.insert("jornadaCerradaTotal".to_string(), serde_json::json!(closed));
-                            } else if obj.get("jornadaCerradaPorCaja").and_then(|v| v.as_object()).map(|m| !m.is_empty()).unwrap_or(false) {
-                                obj.insert("jornadaCerradaTotal".to_string(), serde_json::json!(false));
-                            }
+                            .and_then(|v| v.as_object())
+                            .map(|m| !m.is_empty())
+                            .unwrap_or(false)
+                        {
+                            obj.insert("jornadaCerradaTotal".to_string(), serde_json::json!(false));
                         }
                     }
                 }
@@ -3186,6 +3291,11 @@ fn handle_lan_connection(
             .filter_map(|kv| kv.split_once('='))
             .find(|(k, _)| *k == "caja")
             .map(|(_, v)| decode_query_param(v));
+        let caja_id_param = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "caja_id")
+            .map(|(_, v)| decode_query_param(v));
         let lite_mode = query
             .split('&')
             .filter_map(|kv| kv.split_once('='))
@@ -3197,12 +3307,25 @@ fn handle_lan_connection(
             .filter_map(|kv| kv.split_once('='))
             .find(|(k, _)| *k == "since_version")
             .and_then(|(_, v)| v.parse::<u64>().ok());
-        ("200 OK", store.read_state_for_caja_opts_since(caja_param.as_deref(), lite_mode, since_ver))
+        (
+            "200 OK",
+            store.read_state_for_caja_id_opts_since(
+                caja_param.as_deref(),
+                caja_id_param.as_deref(),
+                lite_mode,
+                since_ver,
+            ),
+        )
     } else if method == "GET" && path == "/lan/wait-change" {
         let caja_param = query
             .split('&')
             .filter_map(|kv| kv.split_once('='))
             .find(|(k, _)| *k == "caja")
+            .map(|(_, v)| decode_query_param(v));
+        let caja_id_param = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "caja_id")
             .map(|(_, v)| decode_query_param(v));
         let lite_mode = query
             .split('&')
@@ -3223,7 +3346,15 @@ fn handle_lan_connection(
             .and_then(|(_, v)| v.parse::<u64>().ok())
             .unwrap_or(10000);
         store.wait_for_change(since_ver, timeout_ms);
-        ("200 OK", store.read_state_for_caja_opts_since(caja_param.as_deref(), lite_mode, Some(since_ver)))
+        (
+            "200 OK",
+            store.read_state_for_caja_id_opts_since(
+                caja_param.as_deref(),
+                caja_id_param.as_deref(),
+                lite_mode,
+                Some(since_ver),
+            ),
+        )
     } else if method == "GET" && path == "/lan/pending" {
         ("200 OK", store.read_pending_ops())
     } else if method == "POST" && path == "/lan/pending/ack" {
@@ -4106,11 +4237,14 @@ fn main() {
                 bind_error: None,
                 store_path: file_path.to_string_lossy().to_string(),
             }));
-            let node_config = Arc::new(Mutex::new(LanNodeConfig::default()));
+            let config_path = data_dir.join("lan_node_config.json");
+            let initial_cfg = load_lan_node_config_from_path(&config_path);
+            let node_config = Arc::new(Mutex::new(initial_cfg));
             app.manage(LanHealthState {
                 health: health.clone(),
                 store: store.clone(),
                 node_config: node_config.clone(),
+                config_path,
             });
             start_lan_server(store, health, node_config, app.handle().clone());
             Ok(())
@@ -4215,6 +4349,98 @@ mod tests {
         assert!(is_allowed_lan_origin("capacitor://localhost"));
         assert!(is_allowed_lan_origin("http://192.168.80.18:4545"));
         assert!(!is_allowed_lan_origin("https://evil-domain.com"));
+    }
+
+    #[test]
+    fn test_lan_node_config_persist_and_cold_reload() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "eliana_lan_cfg_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let cfg_path = tmp_dir.join("lan_node_config.json");
+
+        // Archivo inexistente -> default limpio sin panic
+        let fallback = load_lan_node_config_from_path(&cfg_path);
+        assert_eq!(fallback.rol_terminal, "PRINCIPAL");
+        assert_eq!(fallback.caja_nombre, "Caja 1");
+
+        // Guardar atómicamente y recargar en frío
+        let saved = LanNodeConfig {
+            rol_terminal: "PRINCIPAL".to_string(),
+            caja_nombre: "CAJA PRINCPIAL PRUEBAS".to_string(),
+            lan_shared_key: "key-123".to_string(),
+            default_printer_ip: "win:POS-80".to_string(),
+            establishment_node_id: "node-abc".to_string(),
+        };
+        save_lan_node_config_to_path(&cfg_path, &saved).expect("debe persistir lan_node_config.json");
+        assert!(!tmp_dir.join("lan_node_config.json.tmp").exists());
+
+        let reloaded = load_lan_node_config_from_path(&cfg_path);
+        assert_eq!(reloaded.rol_terminal, "PRINCIPAL");
+        assert_eq!(reloaded.caja_nombre, "CAJA PRINCPIAL PRUEBAS");
+        assert!(reloaded.rol_terminal.eq_ignore_ascii_case("PRINCIPAL"));
+        assert_eq!(reloaded.default_printer_ip, "win:POS-80");
+
+        // JSON corrupto -> default limpio sin panic
+        fs::write(&cfg_path, b"{not valid json").expect("escribir corrupto");
+        let after_corrupt = load_lan_node_config_from_path(&cfg_path);
+        assert_eq!(after_corrupt.rol_terminal, "PRINCIPAL");
+        assert_eq!(after_corrupt.caja_nombre, "Caja 1");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_read_state_resolves_by_caja_id_and_case_insensitive_name() {
+        let tmp_file = std::env::temp_dir().join(format!(
+            "eliana_pos_caja_id_resolve_test_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp_file);
+        let store = LanStore::new(tmp_file.clone(), None);
+        store.write_state(r#"{
+            "sesionesPorCaja": {
+                "CAJA PRINCPIAL PRUEBAS": {
+                    "id": "ses-1",
+                    "caja_id": "caja-uuid-99",
+                    "caja_nombre": "CAJA PRINCPIAL PRUEBAS",
+                    "estado": "ABIERTA"
+                }
+            },
+            "salidasPorCaja": {
+                "CAJA PRINCPIAL PRUEBAS": 45000
+            },
+            "jornadaCerradaPorCaja": {
+                "CAJA PRINCPIAL PRUEBAS": true
+            }
+        }"#);
+
+        // Resolución por caja_id incluso si el nombre consultado difiere ("CAJA PRINCIPAL")
+        let by_id_raw = store.read_state_for_caja_id_opts_since(
+            Some("CAJA PRINCIPAL"),
+            Some("caja-uuid-99"),
+            false,
+            None,
+        );
+        let by_id: serde_json::Value = serde_json::from_str(&by_id_raw).unwrap();
+        assert_eq!(by_id["sesionActiva"]["id"].as_str(), Some("ses-1"));
+        assert_eq!(by_id["salidasDiaCaja"].as_f64(), Some(45000.0));
+        assert_eq!(by_id["jornadaCerradaTotal"].as_bool(), Some(true));
+
+        // Fallback case-insensitive por caja_nombre
+        let by_name_raw = store.read_state_for_caja_id_opts_since(
+            Some("caja princpial pruebas"),
+            None,
+            false,
+            None,
+        );
+        let by_name: serde_json::Value = serde_json::from_str(&by_name_raw).unwrap();
+        assert_eq!(by_name["sesionActiva"]["id"].as_str(), Some("ses-1"));
+        assert_eq!(by_name["salidasDiaCaja"].as_f64(), Some(45000.0));
+        assert_eq!(by_name["jornadaCerradaTotal"].as_bool(), Some(true));
+
+        let _ = fs::remove_file(&tmp_file);
     }
 
     #[test]

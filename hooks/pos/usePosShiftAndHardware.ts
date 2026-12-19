@@ -25,6 +25,10 @@ import {
   type PrintPurpose,
 } from '@/lib/posPeripheralManager';
 import {
+  isLoopbackOrSelfLanHost,
+  isSameIpv4Subnet24,
+} from '@/lib/posMultiTerminal';
+import {
   applyPosUiScale,
   applyShortcutsVisibilityAttr,
   resolveEffectiveUiScale,
@@ -66,6 +70,78 @@ export function deriveTerminalRoleFromCaja(
 ): ElianaPosConfig['rolTerminal'] {
   if (caja.tipo_terminal === 'COMANDERO_SALON') return 'COMANDERO';
   return caja.es_principal ? 'PRINCIPAL' : 'SECUNDARIA';
+}
+
+/**
+ * Determina el rol efectivo (`PRINCIPAL` / `SECUNDARIA` / `COMANDERO`) e `ipCajaPrincipal`
+ * aplicando el blindaje anti split-brain:
+ * Solo mantiene/promueve una caja Desktop (`CAJA_COBRO` / `CAJA_FACTURACION`) como `PRINCIPAL`
+ * en `127.0.0.1:4545` cuando:
+ *   a) `posConfig.forzarNodoPrincipalLocal === true`, O
+ *   b) `bound.es_principal === true`, O
+ *   c) `principalRow.ip_local` existe en catálogo pero pertenece a una subred `/24` distinta de `ipLocal`, O
+ *   d) No existe ninguna `principalRow` con `ip_local` válida en `cajasCatalogo`.
+ *
+ * Si `bound.es_principal === false`, `forzarNodoPrincipalLocal !== true` y `principalRow.ip_local`
+ * pertenece a la misma subred `/24` que `ipLocal`, permanece como `SECUNDARIA` apuntando a esa `principalRow`.
+ */
+export function resolveDesktopCajaRoleAndLanHost(params: {
+  bound: Pick<PosCaja, 'tipo_terminal' | 'es_principal' | 'nombre'> | null;
+  cajasCatalogo?: ReadonlyArray<Pick<PosCaja, 'es_principal' | 'ip_local'>>;
+  ipLocal?: string;
+  posConfig: Pick<ElianaPosConfig, 'rolTerminal' | 'ipCajaPrincipal' | 'forzarNodoPrincipalLocal'>;
+  isDesktop?: boolean;
+}): { rolTerminal: ElianaPosConfig['rolTerminal']; ipCajaPrincipal: string } {
+  const { bound, cajasCatalogo = [], ipLocal = '', posConfig, isDesktop = false } = params;
+
+  if (bound?.tipo_terminal === 'COMANDERO_SALON') {
+    const principalRow = cajasCatalogo.find((c) => c.es_principal && c.ip_local && String(c.ip_local).trim());
+    const nextHost = principalRow?.ip_local
+      ? principalRow.ip_local.includes(':')
+        ? principalRow.ip_local.trim()
+        : `${principalRow.ip_local.trim()}:4545`
+      : posConfig.ipCajaPrincipal;
+    return { rolTerminal: 'COMANDERO', ipCajaPrincipal: nextHost };
+  }
+
+  const principalRow = cajasCatalogo.find((c) => c.es_principal && c.ip_local && String(c.ip_local).trim());
+  const normalizedPrincipalHost = principalRow?.ip_local
+    ? principalRow.ip_local.includes(':')
+      ? principalRow.ip_local.trim()
+      : `${principalRow.ip_local.trim()}:4545`
+    : '';
+
+  if (posConfig.forzarNodoPrincipalLocal === true) {
+    return { rolTerminal: 'PRINCIPAL', ipCajaPrincipal: '127.0.0.1:4545' };
+  }
+
+  if (bound?.es_principal === true) {
+    return { rolTerminal: 'PRINCIPAL', ipCajaPrincipal: '127.0.0.1:4545' };
+  }
+
+  if (!isDesktop) {
+    const role = bound ? deriveTerminalRoleFromCaja(bound) : posConfig.rolTerminal;
+    return {
+      rolTerminal: role,
+      ipCajaPrincipal:
+        role === 'PRINCIPAL' ? '127.0.0.1:4545' : normalizedPrincipalHost || posConfig.ipCajaPrincipal,
+    };
+  }
+
+  // Desktop CAJA_COBRO / CAJA_FACTURACION con es_principal !== true y sin forzado local
+  if (!normalizedPrincipalHost) {
+    // (d) No existe ninguna principalRow con ip_local válida en catálogo
+    return { rolTerminal: 'PRINCIPAL', ipCajaPrincipal: '127.0.0.1:4545' };
+  }
+
+  const hasRealLocalIp = Boolean(ipLocal.trim()) && !isLoopbackOrSelfLanHost(ipLocal);
+  if (hasRealLocalIp && !isSameIpv4Subnet24(normalizedPrincipalHost, ipLocal)) {
+    // (c) principalRow.ip_local pertenece a otra subred /24
+    return { rolTerminal: 'PRINCIPAL', ipCajaPrincipal: '127.0.0.1:4545' };
+  }
+
+  // Anti split-brain: misma subred /24 (o IP local aún no resuelta) -> mantener SECUNDARIA apuntando a principalRow
+  return { rolTerminal: 'SECUNDARIA', ipCajaPrincipal: normalizedPrincipalHost };
 }
 
 /** Fusiona el catálogo de cajas con la caja vinculada actual sin perder asignaciones de impresora. */
@@ -184,9 +260,6 @@ export function usePosShiftAndHardware({
 
   const peripheralAutoScanDoneRef = useRef(false);
 
-  const effectiveLanHost =
-    posConfig.rolTerminal === 'PRINCIPAL' ? '127.0.0.1:4545' : posConfig.ipCajaPrincipal;
-
   const isLanHostedWeb =
     typeof window !== 'undefined' &&
     !isTauriDesktop() &&
@@ -197,6 +270,16 @@ export function usePosShiftAndHardware({
     boundCaja?.tipo_terminal === 'COMANDERO_SALON' ||
     isLanHostedWeb ||
     (typeof window !== 'undefined' && window.location.pathname.startsWith('/comandero'));
+
+  const isSelfLanHostOnDesktop =
+    isTauriDesktop() &&
+    !isComanderoMode &&
+    isLoopbackOrSelfLanHost(posConfig.ipCajaPrincipal, ipLocal);
+
+  const effectiveLanHost =
+    posConfig.rolTerminal === 'PRINCIPAL' || isSelfLanHostOnDesktop
+      ? '127.0.0.1:4545'
+      : posConfig.ipCajaPrincipal;
 
   useEffect(() => {
     try {
@@ -367,38 +450,45 @@ export function usePosShiftAndHardware({
           const bound = ((data.boundCaja || data.caja) as PosCaja | null) || null;
           setBoundCaja(bound);
           setCajasLibres((data.cajasLibres as PosCaja[]) || []);
-          if (Array.isArray(data.cajasCatalogo)) {
-            const cat = data.cajasCatalogo as PosCaja[];
+          const cat = Array.isArray(data.cajasCatalogo) ? (data.cajasCatalogo as PosCaja[]) : [];
+          if (cat.length > 0) {
             syncCatalogoAndBoundCaja(cat);
-            const principalRow = cat.find((c) => c.es_principal && c.ip_local);
-            if (principalRow?.ip_local && !bound?.es_principal) {
-              const nextHost = principalRow.ip_local.includes(':')
-                ? principalRow.ip_local
-                : `${principalRow.ip_local}:4545`;
-              setPosConfig((prev) => {
-                if (prev.rolTerminal === 'PRINCIPAL' || prev.ipCajaPrincipal === nextHost) return prev;
-                const updated = { ...prev, ipCajaPrincipal: nextHost };
-                saveElianaPosConfig(updated);
-                return updated;
-              });
-            }
           }
+          const isDesktop = isTauriDesktop();
           if (bound?.nombre) {
             setBoundTerminalCajaNombre(bound.nombre);
-            const derivedRole = deriveTerminalRoleFromCaja(bound);
-            setPosConfig((prev) => {
-              if (prev.rolTerminal === derivedRole && prev.nombreCaja === bound.nombre) return prev;
-              const next = { ...prev, rolTerminal: derivedRole, nombreCaja: bound.nombre };
-              saveElianaPosConfig(next);
-              void syncLanNodeConfigToRust(next, devId);
-              return next;
-            });
             try {
               localStorage.setItem(BOUND_CAJA_CACHE_KEY, JSON.stringify(bound));
             } catch {
               // ignore storage error
             }
           }
+          setPosConfig((prev) => {
+            const resolved = resolveDesktopCajaRoleAndLanHost({
+              bound,
+              cajasCatalogo: cat.length > 0 ? cat : cajasCatalogo,
+              ipLocal: ip,
+              posConfig: prev,
+              isDesktop,
+            });
+            const nextNombre = bound?.nombre || prev.nombreCaja;
+            if (
+              prev.rolTerminal === resolved.rolTerminal &&
+              prev.ipCajaPrincipal === resolved.ipCajaPrincipal &&
+              prev.nombreCaja === nextNombre
+            ) {
+              return prev;
+            }
+            const next: ElianaPosConfig = {
+              ...prev,
+              rolTerminal: resolved.rolTerminal,
+              ipCajaPrincipal: resolved.ipCajaPrincipal,
+              nombreCaja: nextNombre,
+            };
+            saveElianaPosConfig(next);
+            void syncLanNodeConfigToRust(next, devId);
+            return next;
+          });
         }
       } catch {
         const restored = restoreBoundCajaFromStorage();
@@ -408,7 +498,7 @@ export function usePosShiftAndHardware({
         }
       }
     },
-    [isLanHostedWeb, syncCatalogoAndBoundCaja]
+    [isLanHostedWeb, syncCatalogoAndBoundCaja, cajasCatalogo]
   );
 
   useEffect(() => {
@@ -419,8 +509,23 @@ export function usePosShiftAndHardware({
       saveElianaPosConfig(cfg);
     } else {
       const boundCaja = restoreBoundCajaFromStorage();
+      let cachedCat: PosCaja[] = [];
+      try {
+        const rawCat = localStorage.getItem(CAJAS_CATALOGO_CACHE_KEY);
+        if (rawCat) cachedCat = JSON.parse(rawCat) as PosCaja[];
+      } catch {
+        // ignore
+      }
       if (boundCaja) {
-        cfg.rolTerminal = deriveTerminalRoleFromCaja(boundCaja);
+        const resolved = resolveDesktopCajaRoleAndLanHost({
+          bound: boundCaja,
+          cajasCatalogo: cachedCat,
+          ipLocal: '',
+          posConfig: cfg,
+          isDesktop: isTauriDesktop(),
+        });
+        cfg.rolTerminal = resolved.rolTerminal;
+        cfg.ipCajaPrincipal = resolved.ipCajaPrincipal;
         cfg.nombreCaja = boundCaja.nombre;
         saveElianaPosConfig(cfg);
       }
@@ -431,6 +536,39 @@ export function usePosShiftAndHardware({
     void syncLanNodeConfigToRust(cfg, dId);
     getLocalIpAddress().then((ip) => {
       setIpLocal(ip);
+      if (!isLanHostedWeb && isTauriDesktop()) {
+        const boundStored = restoreBoundCajaFromStorage();
+        let cachedCat: PosCaja[] = [];
+        try {
+          const rawCat = localStorage.getItem(CAJAS_CATALOGO_CACHE_KEY);
+          if (rawCat) cachedCat = JSON.parse(rawCat) as PosCaja[];
+        } catch {
+          // ignore
+        }
+        if (boundStored && boundStored.tipo_terminal !== 'COMANDERO_SALON') {
+          const latestCfg = loadElianaPosConfig();
+          const resolved = resolveDesktopCajaRoleAndLanHost({
+            bound: boundStored,
+            cajasCatalogo: cachedCat,
+            ipLocal: ip,
+            posConfig: latestCfg,
+            isDesktop: true,
+          });
+          if (
+            latestCfg.rolTerminal !== resolved.rolTerminal ||
+            latestCfg.ipCajaPrincipal !== resolved.ipCajaPrincipal
+          ) {
+            const nextCfg: ElianaPosConfig = {
+              ...latestCfg,
+              rolTerminal: resolved.rolTerminal,
+              ipCajaPrincipal: resolved.ipCajaPrincipal,
+            };
+            saveElianaPosConfig(nextCfg);
+            setPosConfig(nextCfg);
+            void syncLanNodeConfigToRust(nextCfg, dId);
+          }
+        }
+      }
       void refreshTerminalCajas(dId, ip);
     });
   }, [refreshTerminalCajas, isLanHostedWeb]);

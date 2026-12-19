@@ -8,6 +8,7 @@ import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import type { ElianaPosConfig } from '@/lib/posConfig';
 import { openCashDrawer, printThermalTicket } from '@/lib/posHardwareBridge';
+import { sortSesionesByActiveCaja } from '@/lib/posMultiTerminal';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import type {
@@ -313,14 +314,10 @@ export default function PosCashCutView({
 
   const totalConsumosValorizados = consumosInternosHoy.reduce((a, b) => a + Number(b.gran_total || 0), 0);
 
-  const sesionesOrdenadas = useMemo(() => {
-    return [...sesionesHoy].sort((a, b) => {
-      const aPrin = String(a.caja_nombre || '').toUpperCase().includes('PRINCIPAL') ? 0 : 1;
-      const bPrin = String(b.caja_nombre || '').toUpperCase().includes('PRINCIPAL') ? 0 : 1;
-      if (aPrin !== bPrin) return aPrin - bPrin;
-      return Number(b.numero_turno || 1) - Number(a.numero_turno || 1);
-    });
-  }, [sesionesHoy]);
+  const sesionesOrdenadas = useMemo(
+    () => sortSesionesByActiveCaja(sesionesHoy, cajaNombre),
+    [sesionesHoy, cajaNombre]
+  );
 
   const handleExportExcel = () => {
     const wb = XLSX.utils.book_new();

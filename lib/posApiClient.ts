@@ -245,6 +245,14 @@ export async function posFetch(
   init: RequestInit & { timeoutMs?: number } = {}
 ): Promise<Response> {
   const { timeoutMs = 8000, headers, ...rest } = init;
+
+  // Fast-fail real cuando el navegador/WebView ya reporta estar offline
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const offlineErr = new Error('Sin conexión a internet (offline).');
+    offlineErr.name = 'TypeError';
+    throw offlineErr;
+  }
+
   const baseUrl = getApiBaseUrl();
   const fullUrl = path.startsWith('http') ? path : `${baseUrl}${path}`;
 
@@ -260,6 +268,7 @@ export async function posFetch(
     }
   }
 
+  const startedAt = Date.now();
   try {
     return await fetch(fullUrl, {
       ...rest,
@@ -267,14 +276,24 @@ export async function posFetch(
       signal: rest.signal || AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
-    // Fallback nativo Rust: si WebView2 falla por CORS/red en Desktop, intentar vía reqwest
-    if (isTauriDesktop() && fullUrl.startsWith('http')) {
+    const errName = (err as { name?: string } | null)?.name || '';
+    const isAbortOrTimeout = errName === 'TimeoutError' || errName === 'AbortError';
+    const elapsedMs = Date.now() - startedAt;
+
+    // Fallback nativo Rust: únicamente ante fallos rápidos (<1500ms) típicos de CORS/TLS en WebView2.
+    // Nunca encadenar un segundo timeout tras AbortError/TimeoutError.
+    if (
+      !isAbortOrTimeout &&
+      elapsedMs < 1500 &&
+      isTauriDesktop() &&
+      fullUrl.startsWith('http')
+    ) {
       const proxyRes = await invokeDesktopHttpProxy(
         fullUrl,
         String(rest.method || 'GET').toUpperCase(),
         mergedHeaders,
         rest.body,
-        timeoutMs
+        Math.min(timeoutMs, 3000)
       );
       if (proxyRes) return proxyRes;
     }

@@ -159,6 +159,7 @@ import PosLiveDuration from '@/components/pos/PosLiveDuration';
 import PosCrmOrdersModule from '@/components/pos/PosCrmOrdersModule';
 import type { CrmPedidoRecord } from '@/components/crm/CrmClientBitacoraView';
 import { discoverPrimaryServerOnSubnet } from '@/lib/comanderoLanClient';
+import { extractIpv4Subnet24Prefix } from '@/lib/posMultiTerminal';
 import { getTableWaiters } from '@/lib/staffFilters';
 import KitchenKanbanBoard from '@/components/cocina/KitchenKanbanBoard';
 import PosWaiterPinGate from '@/components/pos/PosWaiterPinGate';
@@ -787,7 +788,11 @@ export default function PosAppShell({
       if (!lanData && posConfig.rolTerminal !== 'PRINCIPAL' && Date.now() - lastLanHealAtRef.current > 15000) {
         lastLanHealAtRef.current = Date.now();
         try {
-          const discovered = await discoverPrimaryServerOnSubnet(effectiveLanHost, 4545);
+          const subnetPrefix =
+            extractIpv4Subnet24Prefix(ipLocal) || extractIpv4Subnet24Prefix(effectiveLanHost);
+          const discovered = subnetPrefix
+            ? await discoverPrimaryServerOnSubnet(subnetPrefix, 4545)
+            : null;
           if (discovered?.hostIp) {
             const newHost = `${discovered.hostIp}:4545`;
             const nextCfg = { ...posConfig, ipCajaPrincipal: newHost };
@@ -948,7 +953,11 @@ export default function PosAppShell({
         const runLanFallback = async () => {
           let lanRes = await lanPostAction(effectiveLanHost, fullPayload);
           if (!lanRes && posConfig.rolTerminal !== 'PRINCIPAL') {
-            const discovered = await discoverPrimaryServerOnSubnet(effectiveLanHost, 4545);
+            const subnetPrefix =
+              extractIpv4Subnet24Prefix(ipLocal) || extractIpv4Subnet24Prefix(effectiveLanHost);
+            const discovered = subnetPrefix
+              ? await discoverPrimaryServerOnSubnet(subnetPrefix, 4545)
+              : null;
             if (discovered?.hostIp) {
               const newHost = `${discovered.hostIp}:4545`;
               const nextCfg = { ...posConfig, ipCajaPrincipal: newHost };
@@ -2870,8 +2879,13 @@ export default function PosAppShell({
           <PosTerminalSettingsModal
             config={posConfig}
             onSave={(next) => {
-              setPosConfig(next);
-              saveElianaPosConfig(next);
+              const normalizedNext = {
+                ...next,
+                forzarNodoPrincipalLocal: next.rolTerminal === 'PRINCIPAL',
+              };
+              setPosConfig(normalizedNext);
+              saveElianaPosConfig(normalizedNext);
+              void syncLanNodeConfigToRust(normalizedNext, deviceId);
               setShowSettingsModal(false);
               notify('ok', 'Configuración de terminal guardada.');
             }}
@@ -6157,10 +6171,15 @@ export default function PosAppShell({
           config={posConfig}
           onClose={() => setShowSettingsModal(false)}
           onSave={(next) => {
-            setPosConfig(next);
-            saveElianaPosConfig(next);
-            if (!next.habilitaMesas && activeTab === 'MESAS') setActiveTab('VENTAS');
-            if (!next.habilitaDomicilios && activeTab === 'DOMICILIOS') setActiveTab('VENTAS');
+            const normalizedNext = {
+              ...next,
+              forzarNodoPrincipalLocal: next.rolTerminal === 'PRINCIPAL',
+            };
+            setPosConfig(normalizedNext);
+            saveElianaPosConfig(normalizedNext);
+            void syncLanNodeConfigToRust(normalizedNext, deviceId);
+            if (!normalizedNext.habilitaMesas && activeTab === 'MESAS') setActiveTab('VENTAS');
+            if (!normalizedNext.habilitaDomicilios && activeTab === 'DOMICILIOS') setActiveTab('VENTAS');
             notify('ok', 'Configuración guardada.');
           }}
         />
