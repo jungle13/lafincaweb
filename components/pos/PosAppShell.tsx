@@ -1440,6 +1440,7 @@ export default function PosAppShell({
   const escapeComposerToTodasRef = useRef<(() => void) | null>(null);
 
   const {
+    doesOrderItemRequireComanda,
     pendingKitchenItems,
     handleAbrirMesa,
     handleNuevaVentaMostrador,
@@ -5080,6 +5081,7 @@ export default function PosAppShell({
             posConfig.habilitaComandasCocina &&
             pendingKitchenItems.length > 0
           }
+          pendingKitchenCount={pendingKitchenItems.length}
           isUncommandedModalOpen={showUncommandedComandaModal}
           onRequestSendComandaBeforePay={() => setShowUncommandedComandaModal(true)}
           onClose={cerrarModalCobro}
@@ -5270,29 +5272,25 @@ export default function PosAppShell({
               orden_id: ordenActiva.id,
               nota_comanda_general: notaCocina,
             });
-            const comandados =
+            const comandadosRaw =
               Array.isArray(res.comandados) && res.comandados.length > 0
                 ? (res.comandados as PosOrdenItem[])
                 : pendingItems;
+            const comandadosFiltrados = comandadosRaw.filter(doesOrderItemRequireComanda);
             // Actualizar estado local en <10ms para que el botón de Cobrar ya quede libre
-            const comandadosIds = new Set(comandados.map((c) => c.id));
+            const comandadosIds = new Set(comandadosFiltrados.map((c) => c.id));
             setOrdenes((prev) =>
               prev.map((o) =>
                 o.id === ordenActiva.id
                   ? {
                       ...o,
-                      estado_cocina: 'NUEVO',
+                      estado_cocina: comandadosFiltrados.length > 0 ? 'NUEVO' : o.estado_cocina,
                       items: (o.items || []).map((it) =>
-                        it.estado_comanda === 'PENDIENTE' || comandadosIds.has(it.id)
+                        comandadosIds.has(it.id)
                           ? {
                               ...it,
                               estado_comanda: 'COMANDADO',
                               estado_kds: 'NUEVO',
-                              notas_comanda: notaCocina
-                                ? it.notas_comanda
-                                  ? `${it.notas_comanda} · ${notaCocina}`
-                                  : notaCocina
-                                : it.notas_comanda,
                             }
                           : it
                       ),
@@ -5301,6 +5299,10 @@ export default function PosAppShell({
               )
             );
             setShowUncommandedComandaModal(false);
+            if (comandadosFiltrados.length === 0) {
+              notify('ok', 'No había productos pendientes que requieran comanda en cocina.');
+              return;
+            }
             notify('ok', 'Comanda enviada a cocina. Presiona ENTER para confirmar el pago.');
             void safePrintTicket(
               {
@@ -5317,16 +5319,16 @@ export default function PosAppShell({
                 clienteTelefono: ordenActiva.cliente_telefono,
                 clienteDireccion: ordenActiva.cliente_direccion,
                 domiciliarioNombre: ordenActiva.domiciliario_nombre,
-                items: comandados.map((x) => ({
+                items: comandadosFiltrados.map((x) => ({
                   nombre: x.nombre_producto,
                   cantidad: x.cantidad,
                   precioUnitario: x.precio_unitario,
                   subtotal: x.subtotal,
-                  notas: x.notas_comanda || (notaCocina || null),
+                  notas: x.notas_comanda || null,
                   componentesCompuesto: x.componentes_compuesto,
                 })),
-                subtotal: comandados.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-                total: comandados.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+                subtotal: comandadosFiltrados.reduce((a, b) => a + Number(b.subtotal || 0), 0),
+                total: comandadosFiltrados.reduce((a, b) => a + Number(b.subtotal || 0), 0),
               },
               'COCINA'
             );

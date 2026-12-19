@@ -463,6 +463,109 @@ impl LanStore {
         self.write_atomic(content);
     }
 
+    fn is_valid_uuid_v4(s: &str) -> bool {
+        let trimmed = s.trim();
+        let bytes = trimmed.as_bytes();
+        if bytes.len() != 36 {
+            return false;
+        }
+        for (i, b) in bytes.iter().enumerate() {
+            if i == 8 || i == 13 || i == 18 || i == 23 {
+                if *b != b'-' {
+                    return false;
+                }
+            } else if !b.is_ascii_hexdigit() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn item_requires_comanda(
+        item: &serde_json::Value,
+        productos: &[serde_json::Value],
+        categorias: &[serde_json::Value],
+    ) -> bool {
+        if let Some(comps) = item.get("componentes_compuesto").and_then(|v| v.as_array()) {
+            let mut has_menu_llevar = false;
+            let mut has_menu_kitchen = false;
+            for c in comps {
+                let grupo = c
+                    .get("grupo")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_uppercase();
+                let opcion = c
+                    .get("opcion")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_uppercase();
+                if grupo == "MENU_ROL" {
+                    if opcion == "LLEVAR" {
+                        has_menu_llevar = true;
+                    } else if opcion == "PRINCIPIO" || opcion == "SOPA" {
+                        has_menu_kitchen = true;
+                    }
+                }
+            }
+            if has_menu_llevar {
+                return false;
+            }
+            if has_menu_kitchen {
+                return true;
+            }
+        }
+
+        let prod_id = item
+            .get("producto_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let prod_code = item
+            .get("codigo_producto")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if !prod_id.is_empty() || !prod_code.is_empty() {
+            if let Some(prod) = productos.iter().find(|p| {
+                (!prod_id.is_empty() && p.get("id").and_then(|v| v.as_str()).unwrap_or("").trim() == prod_id)
+                    || (!prod_code.is_empty()
+                        && p.get("codigo").and_then(|v| v.as_str()).unwrap_or("").trim() == prod_code)
+            }) {
+                if let Some(req) = prod.get("requiere_comanda").and_then(|v| v.as_bool()) {
+                    return req;
+                }
+            }
+        }
+
+        let cat_norm = item
+            .get("categoria")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_uppercase();
+        if !cat_norm.is_empty() {
+            if let Some(cat) = categorias.iter().find(|c| {
+                c.get("nombre")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_uppercase()
+                    == cat_norm
+            }) {
+                if let Some(req) = cat.get("requiere_comanda").and_then(|v| v.as_bool()) {
+                    return req;
+                }
+            }
+            if matches!(cat_norm.as_str(), "BEBIDAS" | "DESECHABLES" | "INSUMOS") {
+                return false;
+            }
+        }
+        true
+    }
+
     fn apply_pending_overlay(
         root: &mut serde_json::Value,
         raw_op: &serde_json::Value,
@@ -572,10 +675,22 @@ impl LanStore {
                 }
                 return;
             }
-            if !already_exists && !temp_id.is_empty() && !id_map.contains_key(temp_id) {
+            if !already_exists && !id_map.contains_key(&target_id) && (!temp_id.is_empty() || Self::is_valid_uuid_v4(raw_ord_id)) {
                 let mesa_num = raw_op.get("mesa_numero").and_then(|v| v.as_i64());
                 let canal = raw_op.get("canal_venta").and_then(|v| v.as_str()).unwrap_or("SALON_MESA");
-                let items = raw_op.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let mut items = raw_op.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                for it in items.iter_mut() {
+                    if let Some(obj) = it.as_object_mut() {
+                        if !obj.contains_key("subtotal") {
+                            let c = obj.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                            let p = obj.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            obj.insert("subtotal".to_string(), serde_json::json!((c * p).round()));
+                        }
+                        if !obj.contains_key("estado_comanda") {
+                            obj.insert("estado_comanda".to_string(), serde_json::json!("PENDIENTE"));
+                        }
+                    }
+                }
                 let sum: f64 = items
                     .iter()
                     .map(|it| {
@@ -656,11 +771,23 @@ impl LanStore {
             }
         } else if action == "ENVIAR_COMANDA" {
             let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
+            let productos_snap = root
+                .get("productos")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let categorias_snap = root
+                .get("categorias")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
                 if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
                     if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
                         for it in items.iter_mut() {
-                            if it.get("estado_comanda").and_then(|s| s.as_str()) == Some("PENDIENTE") {
+                            if it.get("estado_comanda").and_then(|s| s.as_str()) == Some("PENDIENTE")
+                                && Self::item_requires_comanda(it, &productos_snap, &categorias_snap)
+                            {
                                 if let Some(it_obj) = it.as_object_mut() {
                                     it_obj.insert("estado_comanda".to_string(), serde_json::json!("COMANDADO"));
                                 }
@@ -1561,7 +1688,11 @@ impl LanStore {
                 }
 
                 if result_orden.is_null() {
-                    target_id = format!("off-ord-{}-{}", ts, seq);
+                    target_id = if Self::is_valid_uuid_v4(&existing_id) {
+                        existing_id.clone()
+                    } else {
+                        format!("off-ord-{}-{}", ts, seq)
+                    };
                     let consecutivo = format!("OFF-{:04}", seq % 10000);
                     let sum: f64 = incoming_items
                         .iter()
@@ -1618,6 +1749,16 @@ impl LanStore {
             extra_resp.insert("orden".to_string(), result_orden);
         } else if action == "ENVIAR_COMANDA" {
             let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            let productos_snap = root
+                .get("productos")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let categorias_snap = root
+                .get("categorias")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
             let mut comandados: Vec<serde_json::Value> = Vec::new();
             let mut por_estacion: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
@@ -1627,7 +1768,9 @@ impl LanStore {
                 {
                     if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
                         for it in items.iter_mut() {
-                            if it.get("estado_comanda").and_then(|s| s.as_str()) == Some("PENDIENTE") {
+                            if it.get("estado_comanda").and_then(|s| s.as_str()) == Some("PENDIENTE")
+                                && Self::item_requires_comanda(it, &productos_snap, &categorias_snap)
+                            {
                                 if let Some(it_obj) = it.as_object_mut() {
                                     it_obj.insert("estado_comanda".to_string(), serde_json::json!("COMANDADO"));
                                     let est = it_obj
@@ -4002,6 +4145,113 @@ mod tests {
         assert_eq!(st_after["ordenes"][0]["subtotal_bruto"].as_f64(), Some(22000.0));
         assert_eq!(st_after["ordenes"][0]["impoconsumo"].as_f64(), Some(1481.0));
         assert_eq!(st_after["ordenes"][0]["gran_total"].as_f64(), Some(26000.0));
+
+        drop(store);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn lan_store_preserves_client_uuid_on_new_order_and_commands_cleanly() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_pos_wp01_uuid_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base_dir);
+        let _ = fs::create_dir_all(&base_dir);
+        let tmp_file = base_dir.join("lan_state.json");
+        let store = LanStore::new(tmp_file, None);
+
+        let initial_snapshot = serde_json::json!({
+            "mesas": [{"numero": 4, "estado": "LIBRE"}],
+            "productos": [
+                {"id": "p-churrasco", "codigo": "CHU1", "nombre": "Churrasco", "categoria": "CARNES", "requiere_comanda": true},
+                {"id": "p-gaseosa", "codigo": "GAS1", "nombre": "Gaseosa", "categoria": "BEBIDAS", "requiere_comanda": false}
+            ],
+            "categorias": [
+                {"nombre": "CARNES", "requiere_comanda": true},
+                {"nombre": "BEBIDAS", "requiere_comanda": false}
+            ],
+            "ordenes": [],
+            "pendingOps": []
+        });
+        store.write_state(&initial_snapshot.to_string());
+
+        let client_uuid = "11111111-2222-4333-8444-555555555555";
+        let r_open = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": client_uuid,
+            "mesa_numero": 4,
+            "canal_venta": "SALON_MESA",
+            "items": [
+                {
+                    "id": "it-chu-1",
+                    "producto_id": "p-churrasco",
+                    "codigo_producto": "CHU1",
+                    "nombre_producto": "Churrasco",
+                    "categoria": "CARNES",
+                    "cantidad": 1,
+                    "precio_unitario": 32000
+                },
+                {
+                    "id": "it-gas-1",
+                    "producto_id": "p-gaseosa",
+                    "codigo_producto": "GAS1",
+                    "nombre_producto": "Gaseosa",
+                    "categoria": "BEBIDAS",
+                    "cantidad": 1,
+                    "precio_unitario": 5000
+                },
+                {
+                    "id": "it-llevar-1",
+                    "producto_id": "p-churrasco",
+                    "codigo_producto": "CHU1",
+                    "nombre_producto": "Bandeja llevar",
+                    "categoria": "CARNES",
+                    "cantidad": 1,
+                    "precio_unitario": 18000,
+                    "componentes_compuesto": [{"grupo": "MENU_ROL", "opcion": "LLEVAR"}]
+                }
+            ]
+        }));
+        assert_eq!(r_open["success"].as_bool(), Some(true));
+        assert_eq!(r_open["orden"]["id"].as_str(), Some(client_uuid));
+
+        // Enviar comanda: solo debe comandar Churrasco (no Gaseosa ni MENU_ROL=LLEVAR)
+        let r_cmd = store.apply_and_queue_action(serde_json::json!({
+            "action": "ENVIAR_COMANDA",
+            "orden_id": client_uuid
+        }));
+        assert_eq!(r_cmd["success"].as_bool(), Some(true));
+        let comandados = r_cmd["comandados"].as_array().unwrap();
+        assert_eq!(comandados.len(), 1);
+        assert_eq!(comandados[0]["id"].as_str(), Some("it-chu-1"));
+
+        // Re-hidratar con snapshot viejo de Cloud sin la orden: apply_pending_overlay debe preservar el mismo UUID y estado de comanda
+        let stale_cloud = serde_json::json!({
+            "mesas": [{"numero": 4, "estado": "LIBRE"}],
+            "productos": initial_snapshot["productos"].clone(),
+            "categorias": initial_snapshot["categorias"].clone(),
+            "ordenes": []
+        });
+        store.write_state(&stale_cloud.to_string());
+        let st_after: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_after["ordenes"][0]["id"].as_str(), Some(client_uuid));
+        let items_after = st_after["ordenes"][0]["items"].as_array().unwrap();
+        let chu = items_after.iter().find(|i| i["id"].as_str() == Some("it-chu-1")).unwrap();
+        let gas = items_after.iter().find(|i| i["id"].as_str() == Some("it-gas-1")).unwrap();
+        let llev = items_after.iter().find(|i| i["id"].as_str() == Some("it-llevar-1")).unwrap();
+        assert_eq!(chu["estado_comanda"].as_str(), Some("COMANDADO"));
+        assert_eq!(gas["estado_comanda"].as_str(), Some("PENDIENTE"));
+        assert_eq!(llev["estado_comanda"].as_str(), Some("PENDIENTE"));
+
+        // Legacy sin orden_id debe seguir generando off-ord-*
+        let r_legacy = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "mesa_numero": 4,
+            "items": []
+        }));
+        let legacy_id = r_legacy["orden"]["id"].as_str().unwrap();
+        assert!(legacy_id.starts_with("off-ord-"));
 
         drop(store);
         let _ = fs::remove_dir_all(&base_dir);

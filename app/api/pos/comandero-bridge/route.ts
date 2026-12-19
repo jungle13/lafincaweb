@@ -1085,34 +1085,15 @@ export async function POST(req: NextRequest) {
 
     if (action === 'ENVIAR_COMANDA') {
       const { orden_id } = body;
-      const nowIso = new Date().toISOString();
-      const { data: pendientes } = await supabase
-        .from('pos_orden_items')
-        .select('*')
-        .eq('orden_id', orden_id)
-        .eq('estado_comanda', 'PENDIENTE');
-      if (pendientes && pendientes.length > 0) {
-        await supabase
-          .from('pos_orden_items')
-          .update({
-            estado_comanda: 'COMANDADO',
-            estado_kds: 'NUEVO',
-            comandado_at: nowIso,
-          })
-          .in(
-            'id',
-            pendientes.map((p: any) => p.id)
-          );
+      const { data: rpcData, error: rpcErr } = await supabase.rpc('rpc_pos_enviar_comanda', {
+        p_orden_id: orden_id,
+        p_nota_general: '',
+      });
+      if (rpcErr) {
+        return NextResponse.json({ success: false, error: rpcErr.message || 'Error enviando comanda' }, { status: 400 });
       }
-      await supabase
-        .from('pos_ordenes')
-        .update({
-          estado_cocina: 'NUEVO',
-          cocina_updated_at: nowIso,
-          updated_at: nowIso,
-        })
-        .eq('id', orden_id);
-      return NextResponse.json({ success: true, comandados: pendientes || [] });
+      const comandados = Array.isArray(rpcData?.comandados) ? rpcData.comandados : [];
+      return NextResponse.json({ success: true, comandados });
     }
 
     if (action === 'AVANZAR_KDS_COCINA') {

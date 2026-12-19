@@ -775,8 +775,6 @@ export async function GET(request: Request) {
       } catch {
         impresionesRemotasPendientes = [];
       }
-    } else if (impresionesRpc !== null && cajaNombre.toUpperCase().includes('PRINCIPAL')) {
-      impresionesRemotasPendientes = impresionesRpc;
     }
 
     const { cajasCatalogo, dispositivos } = await getCajasYDispositivosCached();
@@ -4074,7 +4072,7 @@ export async function POST(request: NextRequest) {
       if (ids.length > 0) {
         await supabase
           .from('pos_cola_impresion')
-          .update({ estado: 'IMPRESA' })
+          .update({ estado: 'IMPRESO' })
           .in('id', ids);
       }
       return NextResponse.json({ success: true, confirmed: ids.length });

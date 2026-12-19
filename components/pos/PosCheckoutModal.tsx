@@ -18,6 +18,7 @@ interface PosCheckoutModalProps {
   habilitaPropinas: boolean;
   busyAction: boolean;
   hasPendingKitchenItems?: boolean;
+  pendingKitchenCount?: number;
   isUncommandedModalOpen?: boolean;
   onRequestSendComandaBeforePay?: () => void;
   onClose: () => void;
@@ -67,6 +68,7 @@ export default function PosCheckoutModal({
   habilitaPropinas,
   busyAction,
   hasPendingKitchenItems = false,
+  pendingKitchenCount,
   isUncommandedModalOpen = false,
   onRequestSendComandaBeforePay,
   onClose,
@@ -684,10 +686,6 @@ export default function PosCheckoutModal({
       await handleCobroParcialSeleccion();
       return;
     }
-    if (hasPendingKitchenItems && onRequestSendComandaBeforePay) {
-      onRequestSendComandaBeforePay();
-      return;
-    }
     if (metodoPago === 'CONSUMO_INTERNO' && pagosRegistrados.length === 0) {
       submittingRef.current = true;
       try {
@@ -715,8 +713,6 @@ export default function PosCheckoutModal({
     rightEfInsuficiente,
     ningunSeleccionado,
     esSeleccionParcial,
-    hasPendingKitchenItems,
-    onRequestSendComandaBeforePay,
     handleCobroParcialSeleccion,
     metodoPago,
     pagosRegistrados.length,
@@ -1330,6 +1326,25 @@ export default function PosCheckoutModal({
 
           {/* COLUMNA DERECHA: Controles Únicos (Total o Selección Parcial) */}
           <div className={`${showPartialPanel ? 'lg:col-span-6' : 'lg:col-span-12'} p-4 overflow-y-auto space-y-3`}>
+            {hasPendingKitchenItems && (
+              <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-xs text-amber-900">
+                <span className="font-semibold">
+                  {pendingKitchenCount && pendingKitchenCount > 0
+                    ? `Hay ${pendingKitchenCount} producto(s) sin comandar en cocina.`
+                    : 'Hay productos sin comandar en cocina.'}
+                </span>
+                {onRequestSendComandaBeforePay && (
+                  <button
+                    type="button"
+                    onClick={onRequestSendComandaBeforePay}
+                    disabled={busyAction}
+                    className="shrink-0 px-2.5 py-1 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 text-amber-900 font-bold text-[11px] transition cursor-pointer disabled:opacity-50"
+                  >
+                    Enviar pendientes a cocina
+                  </button>
+                )}
+              </div>
+            )}
             {/* Cuadre en Vivo */}
             <div className="grid grid-cols-3 gap-2 text-xs">
               <div className="p-2.5 rounded-xl bg-zinc-100 border border-zinc-200">
