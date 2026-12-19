@@ -19,7 +19,11 @@ import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScree
 import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
 import { saveCachedEmpresaConfig } from '@/lib/empresaConfig';
 import { DEFAULT_ELIANA_POS_CONFIG, syncEmpresaToPosConfig } from '@/lib/posConfig';
-import { isUuidString, sortAndGroupMenuDelDiaItems } from '@/lib/menuDelDiaClassifier';
+import {
+  doesItemRequireKitchenComanda,
+  isUuidString,
+  sortAndGroupMenuDelDiaItems,
+} from '@/lib/menuDelDiaClassifier';
 import { resolvePrinterForAction } from '@/lib/posPeripheralManager';
 import type { ApplyMenuDiaSurchargePayload } from '@/hooks/pos/useMenuDelDiaFlow';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
@@ -1272,9 +1276,16 @@ export default function ComanderoMobileApp() {
     void syncFromServer(false);
   };
 
-  const handleSendComanda = (promotedUpdates?: PromotedGroupItemUpdate[]) => {
+  const handleSendComanda = (
+    promotedUpdates?: PromotedGroupItemUpdate[],
+    meta?: { idempotencyKey?: string; notaGeneral?: string }
+  ) => {
     if (!activeOrden || !activeWaiter) return;
     const targetOrderId = activeOrden.id;
+    const cleanNotaGeneral =
+      meta?.notaGeneral !== undefined
+        ? meta.notaGeneral.trim()
+        : (activeOrden.observaciones || '').trim();
     const promotedByItemId = new Map<string, PromotedGroupItemUpdate>();
     if (promotedUpdates && promotedUpdates.length > 0) {
       for (const u of promotedUpdates) {
@@ -1287,11 +1298,8 @@ export default function ComanderoMobileApp() {
         const promo = promotedByItemId.get(it.id);
         return promo ? { ...it, componentes_compuesto: promo.componentes_compuesto } : it;
       });
-    const doesRequireComanda = (it: PosOrdenItem) => {
-      const prod = it.producto_id ? state.productos.find((p) => p.id === it.producto_id) : undefined;
-      if (prod?.requiere_comanda !== undefined) return Boolean(prod.requiere_comanda);
-      return !['BEBIDAS', 'DESECHABLES', 'INSUMOS'].includes(String(it.categoria || '').trim().toUpperCase());
-    };
+    const doesRequireComanda = (it: PosOrdenItem) =>
+      doesItemRequireKitchenComanda(it, state.productos);
     const comandables = activeItems.filter(doesRequireComanda);
     const pendingItems = comandables.filter((it) => it.estado_comanda === 'PENDIENTE');
     const isResend = pendingItems.length === 0 && comandables.length > 0;
@@ -1321,7 +1329,11 @@ export default function ComanderoMobileApp() {
       }
       return {
         ...prev,
-        ordenes: markOptimisticOrderCommanded(nextOrdenes, targetOrderId),
+        ordenes: markOptimisticOrderCommanded(nextOrdenes, targetOrderId).map((ord) =>
+          ord.id === targetOrderId && meta?.notaGeneral !== undefined
+            ? { ...ord, observaciones: cleanNotaGeneral }
+            : ord
+        ),
       };
     });
     void triggerHaptic(ImpactStyle.Medium);
@@ -1397,10 +1409,13 @@ export default function ComanderoMobileApp() {
             });
           }
         }
-        const res = await sendComanderoOpSmart(lanConfig, 'ENVIAR_COMANDA', {
+        const payload: Record<string, unknown> = {
           orden_id: resolvedOrdId,
           solo_pendientes: true,
-        });
+        };
+        if (meta?.idempotencyKey) payload.idempotency_key = meta.idempotencyKey;
+        if (meta?.notaGeneral !== undefined) payload.nota_general = cleanNotaGeneral;
+        const res = await sendComanderoOpSmart(lanConfig, 'ENVIAR_COMANDA', payload);
         if (!res.success) {
           notify('err', res.error || 'No se pudo enviar la comanda.');
           void syncFromServer(false);
@@ -1729,7 +1744,7 @@ export default function ComanderoMobileApp() {
           onChangeQty={(it, d) => void handleChangeQty(it, d)}
           onUpdateNote={(it, n) => void handleUpdateNote(it, n)}
           onRemoveItem={(it) => void handleRemoveItem(it)}
-          onSendComanda={(promoted) => void handleSendComanda(promoted)}
+          onSendComanda={(promoted, meta) => void handleSendComanda(promoted, meta)}
           onNotify={notify}
           onPrintPrecuenta={() => void handlePrintPrecuenta()}
           onTransferMesa={(num) => handleTransferMesa(num)}

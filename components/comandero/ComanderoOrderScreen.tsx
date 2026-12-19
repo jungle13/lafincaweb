@@ -22,8 +22,10 @@ import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
 import {
   getPrincipioOptionsList,
   isPorcPrincipioProduct,
+  doesItemRequireKitchenComanda,
   sortAndGroupMenuDelDiaItems,
 } from '@/lib/menuDelDiaClassifier';
+import PosConfirmSendComandaModal from '@/components/pos/PosConfirmSendComandaModal';
 import {
   formatMenuDiaNote,
   useMenuDelDiaFlow,
@@ -91,7 +93,10 @@ interface ComanderoOrderScreenProps {
   onChangeQty: (item: PosOrdenItem, delta: number) => void;
   onUpdateNote: (item: PosOrdenItem, note: string) => void;
   onRemoveItem: (item: PosOrdenItem) => void;
-  onSendComanda: (promotedUpdates?: PromotedGroupItemUpdate[]) => void;
+  onSendComanda: (
+    promotedUpdates?: PromotedGroupItemUpdate[],
+    meta?: { idempotencyKey?: string; notaGeneral?: string }
+  ) => void;
   onPrintPrecuenta: () => void;
   onTransferMesa: (targetMesaNumero: number) => void;
   onUnirMesa: (targetMesaNumero: number) => void;
@@ -146,7 +151,10 @@ export default function ComanderoOrderScreen({
     createInitialGroupComposerState('TODAS')
   );
   const [quickMultiplier, setQuickMultiplier] = useState<1 | 2 | 3 | 4 | 5>(1);
-  const [incompleteSendModal, setIncompleteSendModal] = useState<PendingGroupInstanceSummary[] | null>(null);
+  const [showConfirmSendModal, setShowConfirmSendModal] = useState(false);
+  const [confirmSendIncompleteGroups, setConfirmSendIncompleteGroups] = useState<
+    PendingGroupInstanceSummary[]
+  >([]);
   const [showOrderSheet, setShowOrderSheet] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [confirmCancelOrder, setConfirmCancelOrder] = useState(false);
@@ -255,7 +263,8 @@ export default function ComanderoOrderScreen({
       return createInitialGroupComposerState('TODAS');
     });
     setQuickMultiplier(1);
-    setIncompleteSendModal(null);
+    setShowConfirmSendModal(false);
+    setConfirmSendIncompleteGroups([]);
   }, [orden.id]);
 
   const catalogById = useMemo(() => {
@@ -652,18 +661,25 @@ export default function ComanderoOrderScreen({
     }
   };
 
+  const pendingKitchenItems = useMemo(
+    () =>
+      itemsPendientes.filter((it) => doesItemRequireKitchenComanda(it, productos)),
+    [itemsPendientes, productos]
+  );
+
   const handleTriggerSendComanda = () => {
     if (isForeignOrder) return;
-    if (totalPendingUnits === 0 && itemsComandados.length > 0) {
-      setConfirmResendComanda(true);
+    if (pendingKitchenItems.length === 0) {
+      if (itemsComandados.length > 0 && itemsComandados.some((it) => doesItemRequireKitchenComanda(it, productos))) {
+        setConfirmResendComanda(true);
+        return;
+      }
+      onSendComanda();
       return;
     }
     const incomplete = findIncompletePendingGroupInstances(itemsPendientes, catalogById);
-    if (incomplete.length > 0) {
-      setIncompleteSendModal(incomplete);
-      return;
-    }
-    onSendComanda();
+    setConfirmSendIncompleteGroups(incomplete);
+    setShowConfirmSendModal(true);
   };
 
   const productosFiltrados = useMemo(() => {
@@ -1528,61 +1544,51 @@ export default function ComanderoOrderScreen({
         </div>
       )}
 
-      {incompleteSendModal && incompleteSendModal.length > 0 && (
-        <div
-          onClick={() => setIncompleteSendModal(null)}
-          className="fixed inset-0 z-[75] bg-black/60 flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-sm ${t.surface} border ${t.border} p-4 space-y-3`}
-          >
-            <div className="font-bold text-sm">Menús sin completar</div>
-            <p className={`text-xs ${t.muted} leading-relaxed`}>
-              Hay {incompleteSendModal.length} menú(s) sin completar. ¿Completar ahora o enviar así?
-            </p>
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  const first = incompleteSendModal[0];
-                  setIncompleteSendModal(null);
-                  if (first) {
-                    setComposerState((prev) =>
-                      focusGroupInstanceFromTicket(prev, first.item, productos)
-                    );
-                  }
-                }}
-                className={`flex-1 h-10 border ${t.secondaryBtn} text-xs font-bold cursor-pointer`}
-              >
-                Completar ahora
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const promoted = promoteIncompleteGroupInstancesToComplete(itemsPendientes);
-                  setIncompleteSendModal(null);
-                  const starter = menuDiaRoot
-                    ? (getPrincipalGroup(menuDiaRoot) ?? getSortedGroups(menuDiaRoot)[0])
-                    : null;
-                  setComposerState((prev) => ({
-                    ...prev,
-                    activeGroupInstanceId: null,
-                    queueInstanceIds: [],
-                    activeCategoryId:
-                      prev.rootTab === 'MENU_DEL_DIA' ? (starter?.id ?? null) : prev.activeCategoryId,
-                    manualBacktrackActive: false,
-                  }));
-                  onSendComanda(promoted);
-                }}
-                className="flex-1 h-10 bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
-              >
-                Enviar así
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PosConfirmSendComandaModal
+        isOpen={showConfirmSendModal && pendingKitchenItems.length > 0}
+        ordenId={orden.id}
+        ordenLabel={
+          orden.mesa_numero
+            ? `Mesa ${orden.mesa_numero}`
+            : orden.canal_venta === 'DOMICILIO'
+              ? `Domicilio · ${orden.consecutivo}`
+              : `Para Llevar · ${orden.consecutivo}`
+        }
+        pendingKitchenItems={pendingKitchenItems}
+        incompleteGroups={confirmSendIncompleteGroups}
+        initialNotaGeneral={orden.observaciones || ''}
+        themeMode={themeMode}
+        isSubmitting={busy}
+        onClose={() => {
+          setShowConfirmSendModal(false);
+          setConfirmSendIncompleteGroups([]);
+        }}
+        onCompleteIncompleteGroup={(first) => {
+          setShowConfirmSendModal(false);
+          setConfirmSendIncompleteGroups([]);
+          setComposerState((prev) => focusGroupInstanceFromTicket(prev, first.item, productos));
+        }}
+        onConfirmSend={({ promoteIncomplete, notaGeneral, idempotencyKey }) => {
+          let promoted: PromotedGroupItemUpdate[] | undefined;
+          if (promoteIncomplete) {
+            promoted = promoteIncompleteGroupInstancesToComplete(itemsPendientes);
+            const starter = menuDiaRoot
+              ? (getPrincipalGroup(menuDiaRoot) ?? getSortedGroups(menuDiaRoot)[0])
+              : null;
+            setComposerState((prev) => ({
+              ...prev,
+              activeGroupInstanceId: null,
+              queueInstanceIds: [],
+              activeCategoryId:
+                prev.rootTab === 'MENU_DEL_DIA' ? (starter?.id ?? null) : prev.activeCategoryId,
+              manualBacktrackActive: false,
+            }));
+          }
+          setShowConfirmSendModal(false);
+          setConfirmSendIncompleteGroups([]);
+          onSendComanda(promoted, { idempotencyKey, notaGeneral });
+        }}
+      />
 
       {confirmResendComanda && (
         <div

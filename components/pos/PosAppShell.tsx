@@ -145,6 +145,7 @@ import PosCancelCommandedItemModal from '@/components/pos/PosCancelCommandedItem
 import { shouldOpenDrawerOnReturn } from '@/lib/posReturnsEngine';
 import PosManualDrawerModal from '@/components/pos/PosManualDrawerModal';
 import PosUncommandedKitchenModal from '@/components/pos/PosUncommandedKitchenModal';
+import PosConfirmSendComandaModal from '@/components/pos/PosConfirmSendComandaModal';
 import PosLiveDuration from '@/components/pos/PosLiveDuration';
 import PosCrmOrdersModule from '@/components/pos/PosCrmOrdersModule';
 import type { CrmPedidoRecord } from '@/components/crm/CrmClientBitacoraView';
@@ -370,6 +371,8 @@ export default function PosAppShell({
     action: 'COMANDAR' | 'COBRAR';
     firstInstanceId: string | null;
   } | null>(null);
+  const [showConfirmSendComandaModal, setShowConfirmSendComandaModal] = useState(false);
+  const [isSubmittingComanda, setIsSubmittingComanda] = useState(false);
   const menuDiaCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [mobilePosPane, setMobilePosPane] = useState<'CATALOG' | 'TICKET'>('CATALOG');
   const [showMobileTicketActions, setShowMobileTicketActions] = useState(false);
@@ -1622,19 +1625,22 @@ export default function PosAppShell({
   const requestEnviarComanda = useCallback(
     (forceResend = false) => {
       if (!forceResend && ordenActiva) {
-        const incomplete = findIncompletePendingGroupInstances(itemsActivos, catalogById);
-        if (incomplete.length > 0) {
-          setIncompleteGroupPrompt({
-            count: incomplete.length,
-            action: 'COMANDAR',
-            firstInstanceId: incomplete[0].parsed.meta.group_instance_id,
-          });
+        if (pendingKitchenItems.length > 0) {
+          setShowConfirmSendComandaModal(true);
           return;
         }
       }
       handleEnviarComanda(forceResend);
     },
-    [catalogById, handleEnviarComanda, itemsActivos, ordenActiva]
+    [handleEnviarComanda, ordenActiva, pendingKitchenItems.length]
+  );
+
+  const incompletePendingGroupsForComanda = useMemo(
+    () =>
+      showConfirmSendComandaModal && ordenActiva
+        ? findIncompletePendingGroupInstances(itemsActivos, catalogById)
+        : [],
+    [catalogById, itemsActivos, ordenActiva, showConfirmSendComandaModal]
   );
 
   const requestAbrirModalCobro = useCallback(() => {
@@ -2062,6 +2068,7 @@ export default function PosAppShell({
     setShowMoreToolsMenu,
     showReenviarComandaModal,
     setShowReenviarComandaModal,
+    showConfirmSendComandaModal,
     principioModalTarget,
     setPrincipioModalTarget,
     notaItemTarget,
@@ -6037,6 +6044,68 @@ export default function PosAppShell({
           onSepararMesaContigua={handleSepararMesaContigua}
         />
       )}
+
+      <PosConfirmSendComandaModal
+        isOpen={Boolean(showConfirmSendComandaModal && ordenActiva)}
+        ordenId={ordenActiva?.id || ''}
+        ordenLabel={
+          ordenActiva?.mesa_numero
+            ? `Mesa ${ordenActiva.mesa_numero}`
+            : ordenActiva?.canal_venta === 'DOMICILIO'
+              ? `Domicilio · ${ordenActiva.consecutivo}`
+              : `Mostrador · ${ordenActiva?.consecutivo || ''}`
+        }
+        pendingKitchenItems={pendingKitchenItems}
+        incompleteGroups={incompletePendingGroupsForComanda}
+        initialNotaGeneral={ordenActiva?.observaciones || ''}
+        isSubmitting={isSubmittingComanda}
+        onClose={() => {
+          if (!isSubmittingComanda) setShowConfirmSendComandaModal(false);
+        }}
+        onCompleteIncompleteGroup={(firstIncomplete) => {
+          const firstId = firstIncomplete.parsed.meta.group_instance_id;
+          const targetItem = itemsActivos.find(
+            (it) =>
+              deserializeGroupInstanceFromItem(it)?.meta.group_instance_id === firstId
+          );
+          setShowConfirmSendComandaModal(false);
+          setActiveTab('VENTAS');
+          if (targetItem) {
+            setSelectedItemId(targetItem.id);
+            const nextSt = focusGroupInstanceFromTicket(
+              composerState,
+              targetItem,
+              productos
+            );
+            setComposerState(nextSt);
+            setCatFiltro(nextSt.rootTab === 'MENU_DEL_DIA' ? 'MENÚ DEL DÍA' : 'GRUPOS');
+          }
+        }}
+        onConfirmSend={({ promoteIncomplete, notaGeneral, idempotencyKey }) => {
+          if (!ordenActiva || isSubmittingComanda) return;
+          setIsSubmittingComanda(true);
+          if (promoteIncomplete) {
+            const promoted = promoteIncompleteGroupInstancesToComplete(itemsActivos);
+            if (promoted.length > 0) {
+              handlePromoverGruposIncompletos(promoted);
+            }
+            setComposerState((prev) => ({
+              ...prev,
+              queueInstanceIds: [],
+              activeGroupInstanceId: null,
+              manualBacktrackActive: false,
+            }));
+          }
+          handleEnviarComanda(false, {
+            notaGeneral,
+            idempotencyKey,
+            onSettled: () => {
+              setIsSubmittingComanda(false);
+              setShowConfirmSendComandaModal(false);
+            },
+          });
+        }}
+      />
 
       <ElianaModalScope
         open={Boolean(incompleteGroupPrompt)}

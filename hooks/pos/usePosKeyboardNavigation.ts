@@ -139,6 +139,7 @@ export interface UsePosKeyboardNavigationContext {
   setShowMoreToolsMenu: React.Dispatch<React.SetStateAction<boolean>>;
   showReenviarComandaModal: boolean;
   setShowReenviarComandaModal: React.Dispatch<React.SetStateAction<boolean>>;
+  showConfirmSendComandaModal?: boolean;
   principioModalTarget: { itemId: string; ordenId: string; productName: string } | null;
   setPrincipioModalTarget: React.Dispatch<
     React.SetStateAction<{ itemId: string; ordenId: string; productName: string } | null>
@@ -229,6 +230,7 @@ export function createPosKeyDownHandler(
       ctx.showAsignarMeseroModal ||
       ctx.showAsignarMesaModal ||
       ctx.showReenviarComandaModal ||
+      Boolean(ctx.showConfirmSendComandaModal) ||
       Boolean(ctx.principioModalTarget) ||
       ctx.notaItemTarget !== null ||
       ctx.cashFlowModal !== null;

@@ -33,7 +33,12 @@ import {
   type AppendMenuDiaNotePayload,
   type ApplyMenuDiaSurchargePayload,
 } from '@/hooks/pos/useMenuDelDiaFlow';
-import { extractMenuDiaMeta, isUuidString, sortAndGroupMenuDelDiaItems } from '@/lib/menuDelDiaClassifier';
+import {
+  doesItemRequireKitchenComanda,
+  extractMenuDiaMeta,
+  isUuidString,
+  sortAndGroupMenuDelDiaItems,
+} from '@/lib/menuDelDiaClassifier';
 import type {
   ComponenteCompuestoElegido,
   PosCategoria,
@@ -278,17 +283,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
   );
 
   const doesOrderItemRequireComanda = useCallback(
-    (it: PosOrdenItem) => {
-      const meta = extractMenuDiaMeta(it.componentes_compuesto, it.nombre_producto);
-      if (meta.menuRole === 'LLEVAR') return false;
-      if (meta.menuRole === 'PRINCIPIO' || meta.menuRole === 'SOPA') return true;
-      const prod = it.producto_id ? productos.find((p) => p.id === it.producto_id) : undefined;
-      if (prod?.requiere_comanda !== undefined) return Boolean(prod.requiere_comanda);
-      const catUpper = String(it.categoria || '').trim().toUpperCase();
-      const cat = categorias.find((c) => String(c.nombre || '').trim().toUpperCase() === catUpper);
-      if (cat?.requiere_comanda !== undefined) return Boolean(cat.requiere_comanda);
-      return !['BEBIDAS', 'DESECHABLES', 'INSUMOS'].includes(catUpper);
-    },
+    (it: PosOrdenItem) => doesItemRequireKitchenComanda(it, productos, categorias),
     [productos, categorias]
   );
 
@@ -1571,13 +1566,20 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
   }, [ordenActiva, setShowCancelarTicketModal]);
 
   const handleEnviarComanda = useCallback(
-    (forceResend = false) => {
-      if (!ordenActiva) return;
+    (
+      forceResend = false,
+      options?: { notaGeneral?: string; idempotencyKey?: string; onSettled?: () => void }
+    ) => {
+      if (!ordenActiva) {
+        options?.onSettled?.();
+        return;
+      }
       const pendientes = itemsActivos.filter(
         (i) => i.estado_comanda === 'PENDIENTE' && doesOrderItemRequireComanda(i)
       );
       const allComandables = itemsActivos.filter((i) => doesOrderItemRequireComanda(i));
       if (pendientes.length === 0 && !forceResend) {
+        options?.onSettled?.();
         if (itemsActivos.length === 0) {
           notify('err', 'No hay productos en este ticket para enviar a cocina.');
           return;
@@ -1593,9 +1595,20 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
 
       const snapshotOrden = ordenActiva;
       const targetOrdenId = snapshotOrden.id;
+      const cleanNotaGeneral =
+        options?.notaGeneral !== undefined
+          ? options.notaGeneral.trim()
+          : (snapshotOrden.observaciones || '').trim();
+      const idempotencyKey = options?.idempotencyKey;
 
       if (pendientes.length > 0) {
-        setOrdenes((prev) => markOptimisticOrderCommanded(prev, targetOrdenId));
+        setOrdenes((prev) => {
+          const marked = markOptimisticOrderCommanded(prev, targetOrdenId);
+          if (options?.notaGeneral === undefined) return marked;
+          return marked.map((ord) =>
+            ord.id === targetOrdenId ? { ...ord, observaciones: cleanNotaGeneral } : ord
+          );
+        });
         focusCapture();
         notify('ok', `Comanda enviada (${pendientes.length} ítems).`);
 
@@ -1631,12 +1644,17 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
 
         enqueueOrderMutation(targetOrdenId, async () => {
           try {
-            await executePosAction('ENVIAR_COMANDA', {
+            const payload: Record<string, unknown> = {
               orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
-            });
+            };
+            if (idempotencyKey) payload.idempotency_key = idempotencyKey;
+            if (options?.notaGeneral !== undefined) payload.nota_general = cleanNotaGeneral;
+            await executePosAction('ENVIAR_COMANDA', payload);
           } catch (e: unknown) {
             notify('err', e instanceof Error ? e.message : 'Error enviando comanda');
             await fetchPosState('live');
+          } finally {
+            options?.onSettled?.();
           }
         });
       } else {
@@ -1672,6 +1690,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
             'COCINA'
           )
         );
+        options?.onSettled?.();
       }
     },
     [

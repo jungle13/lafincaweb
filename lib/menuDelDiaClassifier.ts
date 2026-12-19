@@ -491,6 +491,41 @@ export function extractMenuDiaMeta(
   };
 }
 
+const DEFAULT_NON_COMANDA_CATEGORIES = new Set(['BEBIDAS', 'DESECHABLES', 'INSUMOS']);
+
+/**
+ * Predicado puro compartido entre POS, Comandero y vista previa de confirmación.
+ * Replica la regla canónica de `rpc_pos_enviar_comanda` y `LanStore`:
+ * - Excluye ítems de Menú del Día con rol `LLEVAR`.
+ * - Incluye ítems de Menú del Día con rol `PRINCIPIO` o `SOPA`.
+ * - Respeta `productos_venta.requiere_comanda` y luego `pos_categorias.requiere_comanda`.
+ * - Como fallback, excluye `BEBIDAS`, `DESECHABLES` e `INSUMOS`.
+ */
+export function doesItemRequireKitchenComanda(
+  item: Pick<PosOrdenItem, 'producto_id' | 'categoria' | 'nombre_producto' | 'componentes_compuesto'>,
+  productos?: ReadonlyArray<Pick<ProductoVenta, 'id' | 'requiere_comanda'>>,
+  categorias?: ReadonlyArray<{ nombre?: string | null; requiere_comanda?: boolean | null }>
+): boolean {
+  const meta = extractMenuDiaMeta(item.componentes_compuesto, item.nombre_producto);
+  if (meta.menuRole === 'LLEVAR') return false;
+  if (meta.menuRole === 'PRINCIPIO' || meta.menuRole === 'SOPA') return true;
+
+  if (item.producto_id && Array.isArray(productos)) {
+    const prod = productos.find((p) => p.id === item.producto_id);
+    if (prod?.requiere_comanda !== undefined) return Boolean(prod.requiere_comanda);
+  }
+
+  const catUpper = String(item.categoria || '').trim().toUpperCase();
+  if (Array.isArray(categorias)) {
+    const cat = categorias.find((c) => String(c.nombre || '').trim().toUpperCase() === catUpper);
+    if (cat?.requiere_comanda !== undefined && cat.requiere_comanda !== null) {
+      return Boolean(cat.requiere_comanda);
+    }
+  }
+
+  return !DEFAULT_NON_COMANDA_CATEGORIES.has(catUpper);
+}
+
 const ROLE_ORDER: Record<MenuDelDiaItemRole, number> = {
   PROTEINA: 1,
   PRINCIPIO: 2,
