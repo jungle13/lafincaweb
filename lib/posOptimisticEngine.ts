@@ -9,6 +9,7 @@ import {
   canConsolidatePendingItems,
   deserializeGroupInstanceFromItem,
 } from '@/lib/posGroupComposerEngine';
+import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 
 /**
  * Genera un UUID v4 canónico RFC4122 para órdenes e ítems nacidos en 0ms en el cliente,
@@ -34,13 +35,21 @@ export function generatePosUuid(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export function recalculateOrderTotals(ord: PosOrden): PosOrden {
+export function recalculateOrderTotals(ord: PosOrden): PosOrden & { impoconsumo: number } {
   const items = ord.items || [];
+  const activeItems = items.filter((it) => it.estado_comanda !== 'ANULADO');
   const subtotalBruto = Math.round(
-    items
-      .filter((it) => it.estado_comanda !== 'ANULADO')
-      .reduce((acc, it) => acc + Number(it.subtotal || 0), 0)
+    activeItems.reduce((acc, it) => acc + Number(it.subtotal || 0), 0)
   );
+  const breakdown = calcularDiscriminacionImpoconsumo({
+    items: activeItems.map((it) => ({
+      subtotal: Number(it.subtotal || 0),
+      tarifaImpoconsumo: it.tarifa_impuesto,
+    })),
+    descuento: Number(ord.descuento || 0),
+    costoDomicilio: Number(ord.costo_domicilio || 0),
+    propina: Number(ord.propina || 0),
+  });
   const granTotal = Math.max(
     0,
     subtotalBruto -
@@ -51,6 +60,7 @@ export function recalculateOrderTotals(ord: PosOrden): PosOrden {
   return {
     ...ord,
     subtotal_bruto: subtotalBruto,
+    impoconsumo: breakdown.impoconsumo8,
     gran_total: granTotal,
   };
 }
@@ -633,6 +643,191 @@ export function mergeServerSnapshotRespectingInFlight(
     seen.add(so.id);
     if (inFlightOrderIds.has(so.id) && localById.has(so.id)) {
       merged.push(localById.get(so.id)!);
+    } else {
+      merged.push(so);
+    }
+  }
+
+  for (const lo of localOrders) {
+    if (!seen.has(lo.id) && inFlightOrderIds.has(lo.id)) {
+      merged.push(lo);
+    }
+  }
+
+  return merged;
+}
+
+export const DEFAULT_DELETED_ITEM_TOMBSTONE_TTL_MS = 15_000;
+
+export interface DeletedItemTombstone {
+  ordenId: string;
+  itemId: string;
+  mappedServerItemId?: string | null;
+  groupInstanceId?: string | null;
+  deletedAtMs: number;
+  expiresAtMs: number;
+}
+
+function getItemGroupInstanceId(item: PosOrdenItem): string | null {
+  try {
+    return deserializeGroupInstanceFromItem(item)?.meta.group_instance_id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function doesItemMatchTombstone(
+  item: PosOrdenItem,
+  tombstone: DeletedItemTombstone
+): boolean {
+  if (tombstone.itemId && item.id === tombstone.itemId) return true;
+  if (tombstone.mappedServerItemId && item.id === tombstone.mappedServerItemId) return true;
+  if (tombstone.groupInstanceId) {
+    const itemGroupId = getItemGroupInstanceId(item);
+    if (itemGroupId && itemGroupId === tombstone.groupInstanceId) return true;
+  }
+  return false;
+}
+
+export function registerDeletedItemTombstone(
+  map: Map<string, DeletedItemTombstone>,
+  params: {
+    ordenId: string;
+    itemId: string;
+    mappedServerItemId?: string | null;
+    groupInstanceId?: string | null;
+    nowMs?: number;
+    ttlMs?: number;
+  }
+): DeletedItemTombstone {
+  const nowMs = params.nowMs ?? Date.now();
+  const ttlMs = params.ttlMs ?? DEFAULT_DELETED_ITEM_TOMBSTONE_TTL_MS;
+  const tombstone: DeletedItemTombstone = {
+    ordenId: params.ordenId,
+    itemId: params.itemId,
+    mappedServerItemId: params.mappedServerItemId ?? null,
+    groupInstanceId: params.groupInstanceId ?? null,
+    deletedAtMs: nowMs,
+    expiresAtMs: nowMs + ttlMs,
+  };
+  if (params.itemId) {
+    map.set(params.itemId, tombstone);
+  }
+  return tombstone;
+}
+
+export function rollbackDeletedItemTombstone(
+  map: Map<string, DeletedItemTombstone>,
+  itemId: string
+): boolean {
+  if (!itemId) return false;
+  let removed = map.delete(itemId);
+  for (const [key, t] of Array.from(map.entries())) {
+    if (t.itemId === itemId || t.mappedServerItemId === itemId) {
+      map.delete(key);
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+/**
+ * Reconcilia el snapshot de órdenes del servidor protegiendo contra:
+ * 1) Mutaciones aún en vuelo (`inFlightOrderIds`).
+ * 2) Fotos viejas (`GET` iniciado antes de un borrado o delay LAN->Cloud) mediante tombstones
+ *    con coincidencia por `itemId`, `mappedServerItemId` y `groupInstanceId` (`__GROUP_META__`).
+ * 3) Recalcula `subtotal_bruto`, `impoconsumo` y `gran_total` cuando filtra ítems bajo tombstone.
+ */
+export function reconcileServerOrdersWithTombstonesAndInFlight(params: {
+  localOrders: PosOrden[];
+  serverOrders: PosOrden[];
+  inFlightOrderIds: ReadonlySet<string>;
+  tombstones: Map<string, DeletedItemTombstone>;
+  fetchStartedAtMs: number;
+  lastLocalMutationAtMs: number;
+  nowMs?: number;
+}): PosOrden[] {
+  const {
+    localOrders,
+    serverOrders,
+    inFlightOrderIds,
+    tombstones,
+    fetchStartedAtMs,
+    lastLocalMutationAtMs,
+  } = params;
+  const nowMs = params.nowMs ?? Date.now();
+
+  // 1) Purgar tombstones expirados
+  for (const [key, t] of Array.from(tombstones.entries())) {
+    if (nowMs > t.expiresAtMs) {
+      tombstones.delete(key);
+    }
+  }
+
+  if (inFlightOrderIds.size === 0 && tombstones.size === 0) {
+    return serverOrders;
+  }
+
+  const localById = new Map<string, PosOrden>();
+  for (const lo of localOrders) {
+    localById.set(lo.id, lo);
+  }
+
+  const merged: PosOrden[] = [];
+  const seen = new Set<string>();
+
+  for (const so of serverOrders) {
+    seen.add(so.id);
+    // 2) Órdenes con mutaciones en vuelo conservan su copia optimista local
+    if (inFlightOrderIds.has(so.id) && localById.has(so.id)) {
+      merged.push(localById.get(so.id)!);
+      continue;
+    }
+
+    // 3) Filtrar ítems con tombstone activo para esta orden
+    const orderTombstoneEntries = Array.from(tombstones.entries()).filter(
+      ([, t]) => t.ordenId === so.id
+    );
+    if (orderTombstoneEntries.length === 0) {
+      merged.push(so);
+      continue;
+    }
+
+    const serverItems = so.items || [];
+    const activeTombstones: DeletedItemTombstone[] = [];
+    const isStaleFetch = fetchStartedAtMs < lastLocalMutationAtMs;
+
+    for (const [key, t] of orderTombstoneEntries) {
+      const matchingItems = serverItems.filter((it) => doesItemMatchTombstone(it, t));
+      const allGoneOrAnulado =
+        matchingItems.length === 0 ||
+        matchingItems.every((it) => it.estado_comanda === 'ANULADO');
+
+      if (allGoneOrAnulado && fetchStartedAtMs > t.deletedAtMs && !isStaleFetch) {
+        tombstones.delete(key);
+      } else {
+        activeTombstones.push(t);
+      }
+    }
+
+    if (activeTombstones.length === 0) {
+      merged.push(so);
+      continue;
+    }
+
+    let didFilter = false;
+    const filteredItems = serverItems.filter((it) => {
+      if (it.estado_comanda === 'ANULADO') return true;
+      const blocked = activeTombstones.some((t) => doesItemMatchTombstone(it, t));
+      if (blocked) {
+        didFilter = true;
+        return false;
+      }
+      return true;
+    });
+
+    if (didFilter) {
+      merged.push(recalculateOrderTotals({ ...so, items: filteredItems }));
     } else {
       merged.push(so);
     }

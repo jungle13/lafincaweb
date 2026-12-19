@@ -12,9 +12,12 @@ import {
   mergeOptimisticOrders,
   moveOrChangeOptimisticOrderChannel,
   recalculateOrderTotals,
+  registerDeletedItemTombstone,
   removeOptimisticPendingItem,
+  rollbackDeletedItemTombstone,
   updateOptimisticGroupItemInOrder,
   updateOptimisticItemQtyOrPrice,
+  type DeletedItemTombstone,
 } from '@/lib/posOptimisticEngine';
 import {
   deserializeGroupInstanceFromItem,
@@ -104,6 +107,8 @@ export interface UsePosOrderMutationsParams {
   ) => Promise<void | { ok: boolean; error?: string }>;
   inFlightPosMutationsRef: React.MutableRefObject<number>;
   inFlightOrderIdsRef: React.MutableRefObject<Set<string>>;
+  deletedItemTombstonesRef?: React.MutableRefObject<Map<string, DeletedItemTombstone>>;
+  lastOrderMutationAtRef?: React.MutableRefObject<number>;
   activeOrdenIdSyncRef: React.MutableRefObject<string | null>;
   optimisticOrderIdMapRef: React.MutableRefObject<Record<string, string>>;
   optimisticItemIdMapRef: React.MutableRefObject<Record<string, string>>;
@@ -193,6 +198,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     safePrintTicket,
     inFlightPosMutationsRef,
     inFlightOrderIdsRef,
+    deletedItemTombstonesRef,
+    lastOrderMutationAtRef,
     activeOrdenIdSyncRef,
     optimisticOrderIdMapRef,
     optimisticItemIdMapRef,
@@ -248,6 +255,9 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
 
   const enqueueOrderMutation = useCallback(
     (orderKey: string | null, task: () => Promise<void>) => {
+      if (lastOrderMutationAtRef) {
+        lastOrderMutationAtRef.current = Date.now();
+      }
       inFlightPosMutationsRef.current += 1;
       if (orderKey) {
         inFlightOrderIdsRef.current.add(orderKey);
@@ -264,7 +274,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         }
       });
     },
-    [inFlightPosMutationsRef, inFlightOrderIdsRef, scheduleDebouncedLiveSync]
+    [inFlightPosMutationsRef, inFlightOrderIdsRef, lastOrderMutationAtRef, scheduleDebouncedLiveSync]
   );
 
   const doesOrderItemRequireComanda = useCallback(
@@ -917,6 +927,17 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         setSelectedItemId(consPreview.consolidatedIntoItem.id);
       }
 
+      if (consPreview.consolidatedIntoItem && consPreview.removedItemId && deletedItemTombstonesRef) {
+        const resolvedOrdIdForTomb = optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId;
+        const mappedRemovedId = optimisticItemIdMapRef.current[consPreview.removedItemId] || null;
+        registerDeletedItemTombstone(deletedItemTombstonesRef.current, {
+          ordenId: resolvedOrdIdForTomb,
+          itemId: consPreview.removedItemId,
+          mappedServerItemId: mappedRemovedId,
+          groupInstanceId: payload.group_instance_id ?? null,
+        });
+      }
+
       enqueueOrderMutation(targetOrdenId, async () => {
         try {
           const resolvedOrdenId = optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId;
@@ -966,6 +987,9 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
             componentes_compuesto: payload.componentes_compuesto,
           });
         } catch (e: unknown) {
+          if (consPreview.removedItemId && deletedItemTombstonesRef) {
+            rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, consPreview.removedItemId);
+          }
           notify('err', e instanceof Error ? e.message : 'Error actualizando ítem de grupo');
           await fetchPosState('live');
         }
@@ -973,6 +997,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     },
     [
       activeOrdenIdSyncRef,
+      deletedItemTombstonesRef,
       enqueueOrderMutation,
       executePosAction,
       fetchPosState,
@@ -1255,6 +1280,18 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           ? remaining[Math.min(currentIdx, remaining.length - 1)].id
           : null;
 
+      const resolvedOrdenId = optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId;
+      const mappedServerItemId = optimisticItemIdMapRef.current[item.id] || null;
+      const groupInstanceId = deserializeGroupInstanceFromItem(item)?.meta.group_instance_id ?? null;
+      if (deletedItemTombstonesRef) {
+        registerDeletedItemTombstone(deletedItemTombstonesRef.current, {
+          ordenId: resolvedOrdenId,
+          itemId: item.id,
+          mappedServerItemId,
+          groupInstanceId,
+        });
+      }
+
       setOrdenes((prev) => removeOptimisticPendingItem(prev, targetOrdenId, item.id));
       setSelectedItemId(nextSelected);
       if (!nextSelected) onSetNavZone?.('SEARCH');
@@ -1263,12 +1300,18 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       enqueueOrderMutation(targetOrdenId, async () => {
         try {
           await executePosAction('ANULAR_ITEM_ORDEN', {
-            item_id: optimisticItemIdMapRef.current[item.id] || item.id,
-            orden_id: optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId,
+            item_id: mappedServerItemId || item.id,
+            orden_id: resolvedOrdenId,
             motivo: 'Ajuste antes de comandar',
             usuario: cajeroNombre,
           });
         } catch (e: unknown) {
+          if (deletedItemTombstonesRef) {
+            rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, item.id);
+            if (mappedServerItemId) {
+              rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, mappedServerItemId);
+            }
+          }
           notify('err', e instanceof Error ? e.message : 'Error anulando producto');
           await fetchPosState('live');
         }
@@ -1276,6 +1319,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     },
     [
       cajeroNombre,
+      deletedItemTombstonesRef,
       enqueueOrderMutation,
       executePosAction,
       fetchPosState,

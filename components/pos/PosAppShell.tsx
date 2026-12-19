@@ -84,7 +84,8 @@ import {
 } from '@/lib/posPeripheralManager';
 import {
   applyOptimisticManualTableState,
-  mergeServerSnapshotRespectingInFlight,
+  reconcileServerOrdersWithTombstonesAndInFlight,
+  type DeletedItemTombstone,
 } from '@/lib/posOptimisticEngine';
 import ElianaModalScope from '@/components/ui/ElianaModalScope';
 import { usePosKeyboardNavigation } from '@/hooks/pos/usePosKeyboardNavigation';
@@ -346,6 +347,8 @@ export default function PosAppShell({
   // Blindaje de velocidad, idempotencia y circuit breaker
   const inFlightActionKeysRef = useRef<Set<string>>(new Set());
   const inFlightOrderIdsRef = useRef<Set<string>>(new Set());
+  const deletedItemTombstonesRef = useRef<Map<string, DeletedItemTombstone>>(new Map());
+  const lastOrderMutationAtRef = useRef<number>(0);
   const lanVersionRef = useRef<number>(1);
   const lastCatalogVersionRef = useRef<string | null>(null);
   const serverCursorRef = useRef<string | null>(null);
@@ -584,7 +587,7 @@ export default function PosAppShell({
     }
   }, []);
 
-  const applyPosPayload = useCallback((data: Record<string, unknown>) => {
+  const applyPosPayload = useCallback((data: Record<string, unknown>, fetchStartedAtMs = Date.now()) => {
     if (typeof data.lanVersion === 'number' && data.lanVersion > 0) {
       lanVersionRef.current = data.lanVersion;
     }
@@ -596,13 +599,16 @@ export default function PosAppShell({
     }
     if (Array.isArray(data.ordenes)) {
       const serverOrds = data.ordenes as PosOrden[];
-      if (inFlightPosMutationsRef.current === 0 && inFlightOrderIdsRef.current.size === 0) {
-        setOrdenes(serverOrds);
-      } else {
-        setOrdenes((prev) =>
-          mergeServerSnapshotRespectingInFlight(prev, serverOrds, inFlightOrderIdsRef.current)
-        );
-      }
+      setOrdenes((prev) =>
+        reconcileServerOrdersWithTombstonesAndInFlight({
+          localOrders: prev,
+          serverOrders: serverOrds,
+          inFlightOrderIds: inFlightOrderIdsRef.current,
+          tombstones: deletedItemTombstonesRef.current,
+          fetchStartedAtMs,
+          lastLocalMutationAtMs: lastOrderMutationAtRef.current,
+        })
+      );
     }
     const incomingCatalogVer =
       typeof data.catalogVersion === 'string' && data.catalogVersion
@@ -668,10 +674,11 @@ export default function PosAppShell({
 
   const fetchPosState = useCallback(async (scope: 'live' | 'full' = 'live') => {
     if (isLanHostedWeb) {
+      const fetchStartedAtMs = Date.now();
       try {
         const lanData = await lanGetState(posConfig.ipCajaPrincipal, cajaNombre);
         if (lanData) {
-          applyPosPayload(lanData);
+          applyPosPayload(lanData, fetchStartedAtMs);
           setIsOnline(false);
           setLanConnected(true);
         }
@@ -686,6 +693,7 @@ export default function PosAppShell({
     }
     fetchPosInFlightRef.current = true;
 
+    const fetchStartedAtMs = Date.now();
     const fechaHoy = getColombiaDateStr();
     try {
       const res = await posFetch(
@@ -700,7 +708,7 @@ export default function PosAppShell({
       const data = await res.json();
       if (data.success) {
         cloudFailureStreakRef.current = 0;
-        applyPosPayload(data);
+        applyPosPayload(data, fetchStartedAtMs);
         setIsOnline(true);
         setLanConnected(false);
         if (posConfig.rolTerminal === 'PRINCIPAL') {
@@ -1502,6 +1510,8 @@ export default function PosAppShell({
     safePrintTicket,
     inFlightPosMutationsRef,
     inFlightOrderIdsRef,
+    deletedItemTombstonesRef,
+    lastOrderMutationAtRef,
     activeOrdenIdSyncRef,
     optimisticOrderIdMapRef,
     optimisticItemIdMapRef,

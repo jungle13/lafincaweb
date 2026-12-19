@@ -46,11 +46,14 @@ import {
   generatePosUuid,
   markOptimisticOrderCommanded,
   markOptimisticOrderPrecuenta,
-  mergeServerSnapshotRespectingInFlight,
   moveOrChangeOptimisticOrderChannel,
+  reconcileServerOrdersWithTombstonesAndInFlight,
+  registerDeletedItemTombstone,
   removeOptimisticPendingItem,
+  rollbackDeletedItemTombstone,
   updateOptimisticGroupItemInOrder,
   updateOptimisticItemQtyOrPrice,
+  type DeletedItemTombstone,
 } from '@/lib/posOptimisticEngine';
 import {
   deserializeGroupInstanceFromItem,
@@ -125,6 +128,9 @@ export default function ComanderoMobileApp() {
   const forceFullInFlightRef = useRef(false);
   const activeMesaNumeroRef = useRef<number | null>(null);
   const inFlightMutationsRef = useRef(0);
+  const inFlightOrderIdsRef = useRef<Set<string>>(new Set());
+  const deletedItemTombstonesRef = useRef<Map<string, DeletedItemTombstone>>(new Map());
+  const lastOrderMutationAtRef = useRef<number>(0);
   const mutationChainRef = useRef<Promise<void>>(Promise.resolve());
   const pollCycleRef = useRef(0);
   const debouncedSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -170,6 +176,7 @@ export default function ComanderoMobileApp() {
     pollCycleRef.current += 1;
     const useLite = !forceFull && hasCatalogRef.current && pollCycleRef.current % 15 !== 0;
 
+    const fetchStartedAtMs = Date.now();
     const res = await fetchComanderoStateSmart(lanConfig, handleIpAutoHealed, { lite: useLite });
     setTransportMode(res.transport);
     if (res.unboundByAdmin) {
@@ -221,14 +228,14 @@ export default function ComanderoMobileApp() {
       setState((prev) => ({
         mesas: res.state.mesas,
         // No pisar el carrito optimista mientras haya mutaciones en vuelo ni los movimientos KDS recientes
-        ordenes:
-          inFlightMutationsRef.current > 0
-            ? mergeServerSnapshotRespectingInFlight(
-                prev.ordenes,
-                mergeKdsOrdenesWithPendingLocks(res.state.ordenes, pendingKdsMovesRef.current),
-                new Set(prev.ordenes.map((o) => o.id))
-              )
-            : mergeKdsOrdenesWithPendingLocks(res.state.ordenes, pendingKdsMovesRef.current),
+        ordenes: reconcileServerOrdersWithTombstonesAndInFlight({
+          localOrders: prev.ordenes,
+          serverOrders: mergeKdsOrdenesWithPendingLocks(res.state.ordenes, pendingKdsMovesRef.current),
+          inFlightOrderIds: inFlightOrderIdsRef.current,
+          tombstones: deletedItemTombstonesRef.current,
+          fetchStartedAtMs,
+          lastLocalMutationAtMs: lastOrderMutationAtRef.current,
+        }),
         productos: res.isLite || res.state.productos.length === 0 ? prev.productos : res.state.productos,
         operarios: res.isLite || res.state.operarios.length === 0 ? prev.operarios : res.state.operarios,
         cajasCatalogo: res.state.cajasCatalogo || prev.cajasCatalogo,
@@ -263,6 +270,7 @@ export default function ComanderoMobileApp() {
     let active = true;
     const loop = async () => {
       while (active && !ctrl.signal.aborted) {
+        const fetchStartedAtMs = Date.now();
         const res = await waitComanderoLanChange(lanConfig, lanVersionRef.current, ctrl.signal);
         if (!active || ctrl.signal.aborted) break;
         if (res.ok && !res.unchanged) {
@@ -281,14 +289,14 @@ export default function ComanderoMobileApp() {
           setState((prev) => ({
             ...prev,
             mesas: res.state.mesas,
-            ordenes:
-              inFlightMutationsRef.current > 0
-                ? mergeServerSnapshotRespectingInFlight(
-                    prev.ordenes,
-                    mergeKdsOrdenesWithPendingLocks(res.state.ordenes, pendingKdsMovesRef.current),
-                    new Set(prev.ordenes.map((o) => o.id))
-                  )
-                : mergeKdsOrdenesWithPendingLocks(res.state.ordenes, pendingKdsMovesRef.current),
+            ordenes: reconcileServerOrdersWithTombstonesAndInFlight({
+              localOrders: prev.ordenes,
+              serverOrders: mergeKdsOrdenesWithPendingLocks(res.state.ordenes, pendingKdsMovesRef.current),
+              inFlightOrderIds: inFlightOrderIdsRef.current,
+              tombstones: deletedItemTombstonesRef.current,
+              fetchStartedAtMs,
+              lastLocalMutationAtMs: lastOrderMutationAtRef.current,
+            }),
             lanVersion: res.state.lanVersion,
             syncedAt: res.state.syncedAt,
           }));
@@ -968,7 +976,21 @@ export default function ComanderoMobileApp() {
     });
     void triggerHaptic(ImpactStyle.Light);
 
+    const consRemovedId = consPreview.consolidatedIntoItem ? consPreview.removedItemId : null;
+    const consResolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+    const consMappedRemovedId = consRemovedId ? itemIdMapRef.current[consRemovedId] || null : null;
+    if (consRemovedId) {
+      registerDeletedItemTombstone(deletedItemTombstonesRef.current, {
+        ordenId: consResolvedOrdId,
+        itemId: consRemovedId,
+        mappedServerItemId: consMappedRemovedId,
+        groupInstanceId: payload.group_instance_id ?? null,
+      });
+    }
+
+    lastOrderMutationAtRef.current = Date.now();
     inFlightMutationsRef.current += 1;
+    inFlightOrderIdsRef.current.add(targetOrderId);
     mutationChainRef.current = mutationChainRef.current.then(async () => {
       try {
         const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
@@ -989,6 +1011,12 @@ export default function ComanderoMobileApp() {
             item_id: resolvedRemovedId,
           });
           if (!resUpd.success || !resDel.success) {
+            if (consRemovedId) {
+              rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, consRemovedId);
+              if (consMappedRemovedId) {
+                rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, consMappedRemovedId);
+              }
+            }
             notify('err', resUpd.error || resDel.error || 'No se pudo consolidar el ítem de grupo.');
             void syncFromServer(false);
           }
@@ -1012,6 +1040,7 @@ export default function ComanderoMobileApp() {
           void syncFromServer(false);
         }
       } finally {
+        inFlightOrderIdsRef.current.delete(targetOrderId);
         inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
         scheduleQuickLanSync();
       }
@@ -1042,6 +1071,18 @@ export default function ComanderoMobileApp() {
     const nextQty = Number(item.cantidad || 1) + delta;
     const targetOrderId = activeOrden.id;
 
+    const resolvedOrdIdForTomb = idMapRef.current[targetOrderId] || targetOrderId;
+    const mappedItemIdForTomb = itemIdMapRef.current[item.id] || null;
+    if (nextQty <= 0) {
+      const groupInstanceId = deserializeGroupInstanceFromItem(item)?.meta.group_instance_id ?? null;
+      registerDeletedItemTombstone(deletedItemTombstonesRef.current, {
+        ordenId: resolvedOrdIdForTomb,
+        itemId: item.id,
+        mappedServerItemId: mappedItemIdForTomb,
+        groupInstanceId,
+      });
+    }
+
     // 1. Actualización optimista inmediata
     setState((prev) => ({
       ...prev,
@@ -1053,7 +1094,9 @@ export default function ComanderoMobileApp() {
     void triggerHaptic(ImpactStyle.Light);
 
     // 2. Envío secuencial en segundo plano
+    lastOrderMutationAtRef.current = Date.now();
     inFlightMutationsRef.current += 1;
+    inFlightOrderIdsRef.current.add(targetOrderId);
     mutationChainRef.current = mutationChainRef.current.then(async () => {
       try {
         const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
@@ -1071,10 +1114,17 @@ export default function ComanderoMobileApp() {
                 precio_unitario: Number(item.precio_unitario || 0),
               });
         if (!res.success) {
+          if (nextQty <= 0) {
+            rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, item.id);
+            if (mappedItemIdForTomb) {
+              rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, mappedItemIdForTomb);
+            }
+          }
           notify('err', res.error || 'No se pudo actualizar la cantidad.');
           void syncFromServer(false);
         }
       } finally {
+        inFlightOrderIdsRef.current.delete(targetOrderId);
         inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
         scheduleQuickLanSync();
       }
@@ -1122,24 +1172,41 @@ export default function ComanderoMobileApp() {
       notify('err', 'Este producto ya fue comandado; requiere autorización en Caja.');
       return;
     }
+    const resolvedOrdIdForTomb = idMapRef.current[targetOrderId] || targetOrderId;
+    const mappedItemIdForTomb = itemIdMapRef.current[item.id] || null;
+    const groupInstanceId = deserializeGroupInstanceFromItem(item)?.meta.group_instance_id ?? null;
+    registerDeletedItemTombstone(deletedItemTombstonesRef.current, {
+      ordenId: resolvedOrdIdForTomb,
+      itemId: item.id,
+      mappedServerItemId: mappedItemIdForTomb,
+      groupInstanceId,
+    });
+
     setState((prev) => ({
       ...prev,
       ordenes: removeOptimisticPendingItem(prev.ordenes, targetOrderId, item.id),
     }));
     void triggerHaptic(ImpactStyle.Light);
 
+    lastOrderMutationAtRef.current = Date.now();
     inFlightMutationsRef.current += 1;
+    inFlightOrderIdsRef.current.add(targetOrderId);
     mutationChainRef.current = mutationChainRef.current.then(async () => {
       try {
         const res = await sendComanderoOpSmart(lanConfig, 'ANULAR_ITEM_ORDEN', {
           orden_id: idMapRef.current[targetOrderId] || targetOrderId,
-          item_id: idMapRef.current[item.id] || item.id,
+          item_id: itemIdMapRef.current[item.id] || item.id,
         });
         if (!res.success) {
+          rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, item.id);
+          if (mappedItemIdForTomb) {
+            rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, mappedItemIdForTomb);
+          }
           notify('err', res.error || 'No se pudo quitar el producto.');
           void syncFromServer(false);
         }
       } finally {
+        inFlightOrderIdsRef.current.delete(targetOrderId);
         inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
         scheduleQuickLanSync();
       }

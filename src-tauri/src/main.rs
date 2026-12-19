@@ -3,6 +3,7 @@
 mod local_db;
 mod winspool_native;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -450,8 +451,39 @@ impl LanStore {
             // Re-aplicar encima únicamente las operaciones locales aún pendientes de subir a Cloud
             // para evitar que el estado de LAN se congele cuando hay pendingOps activas.
             if !preserved_ops.is_empty() {
+                let mut deleted_item_ids: HashSet<String> = HashSet::new();
+                let mut deleted_group_instance_ids: HashSet<String> = HashSet::new();
                 for op in &preserved_ops {
-                    Self::apply_pending_overlay(&mut next_root, op, &preserved_id_map);
+                    let act = op.get("action").and_then(|v| v.as_str()).unwrap_or("");
+                    if act == "ANULAR_ITEM_ORDEN" || act == "ELIMINAR_ITEM_PENDIENTE" {
+                        if let Some(id) = op.get("item_id").and_then(|v| v.as_str()) {
+                            let clean = id.trim();
+                            if !clean.is_empty() {
+                                deleted_item_ids.insert(clean.to_string());
+                                if let Some(mapped) = preserved_id_map.get(clean).and_then(|v| v.as_str()) {
+                                    let mapped_clean = mapped.trim();
+                                    if !mapped_clean.is_empty() {
+                                        deleted_item_ids.insert(mapped_clean.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(gid) = op.get("group_instance_id").and_then(|v| v.as_str()) {
+                            let clean = gid.trim();
+                            if !clean.is_empty() {
+                                deleted_group_instance_ids.insert(clean.to_string());
+                            }
+                        }
+                    }
+                }
+                for op in &preserved_ops {
+                    Self::apply_pending_overlay(
+                        &mut next_root,
+                        op,
+                        &preserved_id_map,
+                        &deleted_item_ids,
+                        &deleted_group_instance_ids,
+                    );
                 }
             }
 
@@ -566,10 +598,45 @@ impl LanStore {
         true
     }
 
+    fn item_group_instance_id(item: &serde_json::Value) -> Option<String> {
+        if let Some(direct) = item.get("group_instance_id").and_then(|v| v.as_str()) {
+            let clean = direct.trim();
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+        if let Some(comps) = item.get("componentes_compuesto").and_then(|v| v.as_array()) {
+            for c in comps {
+                let grupo = c.get("grupo").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if grupo == "__GROUP_META__" {
+                    if let Some(gid) = c.get("group_instance_id").and_then(|v| v.as_str()) {
+                        let clean = gid.trim();
+                        if !clean.is_empty() {
+                            return Some(clean.to_string());
+                        }
+                    }
+                    if let Some(opcion_str) = c.get("opcion").and_then(|v| v.as_str()) {
+                        if let Ok(meta) = serde_json::from_str::<serde_json::Value>(opcion_str) {
+                            if let Some(gid) = meta.get("group_instance_id").and_then(|v| v.as_str()) {
+                                let clean = gid.trim();
+                                if !clean.is_empty() {
+                                    return Some(clean.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn apply_pending_overlay(
         root: &mut serde_json::Value,
         raw_op: &serde_json::Value,
         id_map: &serde_json::Map<String, serde_json::Value>,
+        deleted_item_ids: &HashSet<String>,
+        deleted_group_instance_ids: &HashSet<String>,
     ) {
         let action = raw_op.get("action").and_then(|v| v.as_str()).unwrap_or("");
         if action.is_empty() {
@@ -626,7 +693,18 @@ impl LanStore {
                             let mut changed = false;
                             if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
                                 for incoming in raw_items {
-                                    let inc_id = incoming.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                                    let inc_id = incoming.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                                    let inc_gid = Self::item_group_instance_id(incoming);
+                                    let is_deleted_by_id = !inc_id.is_empty()
+                                        && (deleted_item_ids.contains(inc_id)
+                                            || deleted_item_ids.contains(&resolve_id(inc_id)));
+                                    let is_deleted_by_gid = inc_gid
+                                        .as_deref()
+                                        .map(|g| deleted_group_instance_ids.contains(g))
+                                        .unwrap_or(false);
+                                    if is_deleted_by_id || is_deleted_by_gid {
+                                        continue;
+                                    }
                                     if !inc_id.is_empty() && !items.iter().any(|x| x.get("id").and_then(|v| v.as_str()).unwrap_or("") == inc_id) {
                                         let mut item_val = incoming.clone();
                                         if let Some(obj) = item_val.as_object_mut() {
@@ -678,7 +756,25 @@ impl LanStore {
             if !already_exists && !id_map.contains_key(&target_id) && (!temp_id.is_empty() || Self::is_valid_uuid_v4(raw_ord_id)) {
                 let mesa_num = raw_op.get("mesa_numero").and_then(|v| v.as_i64());
                 let canal = raw_op.get("canal_venta").and_then(|v| v.as_str()).unwrap_or("SALON_MESA");
-                let mut items = raw_op.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let mut items: Vec<serde_json::Value> = raw_op
+                    .get("items")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|incoming| {
+                        let inc_id = incoming.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let inc_gid = Self::item_group_instance_id(incoming);
+                        let is_deleted_by_id = !inc_id.is_empty()
+                            && (deleted_item_ids.contains(inc_id)
+                                || deleted_item_ids.contains(&resolve_id(inc_id)));
+                        let is_deleted_by_gid = inc_gid
+                            .as_deref()
+                            .map(|g| deleted_group_instance_ids.contains(g))
+                            .unwrap_or(false);
+                        !(is_deleted_by_id || is_deleted_by_gid)
+                    })
+                    .collect();
                 for it in items.iter_mut() {
                     if let Some(obj) = it.as_object_mut() {
                         if !obj.contains_key("subtotal") {
@@ -803,12 +899,18 @@ impl LanStore {
             || action == "ELIMINAR_ITEM_PENDIENTE"
         {
             let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
-            let item_id = raw_op.get("item_id").and_then(|v| v.as_str()).unwrap_or("");
+            let item_id = raw_op.get("item_id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let resolved_item_id = resolve_id(item_id);
+            let op_gid = raw_op.get("group_instance_id").and_then(|v| v.as_str()).unwrap_or("").trim();
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
                 if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
                     if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
                         for it in items.iter_mut() {
-                            if it.get("id").and_then(|i| i.as_str()).unwrap_or("") == item_id {
+                            let cur_id = it.get("id").and_then(|i| i.as_str()).unwrap_or("").trim();
+                            let matches_id = !item_id.is_empty() && (cur_id == item_id || cur_id == resolved_item_id);
+                            let matches_gid = !op_gid.is_empty()
+                                && Self::item_group_instance_id(it).as_deref() == Some(op_gid);
+                            if matches_id || matches_gid {
                                 if let Some(it_obj) = it.as_object_mut() {
                                     if action == "ANULAR_ITEM_ORDEN" || action == "ELIMINAR_ITEM_PENDIENTE" {
                                         it_obj.insert("estado_comanda".to_string(), serde_json::json!("ANULADO"));
@@ -4252,6 +4354,118 @@ mod tests {
         }));
         let legacy_id = r_legacy["orden"]["id"].as_str().unwrap();
         assert!(legacy_id.starts_with("off-ord-"));
+
+        drop(store);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn lan_store_prevents_resurrection_of_queued_deleted_item() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_pos_wp02_tombstone_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base_dir);
+        let _ = fs::create_dir_all(&base_dir);
+        let tmp_file = base_dir.join("lan_state.json");
+        let store = LanStore::new(tmp_file, None);
+
+        let ord_uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let initial_snapshot = serde_json::json!({
+            "mesas": [{"numero": 7, "estado": "OCUPADA", "orden_activa_id": ord_uuid}],
+            "productos": [],
+            "categorias": [],
+            "ordenes": [{
+                "id": ord_uuid,
+                "consecutivo": "MESA 7",
+                "canal_venta": "SALON_MESA",
+                "mesa_numero": 7,
+                "estado": "ABIERTA",
+                "subtotal_bruto": 30000,
+                "descuento": 0,
+                "propina": 0,
+                "costo_domicilio": 0,
+                "gran_total": 30000,
+                "items": [
+                    {
+                        "id": "it-keep-1",
+                        "nombre_producto": "Sopa del día",
+                        "cantidad": 1,
+                        "precio_unitario": 10000,
+                        "subtotal": 10000,
+                        "tarifa_impuesto": 8,
+                        "estado_comanda": "PENDIENTE"
+                    }
+                ]
+            }],
+            "pendingOps": []
+        });
+        store.write_state(&initial_snapshot.to_string());
+
+        // 1) Se agregan dos ítems en cola: uno simple y otro compuesto con __GROUP_META__
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": ord_uuid,
+            "mesa_numero": 7,
+            "items": [
+                {
+                    "id": "it-del-plain",
+                    "nombre_producto": "Jugo mora",
+                    "cantidad": 1,
+                    "precio_unitario": 5000,
+                    "subtotal": 5000,
+                    "estado_comanda": "PENDIENTE"
+                },
+                {
+                    "id": "it-del-group",
+                    "nombre_producto": "Ejecutivo",
+                    "cantidad": 1,
+                    "precio_unitario": 15000,
+                    "subtotal": 15000,
+                    "estado_comanda": "PENDIENTE",
+                    "componentes_compuesto": [
+                        {
+                            "grupo": "__GROUP_META__",
+                            "opcion": "COMPLETO",
+                            "group_instance_id": "grp-inst-999",
+                            "status": "COMPLETO"
+                        }
+                    ]
+                }
+            ]
+        }));
+
+        // 2) Se encolan borrados: uno por item_id y otro por group_instance_id
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "ANULAR_ITEM_ORDEN",
+            "orden_id": ord_uuid,
+            "item_id": "it-del-plain"
+        }));
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "ELIMINAR_ITEM_PENDIENTE",
+            "orden_id": ord_uuid,
+            "group_instance_id": "grp-inst-999"
+        }));
+
+        // 3) Llega un snapshot atrasado desde Cloud (que todavía no tiene los ítems ni los borrados)
+        let stale_cloud = initial_snapshot.clone();
+        store.write_state(&stale_cloud.to_string());
+
+        let st_after: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let items_after = st_after["ordenes"][0]["items"].as_array().unwrap();
+        // Ninguno de los ítems borrados debe resucitar como PENDIENTE
+        assert!(
+            !items_after.iter().any(|it| it["id"].as_str() == Some("it-del-plain")),
+            "it-del-plain no debe resucitar en apply_pending_overlay"
+        );
+        assert!(
+            !items_after.iter().any(|it| it["id"].as_str() == Some("it-del-group")),
+            "it-del-group no debe resucitar en apply_pending_overlay"
+        );
+        assert_eq!(items_after.len(), 1);
+        assert_eq!(items_after[0]["id"].as_str(), Some("it-keep-1"));
+        assert_eq!(st_after["ordenes"][0]["subtotal_bruto"].as_f64(), Some(10000.0));
+        assert_eq!(st_after["ordenes"][0]["gran_total"].as_f64(), Some(10000.0));
 
         drop(store);
         let _ = fs::remove_dir_all(&base_dir);
