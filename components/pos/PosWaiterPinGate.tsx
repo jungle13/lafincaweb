@@ -70,14 +70,31 @@ export default function PosWaiterPinGate({
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const pinInputRef = useRef<HTMLInputElement | null>(null);
+  const verifyingRef = useRef(false);
+  const digitBufferRef = useRef('');
+  const digitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     if (pendingWaiter) {
       setTimeout(() => pinInputRef.current?.focus(), 20);
     }
+    return () => {
+      if (digitTimerRef.current) {
+        clearTimeout(digitTimerRef.current);
+        digitTimerRef.current = null;
+      }
+    };
   }, [pendingWaiter]);
 
+  const clearPendingWaiter = () => {
+    verifyingRef.current = false;
+    setPendingWaiter(null);
+    setPinInput('');
+    setPinError(null);
+  };
+
   const handleChooseWaiter = (op: OperarioPos) => {
+    verifyingRef.current = false;
     if (!requierePin || !op.pin_hash) {
       onSelectWaiter(op);
       return;
@@ -87,23 +104,24 @@ export default function PosWaiterPinGate({
     setPinError(null);
   };
 
-  const handleVerifyPin = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!pendingWaiter) return;
-    const cleanPin = pinInput.trim();
+  const runPinVerification = async (waiter: OperarioPos, rawPin: string) => {
+    const cleanPin = rawPin.trim();
     if (!cleanPin) {
       setPinError('Ingresa tu PIN de mesero.');
       return;
     }
-    if (!pendingWaiter.pin_hash) {
-      onSelectWaiter(pendingWaiter);
+    if (!waiter.pin_hash) {
+      onSelectWaiter(waiter);
       return;
     }
+    if (verifyingRef.current) return;
+    verifyingRef.current = true;
     try {
-      const computed = await hashWaiterPin(pendingWaiter.id, cleanPin);
-      if (computed === pendingWaiter.pin_hash) {
+      const computed = await hashWaiterPin(waiter.id, cleanPin);
+      if (computed === waiter.pin_hash) {
         setPinError(null);
-        onSelectWaiter(pendingWaiter);
+        setPinInput('');
+        onSelectWaiter(waiter);
       } else {
         setPinError('PIN incorrecto. Intenta de nuevo.');
         setPinInput('');
@@ -111,7 +129,15 @@ export default function PosWaiterPinGate({
       }
     } catch {
       setPinError('No se pudo verificar el PIN en este navegador.');
+    } finally {
+      verifyingRef.current = false;
     }
+  };
+
+  const handleVerifyPin = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!pendingWaiter) return;
+    await runPinVerification(pendingWaiter, pinInput);
   };
 
   useEffect(() => {
@@ -119,12 +145,19 @@ export default function PosWaiterPinGate({
       if (pendingWaiter) {
         if (e.key === 'Escape') {
           e.preventDefault();
-          setPendingWaiter(null);
-          setPinInput('');
-          setPinError(null);
+          clearPendingWaiter();
         }
         return;
       }
+      const target = e.target as HTMLElement | null;
+      const isEditableTarget =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isEditableTarget) return;
+
       if (meserosList.length === 0) return;
       const cols = typeof window !== 'undefined' && window.innerWidth >= 640 ? 4 : 2;
       if (e.key === 'ArrowRight') {
@@ -141,16 +174,33 @@ export default function PosWaiterPinGate({
         setFocusedIdx((i) => Math.max(0, i - cols));
       } else if (e.key === 'Enter') {
         e.preventDefault();
+        if (digitTimerRef.current) {
+          clearTimeout(digitTimerRef.current);
+          digitTimerRef.current = null;
+        }
+        digitBufferRef.current = '';
         const op = meserosList[focusedIdx];
         if (op) handleChooseWaiter(op);
-      } else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        const idx = Number(e.key) - 1;
-        const op = meserosList[idx];
-        if (op) {
-          e.preventDefault();
-          setFocusedIdx(idx);
-          handleChooseWaiter(op);
+      } else if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        if (digitTimerRef.current) {
+          clearTimeout(digitTimerRef.current);
+          digitTimerRef.current = null;
         }
+        let nextBuf = `${digitBufferRef.current}${e.key}`;
+        let parsed = Number(nextBuf);
+        if (!parsed || parsed > meserosList.length) {
+          nextBuf = e.key;
+          parsed = Number(nextBuf);
+        }
+        digitBufferRef.current = nextBuf;
+        if (parsed >= 1 && parsed <= meserosList.length) {
+          setFocusedIdx(parsed - 1);
+        }
+        digitTimerRef.current = setTimeout(() => {
+          digitBufferRef.current = '';
+          digitTimerRef.current = null;
+        }, 450);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -170,7 +220,7 @@ export default function PosWaiterPinGate({
             <div className="flex items-center gap-2 flex-wrap">
               <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
               <span className="px-2 py-0.5 text-[10px] font-mono font-bold uppercase bg-sky-100 text-sky-900 border border-sky-300">
-                Comandero · $0 Caja
+                Comandero de Salón · Pedidos
               </span>
             </div>
             <p className="text-[11px] text-zinc-500 flex items-center gap-1.5 flex-wrap">
@@ -287,11 +337,7 @@ export default function PosWaiterPinGate({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setPendingWaiter(null);
-                  setPinInput('');
-                  setPinError(null);
-                }}
+                onClick={clearPendingWaiter}
                 className="p-1.5 border border-zinc-200 text-zinc-500 hover:text-zinc-900 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -308,12 +354,8 @@ export default function PosWaiterPinGate({
                 setPinInput(nextVal);
                 setPinError(null);
                 const clean = nextVal.trim();
-                if (clean.length >= 4 && pendingWaiter?.pin_hash) {
-                  void hashWaiterPin(pendingWaiter.id, clean).then((computed) => {
-                    if (computed === pendingWaiter.pin_hash) {
-                      onSelectWaiter(pendingWaiter);
-                    }
-                  });
+                if (clean.length === 4 && pendingWaiter?.pin_hash && !verifyingRef.current) {
+                  void runPinVerification(pendingWaiter, clean);
                 }
               }}
               placeholder="PIN de 4 dígitos"
@@ -352,11 +394,7 @@ export default function PosWaiterPinGate({
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setPendingWaiter(null);
-                  setPinInput('');
-                  setPinError(null);
-                }}
+                onClick={clearPendingWaiter}
                 className="px-4 py-2.5 border border-zinc-300 bg-white text-zinc-700 font-bold text-xs cursor-pointer"
               >
                 Volver <span className="eliana-kbd">(Esc)</span>
@@ -376,7 +414,9 @@ export default function PosWaiterPinGate({
                 <UtensilsCrossed className="w-4 h-4 text-zinc-600" />
                 <span>Selecciona tu usuario para tomar pedidos y comandar</span>
               </div>
-              <span className="eliana-kbd text-[11px] font-mono text-zinc-500">1–9 · ↑↓←→ + Enter</span>
+              <span className="eliana-kbd text-[11px] font-mono text-zinc-500">
+                1–{Math.max(1, meserosList.length)} · ↑↓←→ + Enter
+              </span>
             </div>
 
             {meserosList.length === 0 ? (
@@ -399,17 +439,15 @@ export default function PosWaiterPinGate({
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1.5">
-                        {idx < 9 && (
-                          <span
-                            className={`eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border ${
-                              focusedIdx === idx
-                                ? 'border-white/30 bg-white/15 text-white'
-                                : 'border-zinc-300 bg-white text-zinc-600'
-                            }`}
-                          >
-                            {idx + 1}
-                          </span>
-                        )}
+                        <span
+                          className={`eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border ${
+                            focusedIdx === idx
+                              ? 'border-white/30 bg-white/15 text-white'
+                              : 'border-zinc-300 bg-white text-zinc-600'
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
                         <UserCheck className="w-4 h-4 opacity-75" />
                       </div>
                       {requierePin && op.pin_hash && <Lock className="w-3 h-3 opacity-60" />}

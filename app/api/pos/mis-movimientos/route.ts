@@ -55,51 +55,80 @@ export async function GET(req: NextRequest) {
     const { data: ordenes, error } = await supabase
       .from('pos_ordenes')
       .select('*, items:pos_orden_items(*)')
-      .eq('fecha', fecha)
+      .or(`fecha.eq.${fecha},estado.in.(ABIERTA,PRECUENTA)`)
       .order('created_at', { ascending: false });
 
     if (error) throw error;
 
-    const targetLower = usuario.toLowerCase();
+    const targetLower = usuario.trim().toLowerCase();
     const mias = (ordenes || []).filter((o: any) => {
       const m = String(o.mesero_nombre || '').trim().toLowerCase();
       const c = String(o.creado_por_usuario || '').trim().toLowerCase();
       const caj = String(o.cajero_nombre || '').trim().toLowerCase();
-      return m === targetLower || c === targetLower || (!m && !c && caj === targetLower);
+      return (
+        (Boolean(m) && m === targetLower) ||
+        (Boolean(c) && c === targetLower) ||
+        (!m && !c && Boolean(caj) && caj === targetLower)
+      );
     });
 
     const enriched = mias.map((o: any) => {
       const itemsActivos = (Array.isArray(o.items) ? o.items : [])
         .filter((it: any) => it.estado_comanda !== 'ANULADO')
         .sort((a: any, b: any) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+      const comandadosTimestamps = itemsActivos
+        .map((it: any) => it.comandado_at)
+        .filter((ts: any): ts is string => typeof ts === 'string' && ts.trim().length > 0)
+        .sort((a: string, b: string) => a.localeCompare(b));
       const hasComandados = itemsActivos.some(
         (it: any) => it.estado_comanda === 'COMANDADO' || Boolean(it.comandado_at)
       );
-      let estadoMovimiento = 'GENERADO';
-      if (o.estado === 'FACTURADA') estadoMovimiento = 'COBRADO';
-      else if (o.estado === 'ANULADA') estadoMovimiento = 'CANCELADO';
-      else if (hasComandados) estadoMovimiento = 'COMANDADO';
+      let estadoMovimiento: 'GENERADO' | 'COMANDADO' | 'COBRADO' | 'CANCELADO' = 'GENERADO';
+      let estadoCobro: 'COBRADO' | 'SIN_COBRAR' | 'CANCELADO' = 'SIN_COBRAR';
+      if (o.estado === 'FACTURADA') {
+        estadoMovimiento = 'COBRADO';
+        estadoCobro = 'COBRADO';
+      } else if (o.estado === 'ANULADA' || o.estado === 'DEVUELTA') {
+        estadoMovimiento = 'CANCELADO';
+        estadoCobro = 'CANCELADO';
+      } else {
+        estadoCobro = 'SIN_COBRAR';
+        if (hasComandados) estadoMovimiento = 'COMANDADO';
+      }
+
+      const horaComanda = comandadosTimestamps[0] || o.created_at;
 
       return {
         ...o,
         estado_movimiento: estadoMovimiento,
+        estado_cobro: estadoCobro,
+        hora_comanda: horaComanda,
         items: itemsActivos,
       };
     });
 
     const totalCobrado = enriched
-      .filter((o: any) => o.estado === 'FACTURADA' && o.metodo_pago !== 'CONSUMO_INTERNO')
+      .filter((o: any) => o.estado_cobro === 'COBRADO' && o.metodo_pago !== 'CONSUMO_INTERNO')
       .reduce((acc: number, o: any) => acc + Number(o.gran_total || 0), 0);
+
+    const totalSinCobrar = enriched
+      .filter((o: any) => o.estado_cobro === 'SIN_COBRAR')
+      .reduce((acc: number, o: any) => acc + Number(o.gran_total || 0), 0);
+
+    const cantidadCobrados = enriched.filter((o: any) => o.estado_cobro === 'COBRADO').length;
+    const cantidadSinCobrar = enriched.filter((o: any) => o.estado_cobro === 'SIN_COBRAR').length;
 
     return NextResponse.json({
       success: true,
       fecha,
       usuario,
       totalCobrado,
+      totalSinCobrar,
       cantidadTotal: enriched.length,
-      cantidadCobrados: enriched.filter((o: any) => o.estado === 'FACTURADA').length,
+      cantidadCobrados,
+      cantidadSinCobrar,
       cantidadComandados: enriched.filter((o: any) => o.estado_movimiento === 'COMANDADO').length,
-      cantidadCancelados: enriched.filter((o: any) => o.estado === 'ANULADA').length,
+      cantidadCancelados: enriched.filter((o: any) => o.estado_cobro === 'CANCELADO').length,
       ordenes: enriched,
     });
   } catch (err: unknown) {

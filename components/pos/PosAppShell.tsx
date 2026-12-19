@@ -2744,7 +2744,7 @@ export default function PosAppShell({
     setShowMoreToolsMenu(false);
     if (isComanderoMode) {
       setActiveWaiter(null);
-      setStandbyMode(true);
+      setStandbyMode(false);
       return;
     }
     clearDesktopAuthSession();
@@ -5594,6 +5594,7 @@ export default function PosAppShell({
           isOpen={showMyMovementsModal}
           waiterName={cajeroNombre}
           isDark={themeMode === 'DARK'}
+          localOrdenesFallback={ordenes}
           onClose={() => setShowMyMovementsModal(false)}
         />
       )}

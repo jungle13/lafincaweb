@@ -278,16 +278,23 @@ export default function ComanderoPinScreen({
               </div>
             ) : (
               <div className={`grid grid-cols-2 sm:grid-cols-3 border-t border-l ${t.border}`}>
-                {meseros.map((m) => (
+                {meseros.map((m, idx) => (
                   <button
                     key={m.id}
                     type="button"
                     onClick={() => handleChooseWaiter(m)}
                     className={`p-4 border-r border-b ${t.border} ${t.surface} active:opacity-80 text-left flex flex-col justify-between min-h-[86px] cursor-pointer`}
                   >
-                    <span className={`font-bold text-sm ${t.text} leading-snug line-clamp-2`}>
-                      {m.nombre_cajero}
-                    </span>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className={`font-bold text-sm ${t.text} leading-snug line-clamp-2`}>
+                        {m.nombre_cajero}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 border font-mono text-[10px] font-bold shrink-0 ${t.border} ${t.panel} ${t.muted}`}
+                      >
+                        {idx + 1}
+                      </span>
+                    </div>
                     <span className={`font-mono text-[10px] uppercase tracking-[0.08em] ${t.micro} mt-2`}>
                       {m.pin_hash ? 'PIN requerido' : 'Acceso directo'}
                     </span>

@@ -1814,7 +1814,7 @@ export default function ComanderoMobileApp() {
             } catch {}
             setActiveOrdenId(null);
             setActiveWaiter(null);
-            setIsStandby(true);
+            setIsStandby(false);
           }}
         />
       ) : (
@@ -1845,8 +1845,9 @@ export default function ComanderoMobileApp() {
             try {
               localStorage.removeItem(SAVED_WAITER_KEY);
             } catch {}
+            setActiveOrdenId(null);
             setActiveWaiter(null);
-            setIsStandby(true);
+            setIsStandby(false);
           }}
           onSelectMesa={(m) => void handleOpenMesa(m)}
           onManageManualTableState={(m) => setManualStateMesaTarget(m)}
@@ -1967,6 +1968,7 @@ export default function ComanderoMobileApp() {
           cloudUrl={lanConfig.cloudUrl}
           deviceToken={lanConfig.deviceToken}
           deviceId={lanConfig.deviceId}
+          localOrdenesFallback={state.ordenes}
           onClose={() => setShowMyMovements(false)}
         />
       )}

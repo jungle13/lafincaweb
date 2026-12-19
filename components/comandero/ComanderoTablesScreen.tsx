@@ -415,11 +415,11 @@ export default function ComanderoTablesScreen({
           <button
             type="button"
             onClick={onLogoutWaiter}
-            title="Cerrar Sesión (Pantalla de Descanso)"
+            title="Cambiar Mesera"
             className={`h-9 px-2.5 border ${t.secondaryBtn} font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer`}
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Cerrar Sesión</span>
+            <span className="hidden sm:inline">Cambiar Mesera</span>
           </button>
         </div>
       </header>
