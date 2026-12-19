@@ -357,6 +357,15 @@ export default function KitchenKanbanBoard({
                           </span>
                         </div>
 
+                        {o.observaciones?.trim() && (
+                          <div className="px-2.5 py-1.5 bg-sky-100 border border-sky-300 text-sky-950 text-xs font-semibold leading-snug break-words">
+                            <span className="font-mono text-[10px] font-black uppercase tracking-wide mr-1">
+                              Nota Ticket:
+                            </span>
+                            {o.observaciones.trim()}
+                          </div>
+                        )}
+
                         <div className="space-y-1.5">
                           {(() => {
                             const groupedItems = sortAndGroupMenuDelDiaItems(o.items);

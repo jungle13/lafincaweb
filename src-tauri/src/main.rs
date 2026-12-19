@@ -880,6 +880,32 @@ impl LanStore {
                     }
                 }
             }
+        } else if action == "ACTUALIZAR_NOTA_ORDEN" {
+            let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
+            let obs_val = raw_op
+                .get("observaciones")
+                .and_then(|v| v.as_str())
+                .map(|s| s.replace("\r\n", " ").replace(['\r', '\n'], " ").trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    let truncated: String = s.chars().take(280).collect();
+                    truncated.trim().to_string()
+                })
+                .filter(|s| !s.is_empty());
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
+                    if let Some(o_obj) = ord.as_object_mut() {
+                        match obs_val {
+                            Some(clean) => {
+                                o_obj.insert("observaciones".to_string(), serde_json::json!(clean));
+                            }
+                            None => {
+                                o_obj.insert("observaciones".to_string(), serde_json::Value::Null);
+                            }
+                        }
+                    }
+                }
+            }
         } else if action == "IMPRIMIR_PRECUENTA" {
             let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
@@ -1613,6 +1639,7 @@ impl LanStore {
                     | "ACTUALIZAR_ITEM_PRECIO_CANTIDAD"
                     | "ACTUALIZAR_ITEM_GRUPO_ORDEN"
                     | "ACTUALIZAR_NOTA_ITEM"
+                    | "ACTUALIZAR_NOTA_ORDEN"
                     | "ANULAR_ITEM_ORDEN"
                     | "ELIMINAR_ITEM_PENDIENTE"
                     | "ACTUALIZAR_CANTIDAD"
@@ -2078,6 +2105,35 @@ impl LanStore {
             }
             extra_resp.insert("comandados".to_string(), serde_json::Value::Array(comandados));
             extra_resp.insert("porEstacion".to_string(), serde_json::Value::Object(por_estacion));
+        } else if action == "ACTUALIZAR_NOTA_ORDEN" {
+            let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            let obs_val = op_json
+                .get("observaciones")
+                .and_then(|v| v.as_str())
+                .map(|s| s.replace("\r\n", " ").replace(['\r', '\n'], " ").trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    let truncated: String = s.chars().take(280).collect();
+                    truncated.trim().to_string()
+                })
+                .filter(|s| !s.is_empty());
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes
+                    .iter_mut()
+                    .find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id)
+                {
+                    if let Some(o_obj) = ord.as_object_mut() {
+                        match obs_val {
+                            Some(clean) => {
+                                o_obj.insert("observaciones".to_string(), serde_json::json!(clean));
+                            }
+                            None => {
+                                o_obj.insert("observaciones".to_string(), serde_json::Value::Null);
+                            }
+                        }
+                    }
+                }
+            }
         } else if action == "ANULAR_ITEM_ORDEN"
             || action == "ELIMINAR_ITEM_PENDIENTE"
             || action == "ACTUALIZAR_ITEM_PRECIO_CANTIDAD"
@@ -4756,6 +4812,151 @@ mod tests {
             "cajero_nombre": "Cajera Principal"
         }));
         assert_eq!(res_caja_move["success"].as_bool(), Some(true));
+
+        drop(store);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn lan_store_updates_order_and_item_notes_and_enforces_ownership() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_lan_wp06_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&base_dir);
+        let _ = fs::create_dir_all(&base_dir);
+        let store = LanStore::new(base_dir.join("lan_state.json"), None);
+        store.write_state(
+            &serde_json::json!({
+                "empresa": { "nombre": "La Finca" },
+                "productos": [],
+                "categorias": [],
+                "zonas": [],
+                "mesas": [{ "id": "m2", "numero": 2, "estado": "LIBRE", "orden_activa_id": null, "mesero_actual": null }],
+                "ordenes": [],
+                "operarios": []
+            })
+            .to_string(),
+        );
+
+        let ord_uuid = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+        let item_uuid = "12121212-3434-4555-8666-787878787878";
+        let open = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "rol_terminal": "COMANDERO",
+            "orden_id": ord_uuid,
+            "temp_item_id": item_uuid,
+            "canal_venta": "SALON_MESA",
+            "mesa_numero": 2,
+            "mesero_nombre": "Maria Perez",
+            "cajero_nombre": "Maria Perez",
+            "items": [{
+                "id": item_uuid,
+                "producto_id": "p-1",
+                "codigo_producto": "P1",
+                "nombre_producto": "Bandeja Paisa",
+                "categoria": "PARRILLA",
+                "estacion_comanda": "COCINA_PARRILLA",
+                "cantidad": 1,
+                "precio_unitario": 25000,
+                "subtotal": 25000,
+                "tarifa_impuesto": 8,
+                "estado_comanda": "PENDIENTE"
+            }]
+        }));
+        assert_eq!(open["success"].as_bool(), Some(true));
+
+        // Mesero ajeno recibe FOREIGN_ORDER_READONLY en ACTUALIZAR_NOTA_ORDEN
+        let blocked = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_NOTA_ORDEN",
+            "rol_terminal": "COMANDERO",
+            "orden_id": ord_uuid,
+            "observaciones": "Intento no autorizado",
+            "cajero_nombre": "Carlos Gomez"
+        }));
+        assert_eq!(blocked["success"].as_bool(), Some(false));
+        assert_eq!(blocked["code"].as_str(), Some("FOREIGN_ORDER_READONLY"));
+
+        // Propietaria guarda nota general larga (truncada a 280 chars)
+        let long_obs = format!("  Empacar aparte\r\n{}  ", "a".repeat(320));
+        let ok_obs = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_NOTA_ORDEN",
+            "rol_terminal": "COMANDERO",
+            "orden_id": ord_uuid,
+            "observaciones": long_obs,
+            "cajero_nombre": "Maria Perez"
+        }));
+        assert_eq!(ok_obs["success"].as_bool(), Some(true));
+
+        let st: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let saved_obs = st["ordenes"][0]["observaciones"].as_str().unwrap_or("");
+        assert_eq!(saved_obs.chars().count(), 280);
+        assert!(saved_obs.starts_with("Empacar aparte "));
+
+        // ACTUALIZAR_NOTA_ITEM con orden_id
+        let ok_item = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_NOTA_ITEM",
+            "rol_terminal": "COMANDERO",
+            "orden_id": ord_uuid,
+            "item_id": item_uuid,
+            "notas_comanda": "Sin cebolla",
+            "cajero_nombre": "Maria Perez"
+        }));
+        assert_eq!(ok_item["success"].as_bool(), Some(true));
+        let st_after_item: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(
+            st_after_item["ordenes"][0]["items"][0]["notas_comanda"].as_str(),
+            Some("Sin cebolla")
+        );
+
+        // apply_pending_overlay reaplica observaciones tras write_state con snapshot nube viejo
+        store.write_state(
+            &serde_json::json!({
+                "empresa": { "nombre": "La Finca" },
+                "productos": [],
+                "categorias": [],
+                "zonas": [],
+                "mesas": [{ "id": "m2", "numero": 2, "estado": "OCUPADA", "orden_activa_id": ord_uuid, "mesero_actual": "Maria Perez" }],
+                "ordenes": [{
+                    "id": ord_uuid,
+                    "consecutivo": "POS-2",
+                    "estado": "ABIERTA",
+                    "mesero_nombre": "Maria Perez",
+                    "creado_por_usuario": "Maria Perez",
+                    "observaciones": null,
+                    "items": [{ "id": item_uuid, "estado_comanda": "PENDIENTE", "notas_comanda": null }]
+                }],
+                "operarios": []
+            })
+            .to_string(),
+        );
+        let st_overlay: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(
+            st_overlay["ordenes"][0]["observaciones"]
+                .as_str()
+                .map(|s| s.chars().count()),
+            Some(280)
+        );
+        assert_eq!(
+            st_overlay["ordenes"][0]["items"][0]["notas_comanda"].as_str(),
+            Some("Sin cebolla")
+        );
+
+        // Vacío normaliza a null
+        let ok_clear = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_NOTA_ORDEN",
+            "rol_terminal": "COMANDERO",
+            "orden_id": ord_uuid,
+            "observaciones": "   ",
+            "cajero_nombre": "Maria Perez"
+        }));
+        assert_eq!(ok_clear["success"].as_bool(), Some(true));
+        let st_cleared: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert!(st_cleared["ordenes"][0]["observaciones"].is_null());
 
         drop(store);
         let _ = fs::remove_dir_all(&base_dir);

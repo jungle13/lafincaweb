@@ -765,6 +765,37 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+    if (action === 'ACTUALIZAR_NOTA_ORDEN') {
+      const { orden_id, observaciones = null } = body;
+      if (!orden_id) {
+        return NextResponse.json({ success: false, error: 'orden_id requerido' }, { status: 400 });
+      }
+      const own = await isSameOwnerOrAdmin(orden_id);
+      if (!own.ok) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'FOREIGN_ORDER_READONLY',
+            error: `Mesa asignada a ${own.owner || 'otro mesero'} (solo lectura).`,
+          },
+          { status: 403 }
+        );
+      }
+      const rawObs = String(observaciones ?? '')
+        .replace(/\r\n/g, ' ')
+        .replace(/[\r\n]+/g, ' ')
+        .trim();
+      const cleanObs = rawObs ? rawObs.slice(0, 280).trim() || null : null;
+      const { data: orden, error } = await supabase
+        .from('pos_ordenes')
+        .update({ observaciones: cleanObs, updated_at: new Date().toISOString() })
+        .eq('id', orden_id)
+        .select('id, observaciones')
+        .single();
+      if (error) throw error;
+      return NextResponse.json({ success: true, orden });
+    }
+
     if (action === 'ANULAR_ITEM_ORDEN' || action === 'ELIMINAR_ITEM_PENDIENTE') {
       const { item_id, orden_id, motivo = 'Ajuste desde comandera móvil' } = body;
       const own = await isSameOwnerOrAdmin(orden_id);
@@ -937,6 +968,7 @@ export async function POST(req: NextRequest) {
         clienteTelefono: ord.cliente_telefono,
         clienteDireccion: ord.cliente_direccion,
         domiciliarioNombre: ord.domiciliario_nombre,
+        notaGeneral: ord.observaciones || null,
         items: groupedItems.map(({ item: it }) => ({
           nombre: it.nombre_producto,
           cantidad: it.cantidad,

@@ -1627,6 +1627,10 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
               clienteTelefono: snapshotOrden.cliente_telefono,
               clienteDireccion: snapshotOrden.cliente_direccion,
               domiciliarioNombre: snapshotOrden.domiciliario_nombre,
+              notaGeneral:
+                options?.notaGeneral !== undefined
+                  ? cleanNotaGeneral
+                  : snapshotOrden.observaciones || null,
               items: pendientes.map((x) => ({
                 nombre: x.nombre_producto,
                 cantidad: x.cantidad,
@@ -1676,6 +1680,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
               clienteTelefono: snapshotOrden.cliente_telefono,
               clienteDireccion: snapshotOrden.cliente_direccion,
               domiciliarioNombre: snapshotOrden.domiciliario_nombre,
+              notaGeneral: snapshotOrden.observaciones || null,
               items: allComandables.map((x) => ({
                 nombre: x.nombre_producto,
                 cantidad: x.cantidad,
@@ -1765,6 +1770,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           clienteTelefono: snapshotOrden.cliente_telefono,
           clienteDireccion: snapshotOrden.cliente_direccion,
           domiciliarioNombre: snapshotOrden.domiciliario_nombre,
+          notaGeneral: snapshotOrden.observaciones || null,
           items: precuentaItems,
           subtotal: snapshotOrden.subtotal_bruto,
           descuento: snapshotOrden.descuento,
@@ -1915,6 +1921,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           clienteTelefono: payload.cliente_telefono || ordenActiva.cliente_telefono,
           clienteDireccion: ordenActiva.cliente_direccion,
           domiciliarioNombre: ordenActiva.domiciliario_nombre,
+          notaGeneral: ordenActiva.observaciones || null,
           items: itemsActivos.map((it) => ({
             nombre: it.nombre_producto,
             cantidad: it.cantidad,

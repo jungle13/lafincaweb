@@ -58,6 +58,8 @@ import {
   rollbackDeletedItemTombstone,
   updateOptimisticGroupItemInOrder,
   updateOptimisticItemQtyOrPrice,
+  updateOptimisticOrderNote,
+  sanitizeOrderGeneralNote,
   type DeletedItemTombstone,
 } from '@/lib/posOptimisticEngine';
 import {
@@ -1140,6 +1142,7 @@ export default function ComanderoMobileApp() {
     if (!activeOrden) return;
     const targetOrderId = activeOrden.id;
     const cleanNote = note.trim();
+    const prevNote = item.notas_comanda;
     setState((prev) => ({
       ...prev,
       ordenes: updateOptimisticItemQtyOrPrice(
@@ -1151,19 +1154,67 @@ export default function ComanderoMobileApp() {
         cleanNote
       ),
     }));
+    lastOrderMutationAtRef.current = Date.now();
     inFlightMutationsRef.current += 1;
+    inFlightOrderIdsRef.current.add(targetOrderId);
     mutationChainRef.current = mutationChainRef.current.then(async () => {
       try {
         const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_NOTA_ITEM', {
           orden_id: idMapRef.current[targetOrderId] || targetOrderId,
-          item_id: idMapRef.current[item.id] || item.id,
+          item_id: itemIdMapRef.current[item.id] || idMapRef.current[item.id] || item.id,
           notas_comanda: cleanNote,
         });
         if (!res.success) {
+          setState((prev) => ({
+            ...prev,
+            ordenes: updateOptimisticItemQtyOrPrice(
+              prev.ordenes,
+              targetOrderId,
+              item.id,
+              item.cantidad,
+              item.precio_unitario,
+              prevNote ?? ''
+            ),
+          }));
           notify('err', res.error || 'No se pudo guardar la nota.');
           void syncFromServer(false);
         }
       } finally {
+        inFlightOrderIdsRef.current.delete(targetOrderId);
+        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        scheduleQuickLanSync();
+      }
+    });
+  };
+
+  const handleUpdateOrderNote = (note: string) => {
+    if (!activeOrden) return;
+    const targetOrderId = activeOrden.id;
+    const prevObs = activeOrden.observaciones ?? null;
+    const cleanObs = sanitizeOrderGeneralNote(note);
+    setState((prev) => ({
+      ...prev,
+      ordenes: updateOptimisticOrderNote(prev.ordenes, targetOrderId, cleanObs),
+    }));
+    lastOrderMutationAtRef.current = Date.now();
+    inFlightMutationsRef.current += 1;
+    inFlightOrderIdsRef.current.add(targetOrderId);
+    mutationChainRef.current = mutationChainRef.current.then(async () => {
+      try {
+        const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_NOTA_ORDEN', {
+          orden_id: idMapRef.current[targetOrderId] || targetOrderId,
+          observaciones: cleanObs,
+        });
+        if (!res.success) {
+          setState((prev) => ({
+            ...prev,
+            ordenes: updateOptimisticOrderNote(prev.ordenes, targetOrderId, prevObs),
+          }));
+          notify('err', res.error || 'No se pudo guardar la nota del ticket.');
+          void syncFromServer(false);
+        }
+      } finally {
+        inFlightOrderIdsRef.current.delete(targetOrderId);
         inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
         scheduleQuickLanSync();
       }
@@ -1356,6 +1407,10 @@ export default function ComanderoMobileApp() {
         mesero: waiterName,
         canal: snapshotOrden.canal_venta,
         mesaNumero: snapshotOrden.mesa_numero,
+        notaGeneral:
+          meta?.notaGeneral !== undefined
+            ? cleanNotaGeneral
+            : snapshotOrden.observaciones || null,
         items: groupedComanda.map(({ item: it }) => ({
           nombre: it.nombre_producto,
           cantidad: it.cantidad,
@@ -1471,6 +1526,7 @@ export default function ComanderoMobileApp() {
         clienteTelefono: snapshotOrden.cliente_telefono,
         clienteDireccion: snapshotOrden.cliente_direccion,
         domiciliarioNombre: snapshotOrden.domiciliario_nombre,
+        notaGeneral: snapshotOrden.observaciones || null,
         items: groupedPrecuenta.map(({ item: it }) => ({
           nombre: it.nombre_producto,
           cantidad: it.cantidad,
@@ -1742,6 +1798,7 @@ export default function ComanderoMobileApp() {
           onApplyMenuDiaSurcharge={handleApplyMenuDiaSurcharge}
           onChangeQty={(it, d) => void handleChangeQty(it, d)}
           onUpdateNote={(it, n) => void handleUpdateNote(it, n)}
+          onUpdateOrderNote={(n) => void handleUpdateOrderNote(n)}
           onRemoveItem={(it) => void handleRemoveItem(it)}
           onSendComanda={(promoted, meta) => void handleSendComanda(promoted, meta)}
           onNotify={notify}

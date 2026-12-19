@@ -2688,6 +2688,27 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+    // 15C-nota-orden. Actualizar nota general del ticket (observaciones)
+    if (action === 'ACTUALIZAR_NOTA_ORDEN') {
+      const { orden_id, observaciones = null } = body;
+      if (!orden_id) {
+        return NextResponse.json({ success: false, error: 'orden_id requerido' }, { status: 400 });
+      }
+      const rawObs = String(observaciones ?? '')
+        .replace(/\r\n/g, ' ')
+        .replace(/[\r\n]+/g, ' ')
+        .trim();
+      const cleanObs = rawObs ? rawObs.slice(0, 280).trim() || null : null;
+      const { data: orden, error } = await supabase
+        .from('pos_ordenes')
+        .update({ observaciones: cleanObs, updated_at: new Date().toISOString() })
+        .eq('id', orden_id)
+        .select('id, observaciones')
+        .single();
+      if (error) throw error;
+      return NextResponse.json({ success: true, orden });
+    }
+
 
     // 15C-bis. Aplicar recargo automático de Menú del Día (ej. Sancocho domingo) sobre la proteína
     if (action === 'APLICAR_RECARGO_MENU_DIA') {

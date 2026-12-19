@@ -64,6 +64,7 @@ export interface ThermalTicketData {
   clienteTelefono?: string | null;
   clienteDireccion?: string | null;
   domiciliarioNombre?: string | null;
+  notaGeneral?: string | null;
   items: Array<{
     nombre: string;
     cantidad: number;
@@ -197,6 +198,14 @@ export function formatThermalTicket(
   }
   if (ticket.domiciliarioNombre) {
     lines.push(...wrapWords(`Domicil.: ${ticket.domiciliarioNombre}`, cols));
+  }
+  const cleanNotaGeneral = String(ticket.notaGeneral ?? '')
+    .replace(/\r\n/g, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+  if (cleanNotaGeneral) {
+    lines.push(line);
+    lines.push(...wrapWords(`NOTA TICKET: ${cleanNotaGeneral}`, cols));
   }
 
   lines.push(line);

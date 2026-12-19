@@ -92,6 +92,7 @@ interface ComanderoOrderScreenProps {
   onApplyMenuDiaSurcharge?: (payload: ApplyMenuDiaSurchargePayload) => void;
   onChangeQty: (item: PosOrdenItem, delta: number) => void;
   onUpdateNote: (item: PosOrdenItem, note: string) => void;
+  onUpdateOrderNote?: (note: string) => void;
   onRemoveItem: (item: PosOrdenItem) => void;
   onSendComanda: (
     promotedUpdates?: PromotedGroupItemUpdate[],
@@ -118,6 +119,13 @@ const QUICK_NOTE_CHIPS = [
   'Para llevar',
 ];
 
+const QUICK_ORDER_NOTE_CHIPS = [
+  'Empacar aparte',
+  'Cliente con prisa',
+  'Celebración',
+  'Cubiertos extra',
+];
+
 export default function ComanderoOrderScreen({
   orden,
   mesa,
@@ -132,6 +140,7 @@ export default function ComanderoOrderScreen({
   onApplyMenuDiaSurcharge,
   onChangeQty,
   onUpdateNote,
+  onUpdateOrderNote,
   onRemoveItem,
   onSendComanda,
   onPrintPrecuenta,
@@ -168,6 +177,8 @@ export default function ComanderoOrderScreen({
   const [tableActionMode, setTableActionMode] = useState<'MOVER' | 'UNIR' | null>(null);
   const [noteTarget, setNoteTarget] = useState<PosOrdenItem | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
+  const [showOrderNoteSheet, setShowOrderNoteSheet] = useState(false);
+  const [orderNoteDraft, setOrderNoteDraft] = useState('');
   const [showMobilePrincipioPicker, setShowMobilePrincipioPicker] = useState(false);
   const [principioRev, setPrincipioRev] = useState(0);
 
@@ -745,6 +756,26 @@ export default function ComanderoOrderScreen({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onUpdateOrderNote && (
+            <button
+              type="button"
+              disabled={isForeignOrder}
+              onClick={() => {
+                if (isForeignOrder) return;
+                setOrderNoteDraft(orden.observaciones || '');
+                setShowOrderNoteSheet(true);
+              }}
+              title={isForeignOrder ? 'Solo lectura en mesa ajena' : 'Nota general del ticket'}
+              className={`h-9 px-2.5 border font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                orden.observaciones?.trim()
+                  ? 'border-sky-500/60 bg-sky-500/15 text-sky-600'
+                  : `${t.secondaryBtn}`
+              }`}
+            >
+              <Pencil className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Nota Ticket</span>
+            </button>
+          )}
           {onSwitchWaiter && (
             <button
               type="button"
@@ -1480,6 +1511,86 @@ export default function ComanderoOrderScreen({
               >
                 Guardar Nota
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showOrderNoteSheet && onUpdateOrderNote && (
+        <div
+          onClick={() => setShowOrderNoteSheet(false)}
+          className="fixed inset-0 z-[72] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md ${t.surface} border ${t.border} p-4 space-y-3 safe-area-pb`}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="font-bold text-sm">Nota Ticket</div>
+                <div className={`text-xs ${t.muted}`}>
+                  Observación general para cocina y tirilla (máx. 280)
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOrderNoteSheet(false)}
+                className={`w-8 h-8 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_ORDER_NOTE_CHIPS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() =>
+                    setOrderNoteDraft((prev) =>
+                      prev.trim() ? `${prev.trim()}, ${chip}`.slice(0, 280) : chip
+                    )
+                  }
+                  className={`px-2.5 py-1.5 border ${t.secondaryBtn} text-xs font-semibold cursor-pointer`}
+                >
+                  + {chip}
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              rows={3}
+              maxLength={280}
+              value={orderNoteDraft}
+              onChange={(e) => setOrderNoteDraft(e.target.value)}
+              placeholder="Ej: Empacar aparte, cliente con prisa, cubiertos extra..."
+              className={`w-full p-2.5 border ${t.input} text-sm outline-none`}
+            />
+
+            <div className="flex items-center justify-between gap-2">
+              <span className={`font-mono text-[10px] ${t.muted}`}>
+                {orderNoteDraft.length}/280
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setOrderNoteDraft('')}
+                  className={`px-3 h-10 border ${t.secondaryBtn} text-xs font-bold cursor-pointer`}
+                >
+                  Limpiar
+                </button>
+                <button
+                  type="button"
+                  disabled={isForeignOrder}
+                  onClick={() => {
+                    onUpdateOrderNote(orderNoteDraft);
+                    setShowOrderNoteSheet(false);
+                  }}
+                  className={`px-4 h-10 ${t.primaryBtn} font-mono text-xs font-bold uppercase cursor-pointer disabled:opacity-40`}
+                >
+                  Guardar
+                </button>
+              </div>
             </div>
           </div>
         </div>

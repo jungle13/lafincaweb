@@ -425,6 +425,24 @@ export function updateOptimisticItemQtyOrPrice(
   });
 }
 
+export function sanitizeOrderGeneralNote(raw: string | null | undefined, maxLen = 280): string | null {
+  const cleaned = String(raw ?? '')
+    .replace(/\r\n/g, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen).trim() || null : cleaned;
+}
+
+export function updateOptimisticOrderNote(
+  ordenes: PosOrden[],
+  ordenId: string,
+  observaciones: string | null | undefined
+): PosOrden[] {
+  const nextObs = sanitizeOrderGeneralNote(observaciones);
+  return ordenes.map((o) => (o.id === ordenId ? { ...o, observaciones: nextObs } : o));
+}
+
 export function removeOptimisticPendingItem(
   ordenes: PosOrden[],
   ordenId: string,

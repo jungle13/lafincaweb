@@ -85,6 +85,9 @@ import {
 import {
   applyOptimisticManualTableState,
   reconcileServerOrdersWithTombstonesAndInFlight,
+  sanitizeOrderGeneralNote,
+  updateOptimisticItemQtyOrPrice,
+  updateOptimisticOrderNote,
   type DeletedItemTombstone,
 } from '@/lib/posOptimisticEngine';
 import ElianaModalScope from '@/components/ui/ElianaModalScope';
@@ -474,6 +477,8 @@ export default function PosAppShell({
   const [calcDomLoading, setCalcDomLoading] = useState(false);
   const [notaItemTarget, setNotaItemTarget] = useState<PosOrdenItem | null>(null);
   const [notaItemText, setNotaItemText] = useState('');
+  const [showNotaOrdenModal, setShowNotaOrdenModal] = useState(false);
+  const [notaOrdenText, setNotaOrdenText] = useState('');
   const [showTableTransferModal, setShowTableTransferModal] = useState(false);
   const [tableTransferInitialTab, setTableTransferInitialTab] = useState<'MOVER' | 'UNIR'>('MOVER');
   const [compoundWizardProd, setCompoundWizardProd] = useState<ProductoVenta | null>(null);
@@ -3673,9 +3678,35 @@ export default function PosAppShell({
                   Cliente: {ordenActiva.cliente_nombre}
                 </span>
               )}
+              {ordenActiva?.observaciones?.trim() && (
+                <span
+                  title={ordenActiva.observaciones.trim()}
+                  className="hidden xl:inline-block max-w-[220px] truncate px-2.5 py-1 bg-sky-50 border border-sky-300 text-sky-900 text-xs font-semibold"
+                >
+                  Nota Ticket: {ordenActiva.observaciones.trim()}
+                </span>
+              )}
             </form>
 
             <div className="flex items-center gap-1.5 overflow-x-auto eliana-touch-scroll pb-0.5">
+              <button
+                type="button"
+                disabled={!ordenActiva || isForeignComanderoOrder}
+                onClick={() => {
+                  if (!ordenActiva || isForeignComanderoOrder) return;
+                  setNotaOrdenText(ordenActiva.observaciones || '');
+                  setShowNotaOrdenModal(true);
+                }}
+                title={isForeignComanderoOrder ? 'Solo lectura en mesa ajena' : 'Nota general del ticket'}
+                className={`px-2.5 py-1 border disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                  ordenActiva?.observaciones?.trim()
+                    ? 'border-sky-400 bg-sky-50 text-sky-900 hover:bg-sky-100'
+                    : 'border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700'
+                }`}
+              >
+                <Pencil className="w-3.5 h-3.5 text-sky-600" />
+                <span>Nota Ticket</span>
+              </button>
               {[
                 { key: 'F7', label: 'Entradas', icon: ArrowDownCircle, onClick: () => setCashFlowModal('ENTRADA'), disabled: false },
                 { key: 'F8', label: 'Salidas', icon: ArrowUpCircle, onClick: () => setCashFlowModal('SALIDA'), disabled: false },
@@ -5808,27 +5839,162 @@ export default function PosAppShell({
         </div>
       )}
 
+      {/* Modal Nota General del Ticket (ACTUALIZAR_NOTA_ORDEN) */}
+      {showNotaOrdenModal && ordenActiva && (
+        <div className="fixed inset-0 z-[10000] bg-zinc-950/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const targetOrderId = ordenActiva.id;
+              const prevObs = ordenActiva.observaciones ?? null;
+              const cleanObs = sanitizeOrderGeneralNote(notaOrdenText);
+              setShowNotaOrdenModal(false);
+              lastOrderMutationAtRef.current = Date.now();
+              setOrdenes((prev) => updateOptimisticOrderNote(prev, targetOrderId, cleanObs));
+              focusCapture();
+              notify('ok', cleanObs ? 'Nota del ticket guardada.' : 'Nota del ticket eliminada.');
+              try {
+                await executePosAction('ACTUALIZAR_NOTA_ORDEN', {
+                  orden_id: optimisticOrderIdMapRef.current[targetOrderId] || targetOrderId,
+                  observaciones: cleanObs,
+                });
+              } catch (err: unknown) {
+                setOrdenes((prev) => updateOptimisticOrderNote(prev, targetOrderId, prevObs));
+                notify('err', err instanceof Error ? err.message : 'Error guardando nota del ticket');
+              }
+            }}
+            className="bg-white rounded-2xl border border-zinc-300 max-w-md w-full p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
+              <div>
+                <h3 className="font-bold text-base text-zinc-950">Nota Ticket</h3>
+                <p className="text-xs text-zinc-500">
+                  {ordenActiva.mesa_numero ? `Mesa ${ordenActiva.mesa_numero}` : ordenActiva.consecutivo} · Cocina y tirilla (máx. 280)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNotaOrdenModal(false);
+                  focusCapture();
+                }}
+                className="p-1.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {['Empacar aparte', 'Cliente con prisa', 'Celebración', 'Cubiertos extra'].map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() =>
+                    setNotaOrdenText((prev) =>
+                      prev.trim() ? `${prev.trim()}, ${chip}`.slice(0, 280) : chip
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-xs font-bold text-sky-900 cursor-pointer"
+                >
+                  + {chip}
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              rows={3}
+              autoFocus
+              maxLength={280}
+              value={notaOrdenText}
+              onChange={(e) => setNotaOrdenText(e.target.value)}
+              placeholder="Ej: Empacar aparte, cliente con prisa, cubiertos extra..."
+              className="w-full px-3.5 py-2.5 border border-zinc-300 focus:border-sky-500 rounded-xl text-sm font-medium outline-none"
+            />
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[11px] text-zinc-500">{notaOrdenText.length}/280</span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNotaOrdenText('')}
+                  className="px-3 py-2 rounded-xl border border-zinc-300 text-xs font-bold text-zinc-700 cursor-pointer"
+                >
+                  Limpiar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNotaOrdenModal(false);
+                    focusCapture();
+                  }}
+                  className="px-4 py-2 rounded-xl border border-zinc-300 text-xs font-bold text-zinc-700 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isForeignComanderoOrder}
+                  className="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                >
+                  Guardar
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Modal Ingresa Solicitudes para Cocina (Lapicito / Enter en Ticket) */}
       {notaItemTarget && (
         <div className="fixed inset-0 z-[10000] bg-zinc-950/55 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
+              const targetItem = notaItemTarget;
+              const targetOrderId = ordenActiva?.id || targetItem.orden_id;
+              const prevNotes = targetItem.notas_comanda ?? '';
+              const parsedTarget = deserializeGroupInstanceFromItem(targetItem);
+              const nextNotasComanda = parsedTarget
+                ? formatGroupSelectionsNote(parsedTarget.selections, notaItemText)
+                : notaItemText.trim();
+              setNotaItemTarget(null);
+              if (targetOrderId) {
+                lastOrderMutationAtRef.current = Date.now();
+                setOrdenes((prev) =>
+                  updateOptimisticItemQtyOrPrice(
+                    prev,
+                    targetOrderId,
+                    targetItem.id,
+                    targetItem.cantidad,
+                    targetItem.precio_unitario,
+                    nextNotasComanda
+                  )
+                );
+              }
+              focusCapture();
+              notify('ok', 'Solicitud para cocina guardada.');
               setBusyAction(true);
               try {
-                const parsedTarget = deserializeGroupInstanceFromItem(notaItemTarget);
-                const nextNotasComanda = parsedTarget
-                  ? formatGroupSelectionsNote(parsedTarget.selections, notaItemText)
-                  : notaItemText;
                 await executePosAction('ACTUALIZAR_NOTA_ITEM', {
-                  item_id: notaItemTarget.id,
+                  orden_id: targetOrderId
+                    ? optimisticOrderIdMapRef.current[targetOrderId] || targetOrderId
+                    : undefined,
+                  item_id: targetItem.id,
                   notas_comanda: nextNotasComanda,
                 });
-                setNotaItemTarget(null);
-                await fetchPosState();
-                focusCapture();
-                notify('ok', 'Solicitud para cocina guardada.');
               } catch (err: unknown) {
+                if (targetOrderId) {
+                  setOrdenes((prev) =>
+                    updateOptimisticItemQtyOrPrice(
+                      prev,
+                      targetOrderId,
+                      targetItem.id,
+                      targetItem.cantidad,
+                      targetItem.precio_unitario,
+                      prevNotes
+                    )
+                  );
+                }
                 notify('err', err instanceof Error ? err.message : 'Error guardando solicitud');
               } finally {
                 setBusyAction(false);
