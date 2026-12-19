@@ -3,10 +3,10 @@ import { formatThermalTicket } from '@/lib/posHardwareBridge';
 import { DEFAULT_ELIANA_POS_CONFIG } from '@/lib/posConfig';
 
 describe('ELIANA POS v1.4.0 — Precuenta, Coherencia Replicable y Hardware', () => {
-  it('DEFAULT_ELIANA_POS_CONFIG no incluye zonas quemadas ni propina activa por defecto', () => {
+  it('DEFAULT_ELIANA_POS_CONFIG no incluye zonas quemadas y activa Servicio Voluntario 10% (WP-09)', () => {
     expect(DEFAULT_ELIANA_POS_CONFIG.zonasMesas).toEqual([]);
-    expect(DEFAULT_ELIANA_POS_CONFIG.habilitaPropinas).toBe(false);
-    expect(DEFAULT_ELIANA_POS_CONFIG.porcentajePropinaSugerida).toBe(0);
+    expect(DEFAULT_ELIANA_POS_CONFIG.habilitaPropinas).toBe(true);
+    expect(DEFAULT_ELIANA_POS_CONFIG.porcentajePropinaSugerida).toBe(10);
   });
 
   it('formatThermalTicket imprime Precuenta sin propina y muestra ítems comandados-devueltos en $0', () => {
@@ -47,7 +47,8 @@ describe('ELIANA POS v1.4.0 — Precuenta, Coherencia Replicable y Hardware', ()
     expect(ticket).not.toContain('PROPINA:');
     expect(ticket).toContain('(COMANDADO - DEVUELTO)');
     expect(ticket).toContain('$0');
-    expect(ticket).toContain('TOTAL:');
+    expect(ticket).toContain('TOTAL CONSUMO:');
+    expect(ticket).toContain('SERV. VOLUNTARIO SUG. (10%):');
     expect(ticket).toContain('$106.000');
   });
 });

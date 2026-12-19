@@ -46,6 +46,7 @@ export interface ElianaPosConfig {
   habilitaDomicilios: boolean;
   habilitaComandasCocina: boolean;
   habilitaPropinas: boolean;
+  habilitaPropinasExplicito?: boolean;
   porcentajePropinaSugerida: number;
   habilitaPesajeAutomatico: boolean;
   nombreImpuesto: string;
@@ -102,8 +103,8 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
   habilitaMesas: true,
   habilitaDomicilios: true,
   habilitaComandasCocina: true,
-  habilitaPropinas: false,
-  porcentajePropinaSugerida: 0,
+  habilitaPropinas: true,
+  porcentajePropinaSugerida: 10,
   habilitaPesajeAutomatico: false,
   nombreImpuesto: 'Impoconsumo',
   porcentajeImpuesto: 8,
@@ -190,21 +191,51 @@ export function loadElianaPosConfig(): ElianaPosConfig {
     if (!raw) return DEFAULT_ELIANA_POS_CONFIG;
     const parsed = JSON.parse(raw) as Partial<ElianaPosConfig>;
     let anchoTicketMm: 80 | 58 = parsed.anchoTicketMm === 80 ? 80 : 58;
+    let needsPersist = false;
+    let migrated58 = false;
     if (!localStorage.getItem('eliana_migrated_58mm_v1')) {
       anchoTicketMm = 58;
       localStorage.setItem('eliana_migrated_58mm_v1', '1');
-      localStorage.setItem(
-        POS_CONFIG_STORAGE_KEY,
-        JSON.stringify({ ...DEFAULT_ELIANA_POS_CONFIG, ...parsed, anchoTicketMm: 58, modeloCajon: 'UNIVERSAL_RJ11' })
-      );
+      needsPersist = true;
+      migrated58 = true;
     }
+
+    let habilitaPropinas = parsed.habilitaPropinas;
+    let porcentajePropinaSugerida = parsed.porcentajePropinaSugerida;
+    const isOldDefaultRestaurante =
+      (parsed.giro === undefined || parsed.giro === 'RESTAURANTE') &&
+      parsed.habilitaPropinasExplicito !== true &&
+      (parsed.habilitaPropinas === undefined ||
+        (parsed.habilitaPropinas === false && Number(parsed.porcentajePropinaSugerida || 0) === 0));
+
+    if (!localStorage.getItem('eliana_migrated_propinas_v1')) {
+      if (isOldDefaultRestaurante) {
+        habilitaPropinas = true;
+        porcentajePropinaSugerida = 10;
+        needsPersist = true;
+      }
+      localStorage.setItem('eliana_migrated_propinas_v1', '1');
+    } else if (parsed.habilitaPropinas === undefined) {
+      habilitaPropinas = DEFAULT_ELIANA_POS_CONFIG.habilitaPropinas;
+      porcentajePropinaSugerida = DEFAULT_ELIANA_POS_CONFIG.porcentajePropinaSugerida;
+      needsPersist = true;
+    }
+
     const cleanIpImp =
       !parsed.ipImpresora || parsed.ipImpresora === '127.0.0.1:9100'
         ? 'usb:default'
         : parsed.ipImpresora;
-    return {
+    const resolved: ElianaPosConfig = {
       ...DEFAULT_ELIANA_POS_CONFIG,
       ...parsed,
+      habilitaPropinas:
+        habilitaPropinas !== undefined
+          ? Boolean(habilitaPropinas)
+          : DEFAULT_ELIANA_POS_CONFIG.habilitaPropinas,
+      porcentajePropinaSugerida:
+        porcentajePropinaSugerida !== undefined && Number.isFinite(Number(porcentajePropinaSugerida))
+          ? Number(porcentajePropinaSugerida)
+          : DEFAULT_ELIANA_POS_CONFIG.porcentajePropinaSugerida,
       ipImpresora: cleanIpImp,
       anchoTicketMm,
       zonasMesas:
@@ -212,6 +243,13 @@ export function loadElianaPosConfig(): ElianaPosConfig {
           ? parsed.zonasMesas
           : DEFAULT_ELIANA_POS_CONFIG.zonasMesas,
     };
+    if (needsPersist) {
+      localStorage.setItem(
+        POS_CONFIG_STORAGE_KEY,
+        JSON.stringify(migrated58 ? { ...resolved, modeloCajon: 'UNIVERSAL_RJ11' } : resolved)
+      );
+    }
+    return resolved;
   } catch {
     return DEFAULT_ELIANA_POS_CONFIG;
   }

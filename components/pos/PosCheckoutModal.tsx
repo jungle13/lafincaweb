@@ -47,6 +47,16 @@ interface PosCheckoutModalProps {
 
 const BILLETES = [2000, 5000, 10000, 20000, 50000, 100000, 200000];
 
+/**
+ * Calcula el Servicio Voluntario (propina) estrictamente sobre el consumo de productos
+ * (nunca sobre costo_domicilio), redondeado a múltiplos de $50 COP.
+ */
+export function calcularServicioVoluntario(baseConsumo: number, pct: number): number {
+  const safeBase = Math.max(0, Number(baseConsumo || 0));
+  const safePct = Math.max(0, Number(pct || 0));
+  return roundToColombianCash50(safeBase * safePct).rounded;
+}
+
 type FocusZone =
   | 'ITEMS_MASTER_CHECK'
   | 'ITEMS'
@@ -1398,20 +1408,22 @@ export default function PosCheckoutModal({
               </div>
             )}
 
-            {/* Propina estilo compacto container azul */}
+            {/* Servicio Voluntario (0% Impoconsumo — excluido de ventas_diarias) */}
             {habilitaPropinas && !(metodoPago === 'CONSUMO_INTERNO' && !esSeleccionParcial) && (
               <div className="space-y-1">
                 <div
-                  className={`bg-blue-50/60 border border-blue-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs transition ${
+                  className={`bg-blue-50/60 border border-blue-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs transition ${
                     focusZone === 'RIGHT_PROPINA' ? 'ring-2 ring-blue-500' : ''
                   }`}
                 >
                   <span className="font-semibold text-zinc-700">
-                    {esSeleccionParcial ? 'Propina cobro:' : 'Propina:'}
+                    {esSeleccionParcial
+                      ? 'Servicio Voluntario (0% Imp.) cobro:'
+                      : 'Servicio Voluntario (0% Imp.):'}
                   </span>
                   <div className="flex items-center gap-1">
-                    {[0, 0.05, 0.1].map((pct) => {
-                      const valPct = roundToColombianCash50(baseCobroActual * pct).rounded;
+                    {[0, 0.1, 0.05].map((pct) => {
+                      const valPct = calcularServicioVoluntario(baseCobroActual, pct);
                       const isAct = propinaValor === valPct;
                       return (
                         <button
@@ -1424,7 +1436,9 @@ export default function PosCheckoutModal({
                           className={`px-2.5 py-1 rounded border text-[11px] font-bold cursor-pointer ${
                             isAct
                               ? 'bg-blue-600 text-white border-blue-600'
-                              : 'bg-white hover:bg-zinc-100 border-zinc-300 text-zinc-700'
+                              : pct === 0.1
+                                ? 'bg-blue-100/80 hover:bg-blue-100 border-blue-300 text-blue-900'
+                                : 'bg-white hover:bg-zinc-100 border-zinc-300 text-zinc-700'
                           }`}
                         >
                           {pct * 100}%
@@ -1441,9 +1455,39 @@ export default function PosCheckoutModal({
                 </div>
                 {propinaParcialAcumulada > 0 && (
                   <div className="text-[11px] text-emerald-700 font-semibold px-1 tabular-nums">
-                    Propinas en abonos: {formatMoney(propinaParcialAcumulada)} · Total propina mesa: {formatMoney(propinaTotalTicket)}
+                    Servicio en abonos: {formatMoney(propinaParcialAcumulada)} · Total servicio mesa: {formatMoney(propinaTotalTicket)}
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Resumen explícito: Consumo, Domicilio, Servicio Voluntario (0%) y Total a Pagar */}
+            {!(metodoPago === 'CONSUMO_INTERNO' && !esSeleccionParcial) && (
+              <div className="px-3 py-2 rounded-xl bg-zinc-50 border border-zinc-200 space-y-1 text-xs tabular-nums">
+                <div className="flex justify-between text-zinc-600">
+                  <span>Subtotal Consumo:</span>
+                  <span className="font-semibold text-zinc-900">
+                    {formatMoney(Math.max(0, Number(ordenActiva.subtotal_bruto || 0) - descuentoValor))}
+                  </span>
+                </div>
+                {Number(ordenActiva.costo_domicilio || 0) > 0 && (
+                  <div className="flex justify-between text-zinc-600">
+                    <span>Domicilio:</span>
+                    <span className="font-semibold text-zinc-900">
+                      {formatMoney(Number(ordenActiva.costo_domicilio || 0))}
+                    </span>
+                  </div>
+                )}
+                {(habilitaPropinas || propinaTotalTicket > 0) && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Servicio Voluntario (0%):</span>
+                    <span className="font-semibold">{formatMoney(propinaTotalTicket)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between pt-1 border-t border-zinc-200 font-extrabold text-zinc-950">
+                  <span>Total a Pagar:</span>
+                  <span>{formatMoney(totalFinalCobro)}</span>
+                </div>
               </div>
             )}
 

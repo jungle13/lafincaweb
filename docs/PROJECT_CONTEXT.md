@@ -1,6 +1,6 @@
 # PROJECT_CONTEXT — ELIANA POS / La Finca (Mapa Vivo)
 
-> **Última actualización:** 2026-12-17
+> **Última actualización:** 2026-12-18 (F2 `WP-09`)
 > **Propósito:** Índice canónico de arquitectura, rutas, esquema SQL y reglas de negocio vigentes en el repositorio para evitar escaneos globales y retrabajos.
 
 ---
@@ -13,7 +13,7 @@
 - **Desktop Nativo (Windows):** Tauri `2.0` (`la-finca-pos` `v2.3.1`, `tauri-plugin-updater` `2`), Rust `edition 2021` (`rustc 1.100.0`), `rusqlite` `0.32` (SQLite embebido en modo WAL), `serialport` `4` (básculas `COMx`), `reqwest` `0.13`, `winspool_native` + TCP `:9100`, empaquetado UI con Vite (`vite.desktop.config.ts`).
 - **App Móvil (Comandero Android):** Capacitor `^9.0.0` (`@capacitor/core`, `@capacitor/android`, `@capacitor/app`, `@capacitor/haptics`, `@capacitor/status-bar`, CLI `^8.6.3`), compilado con Vite (`vite.comandero.config.ts` → `dist-comandero/` → `android/`).
 - **Runtime, IA y Exportación:** Node.js `v22.17.0` + npm `10.9.2` (scripts npm; Bun no instalado), `@google/generative-ai` `^0.24.1`, `groq-sdk` `^1.6.0`, `jspdf` `^4.2.1`, `jspdf-autotable` `^5.0.8`, `xlsx` `^0.18.5`.
-- **Testing:** Vitest `^2.1.9` (`npm run test:unit`, 28 suites en `tests/`), Playwright `^1.65.1` (`npm run test:e2e`, 9 specs en `e2e/`), pruebas Rust (`cargo test --manifest-path src-tauri/Cargo.toml`).
+- **Testing:** Vitest `^2.1.9` (`npm run test:unit`, suites en `tests/` incluyendo `servicioVoluntarioPropina.test.ts`), Playwright `^1.65.1` (`npm run test:e2e`, 9 specs en `e2e/`), pruebas Rust (`cargo test --manifest-path src-tauri/Cargo.toml`).
 
 ---
 
@@ -22,7 +22,7 @@
 > **Nota de rutas:** `tsconfig.json` resuelve `@/*` desde la raíz `./*` (`app/`, `components/`, `lib/`, `services/`, `types/`). Existe `src/services/` como espejo legacy; los módulos activos importan desde `@/services/*` y `@/lib/*`.
 
 ### 2.1 F1 Venta, Salones, Menú Compuesto y Cobro (`F12`)
-- **Rutas y API:** `app/pos/page.tsx`, `app/api/pos/route.ts` (dispatcher central de acciones POS, incluyendo `ACTUALIZAR_ITEM_GRUPO_ORDEN`), `app/api/pos/cajas/route.ts`, `app/api/pos/distancia-domicilio/route.ts`.
+- **Rutas y API:** `app/pos/page.tsx`, `app/api/pos/route.ts` (dispatcher central de acciones POS: `ACTUALIZAR_ITEM_GRUPO_ORDEN`, `ACTUALIZAR_NOTA_ORDEN`, `ACTUALIZAR_DATOS_DOMICILIO`, `DESPACHAR_DOMICILIO_CONTRAENTREGA`), `app/api/pos/cajas/route.ts`, `app/api/pos/distancia-domicilio/route.ts`.
 - **Componentes UI:** `components/pos/PosAppShell.tsx` (catálogo en columnas de 3 niveles con pestañas `TODAS` / `MENÚ DEL DÍA` / `GRUPOS`), `components/pos/PosCheckoutModal.tsx`, `components/pos/PosMenuDelDiaInline.tsx`, `components/pos/PosMenuDelDiaAdminModal.tsx`, `components/pos/PosCompoundConfigModal.tsx`, `components/pos/PosCompoundWizardModal.tsx`, `components/pos/PosPrincipioSelectorModal.tsx`, `components/pos/PosAssignClientModal.tsx`, `components/pos/PosTableTransferModal.tsx`, `components/pos/PosTableManualStateModal.tsx`, `components/pos/PosCancelCommandedItemModal.tsx`, `components/pos/PosReturnsModal.tsx`, `components/pos/PosCreditsModal.tsx`, `components/pos/PosSupervisorPinModal.tsx`, `components/pos/types.ts`.
 - **Motores y Helpers:** `lib/posApiClient.ts`, `lib/posOptimisticEngine.ts`, `lib/posGroupComposerEngine.ts` (motor de composición de grupos, atajos `NxM`, precios y actualización de ítems pendientes), `lib/posConfig.ts`, `lib/menuDelDiaClassifier.ts`, `lib/posContiguousTables.ts`, `lib/elianaKeyboardNavEngine.ts`, `lib/posUiScaleEngine.ts`.
 
@@ -67,7 +67,7 @@
   - `pos_zonas` (`id`, `nombre`, `orden`) 1:N con `pos_mesas` (`id`, `numero`, `zona_id`, `estado` [`LIBRE`/`OCUPADA`/`PRECUENTA`/estados manuales], `orden_activa_id` → `pos_ordenes.id`, `mesero_actual`, `precuenta_impresa_count`).
   - `pos_categorias` (`id`, `nombre`, `requiere_comanda`) y `productos_venta` (`id`, `codigo`, `nombre`, `categoria`, `precio_total`, `precio_neto`, `tarifa_impoconsumo`, `tarifa_iva`, `requiere_comanda`, `controla_inventario`, `existencia`, `paso_menu_dia` [`PROTEINA`/`PRINCIPIO`/`SOPA`], `es_compuesto`).
   - `pos_producto_grupos` y `pos_producto_grupo_opciones` (modificadores y componentes de platos compuestos).
-  - `pos_ordenes` (`id`, `consecutivo` vía `pos_ordenes_consecutivo_seq`, `fecha`, `periodo_id`, `caja_id` → `pos_cajas.id`, `sesion_caja_id` → `libro_caja_sesiones.id`, `comandera_origen_id`, `comandera_origen_nombre`, `creado_por_usuario`, `canal_venta` [`SALON_MESA`/`MOSTRADOR_LLEVAR`/`DOMICILIO`], `mesa_numero`, `estado` [`ABIERTA`/`PRECUENTA`/`FACTURADA`/`ANULADA`/`DEVUELTA`], `subtotal_bruto`, `descuento`, `impoconsumo`, `propina`, `costo_domicilio`, `gran_total`, `metodo_pago`, `pago_efectivo`, `pago_datafono`, `pago_transferencia`, `pago_credito`).
+  - `pos_ordenes` (`id`, `consecutivo` vía `pos_ordenes_consecutivo_seq`, `fecha`, `periodo_id`, `caja_id` → `pos_cajas.id`, `sesion_caja_id` → `libro_caja_sesiones.id`, `comandera_origen_id`, `comandera_origen_nombre`, `creado_por_usuario`, `canal_venta` [`SALON_MESA`/`MOSTRADOR_LLEVAR`/`DOMICILIO`], `estado_domicilio` [`EN_DOMICILIO_POR_COBRAR` en contraentrega], `mesa_numero`, `estado` [`ABIERTA`/`PRECUENTA`/`FACTURADA`/`ANULADA`/`DEVUELTA`], `subtotal_bruto`, `descuento`, `impoconsumo`, `propina`, `costo_domicilio`, `gran_total`, `metodo_pago`, `pago_efectivo`, `pago_datafono`, `pago_transferencia`, `pago_credito`).
   - `pos_orden_items` (`id`, `orden_id` → `pos_ordenes.id`, `producto_id` → `productos_venta.id`, `estacion_comanda` [`COCINA_PARRILLA`/`BEBIDAS_BAR`/`POSTRES_ENTRADAS`], `cantidad`, `precio_unitario`, `subtotal`, `tarifa_impuesto`, `impuesto_valor`, `estado_comanda` [`PENDIENTE`/`COMANDADO`/`ENTREGADO`/`ANULADO`], `notas_comanda`).
   - `pos_orden_pagos` (`id`, `orden_id` → `pos_ordenes.id`, `sesion_caja_id`, `caja_id`, `numero_pago`, `metodo_pago`, `monto_aplicado` CHECK > 0, `monto_recibido`, `cambio_devuelto`, `propina_monto`, `items_pagados` JSONB).
   - `pos_cola_impresion` (`id`, `orden_id`, `fecha`, `estacion`, `tipo_ticket`, `contenido`, `estado` [`PENDIENTE`/`IMPRESO`/`ERROR`]).
@@ -94,7 +94,7 @@
 
 ### 4.1 Impuestos (Impoconsumo Incluido/Excluido y Tributaria Compras)
 - **Ventas POS (`lib/impoconsumoCalculator.ts` + `rpc_facturar_orden`):** Los precios de carta incluyen **Impoconsumo del 8%** (`base = ROUND(neto / 1.08)`, `impuesto = neto - base`). Ítems con `tarifa_impoconsumo = 0` quedan excluidos (`0%`, Art. 512-9 E.T.).
-- **Domicilio, Descuentos y Propina:** El `costo_domicilio` propio integra la base gravada del `8%`. Los descuentos se prorratean proporcionalmente entre subtotales gravados (`8%`) y excluidos (`0%`). La `propina` voluntaria (`0%`) nunca entra a la base gravable ni a `ventas_diarias`.
+- **Domicilio, Descuentos y Servicio Voluntario (Propina):** El `costo_domicilio` propio integra la base gravada del `8%` (flujo contraentrega vía `DESPACHAR_DOMICILIO_CONTRAENTREGA` / `EN_DOMICILIO_POR_COBRAR`). Los descuentos se prorratean proporcionalmente entre subtotales gravados (`8%`) y excluidos (`0%`). El Servicio Voluntario (`habilitaPropinas: true`, `10%` sugerido en `PRECUENTA`/`PREFACTURA` de `SALON_MESA`, `0%` impoconsumo) se calcula sobre consumo sin domicilio con redondeo a `$50 COP`, se desglosa en arqueo por mesero y efectivo vs electrónico (`PosCashCutView.tsx`), y nunca entra a la base gravable ni a `ventas_diarias`.
 - **Compras y Causación (`lib/colombianTaxEngine.ts`):** Perfil por defecto `RESPONSABLE_INC` trata el IVA en compras como mayor valor del costo (`iva_compras_mayor_valor_costo = true`), calcula DV NIT (Módulo 11), distingue `FACTURA_ELECTRONICA` vs `DOCUMENTO_SOPORTE` (proveedores no responsables de IVA) y asigna cuentas PUC de 4 dígitos + retenciones (Retefuente/ReteICA según UVT).
 
 ### 4.2 Flujo de Comandas, KDS y Trazabilidad de Comanderas

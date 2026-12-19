@@ -94,6 +94,95 @@ export function evaluateCashCutDomicilioGuard(params: {
   return { allowed: true, requiresConfirmation: true, blocked: false };
 }
 
+export interface PropinaMeseroResumen {
+  mesero: string;
+  total: number;
+  efectivo: number;
+  electronico: number;
+  cantidadOrdenes: number;
+}
+
+export interface PropinasTurnoResumen {
+  total: number;
+  efectivo: number;
+  electronico: number;
+  porMesero: PropinaMeseroResumen[];
+}
+
+export function summarizePropinasTurno(params: {
+  ordenes: ReadonlyArray<PosOrden>;
+  sesionId?: string | null;
+  cajaNombre: string;
+  fallbackTotalPropinas?: number;
+}): PropinasTurnoResumen {
+  const seen = new Set<string>();
+  const byMesero = new Map<string, PropinaMeseroResumen>();
+  let total = 0;
+  let efectivo = 0;
+  let electronico = 0;
+  let matchedAny = false;
+
+  for (const o of params.ordenes) {
+    if (!o?.id || seen.has(o.id)) continue;
+    if (o.estado && o.estado !== 'FACTURADA') continue;
+    if (o.metodo_pago === 'CONSUMO_INTERNO') continue;
+    const ordSesion = (o as unknown as { sesion_caja_id?: string | null }).sesion_caja_id;
+    const matchesSesion =
+      params.sesionId && ordSesion
+        ? ordSesion === params.sesionId
+        : String(o.caja_nombre || '').toLowerCase() === params.cajaNombre.toLowerCase();
+    if (!matchesSesion) continue;
+    seen.add(o.id);
+    matchedAny = true;
+
+    const propina = Math.max(0, Math.round(Number(o.propina || 0)));
+    if (propina <= 0) continue;
+
+    const pEf = Math.max(0, Number(o.pago_efectivo || 0));
+    const pOtros =
+      Math.max(0, Number(o.pago_datafono || 0)) +
+      Math.max(0, Number(o.pago_transferencia || 0)) +
+      Math.max(0, Number(o.pago_credito || 0));
+    const totalPagos = pEf + pOtros;
+
+    let propinaEf = 0;
+    if (totalPagos > 0) {
+      propinaEf = Math.round(propina * (pEf / totalPagos));
+    } else if (String(o.metodo_pago || '').toUpperCase() === 'EFECTIVO') {
+      propinaEf = propina;
+    }
+    const propinaElec = Math.max(0, propina - propinaEf);
+
+    total += propina;
+    efectivo += propinaEf;
+    electronico += propinaElec;
+
+    const meseroKey = String(
+      o.mesero_nombre || o.cajero_nombre || 'Sin asignar'
+    ).trim() || 'Sin asignar';
+    const prev = byMesero.get(meseroKey) || {
+      mesero: meseroKey,
+      total: 0,
+      efectivo: 0,
+      electronico: 0,
+      cantidadOrdenes: 0,
+    };
+    prev.total += propina;
+    prev.efectivo += propinaEf;
+    prev.electronico += propinaElec;
+    prev.cantidadOrdenes += 1;
+    byMesero.set(meseroKey, prev);
+  }
+
+  if (!matchedAny && Number(params.fallbackTotalPropinas || 0) > 0) {
+    const fb = Math.round(Number(params.fallbackTotalPropinas || 0));
+    return { total: fb, efectivo: 0, electronico: fb, porMesero: [] };
+  }
+
+  const porMesero = Array.from(byMesero.values()).sort((a, b) => b.total - a.total);
+  return { total, efectivo, electronico, porMesero };
+}
+
 export default function PosCashCutView({
   config,
   cajaNombre,
@@ -211,6 +300,17 @@ export default function PosCashCutView({
     }
     return { baseGravable8, impoconsumo8, excluido0, propina0 };
   }, [ordenesTurno, sesionActiva?.id, cajaNombre, totalVendidoTurno, resumenDia.totalPropinas]);
+  const propinasResumen = useMemo(
+    () =>
+      summarizePropinasTurno({
+        ordenes: ordenesTurno,
+        sesionId: sesionActiva?.id,
+        cajaNombre,
+        fallbackTotalPropinas: resumenDia.totalPropinas,
+      }),
+    [ordenesTurno, sesionActiva?.id, cajaNombre, resumenDia.totalPropinas]
+  );
+
   const totalConsumosValorizados = consumosInternosHoy.reduce((a, b) => a + Number(b.gran_total || 0), 0);
 
   const sesionesOrdenadas = useMemo(() => {
@@ -449,9 +549,16 @@ export default function PosCashCutView({
               <div className="text-[11px] text-zinc-500">Crédito / Cartera</div>
               <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(totalCreditoTurno)}</div>
             </div>
-            <div className="p-3 rounded-lg bg-white border border-zinc-200">
-              <div className="text-[11px] text-zinc-500">Propinas Recaudadas</div>
-              <div className="text-sm font-bold text-emerald-700 mt-0.5">{formatMoney(resumenDia.totalPropinas)}</div>
+            <div className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200">
+              <div className="text-[11px] font-semibold text-emerald-900">
+                Servicio Voluntario / Propinas (0% Imp.)
+              </div>
+              <div className="text-sm font-extrabold text-emerald-800 mt-0.5">
+                {formatMoney(propinasResumen.total)}
+              </div>
+              <div className="text-[10px] text-emerald-700 mt-0.5">
+                Efec: {formatMoney(propinasResumen.efectivo)} · Elec: {formatMoney(propinasResumen.electronico)}
+              </div>
             </div>
             <div className="p-3 rounded-lg bg-white border border-zinc-200">
               <div className="text-[11px] text-zinc-500">Consumos Internos ($0)</div>
@@ -503,7 +610,7 @@ export default function PosCashCutView({
                   )}
                   {fiscalCorte.propina0 > 0 && (
                     <div className="flex justify-between text-zinc-600">
-                      <span>Propina Voluntaria (0%):</span>
+                      <span>Servicio Voluntario / Propinas (0% Imp.):</span>
                       <span className="font-semibold text-emerald-700">{formatMoney(fiscalCorte.propina0)}</span>
                     </div>
                   )}
@@ -766,7 +873,7 @@ export default function PosCashCutView({
                 )}
                 {fiscalCorte.propina0 > 0 && (
                   <div className="flex justify-between">
-                    <span className="text-zinc-600">Propina Voluntaria (0%):</span>
+                    <span className="text-zinc-600">Servicio Voluntario / Propinas (0% Imp.):</span>
                     <span className="font-semibold text-emerald-700">{formatMoney(fiscalCorte.propina0)}</span>
                   </div>
                 )}
@@ -774,6 +881,56 @@ export default function PosCashCutView({
                   <span>Total Ventas Gravadas + Excluidas:</span>
                   <span>{formatMoney(fiscalCorte.baseGravable8 + fiscalCorte.impoconsumo8 + fiscalCorte.excluido0)}</span>
                 </div>
+              </div>
+
+              <div className="p-3 rounded-md bg-emerald-50/70 border border-emerald-200 space-y-2 text-xs tabular-nums">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-emerald-950">
+                    Servicio Voluntario / Propinas (0% Imp.)
+                  </div>
+                  <div className="font-extrabold text-emerald-800">
+                    {formatMoney(propinasResumen.total)}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="px-2 py-1.5 rounded bg-white border border-emerald-200">
+                    <div className="text-zinc-500">Efectivo (en cajón)</div>
+                    <div className="font-bold text-zinc-900">{formatMoney(propinasResumen.efectivo)}</div>
+                  </div>
+                  <div className="px-2 py-1.5 rounded bg-white border border-emerald-200">
+                    <div className="text-zinc-500">Electrónico (Dat./Transf.)</div>
+                    <div className="font-bold text-zinc-900">{formatMoney(propinasResumen.electronico)}</div>
+                  </div>
+                </div>
+                <p className="text-[10px] text-emerald-900/80 leading-snug">
+                  La porción en efectivo está incluida físicamente en el efectivo esperado del cajón. No infla ventas_diarias ni genera impoconsumo.
+                </p>
+                {propinasResumen.porMesero.length > 0 && (
+                  <div className="border border-emerald-200 rounded bg-white overflow-hidden">
+                    <table className="w-full text-[11px] text-left">
+                      <thead className="bg-emerald-100/70 text-emerald-950 font-semibold">
+                        <tr>
+                          <th className="py-1 px-2">Mesero</th>
+                          <th className="py-1 px-1.5 text-right">Efec.</th>
+                          <th className="py-1 px-1.5 text-right">Elec.</th>
+                          <th className="py-1 px-2 text-right">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-emerald-100">
+                        {propinasResumen.porMesero.map((row) => (
+                          <tr key={row.mesero}>
+                            <td className="py-1 px-2 font-semibold text-zinc-900 truncate max-w-[110px]">
+                              {row.mesero}
+                            </td>
+                            <td className="py-1 px-1.5 text-right text-zinc-600">{formatMoney(row.efectivo)}</td>
+                            <td className="py-1 px-1.5 text-right text-zinc-600">{formatMoney(row.electronico)}</td>
+                            <td className="py-1 px-2 text-right font-bold text-emerald-800">{formatMoney(row.total)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
               {consumosInternosHoy.length > 0 && (

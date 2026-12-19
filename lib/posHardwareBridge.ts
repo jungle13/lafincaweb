@@ -19,6 +19,7 @@ import {
   wrapWords,
 } from '@/lib/thermal58Layout';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
+import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { loadCachedEmpresaConfig } from '@/lib/empresaConfig';
 
 export function buildOfficialThermalHeader(cfg: ElianaPosConfig, cols: number): string[] {
@@ -256,7 +257,7 @@ export function formatThermalTicket(
         }
       }
       if (ticket.propina && ticket.propina > 0) {
-        lines.push(...kvRow('PROPINAS (0%):', `$${Math.round(ticket.propina).toLocaleString('es-CO')}`, cols));
+        lines.push(...kvRow('SERV. VOLUNTARIO (0%):', `$${Math.round(ticket.propina).toLocaleString('es-CO')}`, cols));
       }
       lines.push(...kvRow('EFECTIVO ESP.:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
     } else {
@@ -288,12 +289,45 @@ export function formatThermalTicket(
           lines.push(...kvRow('EXCLUIDO 0%:', `$${Math.round(fiscal.excluido0).toLocaleString('es-CO')}`, cols));
         }
       }
+      const isPrecuenta =
+        upTitle.includes('PRECUENTA') ||
+        upTitle.includes('PREFACTURA') ||
+        upTitle.includes('PRE-CUENTA');
       if (ticket.propina && ticket.propina > 0 && !ticket.esAnulado) {
-        lines.push(...kvRow('PROPINA VOL (0%):', `$${Math.round(ticket.propina).toLocaleString('es-CO')}`, cols));
+        lines.push(
+          ...kvRow(
+            cols <= 32 ? 'SERV. VOLUNTARIO (0%):' : 'SERVICIO VOLUNTARIO (0%):',
+            `$${Math.round(ticket.propina).toLocaleString('es-CO')}`,
+            cols
+          )
+        );
       }
       if (ticket.esAnulado) {
         lines.push(...kvRow('VALOR ANULADO:', `$${Math.round(ticket.total || ticket.subtotal).toLocaleString('es-CO')}`, cols));
         lines.push(...kvRow('TOTAL COBRADO:', '$0 (ANULADO)', cols));
+      } else if (isPrecuenta && ticket.canal === 'SALON_MESA' && cfg.habilitaPropinas !== false) {
+        lines.push(...kvRow('TOTAL CONSUMO:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
+        const pctSug =
+          Number(cfg.porcentajePropinaSugerida || 0) > 0
+            ? Number(cfg.porcentajePropinaSugerida)
+            : 10;
+        const baseSug = Math.max(0, Number(ticket.subtotal || 0) - Number(ticket.descuento || 0));
+        const servSug = roundToColombianCash50(baseSug * (pctSug / 100)).rounded;
+        const totalConServ = Math.round(Number(ticket.total || 0)) + servSug;
+        lines.push(
+          ...kvRow(
+            `SERV. VOLUNTARIO SUG. (${pctSug}%):`,
+            `$${servSug.toLocaleString('es-CO')}`,
+            cols
+          )
+        );
+        lines.push(
+          ...kvRow(
+            'TOTAL CON SERVICIO:',
+            `$${totalConServ.toLocaleString('es-CO')}`,
+            cols
+          )
+        );
       } else {
         lines.push(...kvRow('TOTAL:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
       }
