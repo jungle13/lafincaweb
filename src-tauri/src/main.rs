@@ -693,9 +693,17 @@ impl LanStore {
                                         let c = raw_op.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
                                         let existing_p = it_obj.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(0.0);
                                         let p = raw_op.get("precio_unitario").and_then(|v| v.as_f64()).unwrap_or(existing_p);
+                                        let sub = (c * p).round();
+                                        let tarifa = it_obj.get("tarifa_impuesto").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                        let imp = if tarifa > 0.0 {
+                                            (sub - (sub / (1.0 + tarifa / 100.0)).round()).max(0.0)
+                                        } else {
+                                            0.0
+                                        };
                                         it_obj.insert("cantidad".to_string(), serde_json::json!(c));
                                         it_obj.insert("precio_unitario".to_string(), serde_json::json!(p));
-                                        it_obj.insert("subtotal".to_string(), serde_json::json!((c * p).round()));
+                                        it_obj.insert("subtotal".to_string(), serde_json::json!(sub));
+                                        it_obj.insert("impuesto_valor".to_string(), serde_json::json!(imp));
                                     }
                                 }
                             }

@@ -154,6 +154,102 @@ export function createInitialGroupComposerState(
   };
 }
 
+export function getGroupParentProducts(
+  productos: ReadonlyArray<ProductoVenta>,
+  query?: string | null,
+): ProductoVenta[] {
+  const q = (query ?? '').trim().toLowerCase();
+  return productos.filter((p) => {
+    if (!p.es_compuesto || p.es_grupo_menu_dia) return false;
+    if (!q) return true;
+    return (
+      p.nombre.toLowerCase().includes(q) ||
+      (p.codigo || '').toLowerCase().includes(q)
+    );
+  });
+}
+
+export function isGroupComposerFocusLocked(
+  state: Pick<
+    GroupComposerState,
+    'rootTab' | 'activeGroupProductId' | 'activeGroupInstanceId' | 'queueInstanceIds'
+  >,
+): boolean {
+  return (
+    state.activeGroupInstanceId !== null ||
+    state.queueInstanceIds.length > 0 ||
+    (state.rootTab === 'GRUPOS' && state.activeGroupProductId !== null)
+  );
+}
+
+export function switchComposerRootTab(
+  state: GroupComposerState,
+  targetTab: PosRootCatalogTab,
+  menuDiaProduct?: ProductoVenta | null,
+): GroupComposerState {
+  if (isGroupComposerFocusLocked(state) && targetTab !== state.rootTab) {
+    return state;
+  }
+  if (targetTab === 'MENU_DEL_DIA') {
+    const starter = menuDiaProduct
+      ? getPrincipalGroup(menuDiaProduct) ?? getSortedGroups(menuDiaProduct)[0] ?? null
+      : null;
+    return {
+      ...state,
+      rootTab: 'MENU_DEL_DIA',
+      activeGroupProductId: menuDiaProduct?.id ?? null,
+      activeCategoryId: starter?.id ?? null,
+    };
+  }
+  if (targetTab === 'GRUPOS') {
+    return {
+      ...state,
+      rootTab: 'GRUPOS',
+      activeGroupProductId: null,
+      activeCategoryId: null,
+    };
+  }
+  return {
+    ...state,
+    rootTab: 'TODAS',
+    activeGroupProductId: null,
+    activeCategoryId: null,
+  };
+}
+
+export interface ComposerEscapeResult {
+  nextState: GroupComposerState;
+  emptyDraftItemIdsToRemove: string[];
+}
+
+export function applyComposerEscape(
+  state: GroupComposerState,
+  items: ReadonlyArray<PosOrdenItem> = [],
+): ComposerEscapeResult {
+  const trackedIds = new Set<string>(state.queueInstanceIds);
+  if (state.activeGroupInstanceId) {
+    trackedIds.add(state.activeGroupInstanceId);
+  }
+  const emptyDraftItemIdsToRemove: string[] = [];
+  if (trackedIds.size > 0) {
+    for (const it of items) {
+      if (it.estado_comanda !== 'PENDIENTE') continue;
+      const parsed = deserializeGroupInstanceFromItem(it);
+      if (
+        parsed &&
+        trackedIds.has(parsed.meta.group_instance_id) &&
+        parsed.selections.length === 0
+      ) {
+        emptyDraftItemIdsToRemove.push(it.id);
+      }
+    }
+  }
+  return {
+    nextState: createInitialGroupComposerState('TODAS'),
+    emptyDraftItemIdsToRemove,
+  };
+}
+
 export function getSortedGroups(parent: ProductoVenta): PosProductoGrupo[] {
   const groups = parent.grupos_compuesto ?? [];
   return [...groups].sort((a, b) => (a.orden ?? 0) - (b.orden ?? 0));
@@ -407,6 +503,11 @@ export function canConsolidatePendingItems(
   const parsedCandidate = deserializeGroupInstanceFromItem(candidate);
 
   if (!parsedExisting && !parsedCandidate) {
+    const existingHasComp =
+      Array.isArray(existing.componentes_compuesto) && existing.componentes_compuesto.length > 0;
+    const candidateHasComp =
+      Array.isArray(candidate.componentes_compuesto) && candidate.componentes_compuesto.length > 0;
+    if (existingHasComp || candidateHasComp) return false;
     return (existing.notas_comanda ?? '').trim() === (candidate.notas_comanda ?? '').trim();
   }
 
@@ -689,8 +790,13 @@ export function applyComposerOptionPick(
     return {
       nextState: {
         ...state,
+        activeGroupProductId:
+          state.rootTab === 'GRUPOS' ? null : state.activeGroupProductId,
         activeGroupInstanceId: null,
-        activeCategoryId: starterGroup?.id ?? sortedGroups[0]?.id ?? null,
+        activeCategoryId:
+          state.rootTab === 'GRUPOS'
+            ? null
+            : starterGroup?.id ?? sortedGroups[0]?.id ?? null,
         queueInstanceIds: [],
         manualBacktrackActive: false,
       },
@@ -731,8 +837,13 @@ export function applyComposerOptionPick(
     return {
       nextState: {
         ...state,
+        activeGroupProductId:
+          state.rootTab === 'GRUPOS' ? null : state.activeGroupProductId,
         activeGroupInstanceId: null,
-        activeCategoryId: starterGroup?.id ?? sortedGroups[0]?.id ?? null,
+        activeCategoryId:
+          state.rootTab === 'GRUPOS'
+            ? null
+            : starterGroup?.id ?? sortedGroups[0]?.id ?? null,
         manualBacktrackActive: false,
       },
       mutation: {

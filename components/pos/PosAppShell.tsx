@@ -98,21 +98,28 @@ import PosBusyIndicator from '@/components/ui/PosBusyIndicator';
 import PosTableTransferModal from '@/components/pos/PosTableTransferModal';
 import {
   applyComposerBatchEnqueue,
+  applyComposerEscape,
   applyComposerOptionPick,
   computeGroupInstancePricing,
   createInitialGroupComposerState,
   deserializeGroupInstanceFromItem,
+  extractManualNoteFromComanda,
   findIncompletePendingGroupInstances,
   focusGroupInstanceFromTicket,
+  formatGroupSelectionsNote,
+  getGroupParentProducts,
   getPrincipalGroup,
   getSortedGroups,
+  isGroupComposerFocusLocked,
   parseSearchShortcut,
   promoteIncompleteGroupInstancesToComplete,
   selectComposerCategoryStep,
   serializeGroupInstanceComponentes,
+  switchComposerRootTab,
   type GroupComposerState,
   type GroupSelectionEntry,
 } from '@/lib/posGroupComposerEngine';
+import type { PosRootCatalogTab } from '@/components/pos/types';
 import {
   formatOrdenMesasLabel,
   getOrdenMesaNumeros,
@@ -1293,14 +1300,10 @@ export default function PosAppShell({
     [productos]
   );
 
-  const groupParentProducts = useMemo(() => {
-    const q = captureInput.trim().toLowerCase();
-    return productos.filter((p) => {
-      if (!p.es_compuesto || p.es_grupo_menu_dia) return false;
-      if (!q) return true;
-      return p.nombre.toLowerCase().includes(q) || (p.codigo || '').toLowerCase().includes(q);
-    });
-  }, [productos, captureInput]);
+  const groupParentProducts = useMemo(
+    () => getGroupParentProducts(productos, captureInput),
+    [productos, captureInput]
+  );
 
   const domiciliariosReales = useMemo(
     () =>
@@ -1433,6 +1436,8 @@ export default function PosAppShell({
   const pickGroupGridIndexRef = useRef<((idx: number) => void) | null>(null);
   const switchGroupStepRef = useRef<((stepId: string) => void) | null>(null);
   const backToGroupsRootRef = useRef<(() => void) | null>(null);
+  const selectCategoryTabRef = useRef<((cat: string) => void) | null>(null);
+  const escapeComposerToTodasRef = useRef<(() => void) | null>(null);
 
   const {
     pendingKitchenItems,
@@ -1544,7 +1549,18 @@ export default function PosAppShell({
     onSetFocusedAsignarMesaIdx: (idx) => focusedAsignarMesaIdxSetterRef.current(idx),
   });
 
+  const prevOrdenActivaIdRef = useRef<string | null>(ordenActiva?.id ?? null);
   useEffect(() => {
+    const prevId = prevOrdenActivaIdRef.current;
+    const nextId = ordenActiva?.id ?? null;
+    prevOrdenActivaIdRef.current = nextId;
+    if (prevId === nextId) return;
+    const isNewOptimisticCreation = prevId === null && Boolean(nextId?.startsWith('opt-ord-'));
+    const isOptimisticResolution =
+      Boolean(prevId && nextId) && optimisticOrderIdMapRef.current[prevId!] === nextId;
+    if (isNewOptimisticCreation || isOptimisticResolution) {
+      return;
+    }
     setComposerState((prev) => ({
       ...prev,
       activeGroupInstanceId: null,
@@ -1552,6 +1568,45 @@ export default function PosAppShell({
       manualBacktrackActive: false,
     }));
   }, [ordenActiva?.id]);
+
+  useEffect(() => {
+    const pendingInstanceIds = new Set<string>();
+    for (const it of itemsActivos) {
+      if (it.estado_comanda !== 'PENDIENTE') continue;
+      const parsed = deserializeGroupInstanceFromItem(it);
+      if (parsed?.meta.group_instance_id) {
+        pendingInstanceIds.add(parsed.meta.group_instance_id);
+      }
+    }
+    setComposerState((prev) => {
+      const nextQueue = prev.queueInstanceIds.filter((id) => pendingInstanceIds.has(id));
+      const activeStillExists =
+        prev.activeGroupInstanceId !== null && pendingInstanceIds.has(prev.activeGroupInstanceId);
+      if (
+        nextQueue.length === prev.queueInstanceIds.length &&
+        (prev.activeGroupInstanceId === null || activeStillExists)
+      ) {
+        return prev;
+      }
+      const nextActive = activeStillExists ? prev.activeGroupInstanceId : (nextQueue[0] ?? null);
+      const activeParent =
+        prev.rootTab === 'MENU_DEL_DIA'
+          ? menuDiaRootProduct
+          : prev.activeGroupProductId
+            ? catalogById.get(prev.activeGroupProductId) ?? null
+            : null;
+      const starterId = activeParent
+        ? (getPrincipalGroup(activeParent)?.id ?? getSortedGroups(activeParent)[0]?.id ?? null)
+        : prev.activeCategoryId;
+      return {
+        ...prev,
+        queueInstanceIds: nextQueue,
+        activeGroupInstanceId: nextActive,
+        activeCategoryId: nextActive ? prev.activeCategoryId : starterId,
+        manualBacktrackActive: nextActive ? prev.manualBacktrackActive : false,
+      };
+    });
+  }, [itemsActivos, menuDiaRootProduct, catalogById]);
 
   const requestEnviarComanda = useCallback(
     (forceResend = false) => {
@@ -1740,7 +1795,8 @@ export default function PosAppShell({
   const activeGroupProduct = useMemo(() => {
     if (catFiltro === 'MENÚ DEL DÍA') return menuDiaRootProduct;
     if (catFiltro === 'GRUPOS' && composerState.activeGroupProductId) {
-      return productos.find((p) => p.id === composerState.activeGroupProductId) ?? null;
+      const found = productos.find((p) => p.id === composerState.activeGroupProductId) ?? null;
+      return found && !found.es_grupo_menu_dia ? found : null;
     }
     return null;
   }, [catFiltro, menuDiaRootProduct, composerState.activeGroupProductId, productos]);
@@ -1832,6 +1888,27 @@ export default function PosAppShell({
     return activeGroupItemMatch.parsed.selections.some((s) => s.grupo_id === principal.id);
   }, [activeGroupProduct, activeGroupItemMatch]);
 
+  const isRootTabLocked = useMemo(
+    () =>
+      isGroupComposerFocusLocked({
+        rootTab:
+          catFiltro === 'MENÚ DEL DÍA'
+            ? 'MENU_DEL_DIA'
+            : catFiltro === 'GRUPOS'
+              ? 'GRUPOS'
+              : 'TODAS',
+        activeGroupProductId: composerState.activeGroupProductId,
+        activeGroupInstanceId: composerState.activeGroupInstanceId,
+        queueInstanceIds: composerState.queueInstanceIds,
+      }),
+    [
+      catFiltro,
+      composerState.activeGroupProductId,
+      composerState.activeGroupInstanceId,
+      composerState.queueInstanceIds,
+    ]
+  );
+
   const isDynamicGroupStepMode = Boolean(
     activeGroupProduct &&
       activeDynamicGroups.length > 0 &&
@@ -1910,7 +1987,7 @@ export default function PosAppShell({
     menuDiaStep,
     setMenuDiaStep,
     menuDiaFlatItems,
-    isGroupComposerStepMode: isDynamicGroupStepMode || catFiltro === 'GRUPOS',
+    isGroupComposerStepMode: isDynamicGroupStepMode,
     groupStepIds: activeDynamicGroups.map((g) => g.id),
     activeGroupStepId: activeDynamicGroup?.id ?? null,
     onGroupStepChange: (stepId) => switchGroupStepRef.current?.(stepId),
@@ -1922,6 +1999,9 @@ export default function PosAppShell({
     onPickGroupGridIndex: (idx) => pickGroupGridIndexRef.current?.(idx),
     hasOpenGroupProduct: catFiltro === 'GRUPOS' && Boolean(composerState.activeGroupProductId),
     onBackToGroupsRoot: () => backToGroupsRootRef.current?.(),
+    isRootTabLocked,
+    onSelectCategoryTab: (cat) => selectCategoryTabRef.current?.(cat),
+    onEscapeComposerToTodas: () => escapeComposerToTodasRef.current?.(),
     zonasDisponibles,
     zonaFiltro,
     setZonaFiltro,
@@ -2029,41 +2109,61 @@ export default function PosAppShell({
     (prod: ProductoVenta, batchQty?: 1 | 2 | 3 | 4 | 5) => {
       const sorted = getSortedGroups(prod);
       const firstCatId = sorted[0]?.id ?? null;
-      if (batchQty && batchQty >= 1) {
-        const res = applyComposerBatchEnqueue({
-          state: {
-            ...composerState,
+
+      if (!batchQty) {
+        const existingDraft = itemsActivos.find((it) => {
+          if (it.estado_comanda !== 'PENDIENTE') return false;
+          const parsed = deserializeGroupInstanceFromItem(it);
+          return (
+            parsed?.meta.status === 'EN_CONSTRUCCION' &&
+            parsed.meta.parent_producto_id === prod.id &&
+            (composerState.activeGroupInstanceId === parsed.meta.group_instance_id ||
+              composerState.queueInstanceIds.includes(parsed.meta.group_instance_id))
+          );
+        });
+        if (existingDraft) {
+          const parsed = deserializeGroupInstanceFromItem(existingDraft);
+          setCatFiltro('GRUPOS');
+          setComposerState((prev) => ({
+            ...prev,
             rootTab: 'GRUPOS',
             activeGroupProductId: prod.id,
-          },
-          parent: prod,
-          qty: batchQty,
-          catalogById,
-          generateInstanceId: generatePosUuid,
-        });
-        setCatFiltro('GRUPOS');
-        setComposerState(res.nextState);
-        setCaptureInput('');
-        setFocusedProductIndex(0);
-        if (res.mutation.type === 'INSERT_ITEMS') {
-          handleInsertarItemsGrupo(res.mutation.items, { consolidateIfComplete: false });
+            activeCategoryId: firstCatId,
+            activeGroupInstanceId: parsed?.meta.group_instance_id ?? prev.activeGroupInstanceId,
+            manualBacktrackActive: false,
+          }));
+          setSelectedItemId(existingDraft.id);
+          setCaptureInput('');
+          setFocusedProductIndex(0);
+          setNavZone('PRODUCTS');
+          focusCapture();
+          return;
         }
-        focusCapture();
-        return;
       }
 
+      const qtyToCreate: 1 | 2 | 3 | 4 | 5 = batchQty && batchQty >= 1 ? batchQty : 1;
+      const res = applyComposerBatchEnqueue({
+        state: {
+          ...composerState,
+          rootTab: 'GRUPOS',
+          activeGroupProductId: prod.id,
+        },
+        parent: prod,
+        qty: qtyToCreate,
+        catalogById,
+        generateInstanceId: generatePosUuid,
+      });
       setCatFiltro('GRUPOS');
-      setComposerState((prev) => ({
-        ...prev,
-        rootTab: 'GRUPOS',
-        activeGroupProductId: prod.id,
-        activeCategoryId: firstCatId,
-        activeGroupInstanceId: null,
-        manualBacktrackActive: false,
-      }));
+      setComposerState(res.nextState);
       setCaptureInput('');
       setFocusedProductIndex(0);
       setNavZone('PRODUCTS');
+      if (res.mutation.type === 'INSERT_ITEMS') {
+        const createdIds = handleInsertarItemsGrupo(res.mutation.items, { consolidateIfComplete: false });
+        if (createdIds.length > 0) {
+          setSelectedItemId(createdIds[0]);
+        }
+      }
       focusCapture();
     },
     [
@@ -2071,8 +2171,10 @@ export default function PosAppShell({
       composerState,
       focusCapture,
       handleInsertarItemsGrupo,
+      itemsActivos,
       setFocusedProductIndex,
       setNavZone,
+      setSelectedItemId,
     ]
   );
 
@@ -2184,9 +2286,12 @@ export default function PosAppShell({
     } else {
       setComposerState((prev) => ({
         ...prev,
+        activeGroupProductId:
+          catFiltro === 'GRUPOS' ? null : prev.activeGroupProductId,
         activeGroupInstanceId: null,
         queueInstanceIds: [],
-        activeCategoryId: starter?.id ?? null,
+        activeCategoryId:
+          catFiltro === 'GRUPOS' ? null : starter?.id ?? null,
         manualBacktrackActive: false,
       }));
     }
@@ -2217,13 +2322,48 @@ export default function PosAppShell({
 
   switchGroupStepRef.current = handleCategoryStepChange;
   backToGroupsRootRef.current = () => {
+    const esc = applyComposerEscape(composerState, itemsActivos);
+    const removedInstanceIds = new Set<string>();
+    for (const itemId of esc.emptyDraftItemIdsToRemove) {
+      const item = itemsActivos.find((i) => i.id === itemId);
+      if (item) {
+        const parsed = deserializeGroupInstanceFromItem(item);
+        if (parsed?.meta.group_instance_id) {
+          removedInstanceIds.add(parsed.meta.group_instance_id);
+        }
+        void handleAnularItem(item);
+      }
+    }
     setComposerState((prev) => ({
       ...prev,
+      rootTab: 'GRUPOS',
       activeGroupProductId: null,
       activeCategoryId: null,
       activeGroupInstanceId: null,
+      queueInstanceIds: prev.queueInstanceIds.filter((id) => !removedInstanceIds.has(id)),
       manualBacktrackActive: false,
     }));
+    setFocusedProductIndex(0);
+  };
+  selectCategoryTabRef.current = (c: string) => {
+    if (isRootTabLocked && c !== catFiltro) return;
+    setCatFiltro(c);
+    setFocusedProductIndex(0);
+    setNavZone('CATEGORIES');
+    const targetTab: PosRootCatalogTab =
+      c === 'MENÚ DEL DÍA' ? 'MENU_DEL_DIA' : c === 'GRUPOS' ? 'GRUPOS' : 'TODAS';
+    setComposerState((prev) => switchComposerRootTab(prev, targetTab, menuDiaRootProduct));
+  };
+  escapeComposerToTodasRef.current = () => {
+    const esc = applyComposerEscape(composerState, itemsActivos);
+    setComposerState(esc.nextState);
+    setCatFiltro('TODAS');
+    setCaptureInput('');
+    setFocusedProductIndex(0);
+    for (const itemId of esc.emptyDraftItemIdsToRemove) {
+      const item = itemsActivos.find((i) => i.id === itemId);
+      if (item) void handleAnularItem(item);
+    }
   };
   pickGroupGridIndexRef.current = (idx: number) => {
     if (isDynamicGroupStepMode && activeDynamicGroup) {
@@ -3798,18 +3938,36 @@ export default function PosAppShell({
                                   )}
                                   {String(it.nombre_producto || '').replace(/^Menú del Día · /, '')}
                                 </div>
-                                {parsedGroup && parsedGroup.selections.length > 0 && (
-                                  <div className="flex flex-wrap gap-1 mt-1">
-                                    {parsedGroup.selections.map((sel) => (
-                                      <span
-                                        key={`${it.id}-${sel.grupo_id}`}
-                                        className="px-1.5 py-0.5 bg-zinc-100 border border-zinc-200 text-[10px] font-medium text-zinc-700"
-                                      >
-                                        {sel.grupo_nombre}: {sel.opcion_nombre}
-                                      </span>
-                                    ))}
-                                  </div>
-                                )}
+                                {parsedGroup && (() => {
+                                  const parentProd = catalogById.get(parsedGroup.meta.parent_producto_id);
+                                  const selectedIds = new Set(parsedGroup.selections.map((s) => s.grupo_id));
+                                  const pendingGroups = isGroupConstructing && parentProd
+                                    ? getSortedGroups(parentProd).filter(
+                                        (g) => (g.obligatorio || (g.min_selecciones ?? 0) > 0) && !selectedIds.has(g.id)
+                                      )
+                                    : [];
+                                  if (parsedGroup.selections.length === 0 && pendingGroups.length === 0) return null;
+                                  return (
+                                    <div className="flex flex-wrap gap-1 mt-1">
+                                      {parsedGroup.selections.map((sel) => (
+                                        <span
+                                          key={`${it.id}-${sel.grupo_id}`}
+                                          className="px-1.5 py-0.5 bg-zinc-100 border border-zinc-200 text-[10px] font-medium text-zinc-700"
+                                        >
+                                          {sel.grupo_nombre}: {sel.opcion_nombre}
+                                        </span>
+                                      ))}
+                                      {pendingGroups.map((pg) => (
+                                        <span
+                                          key={`${it.id}-pending-${pg.id}`}
+                                          className="px-1.5 py-0.5 bg-amber-50 border border-amber-300 text-[10px] font-semibold text-amber-800"
+                                        >
+                                          {pg.nombre.toUpperCase()}: Pendiente...
+                                        </span>
+                                      ))}
+                                    </div>
+                                  );
+                                })()}
                                 <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                                   <span className="font-mono text-[11px] text-zinc-500 tabular-nums">{formatMoney(it.precio_unitario)} c/u</span>
                                   {posConfig.habilitaComandasCocina && (
@@ -3818,11 +3976,16 @@ export default function PosAppShell({
                                     </span>
                                   )}
                                 </div>
-                                {it.notas_comanda && (
-                                  <div className="mt-1 inline-block px-2 py-0.5 bg-amber-100 border border-amber-300 text-[11px] font-semibold text-amber-950">
-                                    Cocina: {it.notas_comanda}
-                                  </div>
-                                )}
+                                {(() => {
+                                  const manualNote = parsedGroup
+                                    ? extractManualNoteFromComanda(it.notas_comanda)
+                                    : (it.notas_comanda ?? '').trim();
+                                  return manualNote ? (
+                                    <div className="mt-1 inline-block px-2 py-0.5 bg-amber-100 border border-amber-300 text-[11px] font-semibold text-amber-950">
+                                      Cocina: {manualNote}
+                                    </div>
+                                  ) : null;
+                                })()}
                               </div>
                               <div className="text-right font-extrabold text-sm tabular-nums text-zinc-950 shrink-0">
                                 {formatMoney(it.subtotal)}
@@ -3857,7 +4020,11 @@ export default function PosAppShell({
                                     e.stopPropagation();
                                     setSelectedItemId(it.id);
                                     setNotaItemTarget(it);
-                                    setNotaItemText(it.notas_comanda || '');
+                                    setNotaItemText(
+                                      parsedGroup
+                                        ? extractManualNoteFromComanda(it.notas_comanda)
+                                        : it.notas_comanda || ''
+                                    );
                                   }}
                                   className="h-9 px-2.5 border border-amber-300 bg-amber-50 text-amber-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
                                 >
@@ -3985,23 +4152,46 @@ export default function PosAppShell({
                                     )}
                                     {String(it.nombre_producto || '').replace(/^Menú del Día · /, '')}
                                   </div>
-                                  {parsedGroup && parsedGroup.selections.length > 0 && (
-                                    <div className="flex flex-wrap gap-1 mt-1">
-                                      {parsedGroup.selections.map((sel) => (
-                                        <span
-                                          key={`${it.id}-${sel.grupo_id}`}
-                                          className="px-1.5 py-0.5 bg-zinc-100 border border-zinc-200 text-[10.5px] font-medium text-zinc-700"
-                                        >
-                                          {sel.grupo_nombre}: {sel.opcion_nombre}
-                                        </span>
-                                      ))}
-                                    </div>
-                                  )}
-                                  {it.notas_comanda && (
-                                    <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 bg-amber-100/90 border border-amber-300 text-xs font-semibold text-amber-950">
-                                      Cocina: {it.notas_comanda}
-                                    </div>
-                                  )}
+                                  {parsedGroup && (() => {
+                                    const parentProd = catalogById.get(parsedGroup.meta.parent_producto_id);
+                                    const selectedIds = new Set(parsedGroup.selections.map((s) => s.grupo_id));
+                                    const pendingGroups = isGroupConstructing && parentProd
+                                      ? getSortedGroups(parentProd).filter(
+                                          (g) => (g.obligatorio || (g.min_selecciones ?? 0) > 0) && !selectedIds.has(g.id)
+                                        )
+                                      : [];
+                                    if (parsedGroup.selections.length === 0 && pendingGroups.length === 0) return null;
+                                    return (
+                                      <div className="flex flex-wrap gap-1 mt-1">
+                                        {parsedGroup.selections.map((sel) => (
+                                          <span
+                                            key={`${it.id}-${sel.grupo_id}`}
+                                            className="px-1.5 py-0.5 bg-zinc-100 border border-zinc-200 text-[10.5px] font-medium text-zinc-700"
+                                          >
+                                            {sel.grupo_nombre}: {sel.opcion_nombre}
+                                          </span>
+                                        ))}
+                                        {pendingGroups.map((pg) => (
+                                          <span
+                                            key={`${it.id}-pending-${pg.id}`}
+                                            className="px-1.5 py-0.5 bg-amber-50 border border-amber-300 text-[10.5px] font-semibold text-amber-800"
+                                          >
+                                            {pg.nombre.toUpperCase()}: Pendiente...
+                                          </span>
+                                        ))}
+                                      </div>
+                                    );
+                                  })()}
+                                  {(() => {
+                                    const manualNote = parsedGroup
+                                      ? extractManualNoteFromComanda(it.notas_comanda)
+                                      : (it.notas_comanda ?? '').trim();
+                                    return manualNote ? (
+                                      <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 bg-amber-100/90 border border-amber-300 text-xs font-semibold text-amber-950">
+                                        Cocina: {manualNote}
+                                      </div>
+                                    ) : null;
+                                  })()}
                                 </td>
                                 <td className="py-3 px-3 text-right font-semibold tabular-nums text-zinc-700">{formatMoney(it.precio_unitario)}</td>
                                 <td className="py-3 px-3">
@@ -4033,7 +4223,11 @@ export default function PosAppShell({
                                         e.stopPropagation();
                                         setSelectedItemId(it.id);
                                         setNotaItemTarget(it);
-                                        setNotaItemText(it.notas_comanda || '');
+                                        setNotaItemText(
+                                          parsedGroup
+                                            ? extractManualNoteFromComanda(it.notas_comanda)
+                                            : it.notas_comanda || ''
+                                        );
                                       }}
                                       className="p-2 text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 cursor-pointer"
                                     >
@@ -4072,46 +4266,24 @@ export default function PosAppShell({
                     {categoriasProductos.map((c, cIdx) => {
                       const isCatActive = catFiltro === c;
                       const isCatFocused = navZone === 'CATEGORIES' && isCatActive;
+                      const isTabDisabled = isRootTabLocked && !isCatActive;
                       return (
                         <button
                           key={c}
                           ref={(el) => {
                             categoryBtnRefs.current[cIdx] = el;
                           }}
-                          onClick={() => {
-                            setCatFiltro(c);
-                            setFocusedProductIndex(0);
-                            setNavZone('CATEGORIES');
-                            if (c === 'MENÚ DEL DÍA' && menuDiaRootProduct) {
-                              const starter =
-                                getPrincipalGroup(menuDiaRootProduct) ??
-                                getSortedGroups(menuDiaRootProduct)[0];
-                              setComposerState((prev) => ({
-                                ...prev,
-                                rootTab: 'MENU_DEL_DIA',
-                                activeGroupProductId: menuDiaRootProduct.id,
-                                activeCategoryId: starter?.id ?? null,
-                              }));
-                            } else if (c === 'GRUPOS') {
-                              setComposerState((prev) => ({
-                                ...prev,
-                                rootTab: 'GRUPOS',
-                                activeGroupProductId: null,
-                                activeCategoryId: null,
-                              }));
-                            } else {
-                              setComposerState((prev) => ({
-                                ...prev,
-                                rootTab: 'TODAS',
-                              }));
-                            }
-                          }}
-                          className={`flex-1 h-9 lg:h-8 px-3 font-mono text-[10px] font-bold uppercase tracking-[0.06em] whitespace-nowrap cursor-pointer transition-colors ${
-                            isCatActive
-                              ? isCatFocused
-                                ? 'bg-blue-600 text-white shadow-[inset_0_0_0_2px_#2563EB]'
-                                : 'bg-zinc-900 text-white'
-                              : 'bg-white text-zinc-700 hover:bg-zinc-100'
+                          disabled={isTabDisabled}
+                          aria-disabled={isTabDisabled}
+                          onClick={() => selectCategoryTabRef.current?.(c)}
+                          className={`flex-1 h-9 lg:h-8 px-3 font-mono text-[10px] font-bold uppercase tracking-[0.06em] whitespace-nowrap transition-colors focus:outline-none ${
+                            isTabDisabled
+                              ? 'bg-zinc-100 text-zinc-400 opacity-40 pointer-events-none cursor-not-allowed'
+                              : isCatActive
+                                ? isCatFocused
+                                  ? 'bg-blue-600 text-white shadow-[inset_0_0_0_2px_#2563EB] cursor-pointer'
+                                  : 'bg-zinc-900 text-white cursor-pointer'
+                                : 'bg-white text-zinc-700 hover:bg-zinc-100 cursor-pointer'
                           }`}
                         >
                           {c}
@@ -4139,17 +4311,8 @@ export default function PosAppShell({
                         canFinalizeGroup={canFinalizeActiveGroup}
                         showBackToGroups={catFiltro === 'GRUPOS'}
                         onBackToGroups={() => {
-                          setComposerState((prev) => ({
-                            ...prev,
-                            activeGroupProductId: null,
-                            activeCategoryId: null,
-                            activeGroupInstanceId: null,
-                            manualBacktrackActive: false,
-                          }));
-                          setFocusedProductIndex(0);
+                          backToGroupsRootRef.current?.();
                         }}
-                        canEditProducts={canEditProducts}
-                        onOpenGroupConfig={() => setActiveTab('PRODUCTOS')}
                         onReset={handleResetGroupComposer}
                         isStepBarFocused={navZone === 'MENU_STEPS'}
                         isGridFocused={navZone === 'PRODUCTS'}
@@ -5464,9 +5627,13 @@ export default function PosAppShell({
               e.preventDefault();
               setBusyAction(true);
               try {
+                const parsedTarget = deserializeGroupInstanceFromItem(notaItemTarget);
+                const nextNotasComanda = parsedTarget
+                  ? formatGroupSelectionsNote(parsedTarget.selections, notaItemText)
+                  : notaItemText;
                 await executePosAction('ACTUALIZAR_NOTA_ITEM', {
                   item_id: notaItemTarget.id,
-                  notas_comanda: notaItemText,
+                  notas_comanda: nextNotasComanda,
                 });
                 setNotaItemTarget(null);
                 await fetchPosState();

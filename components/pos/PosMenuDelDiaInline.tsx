@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Check, RotateCcw, Search, Settings2, X } from 'lucide-react';
+import { ArrowLeft, Check, RotateCcw, Search, X } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import {
   EN_MESA_VIRTUAL_ID,
@@ -304,19 +304,6 @@ export default function PosMenuDelDiaInline({
                   <span className="px-2 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 font-mono text-[10px] font-bold uppercase">
                     {activeInstanceLabel}
                   </span>
-                )}
-                <span className="px-2 py-0.5 bg-emerald-50 border border-emerald-300 text-emerald-900 font-mono text-xs font-extrabold tabular-nums">
-                  {formatMoney(displayPrice)}
-                </span>
-                {canEditProducts && onOpenGroupConfig && (
-                  <button
-                    type="button"
-                    onClick={onOpenGroupConfig}
-                    title="Configurar grupo"
-                    className={`w-7 h-7 border ${borderCls} ${panelCls} flex items-center justify-center cursor-pointer`}
-                  >
-                    <Settings2 className="w-3.5 h-3.5" />
-                  </button>
                 )}
               </div>
             </div>

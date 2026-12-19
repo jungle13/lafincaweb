@@ -1,15 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyComposerBatchEnqueue,
+  applyComposerEscape,
   applyComposerOptionPick,
   canConsolidatePendingItems,
   createInitialGroupComposerState,
   deserializeGroupInstanceFromItem,
+  extractManualNoteFromComanda,
   findIncompletePendingGroupInstances,
   focusGroupInstanceFromTicket,
+  formatGroupSelectionsNote,
+  getGroupParentProducts,
+  isGroupComposerFocusLocked,
   parseSearchShortcut,
   promoteIncompleteGroupInstancesToComplete,
   selectComposerCategoryStep,
+  switchComposerRootTab,
   type ComposerGeneratedItemPayload,
   type GroupComposerState,
   type PosOrdenItem,
@@ -676,5 +682,233 @@ describe('posGroupComposerEngine (WP-02)', () => {
     expect(promotions[0].item_id).toBe('row-pending');
     expect(promotions[0].group_instance_id).toBe('pending-inst-1');
     expect(promotions[0].componentes_compuesto[0].status).toBe('COMPLETO');
+  });
+
+  it('11. Bloqueo de pestañas raíz (Focus Lock) durante armado activo y desbloqueo al completar', () => {
+    const { menuDelDia, bandejaSola, grpProteina, catalogById } = makeCatalog();
+    const grpBandeja = bandejaSola.grupos_compuesto![0];
+
+    // En raíz de TODAS / MENU_DEL_DIA / GRUPOS sin selección ni plato abierto -> desbloqueado
+    const initialMenu = switchComposerRootTab(
+      createInitialGroupComposerState('TODAS'),
+      'MENU_DEL_DIA',
+      menuDelDia,
+    );
+    expect(isGroupComposerFocusLocked(initialMenu)).toBe(false);
+
+    // Al elegir proteína en MENÚ DEL DÍA -> bloqueado
+    const pickProt = applyComposerOptionPick({
+      state: initialMenu,
+      parent: menuDelDia,
+      grupo: grpProteina,
+      opcion: grpProteina.opciones[0],
+      items: [],
+      catalogById,
+      generateInstanceId: () => 'lock-menu-1',
+    });
+    expect(isGroupComposerFocusLocked(pickProt.nextState)).toBe(true);
+
+    // Intentar cambiar a TODAS o GRUPOS mientras está bloqueado no cambia el estado
+    expect(switchComposerRootTab(pickProt.nextState, 'TODAS', menuDelDia)).toBe(
+      pickProt.nextState,
+    );
+    expect(switchComposerRootTab(pickProt.nextState, 'GRUPOS', menuDelDia)).toBe(
+      pickProt.nextState,
+    );
+
+    // Entrar a Bandeja sola dentro de GRUPOS -> bloqueado
+    const insideBandeja: GroupComposerState = {
+      rootTab: 'GRUPOS',
+      activeGroupProductId: bandejaSola.id,
+      activeCategoryId: grpBandeja.id,
+      activeGroupInstanceId: null,
+      queueInstanceIds: [],
+      manualBacktrackActive: false,
+    };
+    expect(isGroupComposerFocusLocked(insideBandeja)).toBe(true);
+
+    // Al seleccionar la proteína de Bandeja sola (1 paso) -> completa, vuelve a raíz GRUPOS y desbloquea
+    const finishBandeja = applyComposerOptionPick({
+      state: insideBandeja,
+      parent: bandejaSola,
+      grupo: grpBandeja,
+      opcion: grpBandeja.opciones[0],
+      items: [],
+      catalogById,
+      generateInstanceId: () => 'lock-bandeja-1',
+    });
+    expect(finishBandeja.nextState.activeGroupProductId).toBeNull();
+    expect(isGroupComposerFocusLocked(finishBandeja.nextState)).toBe(false);
+  });
+
+  it('12. ESC -> TODAS: libera foco, limpia borradores vacíos y conserva ítems con opciones', () => {
+    const { menuDelDia, bandejaSola, grpProteina, catalogById } = makeCatalog();
+
+    // Caso A: borrador vacío encolado (ej. 104x1 sin proteína aún) -> debe marcarse para eliminar
+    const batchEmpty = applyComposerBatchEnqueue({
+      state: createInitialGroupComposerState('GRUPOS'),
+      parent: bandejaSola,
+      qty: 1,
+      catalogById,
+      generateInstanceId: () => 'esc-empty-1',
+    });
+    if (batchEmpty.mutation.type !== 'INSERT_ITEMS') throw new Error('expected INSERT_ITEMS');
+    const emptyDraftItem = toOrderItem('row-empty', batchEmpty.mutation.items[0], 'PENDIENTE');
+
+    const escEmpty = applyComposerEscape(batchEmpty.nextState, [emptyDraftItem]);
+    expect(escEmpty.nextState.rootTab).toBe('TODAS');
+    expect(escEmpty.nextState.activeGroupProductId).toBeNull();
+    expect(escEmpty.nextState.activeGroupInstanceId).toBeNull();
+    expect(escEmpty.nextState.queueInstanceIds).toEqual([]);
+    expect(isGroupComposerFocusLocked(escEmpty.nextState)).toBe(false);
+    expect(escEmpty.emptyDraftItemIdsToRemove).toEqual(['row-empty']);
+
+    // Caso B: menú con proteína ya elegida -> libera foco y vuelve a TODAS sin eliminar el ítem
+    const pickProt = applyComposerOptionPick({
+      state: switchComposerRootTab(
+        createInitialGroupComposerState('TODAS'),
+        'MENU_DEL_DIA',
+        menuDelDia,
+      ),
+      parent: menuDelDia,
+      grupo: grpProteina,
+      opcion: grpProteina.opciones[0],
+      items: [],
+      catalogById,
+      generateInstanceId: () => 'esc-filled-1',
+    });
+    if (pickProt.mutation.type !== 'INSERT_ITEMS') throw new Error('expected INSERT_ITEMS');
+    const filledItem = toOrderItem('row-filled', pickProt.mutation.items[0], 'PENDIENTE');
+
+    const escFilled = applyComposerEscape(pickProt.nextState, [filledItem]);
+    expect(escFilled.nextState.rootTab).toBe('TODAS');
+    expect(escFilled.emptyDraftItemIdsToRemove).toEqual([]);
+    expect(isGroupComposerFocusLocked(escFilled.nextState)).toBe(false);
+  });
+
+  it('13. GRUPOS excluye estrictamente es_grupo_menu_dia, resetea activeGroupProductId al cambiar de tab y extrae nota manual limpia', () => {
+    const { catalog, menuDelDia, bandejaSola } = makeCatalog();
+    const grupos = getGroupParentProducts(catalog);
+    expect(grupos.map((g) => g.id)).toEqual([bandejaSola.id]);
+    expect(grupos.some((g) => g.id === menuDelDia.id || g.es_grupo_menu_dia)).toBe(false);
+
+    const fromMenu = switchComposerRootTab(
+      createInitialGroupComposerState('TODAS'),
+      'MENU_DEL_DIA',
+      menuDelDia,
+    );
+    expect(fromMenu.activeGroupProductId).toBe(menuDelDia.id);
+
+    const toGrupos = switchComposerRootTab(fromMenu, 'GRUPOS', menuDelDia);
+    expect(toGrupos.rootTab).toBe('GRUPOS');
+    expect(toGrupos.activeGroupProductId).toBeNull();
+
+    // Extracción de nota manual limpia sin repetir tags
+    const noteOnlyTags = formatGroupSelectionsNote(
+      [
+        {
+          grupo_id: 'g1',
+          grupo_nombre: 'PROTEÍNA',
+          grupo_orden: 1,
+          opcion_id: 'o1',
+          opcion_nombre: 'Chuleta de cerdo',
+          precio_base_opcion: 20000,
+          recargo_precio: 0,
+        },
+      ],
+      '',
+    );
+    expect(extractManualNoteFromComanda(noteOnlyTags)).toBe('');
+
+    const noteWithManual = formatGroupSelectionsNote(
+      [
+        {
+          grupo_id: 'g1',
+          grupo_nombre: 'PROTEÍNA',
+          grupo_orden: 1,
+          opcion_id: 'o1',
+          opcion_nombre: 'Chuleta de cerdo',
+          precio_base_opcion: 20000,
+          recargo_precio: 0,
+        },
+      ],
+      'Sin cebolla',
+    );
+    expect(extractManualNoteFromComanda(noteWithManual)).toBe('Sin cebolla');
+  });
+
+  it('regresión Bandeja sola: borrador EN_CONSTRUCCION -> reemplazo de item.id por UUID real -> proteína Pollo apanado actualiza la misma fila a COMPLETO', () => {
+    const optPollo: PosProductoGrupoOpcion = {
+      id: 'opt-pollo-apanado',
+      grupo_id: 'grp-bandeja-prot',
+      nombre: 'Pollo apanado',
+      codigo_rapido: 'PA',
+      precio_adicional: 0,
+      orden: 3,
+      disponible: true,
+    };
+    const grpProt: PosProductoGrupo = {
+      id: 'grp-bandeja-prot',
+      producto_id: 'prod-bandeja-sola',
+      nombre: 'PROTEÍNAS',
+      orden: 1,
+      obligatorio: true,
+      min_selecciones: 1,
+      max_selecciones: 1,
+      opciones: [optPollo],
+    };
+    const localBandeja: ProductoVenta = {
+      id: 'prod-bandeja-sola',
+      codigo: '104',
+      nombre: 'Bandeja sola',
+      categoria: 'PLATOS',
+      precio_total: 17000,
+      precio_neto: 15741,
+      tarifa_impoconsumo: 8,
+      es_compuesto: true,
+      modo_precio: 'PRECIO_PLATO_BASE',
+      grupos_compuesto: [grpProt],
+    };
+    const localCatalog = new Map<string, ProductoVenta>([[localBandeja.id, localBandeja]]);
+
+    const startState = createInitialGroupComposerState('GRUPOS');
+    const enq = applyComposerBatchEnqueue({
+      state: { ...startState, activeGroupProductId: localBandeja.id },
+      parent: localBandeja,
+      qty: 1,
+      catalogById: localCatalog,
+      generateInstanceId: () => 'gi-bandeja-reg-1',
+    });
+
+    expect(enq.mutation.type).toBe('INSERT_ITEMS');
+    if (enq.mutation.type !== 'INSERT_ITEMS') throw new Error('expected INSERT_ITEMS');
+    expect(enq.nextState.activeGroupInstanceId).toBe('gi-bandeja-reg-1');
+
+    // Simular reemplazo del item.id optimista por UUID real del servidor manteniendo __GROUP_META__
+    const serverItem = toOrderItem('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', enq.mutation.items[0]);
+    const parsedBefore = deserializeGroupInstanceFromItem(serverItem);
+    expect(parsedBefore?.meta.status).toBe('EN_CONSTRUCCION');
+    expect(parsedBefore?.selections).toHaveLength(0);
+
+    const pick = applyComposerOptionPick({
+      state: enq.nextState,
+      parent: localBandeja,
+      grupo: grpProt,
+      opcion: optPollo,
+      items: [serverItem],
+      catalogById: localCatalog,
+    });
+
+    expect(pick.mutation.type).toBe('UPDATE_ITEM');
+    if (pick.mutation.type !== 'UPDATE_ITEM') throw new Error('expected UPDATE_ITEM');
+    expect(pick.mutation.item_id).toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    expect(pick.mutation.payload.precio_unitario).toBe(17000);
+    expect(pick.nextState.activeGroupInstanceId).toBeNull();
+
+    const updatedItem = toOrderItem(pick.mutation.item_id || 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', pick.mutation.payload);
+    const parsedAfter = deserializeGroupInstanceFromItem(updatedItem);
+    expect(parsedAfter?.meta.status).toBe('COMPLETO');
+    expect(parsedAfter?.selections[0]?.grupo_nombre).toBe('PROTEÍNAS');
+    expect(parsedAfter?.selections[0]?.opcion_nombre).toBe('Pollo apanado');
   });
 });

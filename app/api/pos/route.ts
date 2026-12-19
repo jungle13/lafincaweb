@@ -2429,9 +2429,15 @@ export async function POST(request: NextRequest) {
       }
       const { data: itemActual } = await supabase
         .from('pos_orden_items')
-        .select('precio_unitario, nombre_producto, cantidad')
+        .select('precio_unitario, nombre_producto, cantidad, estado_comanda, tarifa_impuesto')
         .eq('id', item_id)
         .single();
+      if (itemActual && itemActual.estado_comanda !== 'PENDIENTE') {
+        return NextResponse.json(
+          { success: false, error: 'No se puede modificar un ítem ya comandado.' },
+          { status: 403 }
+        );
+      }
       const cantNum = Math.max(0.01, Number(cantidad || 1));
       const precioNum = Math.max(0, Math.round(Number(precio_unitario || 0)));
       const precioCambio = itemActual && Math.round(Number(itemActual.precio_unitario || 0)) !== precioNum;
@@ -2442,6 +2448,8 @@ export async function POST(request: NextRequest) {
         autorizadoPor = auth.autorizadoPor;
       }
       const subtotal = Math.round(cantNum * precioNum);
+      const tarifa = Number(itemActual?.tarifa_impuesto ?? 0);
+      const impuestoValor = tarifa > 0 ? Math.max(0, subtotal - Math.round(subtotal / (1 + tarifa / 100))) : 0;
 
       const { error: errUpd } = await supabase
         .from('pos_orden_items')
@@ -2449,6 +2457,7 @@ export async function POST(request: NextRequest) {
           cantidad: cantNum,
           precio_unitario: precioNum,
           subtotal,
+          impuesto_valor: impuestoValor,
           ...(notas_comanda !== undefined ? { notas_comanda } : {}),
         })
         .eq('id', item_id);

@@ -18,4 +18,8 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
   },
+  server: {
+    port: 1420,
+    strictPort: true,
+  },
 });

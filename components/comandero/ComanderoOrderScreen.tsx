@@ -31,19 +31,25 @@ import {
 } from '@/hooks/pos/useMenuDelDiaFlow';
 import {
   applyComposerBatchEnqueue,
+  applyComposerEscape,
   applyComposerOptionPick,
   computeGroupInstancePricing,
   createInitialGroupComposerState,
   deserializeGroupInstanceFromItem,
   findFirstMissingMandatoryGroup,
   findIncompletePendingGroupInstances,
+  extractManualNoteFromComanda,
   focusGroupInstanceFromTicket,
+  formatGroupSelectionsNote,
+  getGroupParentProducts,
   getPrincipalGroup,
   getSortedGroups,
+  isGroupComposerFocusLocked,
   parseSearchShortcut,
   promoteIncompleteGroupInstancesToComplete,
   selectComposerCategoryStep,
   serializeGroupInstanceComponentes,
+  switchComposerRootTab,
   type ComposerGeneratedItemPayload,
   type ComposerTransitionResult,
   type GroupComposerState,
@@ -233,7 +239,21 @@ export default function ComanderoOrderScreen({
   });
 
   useEffect(() => {
-    setComposerState(createInitialGroupComposerState('TODAS'));
+    setComposerState((prev) => {
+      const pendingIds = new Set(
+        (orden.items || [])
+          .filter((it) => it.estado_comanda !== 'ANULADO' && it.estado_comanda === 'PENDIENTE')
+          .map((it) => deserializeGroupInstanceFromItem(it)?.meta.group_instance_id)
+          .filter((id): id is string => Boolean(id))
+      );
+      if (
+        (prev.activeGroupInstanceId && pendingIds.has(prev.activeGroupInstanceId)) ||
+        prev.queueInstanceIds.some((id) => pendingIds.has(id))
+      ) {
+        return prev;
+      }
+      return createInitialGroupComposerState('TODAS');
+    });
     setQuickMultiplier(1);
     setIncompleteSendModal(null);
   }, [orden.id]);
@@ -250,7 +270,7 @@ export default function ComanderoOrderScreen({
   );
 
   const groupProducts = useMemo(
-    () => productos.filter((p) => Boolean(p.es_compuesto) && !p.es_grupo_menu_dia),
+    () => getGroupParentProducts(productos),
     [productos]
   );
 
@@ -295,10 +315,16 @@ export default function ComanderoOrderScreen({
   const activeGroupProduct = useMemo(() => {
     if (composerState.rootTab === 'MENU_DEL_DIA') return menuDiaRoot;
     if (composerState.rootTab === 'GRUPOS' && composerState.activeGroupProductId) {
-      return catalogById.get(composerState.activeGroupProductId) || null;
+      const found = catalogById.get(composerState.activeGroupProductId) || null;
+      return found && !found.es_grupo_menu_dia ? found : null;
     }
     return null;
   }, [composerState.rootTab, composerState.activeGroupProductId, menuDiaRoot, catalogById]);
+
+  const isRootTabLocked = useMemo(
+    () => isGroupComposerFocusLocked(composerState),
+    [composerState]
+  );
 
   const activeGroupParsed = useMemo(() => {
     if (!composerState.activeGroupInstanceId) return null;
@@ -367,35 +393,9 @@ export default function ComanderoOrderScreen({
   };
 
   const handleSelectRootTab = (tab: PosRootCatalogTab) => {
-    if (tab === 'MENU_DEL_DIA') {
-      const sorted = menuDiaRoot ? getSortedGroups(menuDiaRoot) : [];
-      const starter = menuDiaRoot ? (getPrincipalGroup(menuDiaRoot) ?? sorted[0]) : null;
-      setComposerState((prev) => ({
-        ...prev,
-        rootTab: 'MENU_DEL_DIA',
-        activeGroupProductId: menuDiaRoot?.id ?? null,
-        activeCategoryId: starter?.id ?? null,
-        activeGroupInstanceId: null,
-        manualBacktrackActive: false,
-      }));
-      return;
-    }
-    if (tab === 'GRUPOS') {
-      setComposerState((prev) => ({
-        ...prev,
-        rootTab: 'GRUPOS',
-        activeGroupProductId: null,
-        activeCategoryId: null,
-        activeGroupInstanceId: null,
-        manualBacktrackActive: false,
-      }));
-      return;
-    }
+    if (isRootTabLocked && tab !== composerState.rootTab) return;
     setComposerState((prev) => ({
-      ...prev,
-      rootTab: 'TODAS',
-      activeGroupProductId: null,
-      activeCategoryId: null,
+      ...switchComposerRootTab(prev, tab, menuDiaRoot),
       activeGroupInstanceId: null,
       manualBacktrackActive: false,
     }));
@@ -419,35 +419,47 @@ export default function ComanderoOrderScreen({
 
     const sorted = getSortedGroups(prod);
     const firstGroup = sorted[0] || null;
-    if (qty > 1) {
-      const baseState: GroupComposerState = {
-        ...composerState,
-        rootTab: 'GRUPOS',
-        activeGroupProductId: prod.id,
-        activeCategoryId: firstGroup?.id ?? null,
-        activeGroupInstanceId: null,
-        manualBacktrackActive: false,
-      };
-      const res = applyComposerBatchEnqueue({
-        state: baseState,
-        parent: prod,
-        qty,
-        catalogById,
-        generateInstanceId: generatePosUuid,
+    if (qty === 1) {
+      const existingDraft = itemsPendientes.find((it) => {
+        const parsed = deserializeGroupInstanceFromItem(it);
+        return (
+          parsed?.meta.status === 'EN_CONSTRUCCION' &&
+          parsed.meta.parent_producto_id === prod.id &&
+          (composerState.activeGroupInstanceId === parsed.meta.group_instance_id ||
+            composerState.queueInstanceIds.includes(parsed.meta.group_instance_id))
+        );
       });
-      executeComposerTransition(res);
-      setQuickMultiplier(1);
-      return;
+      if (existingDraft) {
+        const parsed = deserializeGroupInstanceFromItem(existingDraft);
+        setComposerState((prev) => ({
+          ...prev,
+          rootTab: 'GRUPOS',
+          activeGroupProductId: prod.id,
+          activeCategoryId: firstGroup?.id ?? null,
+          activeGroupInstanceId: parsed?.meta.group_instance_id ?? prev.activeGroupInstanceId,
+          manualBacktrackActive: false,
+        }));
+        setQuickMultiplier(1);
+        return;
+      }
     }
 
-    setComposerState((prev) => ({
-      ...prev,
+    const baseState: GroupComposerState = {
+      ...composerState,
       rootTab: 'GRUPOS',
       activeGroupProductId: prod.id,
       activeCategoryId: firstGroup?.id ?? null,
       activeGroupInstanceId: null,
       manualBacktrackActive: false,
-    }));
+    };
+    const res = applyComposerBatchEnqueue({
+      state: baseState,
+      parent: prod,
+      qty,
+      catalogById,
+      generateInstanceId: generatePosUuid,
+    });
+    executeComposerTransition(res);
     setQuickMultiplier(1);
   };
 
@@ -540,8 +552,11 @@ export default function ComanderoOrderScreen({
     } else {
       setComposerState((prev) => ({
         ...prev,
+        activeGroupProductId:
+          prev.rootTab === 'GRUPOS' ? null : prev.activeGroupProductId,
         activeGroupInstanceId: null,
-        activeCategoryId: starter?.id ?? sorted[0]?.id ?? null,
+        activeCategoryId:
+          prev.rootTab === 'GRUPOS' ? null : starter?.id ?? sorted[0]?.id ?? null,
         queueInstanceIds: [],
         manualBacktrackActive: false,
       }));
@@ -898,13 +913,20 @@ export default function ComanderoOrderScreen({
             ] as Array<{ id: PosRootCatalogTab; label: string }>
           ).map((tab) => {
             const active = composerState.rootTab === tab.id;
+            const locked = isRootTabLocked && !active;
             return (
               <button
                 key={tab.id}
                 type="button"
+                disabled={locked}
+                aria-disabled={locked}
                 onClick={() => handleSelectRootTab(tab.id)}
-                className={`px-2 h-8 font-mono text-[10px] font-bold uppercase tracking-[0.06em] whitespace-nowrap cursor-pointer ${
-                  active ? t.primaryBtn : `${t.panel} ${t.muted}`
+                className={`px-2 h-8 font-mono text-[10px] font-bold uppercase tracking-[0.06em] whitespace-nowrap ${
+                  locked
+                    ? `${t.panel} ${t.muted} opacity-40 pointer-events-none cursor-not-allowed`
+                    : active
+                      ? `${t.primaryBtn} cursor-pointer`
+                      : `${t.panel} ${t.muted} cursor-pointer`
                 }`}
               >
                 {tab.label}
@@ -946,15 +968,29 @@ export default function ComanderoOrderScreen({
               onFinalizeGroup={handleFinalizeGroup}
               canFinalizeGroup={canFinalizeGroup}
               showBackToGroups={composerState.rootTab === 'GRUPOS'}
-              onBackToGroups={() =>
+              onBackToGroups={() => {
+                const esc = applyComposerEscape(composerState, itemsPendientes);
+                const removedInstanceIds = new Set<string>();
+                for (const itemId of esc.emptyDraftItemIdsToRemove) {
+                  const item = itemsPendientes.find((i) => i.id === itemId);
+                  if (item) {
+                    const parsed = deserializeGroupInstanceFromItem(item);
+                    if (parsed?.meta.group_instance_id) {
+                      removedInstanceIds.add(parsed.meta.group_instance_id);
+                    }
+                    onChangeQty(item, -Number(item.cantidad || 1));
+                  }
+                }
                 setComposerState((prev) => ({
                   ...prev,
+                  rootTab: 'GRUPOS',
                   activeGroupProductId: null,
                   activeCategoryId: null,
                   activeGroupInstanceId: null,
+                  queueInstanceIds: prev.queueInstanceIds.filter((id) => !removedInstanceIds.has(id)),
                   manualBacktrackActive: false,
-                }))
-              }
+                }));
+              }}
               onReset={handleResetActiveGroup}
               onSelectProduct={(p) => {
                 if (isForeignOrder) return;
@@ -1071,7 +1107,11 @@ export default function ComanderoOrderScreen({
                       type="button"
                       onClick={() => {
                         setNoteTarget(pendingItem);
-                        setNoteDraft(pendingItem.notas_comanda || '');
+                        setNoteDraft(
+                          deserializeGroupInstanceFromItem(pendingItem)
+                            ? extractManualNoteFromComanda(pendingItem.notas_comanda)
+                            : pendingItem.notas_comanda || ''
+                        );
                       }}
                       className="h-7 px-2 border border-amber-500/40 bg-amber-500/15 text-amber-500 font-mono text-[10px] font-bold uppercase cursor-pointer"
                     >
@@ -1198,23 +1238,46 @@ export default function ComanderoOrderScreen({
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className={`font-bold text-sm ${t.text}`}>{it.nombre_producto}</div>
-                          {parsedGroup && parsedGroup.selections.length > 0 && (
-                            <div className="mt-1 flex flex-wrap gap-1">
-                              {parsedGroup.selections.map((sel) => (
-                                <span
-                                  key={`${sel.grupo_id}-${sel.opcion_id}`}
-                                  className={`px-1.5 py-0.5 border ${t.border} ${t.panel} font-mono text-[10px] ${t.muted}`}
-                                >
-                                  {sel.grupo_nombre}: {sel.opcion_nombre}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                          {it.notas_comanda && (
-                            <div className="mt-1 inline-block px-2 py-0.5 bg-amber-500/15 border border-amber-500/40 text-[11px] font-semibold text-amber-500">
-                              Cocina: {it.notas_comanda}
-                            </div>
-                          )}
+                          {parsedGroup && (() => {
+                            const parentProd = catalogById.get(parsedGroup.meta.parent_producto_id);
+                            const selectedIds = new Set(parsedGroup.selections.map((s) => s.grupo_id));
+                            const pendingGroups = isIncompleteGroup && parentProd
+                              ? getSortedGroups(parentProd).filter(
+                                  (g) => (g.obligatorio || (g.min_selecciones ?? 0) > 0) && !selectedIds.has(g.id)
+                                )
+                              : [];
+                            if (parsedGroup.selections.length === 0 && pendingGroups.length === 0) return null;
+                            return (
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {parsedGroup.selections.map((sel) => (
+                                  <span
+                                    key={`${sel.grupo_id}-${sel.opcion_id}`}
+                                    className={`px-1.5 py-0.5 border ${t.border} ${t.panel} font-mono text-[10px] ${t.muted}`}
+                                  >
+                                    {sel.grupo_nombre}: {sel.opcion_nombre}
+                                  </span>
+                                ))}
+                                {pendingGroups.map((pg) => (
+                                  <span
+                                    key={`${it.id}-pending-${pg.id}`}
+                                    className="px-1.5 py-0.5 border border-amber-500/40 bg-amber-500/15 font-mono text-[10px] font-semibold text-amber-500"
+                                  >
+                                    {pg.nombre.toUpperCase()}: Pendiente...
+                                  </span>
+                                ))}
+                              </div>
+                            );
+                          })()}
+                          {(() => {
+                            const manualNote = parsedGroup
+                              ? extractManualNoteFromComanda(it.notas_comanda)
+                              : (it.notas_comanda ?? '').trim();
+                            return manualNote ? (
+                              <div className="mt-1 inline-block px-2 py-0.5 bg-amber-500/15 border border-amber-500/40 text-[11px] font-semibold text-amber-500">
+                                Cocina: {manualNote}
+                              </div>
+                            ) : null;
+                          })()}
                         </div>
                         <span className="font-mono font-extrabold text-sm tabular-nums shrink-0">
                           {formatMoney(it.subtotal)}
@@ -1246,7 +1309,11 @@ export default function ComanderoOrderScreen({
                             type="button"
                             onClick={() => {
                               setNoteTarget(it);
-                              setNoteDraft(it.notas_comanda || '');
+                              setNoteDraft(
+                                parsedGroup
+                                  ? extractManualNoteFromComanda(it.notas_comanda)
+                                  : it.notas_comanda || ''
+                              );
                             }}
                             className="h-9 px-2.5 border border-amber-500/40 bg-amber-500/15 text-amber-500 text-xs font-bold flex items-center gap-1 cursor-pointer"
                           >
@@ -1271,7 +1338,12 @@ export default function ComanderoOrderScreen({
                       Ya comandados en cocina ({itemsComandados.length})
                     </div>
                   )}
-                  {groupedComandados.map(({ item: it, isMenuDia, isGroupHeader, menuSequence }) => (
+                  {groupedComandados.map(({ item: it, isMenuDia, isGroupHeader, menuSequence }) => {
+                    const parsedCmdGroup = deserializeGroupInstanceFromItem(it);
+                    const manualCmdNote = parsedCmdGroup
+                      ? extractManualNoteFromComanda(it.notas_comanda)
+                      : (it.notas_comanda ?? '').trim();
+                    return (
                     <div key={it.id} className={`px-4 py-2.5 flex items-center justify-between gap-2 ${t.panel}`}>
                       <div className="min-w-0">
                         {isMenuDia && isGroupHeader && menuSequence && (
@@ -1282,15 +1354,16 @@ export default function ComanderoOrderScreen({
                         <div className={`text-xs font-bold ${t.text} truncate`}>
                           {it.cantidad}x {it.nombre_producto}
                         </div>
-                        {it.notas_comanda && (
-                          <div className={`text-[11px] ${t.muted} truncate`}>Nota: {it.notas_comanda}</div>
+                        {manualCmdNote && (
+                          <div className={`text-[11px] ${t.muted} truncate`}>Nota: {manualCmdNote}</div>
                         )}
                       </div>
                       <span className={`font-mono text-xs font-bold tabular-nums ${t.muted} shrink-0`}>
                         {formatMoney(it.subtotal)}
                       </span>
                     </div>
-                  ))}
+                    );
+                  })}
                 </>
               )}
             </div>
@@ -1389,7 +1462,11 @@ export default function ComanderoOrderScreen({
               <button
                 type="button"
                 onClick={() => {
-                  onUpdateNote(noteTarget, noteDraft);
+                  const parsedNoteTarget = deserializeGroupInstanceFromItem(noteTarget);
+                  const nextNote = parsedNoteTarget
+                    ? formatGroupSelectionsNote(parsedNoteTarget.selections, noteDraft)
+                    : noteDraft;
+                  onUpdateNote(noteTarget, nextNote);
                   setNoteTarget(null);
                 }}
                 className={`flex-1 h-10 ${t.primaryBtn} font-mono text-xs font-bold uppercase cursor-pointer`}

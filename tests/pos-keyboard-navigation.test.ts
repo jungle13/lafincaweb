@@ -345,4 +345,53 @@ describe('usePosKeyboardNavigation', () => {
     expect(latestContextRef.current.setStandbyMode).toHaveBeenCalledWith(true);
     expect(latestContextRef.current.setActiveTab).not.toHaveBeenCalledWith('INVENTARIO');
   });
+
+  it('salta en 1 toque con ArrowDown desde GRUPOS, TODAS y MENÚ DEL DÍA al índice 0 de la grilla y regresa con ArrowUp', () => {
+    const prod = {
+      id: 'prod-1',
+      codigo: '12',
+      nombre: 'Arroz con camaron',
+      categoria: 'PLATOS',
+      precio_total: 25000,
+      precio_neto: 23148,
+    };
+    const { onKeyDown, latestContextRef, cursorRef, setters } = createHarness({
+      touchMode: true,
+      catFiltro: 'GRUPOS',
+      categoriasProductos: ['TODAS', 'MENÚ DEL DÍA', 'GRUPOS'],
+      isGroupComposerStepMode: false,
+      groupGridLength: 2,
+      productosFiltrados: [prod],
+      menuDiaFlatItems: [prod],
+    });
+
+    cursorRef.current.navZone = 'CATEGORIES';
+    cursorRef.current.focusedProductIndex = 0;
+
+    // 1. GRUPOS -> ArrowDown -> PRODUCTS[0] en 1 toque
+    onKeyDown(makeKeyEvent('ArrowDown'));
+    expect(cursorRef.current.navZone).toBe('PRODUCTS');
+    expect(setters.setFocusedProductIndex).toHaveBeenCalledWith(0);
+
+    // ArrowUp desde fila 0 -> CATEGORIES en 1 toque
+    onKeyDown(makeKeyEvent('ArrowUp'));
+    expect(cursorRef.current.navZone).toBe('CATEGORIES');
+
+    // 2. MENÚ DEL DÍA -> ArrowDown -> PRODUCTS[0] en 1 toque (sin parada en MENU_STEPS)
+    latestContextRef.current = { ...latestContextRef.current, catFiltro: 'MENÚ DEL DÍA' };
+    setters.setNavZone('CATEGORIES');
+    onKeyDown(makeKeyEvent('ArrowDown'));
+    expect(cursorRef.current.navZone).toBe('PRODUCTS');
+    expect(setters.setFocusedProductIndex).toHaveBeenCalledWith(0);
+
+    onKeyDown(makeKeyEvent('ArrowUp'));
+    expect(cursorRef.current.navZone).toBe('CATEGORIES');
+
+    // 3. TODAS -> ArrowDown -> PRODUCTS[0] en 1 toque
+    latestContextRef.current = { ...latestContextRef.current, catFiltro: 'TODAS' };
+    setters.setNavZone('CATEGORIES');
+    onKeyDown(makeKeyEvent('ArrowDown'));
+    expect(cursorRef.current.navZone).toBe('PRODUCTS');
+    expect(setters.setFocusedProductIndex).toHaveBeenCalledWith(0);
+  });
 });

@@ -41,6 +41,7 @@ import {
   applyOptimisticManualTableState,
   applyOptimisticOpenTable,
   cancelOptimisticUncommandedOrder,
+  consolidateUpdatedGroupItemInOrder,
   createOptimisticOrderBase,
   generatePosUuid,
   markOptimisticOrderCommanded,
@@ -585,7 +586,8 @@ export default function ComanderoMobileApp() {
     prod: ProductoVenta,
     componentes?: ComponenteCompuestoElegido[],
     extraUnitPrice = 0,
-    notas?: string
+    notas?: string,
+    cantidad = 1
   ): string | void => {
     if (!activeOrden || !activeWaiter) return;
     const unitPrice = Number(prod.precio_total || 0) + extraUnitPrice;
@@ -595,41 +597,56 @@ export default function ComanderoMobileApp() {
     const canal = activeOrden.canal_venta;
     const mesaNum = activeOrden.mesa_numero;
     const waiterName = activeWaiter.nombre_cajero;
+    const hasCompoundComponents = Array.isArray(componentes) && componentes.length > 0;
+    const itemBase = {
+      id: tempItemId,
+      producto_id: safeProductoId,
+      codigo_producto: prod.codigo,
+      nombre_producto: prod.nombre,
+      categoria: prod.categoria,
+      estacion_comanda: 'COCINA_PARRILLA' as const,
+      cantidad,
+      unidad: 'Und',
+      precio_unitario: unitPrice,
+      tarifa_impuesto: prod.tarifa_impoconsumo ?? 8,
+      notas_comanda: notas || null,
+      componentes_compuesto: componentes || null,
+    };
+
+    let consolidatedItem: PosOrdenItem | null = null;
+    if (!hasCompoundComponents) {
+      const preview = appendOrConsolidateOptimisticItem(state.ordenes, targetOrderId, itemBase);
+      if (preview.consolidated) {
+        consolidatedItem = preview.item;
+      }
+    }
 
     // 1. Actualización optimista en <1ms (sin bloquear tarjetas)
     setState((prev) => ({
       ...prev,
-      ordenes: prev.ordenes.map((ord) => {
-        if (ord.id !== targetOrderId) return ord;
-        const nextItems: PosOrdenItem[] = [
-          ...(ord.items || []),
-          {
-            id: tempItemId,
-            orden_id: ord.id,
-            producto_id: safeProductoId,
-            codigo_producto: prod.codigo,
-            nombre_producto: prod.nombre,
-            categoria: prod.categoria,
-            estacion_comanda: 'COCINA_PARRILLA',
-            cantidad: 1,
-            unidad: 'Und',
-            precio_unitario: unitPrice,
-            subtotal: unitPrice,
-            notas_comanda: notas || null,
-            componentes_compuesto: componentes || null,
-            estado_comanda: 'PENDIENTE',
-          },
-        ];
-        const nextSub = nextItems
-          .filter((i) => i.estado_comanda !== 'ANULADO')
-          .reduce((a, b) => a + Number(b.subtotal || 0), 0);
-        return {
-          ...ord,
-          items: nextItems,
-          subtotal_bruto: nextSub,
-          gran_total: Math.max(0, nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)),
-        };
-      }),
+      ordenes: !hasCompoundComponents
+        ? appendOrConsolidateOptimisticItem(prev.ordenes, targetOrderId, itemBase).ordenes
+        : prev.ordenes.map((ord) => {
+            if (ord.id !== targetOrderId) return ord;
+            const nextItems: PosOrdenItem[] = [
+              ...(ord.items || []),
+              {
+                ...itemBase,
+                orden_id: ord.id,
+                subtotal: Math.round(cantidad * unitPrice),
+                estado_comanda: 'PENDIENTE',
+              },
+            ];
+            const nextSub = nextItems
+              .filter((i) => i.estado_comanda !== 'ANULADO')
+              .reduce((a, b) => a + Number(b.subtotal || 0), 0);
+            return {
+              ...ord,
+              items: nextItems,
+              subtotal_bruto: nextSub,
+              gran_total: Math.max(0, nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)),
+            };
+          }),
     }));
     void triggerHaptic(ImpactStyle.Light);
 
@@ -638,6 +655,21 @@ export default function ComanderoMobileApp() {
     mutationChainRef.current = mutationChainRef.current.then(async () => {
       try {
         const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+        if (consolidatedItem) {
+          const resolvedItemId = itemIdMapRef.current[consolidatedItem.id] || consolidatedItem.id;
+          const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
+            orden_id: resolvedOrdId,
+            item_id: resolvedItemId,
+            cantidad: consolidatedItem.cantidad,
+            precio_unitario: consolidatedItem.precio_unitario,
+            notas_comanda: consolidatedItem.notas_comanda ?? null,
+          });
+          if (!res.success) {
+            notify('err', res.error || 'No se pudo actualizar la cantidad.');
+            void syncFromServer(false);
+          }
+          return;
+        }
         const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
           orden_id: resolvedOrdId,
           canal_venta: canal,
@@ -650,7 +682,7 @@ export default function ComanderoMobileApp() {
               codigo_producto: prod.codigo,
               nombre_producto: prod.nombre,
               categoria: prod.categoria,
-              cantidad: 1,
+              cantidad,
               precio_unitario: unitPrice,
               notas_comanda: notas || null,
               componentes_compuesto: componentes || null,
@@ -660,13 +692,23 @@ export default function ComanderoMobileApp() {
         if (!res.success) {
           notify('err', res.error || 'No se pudo agregar el producto.');
           void syncFromServer(false);
+        } else {
+          const realItems = Array.isArray(res.items) ? (res.items as PosOrdenItem[]) : [];
+          const matched =
+            realItems.find((ri) => ri.id === tempItemId) ||
+            [...realItems]
+              .reverse()
+              .find((ri) => (ri.producto_id || '') === (safeProductoId || '') && ri.estado_comanda !== 'ANULADO');
+          if (matched?.id) {
+            itemIdMapRef.current[tempItemId] = matched.id;
+          }
         }
       } finally {
         inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
         scheduleQuickLanSync();
       }
     });
-    return tempItemId;
+    return consolidatedItem?.id || tempItemId;
   };
 
   const handleApplyMenuDiaSurcharge = (payload: ApplyMenuDiaSurchargePayload) => {
@@ -887,26 +929,71 @@ export default function ComanderoMobileApp() {
     });
     const rawItemId = matchedInOrder?.id || explicitItemId || '';
 
-    setState((prev) => ({
-      ...prev,
-      ordenes: updateOptimisticGroupItemInOrder(prev.ordenes, targetOrderId, rawItemId, {
-        group_instance_id: payload.group_instance_id,
-        producto_id: safeProductoId,
-        codigo_producto: payload.codigo_producto,
-        nombre_producto: payload.nombre_producto,
-        cantidad: payload.cantidad,
-        precio_unitario: payload.precio_unitario,
-        tarifa_impuesto: payload.tarifa_impuesto,
-        notas_comanda: payload.notas_comanda,
-        componentes_compuesto: payload.componentes_compuesto,
-      }),
-    }));
+    const patchObj = {
+      group_instance_id: payload.group_instance_id,
+      producto_id: safeProductoId,
+      codigo_producto: payload.codigo_producto,
+      nombre_producto: payload.nombre_producto,
+      cantidad: payload.cantidad,
+      precio_unitario: payload.precio_unitario,
+      tarifa_impuesto: payload.tarifa_impuesto,
+      notas_comanda: payload.notas_comanda,
+      componentes_compuesto: payload.componentes_compuesto,
+    };
+
+    const previewUpdated = updateOptimisticGroupItemInOrder(
+      state.ordenes,
+      targetOrderId,
+      rawItemId,
+      patchObj
+    );
+    const consPreview = consolidateUpdatedGroupItemInOrder(
+      previewUpdated,
+      targetOrderId,
+      rawItemId,
+      payload.group_instance_id
+    );
+
+    setState((prev) => {
+      const updated = updateOptimisticGroupItemInOrder(prev.ordenes, targetOrderId, rawItemId, patchObj);
+      return {
+        ...prev,
+        ordenes: consolidateUpdatedGroupItemInOrder(
+          updated,
+          targetOrderId,
+          rawItemId,
+          payload.group_instance_id
+        ).ordenes,
+      };
+    });
     void triggerHaptic(ImpactStyle.Light);
 
     inFlightMutationsRef.current += 1;
     mutationChainRef.current = mutationChainRef.current.then(async () => {
       try {
         const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+        if (consPreview.consolidatedIntoItem && consPreview.removedItemId) {
+          const targetItem = consPreview.consolidatedIntoItem;
+          const resolvedTargetId = itemIdMapRef.current[targetItem.id] || targetItem.id;
+          const resolvedRemovedId =
+            itemIdMapRef.current[consPreview.removedItemId] || consPreview.removedItemId;
+          const resUpd = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
+            orden_id: resolvedOrdId,
+            item_id: resolvedTargetId,
+            cantidad: targetItem.cantidad,
+            precio_unitario: targetItem.precio_unitario,
+            notas_comanda: targetItem.notas_comanda ?? null,
+          });
+          const resDel = await sendComanderoOpSmart(lanConfig, 'ANULAR_ITEM_ORDEN', {
+            orden_id: resolvedOrdId,
+            item_id: resolvedRemovedId,
+          });
+          if (!resUpd.success || !resDel.success) {
+            notify('err', resUpd.error || resDel.error || 'No se pudo consolidar el ítem de grupo.');
+            void syncFromServer(false);
+          }
+          return;
+        }
         const resolvedItemId = rawItemId ? itemIdMapRef.current[rawItemId] || rawItemId : '';
         const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_GRUPO_ORDEN', {
           orden_id: resolvedOrdId,
@@ -932,33 +1019,36 @@ export default function ComanderoMobileApp() {
   };
 
   const handleChangeQty = (item: PosOrdenItem, delta: number) => {
-    if (!activeOrden) return;
+    if (!activeOrden || delta === 0) return;
+    if (delta > 0 && item.estado_comanda !== 'PENDIENTE') {
+      addProductDirect(
+        {
+          id: item.producto_id || '',
+          codigo: item.codigo_producto,
+          nombre: item.nombre_producto,
+          categoria: item.categoria,
+          precio_total: Number(item.precio_unitario || 0),
+          precio_neto: Number(item.precio_unitario || 0),
+          tarifa_impoconsumo: item.tarifa_impuesto,
+        },
+        item.componentes_compuesto || undefined,
+        0,
+        item.notas_comanda || undefined,
+        delta
+      );
+      return;
+    }
+
     const nextQty = Number(item.cantidad || 1) + delta;
     const targetOrderId = activeOrden.id;
 
     // 1. Actualización optimista inmediata
     setState((prev) => ({
       ...prev,
-      ordenes: prev.ordenes.map((ord) => {
-        if (ord.id !== targetOrderId) return ord;
-        const nextItems =
-          nextQty <= 0
-            ? (ord.items || []).filter((it) => it.id !== item.id)
-            : (ord.items || []).map((it) =>
-                it.id === item.id
-                  ? { ...it, cantidad: nextQty, subtotal: Math.round(nextQty * Number(it.precio_unitario || 0)) }
-                  : it
-              );
-        const nextSub = nextItems
-          .filter((i) => i.estado_comanda !== 'ANULADO')
-          .reduce((a, b) => a + Number(b.subtotal || 0), 0);
-        return {
-          ...ord,
-          items: nextItems,
-          subtotal_bruto: nextSub,
-          gran_total: Math.max(0, nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)),
-        };
-      }),
+      ordenes:
+        nextQty <= 0
+          ? removeOptimisticPendingItem(prev.ordenes, targetOrderId, item.id)
+          : updateOptimisticItemQtyOrPrice(prev.ordenes, targetOrderId, item.id, nextQty),
     }));
     void triggerHaptic(ImpactStyle.Light);
 
@@ -967,7 +1057,7 @@ export default function ComanderoMobileApp() {
     mutationChainRef.current = mutationChainRef.current.then(async () => {
       try {
         const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
-        const resolvedItemId = idMapRef.current[item.id] || item.id;
+        const resolvedItemId = itemIdMapRef.current[item.id] || item.id;
         const res =
           nextQty <= 0
             ? await sendComanderoOpSmart(lanConfig, 'ANULAR_ITEM_ORDEN', {

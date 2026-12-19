@@ -251,10 +251,14 @@ export function appendOrConsolidateOptimisticItem(
       consolidated = true;
       const existing = existingItems[matchIdx];
       const nextCantidad = Number(existing.cantidad || 1) + Number(fullItem.cantidad || 1);
+      const nextSub = Math.round(nextCantidad * Number(existing.precio_unitario || 0));
+      const tarifa = Number(existing.tarifa_impuesto ?? 0);
+      const nextImp = tarifa > 0 ? Math.max(0, nextSub - Math.round(nextSub / (1 + tarifa / 100))) : 0;
       const updatedExisting: PosOrdenItem = {
         ...existing,
         cantidad: nextCantidad,
-        subtotal: Math.round(nextCantidad * Number(existing.precio_unitario || 0)),
+        subtotal: nextSub,
+        impuesto_valor: nextImp,
       };
       resultingItem = updatedExisting;
       const nextItems = existingItems.map((ex, idx) => (idx === matchIdx ? updatedExisting : ex));
@@ -303,6 +307,9 @@ export function updateOptimisticGroupItemInOrder(
       const nextCant =
         patch.cantidad !== undefined ? Math.max(1, Number(patch.cantidad || 1)) : Number(it.cantidad || 1);
       const nextPrice = Math.max(0, Number(patch.precio_unitario ?? it.precio_unitario ?? 0));
+      const nextSub = Math.round(nextCant * nextPrice);
+      const tarifa = Number(patch.tarifa_impuesto ?? it.tarifa_impuesto ?? 0);
+      const nextImp = tarifa > 0 ? Math.max(0, nextSub - Math.round(nextSub / (1 + tarifa / 100))) : 0;
       return {
         ...it,
         producto_id: patch.producto_id,
@@ -310,7 +317,8 @@ export function updateOptimisticGroupItemInOrder(
         nombre_producto: patch.nombre_producto,
         cantidad: nextCant,
         precio_unitario: nextPrice,
-        subtotal: Math.round(nextCant * nextPrice),
+        subtotal: nextSub,
+        impuesto_valor: nextImp,
         ...(patch.tarifa_impuesto !== undefined ? { tarifa_impuesto: patch.tarifa_impuesto } : {}),
         ...(patch.notas_comanda !== undefined ? { notas_comanda: patch.notas_comanda } : {}),
         componentes_compuesto: patch.componentes_compuesto,
@@ -318,6 +326,63 @@ export function updateOptimisticGroupItemInOrder(
     });
     return recalculateOrderTotals({ ...o, items: nextItems });
   });
+}
+
+export function consolidateUpdatedGroupItemInOrder(
+  ordenes: PosOrden[],
+  ordenId: string,
+  updatedItemId: string,
+  groupInstanceId?: string
+): {
+  ordenes: PosOrden[];
+  consolidatedIntoItem: PosOrdenItem | null;
+  removedItemId: string | null;
+} {
+  let consolidatedIntoItem: PosOrdenItem | null = null;
+  let removedItemId: string | null = null;
+
+  const nextOrdenes = ordenes.map((o) => {
+    if (o.id !== ordenId) return o;
+    const items = o.items || [];
+    const updatedIdx = items.findIndex(
+      (it) =>
+        it.estado_comanda === 'PENDIENTE' &&
+        ((Boolean(updatedItemId) && it.id === updatedItemId) ||
+          (Boolean(groupInstanceId) &&
+            deserializeGroupInstanceFromItem(it)?.meta.group_instance_id === groupInstanceId))
+    );
+    if (updatedIdx < 0) return o;
+    const updatedItem = items[updatedIdx];
+    const parsedUpdated = deserializeGroupInstanceFromItem(updatedItem);
+    if (!parsedUpdated || parsedUpdated.meta.status !== 'COMPLETO') return o;
+
+    const matchIdx = items.findIndex(
+      (ex, idx) => idx !== updatedIdx && canConsolidatePendingItems(ex, updatedItem)
+    );
+    if (matchIdx < 0) return o;
+
+    const target = items[matchIdx];
+    const nextCant = Number(target.cantidad || 1) + Number(updatedItem.cantidad || 1);
+    const nextSub = Math.round(nextCant * Number(target.precio_unitario || 0));
+    const tarifa = Number(target.tarifa_impuesto ?? 0);
+    const nextImp = tarifa > 0 ? Math.max(0, nextSub - Math.round(nextSub / (1 + tarifa / 100))) : 0;
+
+    const mergedTarget: PosOrdenItem = {
+      ...target,
+      cantidad: nextCant,
+      subtotal: nextSub,
+      impuesto_valor: nextImp,
+    };
+    consolidatedIntoItem = mergedTarget;
+    removedItemId = updatedItem.id;
+
+    const nextItems = items
+      .filter((_, idx) => idx !== updatedIdx)
+      .map((it) => (it.id === target.id ? mergedTarget : it));
+    return recalculateOrderTotals({ ...o, items: nextItems });
+  });
+
+  return { ordenes: nextOrdenes, consolidatedIntoItem, removedItemId };
 }
 
 export function updateOptimisticItemQtyOrPrice(
@@ -334,11 +399,15 @@ export function updateOptimisticItemQtyOrPrice(
       if (it.id !== itemId) return it;
       const nextPrice = precioUnitario !== undefined ? precioUnitario : Number(it.precio_unitario || 0);
       const nextCant = Math.max(0.01, Number(cantidad || 1));
+      const nextSub = Math.round(nextCant * nextPrice);
+      const tarifa = Number(it.tarifa_impuesto ?? 0);
+      const nextImp = tarifa > 0 ? Math.max(0, nextSub - Math.round(nextSub / (1 + tarifa / 100))) : 0;
       return {
         ...it,
         cantidad: nextCant,
         precio_unitario: nextPrice,
-        subtotal: Math.round(nextCant * nextPrice),
+        subtotal: nextSub,
+        impuesto_valor: nextImp,
         ...(notasComanda !== undefined ? { notas_comanda: notasComanda } : {}),
       };
     });

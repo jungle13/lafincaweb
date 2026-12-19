@@ -4,6 +4,7 @@ import {
   appendOptimisticItemToOrder,
   appendOrConsolidateOptimisticItem,
   cancelOptimisticUncommandedOrder,
+  consolidateUpdatedGroupItemInOrder,
   createOptimisticOrderBase,
   generatePosUuid,
   markOptimisticOrderCommanded,
@@ -504,6 +505,11 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       };
 
       let consolidatedTarget: PosOrdenItem | null = null;
+      const hasCompoundComponents =
+        Array.isArray(extraOpts?.componentes_compuesto) && extraOpts.componentes_compuesto.length > 0;
+      const shouldConsolidate = hasCompoundComponents
+        ? Boolean(extraOpts?.consolidate)
+        : extraOpts?.consolidate !== false;
 
       if (!targetOrdenId) {
         const tempOrdId = `opt-ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -530,7 +536,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       } else {
         const existingId = targetOrdenId;
         const currentOrder = latestOrdenesRef.current.find((o) => o.id === existingId);
-        if (extraOpts?.consolidate && currentOrder) {
+        if (shouldConsolidate && currentOrder) {
           const resCons = appendOrConsolidateOptimisticItem(latestOrdenesRef.current, existingId, itemBase);
           if (resCons.consolidated) {
             consolidatedTarget = resCons.item;
@@ -657,11 +663,11 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     (
       generatedItems: ComposerGeneratedItemPayload[],
       opts?: { consolidateIfComplete?: boolean }
-    ) => {
-      if (generatedItems.length === 0) return;
+    ): string[] => {
+      if (generatedItems.length === 0) return [];
       if (isForeignComanderoOrder) {
         notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre}.`);
-        return;
+        return [];
       }
 
       let targetOrdenId = activeOrdenIdSyncRef.current || ordenActiva?.id || null;
@@ -829,6 +835,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           await fetchPosState('live');
         }
       });
+
+      return prepared.map((p) => p.tempId);
     },
     [
       activeOrdenIdSyncRef,
@@ -870,23 +878,68 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       );
       const localItemId = localMatch?.id || explicitItemId || '';
 
-      setOrdenes((prev) =>
-        updateOptimisticGroupItemInOrder(prev, targetOrdenId, localItemId, {
-          group_instance_id: payload.group_instance_id,
-          producto_id: safeProdId,
-          codigo_producto: payload.codigo_producto,
-          nombre_producto: payload.nombre_producto,
-          cantidad: payload.cantidad,
-          precio_unitario: payload.precio_unitario,
-          tarifa_impuesto: payload.tarifa_impuesto,
-          notas_comanda: payload.notas_comanda,
-          componentes_compuesto: payload.componentes_compuesto,
-        })
+      const patchObj = {
+        group_instance_id: payload.group_instance_id,
+        producto_id: safeProdId,
+        codigo_producto: payload.codigo_producto,
+        nombre_producto: payload.nombre_producto,
+        cantidad: payload.cantidad,
+        precio_unitario: payload.precio_unitario,
+        tarifa_impuesto: payload.tarifa_impuesto,
+        notas_comanda: payload.notas_comanda,
+        componentes_compuesto: payload.componentes_compuesto,
+      };
+
+      const previewUpdated = updateOptimisticGroupItemInOrder(
+        latestOrdenesRef.current,
+        targetOrdenId,
+        localItemId,
+        patchObj
       );
+      const consPreview = consolidateUpdatedGroupItemInOrder(
+        previewUpdated,
+        targetOrdenId,
+        localItemId,
+        payload.group_instance_id
+      );
+
+      setOrdenes((prev) => {
+        const updated = updateOptimisticGroupItemInOrder(prev, targetOrdenId, localItemId, patchObj);
+        return consolidateUpdatedGroupItemInOrder(
+          updated,
+          targetOrdenId,
+          localItemId,
+          payload.group_instance_id
+        ).ordenes;
+      });
+
+      if (consPreview.consolidatedIntoItem) {
+        setSelectedItemId(consPreview.consolidatedIntoItem.id);
+      }
 
       enqueueOrderMutation(targetOrdenId, async () => {
         try {
           const resolvedOrdenId = optimisticOrderIdMapRef.current[targetOrdenId] || targetOrdenId;
+          if (consPreview.consolidatedIntoItem && consPreview.removedItemId) {
+            const targetItem = consPreview.consolidatedIntoItem;
+            const resolvedTargetId =
+              optimisticItemIdMapRef.current[targetItem.id] || targetItem.id;
+            const resolvedRemovedId =
+              optimisticItemIdMapRef.current[consPreview.removedItemId] || consPreview.removedItemId;
+            await executePosAction('ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
+              orden_id: resolvedOrdenId,
+              item_id: resolvedTargetId,
+              cantidad: targetItem.cantidad,
+              precio_unitario: targetItem.precio_unitario,
+              notas_comanda: targetItem.notas_comanda ?? null,
+            });
+            await executePosAction('ANULAR_ITEM_ORDEN', {
+              orden_id: resolvedOrdenId,
+              item_id: resolvedRemovedId,
+            });
+            return;
+          }
+
           const liveOrder = latestOrdenesRef.current.find(
             (o) => o.id === resolvedOrdenId || o.id === targetOrdenId
           );
@@ -1338,7 +1391,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         handleAnularItem(item);
         return;
       }
-      if (delta > 0) {
+      if (delta > 0 && item.estado_comanda !== 'PENDIENTE') {
         await handleAgregarProducto(
           {
             id: item.producto_id || '',
@@ -1347,8 +1400,14 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
             categoria: item.categoria,
             precio_total: item.precio_unitario,
             precio_neto: item.precio_unitario,
+            tarifa_impoconsumo: item.tarifa_impuesto,
           },
-          delta
+          delta,
+          {
+            notas_comanda: item.notas_comanda || null,
+            componentes_compuesto: item.componentes_compuesto || undefined,
+            consolidate: true,
+          }
         );
         return;
       }
