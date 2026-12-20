@@ -183,7 +183,7 @@ describe('WP-06 — Notas por ítem y nota general del ticket', () => {
       { ...baseTicket, notaGeneral: longNote },
       { ...DEFAULT_ELIANA_POS_CONFIG, anchoTicketMm: 58 }
     );
-    expect(ticket58).toContain('NOTA TICKET:');
+    expect(ticket58).toContain('NOTA:');
     for (const line of ticket58.split('\n')) {
       expect(line.length).toBeLessThanOrEqual(32);
     }
@@ -192,7 +192,7 @@ describe('WP-06 — Notas por ítem y nota general del ticket', () => {
       { ...baseTicket, notaGeneral: longNote },
       { ...DEFAULT_ELIANA_POS_CONFIG, anchoTicketMm: 80 }
     );
-    expect(ticket80).toContain('NOTA TICKET:');
+    expect(ticket80).toContain('NOTA:');
     for (const line of ticket80.split('\n')) {
       expect(line.length).toBeLessThanOrEqual(42);
     }
@@ -201,6 +201,6 @@ describe('WP-06 — Notas por ítem y nota general del ticket', () => {
       { ...baseTicket, notaGeneral: '   ' },
       { ...DEFAULT_ELIANA_POS_CONFIG, anchoTicketMm: 58 }
     );
-    expect(ticketEmpty).not.toContain('NOTA TICKET:');
+    expect(ticketEmpty).not.toContain('NOTA:');
   });
 });

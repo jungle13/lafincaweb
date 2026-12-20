@@ -29,6 +29,7 @@ import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatOrdenMesasLabel, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
 import { enqueueThermalPrintJob, type ThermalTicketData } from '@/lib/posHardwareBridge';
+import { loadElianaPosConfig } from '@/lib/posConfig';
 import {
   shouldTriggerPrincipioModal,
   formatMenuDiaNote,
@@ -1382,7 +1383,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         if (reenviarComanda) {
           await safePrintTicket(
             {
-              titulo: 'CANCELACION EN COCINA',
+              titulo: 'ANULACIÓN DE COMANDA',
               subtitulo: 'NO PREPARAR / ITEM DEVUELTO',
               consecutivo: ordenActiva.consecutivo,
               fecha: new Date().toLocaleString('es-CO'),
@@ -1641,10 +1642,14 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         focusCapture();
         notify('ok', `Comanda enviada (${pendientes.length} ítems).`);
 
+        const hasBar = pendientes.some((x) => x.estacion_comanda === 'BEBIDAS_BAR');
+        const hasCocina = pendientes.some((x) => x.estacion_comanda !== 'BEBIDAS_BAR');
+        const comandaTitulo = hasBar && hasCocina ? 'COMANDA' : hasBar ? 'COMANDA BARRA' : 'COMANDA COCINA';
+
         enqueueThermalPrintJob(`Comanda ${snapshotOrden.consecutivo}`, () =>
           safePrintTicket(
             {
-              titulo: 'COMANDA COCINA',
+              titulo: comandaTitulo,
               consecutivo: snapshotOrden.consecutivo,
               fecha: new Date().toLocaleString('es-CO'),
               caja: cajaNombre,
@@ -1694,10 +1699,15 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         setShowReenviarComandaModal(false);
         focusCapture();
         notify('ok', `Comanda reenviada a cocina (${itemsActivos.length} ítems).`);
+        const hasBarResend = allComandables.some((x) => x.estacion_comanda === 'BEBIDAS_BAR');
+        const hasCocinaResend = allComandables.some((x) => x.estacion_comanda !== 'BEBIDAS_BAR');
+        const resendTitulo =
+          hasBarResend && hasCocinaResend ? 'COMANDA' : hasBarResend ? 'COMANDA BARRA' : 'COMANDA COCINA';
         enqueueThermalPrintJob(`Reenvío ${snapshotOrden.consecutivo}`, () =>
           safePrintTicket(
             {
-              titulo: 'REENVÍO COMANDA COCINA',
+              titulo: resendTitulo,
+              subtitulo: '*** REENVÍO ***',
               consecutivo: snapshotOrden.consecutivo,
               fecha: new Date().toLocaleString('es-CO'),
               caja: cajaNombre,
@@ -1787,7 +1797,6 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       safePrintTicket(
         {
           titulo: 'PRECUENTA',
-          subtitulo: 'Documento informativo - No es factura',
           consecutivo: snapshotOrden.consecutivo,
           fecha: new Date().toLocaleString('es-CO'),
           caja: cajaNombre,
@@ -1927,7 +1936,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       });
       const roundedCash = roundToColombianCash50(disc.totalFinal).rounded;
       const ticketData: ThermalTicketData = {
-        titulo: 'COMPROBANTE DOMICILIO',
+        titulo: 'ORDEN DE DESPACHO',
         subtitulo: '*** COBRO CONTRAENTREGA (PENDIENTE EN CAJA) ***',
         consecutivo: ordenTarget.consecutivo,
         fecha: new Date().toLocaleString('es-CO'),
@@ -2092,8 +2101,12 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         const returnedOrden = res?.orden as PosOrden | undefined;
         const finalConsecutivo = returnedOrden?.consecutivo || ordenActiva.consecutivo;
 
+        const posCfg = loadElianaPosConfig();
+        const docPagoTitulo = posCfg.facturacionElectronicaDianActiva
+          ? 'DOCUMENTO EQUIVALENTE ELECTRÓNICO POS'
+          : 'COMPROBANTE DE PAGO';
         const ticketData: ThermalTicketData = {
-          titulo: isConsumo ? 'VALE DE CONSUMO INTERNO' : 'FACTURA DE VENTA POS',
+          titulo: isConsumo ? 'VALE DE CONSUMO INTERNO' : docPagoTitulo,
           subtitulo: isConsumo ? `SIN COBRO EN CAJA (${payload.area_consumo})` : undefined,
           consecutivo: finalConsecutivo,
           fecha: new Date().toLocaleString('es-CO'),

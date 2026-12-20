@@ -130,7 +130,7 @@ describe('WP-09 Servicio Voluntario (Propina 0% / 10% / Manual)', () => {
     expect(conPropina.propina0).toBe(3000);
   });
 
-  it('formatea PRECUENTA/PREFACTURA en 58mm y 80mm con sugerido 10% solo en SALON_MESA', () => {
+  it('formatea PRECUENTA en 58mm y 80mm con sugerido 10% solo en SALON_MESA', () => {
     const ticketBase = {
       titulo: 'PRECUENTA',
       consecutivo: 'ORD-100',
@@ -158,7 +158,7 @@ describe('WP-09 Servicio Voluntario (Propina 0% / 10% / Manual)', () => {
     }
 
     const salon80 = formatThermalTicket(
-      { ...ticketBase, titulo: 'PREFACTURA', canal: 'SALON_MESA' },
+      { ...ticketBase, titulo: 'PRECUENTA', canal: 'SALON_MESA' },
       baseConfig({ anchoTicketMm: 80, habilitaPropinas: true, porcentajePropinaSugerida: 10 })
     );
     expect(salon80).toContain('TOTAL CONSUMO:');
@@ -189,10 +189,10 @@ describe('WP-09 Servicio Voluntario (Propina 0% / 10% / Manual)', () => {
     expect(deshabilitada).not.toContain('SERV. VOLUNTARIO SUG.');
   });
 
-  it('imprime SERVICIO VOLUNTARIO (0%) en FACTURA separado de BASE CONSUMO 8% e IMPOCONSUMO 8%', () => {
+  it('imprime SERVICIO VOLUNTARIO (0%) en COMPROBANTE DE PAGO separado de BASE CONSUMO 8% e IMPOCONSUMO 8%', () => {
     const facturaSin = formatThermalTicket(
       {
-        titulo: 'FACTURA DE VENTA POS',
+        titulo: 'COMPROBANTE DE PAGO',
         consecutivo: 'FAC-200',
         fecha: '2026-12-18 22:10',
         caja: 'Caja 1',
@@ -209,7 +209,7 @@ describe('WP-09 Servicio Voluntario (Propina 0% / 10% / Manual)', () => {
     );
     const facturaCon = formatThermalTicket(
       {
-        titulo: 'FACTURA DE VENTA POS',
+        titulo: 'COMPROBANTE DE PAGO',
         consecutivo: 'FAC-201',
         fecha: '2026-12-18 22:12',
         caja: 'Caja 1',

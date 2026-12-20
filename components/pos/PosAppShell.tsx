@@ -1924,10 +1924,17 @@ export default function PosAppShell({
     if (!lastPayment.ticketData) {
       return notify('err', 'Aún no hay un ticket reciente en esta caja.');
     }
+    const docPagoTitulo = posConfig.facturacionElectronicaDianActiva
+      ? 'DOCUMENTO EQUIVALENTE ELECTRÓNICO POS'
+      : 'COMPROBANTE DE PAGO';
     await safePrintTicket(
       {
         ...lastPayment.ticketData,
-        subtitulo: `COPIA DE TICKET (${lastPayment.consecutivo})`,
+        titulo:
+          lastPayment.ticketData.titulo === 'VALE DE CONSUMO INTERNO'
+            ? lastPayment.ticketData.titulo
+            : docPagoTitulo,
+        subtitulo: 'COPIA',
       },
       'CAJA',
       { allowDuplicate: true }
@@ -5860,9 +5867,12 @@ export default function PosAppShell({
               return;
             }
             notify('ok', 'Comanda enviada a cocina. Presiona ENTER para confirmar el pago.');
+            const hasBar = comandadosFiltrados.some((x) => x.estacion_comanda === 'BEBIDAS_BAR');
+            const hasCocina = comandadosFiltrados.some((x) => x.estacion_comanda !== 'BEBIDAS_BAR');
+            const comandaTitulo = hasBar && hasCocina ? 'COMANDA' : hasBar ? 'COMANDA BARRA' : 'COMANDA COCINA';
             void safePrintTicket(
               {
-                titulo: 'COMANDA COCINA',
+                titulo: comandaTitulo,
                 subtitulo: notaCocina ? `NOTA: ${notaCocina}` : undefined,
                 consecutivo: ordenActiva.consecutivo,
                 fecha: new Date().toLocaleString('es-CO'),
@@ -5993,8 +6003,12 @@ export default function PosAppShell({
             const anuladoPor =
               orden.items?.find((it) => it.anulado_por)?.anulado_por ||
               orden.cajero_nombre;
+            const docPagoTitulo = posConfig.facturacionElectronicaDianActiva
+              ? 'DOCUMENTO EQUIVALENTE ELECTRÓNICO POS'
+              : 'COMPROBANTE DE PAGO';
             await safePrintTicket({
-              titulo: isAnulada ? 'TICKET CANCELADO' : 'COPIA DE FACTURA POS',
+              titulo: isAnulada ? 'TICKET CANCELADO' : docPagoTitulo,
+              subtitulo: isAnulada ? undefined : 'COPIA',
               esAnulado: isAnulada,
               motivoAnulacion: isAnulada ? (orden.cancelado_motivo || orden.observaciones || 'Ticket anulado') : null,
               anuladoPor: isAnulada ? anuladoPor : null,

@@ -1413,11 +1413,14 @@ export default function ComanderoMobileApp() {
 
     if (itemsToPrint.length > 0) {
       const groupedComanda = sortAndGroupMenuDelDiaItems(itemsToPrint);
+      const hasBar = itemsToPrint.some((x) => x.estacion_comanda === 'BEBIDAS_BAR');
+      const hasCocina = itemsToPrint.some((x) => x.estacion_comanda !== 'BEBIDAS_BAR');
+      const comandaTitulo = hasBar && hasCocina ? 'COMANDA' : hasBar ? 'COMANDA BARRA' : 'COMANDA COCINA';
       const ticket = formatThermalTicket({
-        titulo: isResend ? 'REENVÍO COMANDA COCINA' : 'COMANDA COCINA',
-        subtitulo: snapshotOrden.mesa_numero
-          ? `MESA ${snapshotOrden.mesa_numero}`
-          : snapshotOrden.consecutivo,
+        titulo: comandaTitulo,
+        subtitulo: isResend
+          ? '*** REENVÍO ***'
+          : undefined,
         consecutivo: snapshotOrden.consecutivo,
         fecha: new Date().toLocaleString('es-CO'),
         caja: lanConfig.boundCajaNombre || 'Comandero Móvil',
@@ -1531,8 +1534,7 @@ export default function ComanderoMobileApp() {
       });
       precuentaPrinterAddr = resolvedPrinter.direccion || '';
       precuentaTicketText = formatThermalTicket({
-        titulo: 'PREFACTURA',
-        subtitulo: 'Documento informativo - No es factura',
+        titulo: 'PRECUENTA',
         consecutivo: snapshotOrden.consecutivo,
         fecha: new Date().toLocaleString('es-CO'),
         caja: lanConfig.boundCajaNombre || 'Comandero Móvil',

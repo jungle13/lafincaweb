@@ -153,10 +153,47 @@ export function formatThermalTicket(
   const upTitle = (ticket.titulo || '').toUpperCase();
   const isComanda =
     upTitle.includes('COMANDA') ||
+    upTitle.includes('ANULACIÓN DE COMANDA') ||
+    upTitle.includes('ANULACION DE COMANDA') ||
     upTitle.includes('CANCELACION') ||
+    upTitle.includes('CANCELACIÓN') ||
     upTitle.includes('COCINA') ||
     upTitle.includes('BAR') ||
     upTitle.includes('PARRILLA');
+
+  const cleanNotaGeneral = String(ticket.notaGeneral ?? '')
+    .replace(/\[REF-OFFLINE:[^\]]*\]/gi, '')
+    .replace(/\r\n/g, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (isComanda) {
+    const canalCorto =
+      ticket.canal === 'SALON_MESA'
+        ? `MESA ${ticket.mesaNumero || ''}`.trim()
+        : ticket.canal === 'DOMICILIO'
+          ? 'DOMICILIO'
+          : 'MOSTRADOR';
+    const horaMatch = String(ticket.fecha || '').match(/(\d{1,2}:\d{2})/);
+    const horaCorta = horaMatch ? horaMatch[1] : String(ticket.fecha || '').trim();
+    const lines: string[] = [
+      ...centerWrapped(upTitle, cols),
+      ...(ticket.subtitulo ? centerWrapped(ticket.subtitulo, cols) : []),
+      line,
+      ...kvRow(canalCorto, ticket.consecutivo, cols),
+      ...wrapWords(`Mesero: ${ticket.mesero || ticket.cajero} | Hora: ${horaCorta}`, cols),
+    ];
+    if (cleanNotaGeneral) {
+      lines.push(line);
+      lines.push(...wrapWords(`NOTA: ${cleanNotaGeneral}`, cols));
+    }
+    lines.push(line);
+    lines.push('CANT / PRODUCTO');
+    lines.push(line);
+    lines.push(...formatThermalItemsBlock58(ticket.items, cols, { isComanda: true }));
+    return enforceCols(lines, cols);
+  }
 
   const lines: string[] = [
     ...buildOfficialThermalHeader(cfg, cols),
@@ -200,10 +237,6 @@ export function formatThermalTicket(
   if (ticket.domiciliarioNombre) {
     lines.push(...wrapWords(`Domicil.: ${ticket.domiciliarioNombre}`, cols));
   }
-  const cleanNotaGeneral = String(ticket.notaGeneral ?? '')
-    .replace(/\r\n/g, ' ')
-    .replace(/[\r\n]+/g, ' ')
-    .trim();
   if (cleanNotaGeneral) {
     lines.push(line);
     lines.push(...wrapWords(`NOTA TICKET: ${cleanNotaGeneral}`, cols));
@@ -211,23 +244,38 @@ export function formatThermalTicket(
 
   lines.push(line);
   lines.push(
-    isComanda
-      ? 'CANT / PRODUCTO'
-      : cols <= 32
-        ? 'CANT PRODUCTO              TOTAL'
-        : 'CANT  DESCRIPCION                  TOTAL'
+    cols <= 32
+      ? 'CANT PRODUCTO              TOTAL'
+      : 'CANT  DESCRIPCION                  TOTAL'
   );
   lines.push(line);
 
-  lines.push(...formatThermalItemsBlock58(ticket.items, cols, { isComanda }));
+  lines.push(...formatThermalItemsBlock58(ticket.items, cols, { isComanda: false }));
 
-  if (!isComanda || ticket.total > 0) {
-    const isCorte =
-      Boolean(ticket.isCorteCaja) ||
-      upTitle.includes('CORTE') ||
-      upTitle.includes('CIERRE');
-    const isConsumoInt = upTitle.includes('CONSUMO INTERNO');
+  const isCorte =
+    Boolean(ticket.isCorteCaja) ||
+    upTitle.includes('CORTE') ||
+    upTitle.includes('CIERRE');
+  const isConsumoInt = upTitle.includes('CONSUMO INTERNO');
+  const isPrecuenta =
+    upTitle.includes('PRECUENTA') ||
+    upTitle.includes('PREFACTURA') ||
+    upTitle.includes('PRE-CUENTA');
+  const isOrdenDespacho =
+    upTitle.includes('ORDEN DE DESPACHO') ||
+    upTitle.includes('COMPROBANTE DOMICILIO');
+  const isComprobantePago =
+    !isCorte &&
+    !isConsumoInt &&
+    !isPrecuenta &&
+    !isOrdenDespacho &&
+    !ticket.esAnulado &&
+    (upTitle.includes('COMPROBANTE DE PAGO') ||
+      upTitle.includes('DOCUMENTO EQUIVALENTE') ||
+      upTitle.includes('FACTURA DE VENTA') ||
+      upTitle.includes('COPIA DE FACTURA'));
 
+  if (!isComanda) {
     lines.push(line);
     if (isCorte) {
       lines.push(...kvRow('VENTA TURNO:', `$${Math.round(ticket.subtotal).toLocaleString('es-CO')}`, cols));
@@ -289,10 +337,6 @@ export function formatThermalTicket(
           lines.push(...kvRow('EXCLUIDO 0%:', `$${Math.round(fiscal.excluido0).toLocaleString('es-CO')}`, cols));
         }
       }
-      const isPrecuenta =
-        upTitle.includes('PRECUENTA') ||
-        upTitle.includes('PREFACTURA') ||
-        upTitle.includes('PRE-CUENTA');
       if (ticket.propina && ticket.propina > 0 && !ticket.esAnulado) {
         lines.push(
           ...kvRow(
@@ -328,8 +372,9 @@ export function formatThermalTicket(
             cols
           )
         );
+        lines.push(...kvRow('TOTAL A PAGAR:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
       } else {
-        lines.push(...kvRow('TOTAL:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
+        lines.push(...kvRow('TOTAL A PAGAR:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
       }
     }
 
@@ -363,7 +408,30 @@ export function formatThermalTicket(
   }
 
   lines.push(line);
-  lines.push(...centerWrapped(ticket.footer || cfg.mensajePieTicket || '¡Gracias por su compra!', cols));
+  if (isPrecuenta && !ticket.esAnulado && cfg.habilitaPropinas !== false) {
+    lines.push(
+      ...centerWrapped(
+        '¿Te gustó nuestro sabor y servicio? Puedes Sumar una Propina Voluntaria',
+        cols
+      )
+    );
+    lines.push(line);
+  } else if (isComprobantePago) {
+    lines.push(
+      ...centerWrapped(
+        '¡Gracias por elegirnos! Recuerda que la propina es voluntaria y reconoce el trabajo de nuestro equipo.',
+        cols
+      )
+    );
+    lines.push(line);
+  }
+
+  const pieLegal = isPrecuenta
+    ? 'Detalle de consumo - No válido como factura'
+    : isComprobantePago
+      ? 'Documento interno de control - No equivale a factura electrónica'
+      : ticket.footer || cfg.mensajePieTicket || '¡Gracias por su compra!';
+  lines.push(...centerWrapped(pieLegal, cols));
   return enforceCols(lines, cols);
 }
 

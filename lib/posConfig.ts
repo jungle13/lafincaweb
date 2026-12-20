@@ -51,6 +51,7 @@ export interface ElianaPosConfig {
   habilitaPesajeAutomatico: boolean;
   nombreImpuesto: string;
   porcentajeImpuesto: number;
+  facturacionElectronicaDianActiva?: boolean;
   zonasMesas: string[];
 
   // 3. Red Local Multi-Caja (LAN) y Servidor Cloud
@@ -109,6 +110,7 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
   habilitaPesajeAutomatico: false,
   nombreImpuesto: 'Impoconsumo',
   porcentajeImpuesto: 8,
+  facturacionElectronicaDianActiva: false,
   zonasMesas: [],
 
   rolTerminal: 'PRINCIPAL',

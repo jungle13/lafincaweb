@@ -237,9 +237,13 @@ export function formatThermalItemsBlock58(
     const selections = getStructuredSelections(it.componentesCompuesto);
     for (const sel of selections) {
       const recargo = Math.max(0, Math.round(Number(sel.precio_adicional ?? 0)));
+      const rawOpcion = String(sel.opcion || '');
+      const cleanOpcion = isComanda
+        ? rawOpcion.replace(/\s*\(\s*\+\s*\$[\d.,]+\s*\)/g, '').trim()
+        : rawOpcion;
       const recargoSuffix =
         !isComanda && recargo > 0 ? ` (+$${recargo.toLocaleString('es-CO')})` : '';
-      lines.push(...wrapWords(`+ ${sel.grupo}: ${sel.opcion}${recargoSuffix}`, cols, '  '));
+      lines.push(...wrapWords(`+ ${sel.grupo}: ${cleanOpcion}${recargoSuffix}`, cols, '  '));
     }
 
     if (it.devuelto) {
@@ -261,9 +265,7 @@ export function formatThermalItemsBlock58(
   ) => {
     const displaySub = it.devuelto ? 0 : Math.round(Number(it.subtotal || 0));
     const totalStr = `$${displaySub.toLocaleString('es-CO')}`;
-    const hidePrices = isUnifiedGroup
-      ? isComanda || displaySub === 0
-      : (isComanda && displaySub === 0) || (isMenuDia && displaySub === 0);
+    const hidePrices = isComanda || ((isUnifiedGroup || isMenuDia) && displaySub === 0);
     const cleanName = String(it.nombre || '').replace(/^Menú del Día · /, '');
     const displayName = isMenuChild ? `+ ${cleanName}` : cleanName;
 
