@@ -1351,24 +1351,34 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
 
   const handleConfirmCancelCommanded = useCallback(
     async ({
+      motivoCodigo,
       motivo,
       supervisorPin,
       reenviarComanda,
+      modoAutorizacion = 'PIN_SUPERVISOR',
     }: {
+      motivoCodigo?: string;
       motivo: string;
       supervisorPin: string;
       reenviarComanda: boolean;
+      modoAutorizacion?: 'CAJA_CON_AUDITORIA' | 'PIN_SUPERVISOR';
     }) => {
       if (!ordenActiva || !cancelCommandedTarget) return;
       const cleanMotivo = motivo.trim();
       const cleanPin = supervisorPin.trim();
-      if (!cleanMotivo || !cleanPin) {
-        setCancelCommandedError('Motivo y PIN de supervisor son obligatorios para anular ítems comandados.');
+      const isAuditMode = modoAutorizacion === 'CAJA_CON_AUDITORIA';
+      if (!cleanMotivo || (!isAuditMode && !cleanPin)) {
+        setCancelCommandedError(
+          isAuditMode
+            ? 'Selecciona un motivo tipificado obligatorio para anular ítems comandados.'
+            : 'Motivo y PIN de supervisor son obligatorios para anular ítems comandados.'
+        );
         return;
       }
 
       const targetItem = cancelCommandedTarget;
       const targetOrdenId = optimisticOrderIdMapRef.current[ordenActiva.id] || ordenActiva.id;
+      const shouldPrint = isAuditMode || reenviarComanda;
       setCancelCommandedError(null);
       setBusyAction(true);
       try {
@@ -1376,11 +1386,13 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           item_id: optimisticItemIdMapRef.current[targetItem.id] || targetItem.id,
           orden_id: targetOrdenId,
           motivo: cleanMotivo,
-          supervisor_pin: cleanPin,
+          ...(motivoCodigo ? { motivo_codigo: motivoCodigo } : {}),
+          modo_autorizacion: modoAutorizacion,
+          ...(cleanPin ? { supervisor_pin: cleanPin } : {}),
           usuario: cajeroNombre,
         });
 
-        if (reenviarComanda) {
+        if (shouldPrint) {
           await safePrintTicket(
             {
               titulo: 'ANULACIÓN DE COMANDA',
@@ -1500,11 +1512,18 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     ]
   );
 
-  const handleConfirmarCancelarTicket = useCallback(async () => {
+  const handleConfirmarCancelarTicket = useCallback(async (cancelParams?: {
+    motivoCodigo?: string;
+    motivo?: string;
+    supervisorPin?: string;
+    reenviarComanda?: boolean;
+    modoAutorizacion?: 'CAJA_CON_AUDITORIA' | 'PIN_SUPERVISOR';
+  }) => {
     if (!ordenActiva) return;
-    const hasCommanded = (ordenActiva.items || []).some(
+    const commandedItems = (ordenActiva.items || []).filter(
       (i) => i.estado_comanda !== 'PENDIENTE' && i.estado_comanda !== 'ANULADO'
     );
+    const hasCommanded = commandedItems.length > 0;
     const targetOrden = ordenActiva;
     const targetId = optimisticOrderIdMapRef.current[targetOrden.id] || targetOrden.id;
 
@@ -1534,13 +1553,51 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       return;
     }
 
+    const cleanMotivo = String(cancelParams?.motivo || 'Ticket cancelado en caja').trim();
+    const isAuditMode = cancelParams?.modoAutorizacion === 'CAJA_CON_AUDITORIA';
+    const cleanPin = String(cancelParams?.supervisorPin || '').trim();
+    const shouldPrint = isAuditMode || Boolean(cancelParams?.reenviarComanda);
+
+    setCancelCommandedError(null);
     setBusyAction(true);
     try {
       await orderMutationChainRef.current;
       const res = await executePosAction('ANULAR_ORDEN_COMPLETA', {
         orden_id: targetId,
-        motivo: 'Ticket cancelado en caja',
+        motivo: cleanMotivo,
+        ...(cancelParams?.motivoCodigo ? { motivo_codigo: cancelParams.motivoCodigo } : {}),
+        ...(cancelParams?.modoAutorizacion ? { modo_autorizacion: cancelParams.modoAutorizacion } : {}),
+        ...(cleanPin ? { supervisor_pin: cleanPin } : {}),
+        usuario: cajeroNombre,
       });
+
+      if (shouldPrint) {
+        await safePrintTicket(
+          {
+            titulo: 'ANULACIÓN DE COMANDA',
+            subtitulo: 'TICKET COMPLETO ANULADO',
+            consecutivo: targetOrden.consecutivo,
+            fecha: new Date().toLocaleString('es-CO'),
+            caja: cajaNombre,
+            cajero: cajeroNombre,
+            mesero: targetOrden.mesero_nombre || cajeroNombre,
+            canal: targetOrden.canal_venta,
+            mesaNumero: targetOrden.mesa_numero,
+            clienteNombre: targetOrden.cliente_nombre,
+            items: commandedItems.map((it) => ({
+              nombre: `CANCELADO: ${it.nombre_producto}`,
+              cantidad: it.cantidad,
+              precioUnitario: 0,
+              subtotal: 0,
+              notas: `Motivo: ${cleanMotivo}`,
+            })),
+            subtotal: 0,
+            total: 0,
+          },
+          'COCINA'
+        );
+      }
+
       if (res?.lan || res?.offline) {
         setOrdenes((prev) =>
           prev.map((o) =>
@@ -1564,7 +1621,9 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       focusCapture();
       notify('ok', `Ticket ${getOrdenTabLabel(targetOrden)} cancelado.`);
     } catch (e: unknown) {
-      notify('err', e instanceof Error ? e.message : 'Error cancelando ticket');
+      const msg = e instanceof Error ? e.message : 'Error cancelando ticket';
+      setCancelCommandedError(msg);
+      notify('err', msg);
     } finally {
       setMandatoryWaitLabel(null);
       setBusyAction(false);

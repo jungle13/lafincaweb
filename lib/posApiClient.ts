@@ -3,6 +3,12 @@
 import { isTauriDesktop } from '@/lib/posHardwareBridge';
 import { sha256HexSafe } from '@/lib/sha256Pure';
 import { SUPER_ADMIN_USERNAMES, type CargoPermissions } from '@/lib/rbacPermissions';
+import {
+  canCancelCommandedWithAudit,
+  isValidMotivoCodigoAnulacion,
+  type PoliticaAnulacionComandados,
+  type RolTerminal,
+} from '@/lib/posConfig';
 
 export const DESKTOP_TOKEN_KEY = 'eliana_desktop_auth_token_v1';
 export const OFFLINE_SESSION_KEY = 'eliana_cached_session_v1';
@@ -237,7 +243,12 @@ export function requiresSupervisorPinOffline(
       estado_comanda?: string;
       notas_comanda?: string | null;
     }>;
-  }>
+  }>,
+  policyContext?: {
+    politicaAnulacionComandados?: PoliticaAnulacionComandados | string | null;
+    rolTerminal?: RolTerminal | string | null;
+    permitirAnulacionAuditoriaEnSecundaria?: boolean;
+  }
 ): boolean {
   if (
     action === 'DEVOLVER_ITEM_FACTURADO' ||
@@ -252,27 +263,57 @@ export function requiresSupervisorPinOffline(
     return up === 'COMANDADO' || up === 'ENTREGADO';
   };
 
-  if (action === 'ANULAR_ITEM_ORDEN') {
-    if (isCommandedState(payload.estado_comanda)) {
-      return true;
-    }
-    const targetItemId = String(payload.item_id || '').trim();
-    const targetOrdenId = String(payload.orden_id || '').trim();
-    if (!targetItemId || !Array.isArray(ordenes)) {
+  const isAuditBypassValid = (): boolean => {
+    const rol = String(policyContext?.rolTerminal ?? payload.rol_terminal ?? 'PRINCIPAL')
+      .trim()
+      .toUpperCase();
+    if (rol === 'COMANDERO') return false;
+    const allowedByPolicy = canCancelCommandedWithAudit({
+      politicaAnulacionComandados: policyContext?.politicaAnulacionComandados,
+      rolTerminal: rol,
+      permitirAnulacionAuditoriaEnSecundaria:
+        policyContext?.permitirAnulacionAuditoriaEnSecundaria,
+    });
+    if (!allowedByPolicy) return false;
+    const modoAuth = String(payload.modo_autorizacion || '').trim().toUpperCase();
+    if (modoAuth !== 'CAJA_CON_AUDITORIA') return false;
+    if (!isValidMotivoCodigoAnulacion(payload.motivo_codigo)) return false;
+    if (
+      String(payload.motivo_codigo).trim().toUpperCase() === 'OTRO' &&
+      !String(payload.motivo || '').trim()
+    ) {
       return false;
     }
-    const candidateOrders = targetOrdenId
-      ? ordenes.filter((o) => String(o.id || '').trim() === targetOrdenId)
-      : ordenes;
-    for (const ord of candidateOrders) {
-      if (!Array.isArray(ord.items)) continue;
-      for (const it of ord.items) {
-        if (String(it.id || '').trim() === targetItemId) {
-          return isCommandedState(it.estado_comanda);
+    return true;
+  };
+
+  if (action === 'ANULAR_ITEM_ORDEN') {
+    const checkCommanded = (): boolean => {
+      if (isCommandedState(payload.estado_comanda)) {
+        return true;
+      }
+      const targetItemId = String(payload.item_id || '').trim();
+      const targetOrdenId = String(payload.orden_id || '').trim();
+      if (!targetItemId || !Array.isArray(ordenes)) {
+        return false;
+      }
+      const candidateOrders = targetOrdenId
+        ? ordenes.filter((o) => String(o.id || '').trim() === targetOrdenId)
+        : ordenes;
+      for (const ord of candidateOrders) {
+        if (!Array.isArray(ord.items)) continue;
+        for (const it of ord.items) {
+          if (String(it.id || '').trim() === targetItemId) {
+            return isCommandedState(it.estado_comanda);
+          }
         }
       }
-    }
-    return false;
+      return false;
+    };
+    const isCmd = checkCommanded();
+    if (!isCmd) return false;
+    if (isAuditBypassValid()) return false;
+    return true;
   }
 
   if (action === 'ANULAR_ORDEN_COMPLETA') {
@@ -284,7 +325,10 @@ export function requiresSupervisorPinOffline(
     if (!ord || !Array.isArray(ord.items)) {
       return false;
     }
-    return ord.items.some((it) => isCommandedState(it.estado_comanda));
+    const hasCmd = ord.items.some((it) => isCommandedState(it.estado_comanda));
+    if (!hasCmd) return false;
+    if (isAuditBypassValid()) return false;
+    return true;
   }
 
   return false;

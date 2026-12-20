@@ -7,6 +7,7 @@ import { formatMoney } from '@/lib/formatters';
 import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import type { ElianaPosConfig } from '@/lib/posConfig';
+import { getMotivoLabelAnulacion } from '@/lib/posConfig';
 import { openCashDrawer, printThermalTicket } from '@/lib/posHardwareBridge';
 import { sortSesionesByActiveCaja } from '@/lib/posMultiTerminal';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
@@ -319,6 +320,27 @@ export default function PosCashCutView({
     [sesionesHoy, cajaNombre]
   );
 
+  const anulacionesPendientesRevision = useMemo(
+    () =>
+      eventosTurno.filter(
+        (ev) =>
+          ev.estado_revision === 'PENDIENTE_REVISION_ADMIN' ||
+          ((ev.tipo_alerta === 'ITEM_BORRADO_POST_COMANDA' ||
+            ev.tipo_alerta === 'ITEM_BORRADO_POST_PRECUENTA' ||
+            ev.tipo_alerta === 'ANULACION_ORDEN_COMPLETA') &&
+            ev.modo_autorizacion === 'CAJA_CON_AUDITORIA')
+      ),
+    [eventosTurno]
+  );
+  const totalAnulacionesPendientesValor = useMemo(
+    () =>
+      anulacionesPendientesRevision.reduce(
+        (sum, ev) => sum + Number(ev.valor_afectado || 0),
+        0
+      ),
+    [anulacionesPendientesRevision]
+  );
+
   const handleExportExcel = () => {
     const wb = XLSX.utils.book_new();
     const wsEfectivo = XLSX.utils.json_to_sheet(
@@ -339,8 +361,29 @@ export default function PosCashCutView({
       { Medio: 'TOTAL VENDIDO TURNO', Valor: totalVendidoTurno },
       { Medio: 'Propinas Recaudadas', Valor: resumenDia.totalPropinas },
       { Medio: 'Consumos Internos ($0 Caja)', Valor: totalConsumosValorizados },
+      {
+        Medio: `Anulaciones Pend. Revisión (${anulacionesPendientesRevision.length})`,
+        Valor: totalAnulacionesPendientesValor,
+      },
     ]);
     XLSX.utils.book_append_sheet(wb, wsMedios, 'Medios de Pago');
+
+    if (anulacionesPendientesRevision.length > 0) {
+      const wsAnul = XLSX.utils.json_to_sheet(
+        anulacionesPendientesRevision.map((ev) => ({
+          Hora: ev.hora || formatColombiaTime(ev.created_at),
+          Consecutivo: ev.orden_consecutivo || '—',
+          Mesa: ev.mesa_numero ?? '—',
+          Cajero: ev.usuario_cajero || '—',
+          Insumos: ev.items_anulados || ev.descripcion,
+          ValorAfectado: Number(ev.valor_afectado || 0),
+          MotivoCodigo: ev.motivo_codigo || '—',
+          Motivo: ev.motivo || (ev.motivo_codigo ? getMotivoLabelAnulacion(ev.motivo_codigo) : ev.descripcion),
+          EstadoRevision: ev.estado_revision || 'PENDIENTE_REVISION_ADMIN',
+        }))
+      );
+      XLSX.utils.book_append_sheet(wb, wsAnul, 'Anulaciones Comanda');
+    }
 
     const wsDeptos = XLSX.utils.json_to_sheet(
       corteDepartamentos.map((d) => ({
@@ -403,7 +446,7 @@ export default function PosCashCutView({
       total: efectivoEsperado,
       isCorteCaja: true,
       resumenImpoconsumo: fiscalCorte,
-      footer: `Total Vendido Turno: $${Math.round(totalVendidoTurno).toLocaleString('es-CO')} | Consumos: $${Math.round(totalConsumosValorizados).toLocaleString('es-CO')}`,
+      footer: `Total Vendido Turno: $${Math.round(totalVendidoTurno).toLocaleString('es-CO')} | Consumos: $${Math.round(totalConsumosValorizados).toLocaleString('es-CO')} | Anul. Pend. Rev.: ${anulacionesPendientesRevision.length} ($${Math.round(totalAnulacionesPendientesValor).toLocaleString('es-CO')})`,
     });
   };
 
@@ -976,6 +1019,43 @@ export default function PosCashCutView({
                   ))
                 )}
               </div>
+
+              {anulacionesPendientesRevision.length > 0 && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-amber-950 font-bold text-xs">
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>
+                        Anulaciones de Comanda del Turno (PENDIENTE_REVISION_ADMIN) — {anulacionesPendientesRevision.length}
+                      </span>
+                    </div>
+                    <span className="font-mono text-xs font-extrabold text-rose-700 tabular-nums">
+                      {formatMoney(totalAnulacionesPendientesValor)}
+                    </span>
+                  </div>
+                  <div className="max-h-48 overflow-y-auto space-y-1.5">
+                    {anulacionesPendientesRevision.map((ev) => (
+                      <div key={ev.id} className="p-2 rounded bg-white border border-amber-200 text-[11px] flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-zinc-900">
+                            {(ev.hora || formatColombiaTime(ev.created_at))} · {ev.orden_consecutivo || 'Ticket'}
+                            {ev.mesa_numero ? ` · Mesa ${ev.mesa_numero}` : ''} · {ev.usuario_cajero || 'Cajero'}
+                          </div>
+                          <div className="text-zinc-700 truncate">
+                            {ev.items_anulados || ev.descripcion}
+                          </div>
+                          <div className="text-amber-900 font-semibold">
+                            Motivo: {ev.motivo_codigo ? `${getMotivoLabelAnulacion(ev.motivo_codigo)} (${ev.motivo_codigo})` : (ev.motivo || 'Sin especificar')}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 font-mono font-bold text-rose-700 tabular-nums">
+                          {formatMoney(ev.valor_afectado || 0)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {eventosTurno.length > 0 && (
                 <div className="pt-2 border-t border-zinc-200">

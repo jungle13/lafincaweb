@@ -388,6 +388,7 @@ describe('usePosOrderMutations — Contratos Transaccionales', () => {
       item_id: 'it-cocina',
       orden_id: 'ord-mixta',
       motivo: 'Cliente cambió plato',
+      modo_autorizacion: 'PIN_SUPERVISOR',
       supervisor_pin: '9999',
       usuario: 'Admin',
     });

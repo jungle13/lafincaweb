@@ -26,6 +26,10 @@ struct LanServerHealth {
     store_path: String,
 }
 
+fn default_politica_anulacion_comandados() -> String {
+    "CAJA_CON_AUDITORIA".to_string()
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct LanNodeConfig {
     rol_terminal: String,
@@ -33,6 +37,10 @@ struct LanNodeConfig {
     lan_shared_key: String,
     default_printer_ip: String,
     establishment_node_id: String,
+    #[serde(default = "default_politica_anulacion_comandados")]
+    politica_anulacion_comandados: String,
+    #[serde(default)]
+    permitir_anulacion_auditoria_secundaria: bool,
 }
 
 impl Default for LanNodeConfig {
@@ -43,6 +51,8 @@ impl Default for LanNodeConfig {
             lan_shared_key: String::new(),
             default_printer_ip: "127.0.0.1:9100".to_string(),
             establishment_node_id: String::new(),
+            politica_anulacion_comandados: default_politica_anulacion_comandados(),
+            permitir_anulacion_auditoria_secundaria: false,
         }
     }
 }
@@ -80,6 +90,8 @@ fn configure_lan_node(
     lan_shared_key: Option<String>,
     default_printer_ip: Option<String>,
     establishment_node_id: Option<String>,
+    politica_anulacion_comandados: Option<String>,
+    permitir_anulacion_auditoria_secundaria: Option<bool>,
 ) {
     let snapshot = if let Ok(mut cfg) = state.node_config.lock() {
         let clean_rol = rol_terminal.trim().to_uppercase();
@@ -100,6 +112,17 @@ fn configure_lan_node(
         let clean_node = establishment_node_id.unwrap_or_default().trim().to_string();
         if !clean_node.is_empty() {
             cfg.establishment_node_id = clean_node;
+        }
+        if let Some(pol) = politica_anulacion_comandados {
+            let up = pol.trim().to_uppercase();
+            cfg.politica_anulacion_comandados = if up == "ESTRICTO_PIN" {
+                "ESTRICTO_PIN".to_string()
+            } else {
+                "CAJA_CON_AUDITORIA".to_string()
+            };
+        }
+        if let Some(allow_sec) = permitir_anulacion_auditoria_secundaria {
+            cfg.permitir_anulacion_auditoria_secundaria = allow_sec;
         }
         Some(cfg.clone())
     } else {
@@ -1214,11 +1237,41 @@ impl LanStore {
             let mut mesa_free: Option<i64> = None;
             let mut mesas_unidas_free: Vec<i64> = Vec::new();
             let mut consumo_interno_entry: Option<serde_json::Value> = None;
+            let mut anulacion_ord_evt: Option<(String, Option<i64>, String, f64)> = None;
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
                 if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
                     mesa_free = ord.get("mesa_numero").and_then(|n| n.as_i64());
                     if let Some(arr) = ord.get("mesas_unidas").and_then(|v| v.as_array()) {
                         mesas_unidas_free = arr.iter().filter_map(|x| x.as_i64()).collect();
+                    }
+                    if action == "ANULAR_ORDEN_COMPLETA" {
+                        let cmd_names: Vec<String> = ord
+                            .get("items")
+                            .and_then(|v| v.as_array())
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter(|it| {
+                                        let ec = it
+                                            .get("estado_comanda")
+                                            .and_then(|s| s.as_str())
+                                            .unwrap_or("PENDIENTE")
+                                            .to_uppercase();
+                                        ec == "COMANDADO" || ec == "ENTREGADO" || it.get("comandado_at").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+                                    })
+                                    .map(|it| {
+                                        let q = it.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                                        let n = it.get("nombre_producto").and_then(|v| v.as_str()).unwrap_or("Producto");
+                                        format!("{}x {}", q, n)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if !cmd_names.is_empty() {
+                            let cons = ord.get("consecutivo").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let total = ord.get("gran_total").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            anulacion_ord_evt = Some((cons, mesa_free, cmd_names.join(", "), total));
+                        }
                     }
                     if action == "FACTURAR_ORDEN" {
                         if let Some(items) = ord.get_mut("items").and_then(|v| v.as_array_mut()) {
@@ -1303,6 +1356,38 @@ impl LanStore {
             }
             if let Some(ci) = consumo_interno_entry {
                 Self::upsert_consumo_interno_hoy(root, ci);
+            }
+            if let Some((cons, mesa_num, items_str, valor)) = anulacion_ord_evt {
+                let ts_evt = raw_op.get("client_created_at").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let created_at = if ts_evt.is_empty() { iso_utc_from_ms(now_millis()) } else { ts_evt };
+                let hora = raw_op.get("hora").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let caja = raw_op.get("caja_nombre").and_then(|v| v.as_str()).unwrap_or("Caja").to_string();
+                let cajero = raw_op.get("usuario").or_else(|| raw_op.get("cajero_nombre")).and_then(|v| v.as_str()).unwrap_or("Cajero").to_string();
+                let modo_auth = raw_op.get("modo_autorizacion").and_then(|v| v.as_str()).unwrap_or("PIN_SUPERVISOR").to_string();
+                let motivo_cod = raw_op.get("motivo_codigo").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let motivo = raw_op.get("motivo").and_then(|v| v.as_str()).unwrap_or("Ticket cancelado en caja").to_string();
+                let estado_rev = if modo_auth.eq_ignore_ascii_case("CAJA_CON_AUDITORIA") { "PENDIENTE_REVISION_ADMIN" } else { "NO_REQUIERE" };
+                let evt_id = format!("evt-anul-ord-{}", ord_id);
+                let desc = format!("Ticket {} cancelado por {}. Motivo: {}{}.", cons, cajero, if motivo_cod.is_empty() { "".to_string() } else { format!("[{}] ", motivo_cod) }, motivo);
+                Self::append_anulacion_evento_turno(
+                    root,
+                    &evt_id,
+                    "ANULACION_ORDEN_COMPLETA",
+                    if valor > 0.0 { "MEDIO" } else { "BAJO" },
+                    &caja,
+                    &cajero,
+                    if cons.is_empty() { None } else { Some(cons.as_str()) },
+                    mesa_num,
+                    valor,
+                    &desc,
+                    estado_rev,
+                    &motivo_cod,
+                    &motivo,
+                    &hora,
+                    &items_str,
+                    &modo_auth,
+                    &created_at,
+                );
             }
             if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
                 for m in mesas.iter_mut() {
@@ -1498,6 +1583,60 @@ impl LanStore {
                     if touched || action == "ANULAR_ITEM_ORDEN" || action == "ELIMINAR_ITEM_PENDIENTE" {
                         Self::recalculate_order_totals_with_tax(ord);
                     }
+                }
+            }
+            if action == "ANULAR_ITEM_ORDEN" {
+                let mut anul_item_evt: Option<(String, Option<i64>, String, f64, String)> = None;
+                if let Some(ordenes) = root.get("ordenes").and_then(|v| v.as_array()) {
+                    if let Some(ord) = ordenes.iter().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
+                        if let Some(items) = ord.get("items").and_then(|i| i.as_array()) {
+                            if let Some(it) = items.iter().find(|it| it.get("id").and_then(|i| i.as_str()).unwrap_or("").trim() == item_id || it.get("id").and_then(|i| i.as_str()).unwrap_or("").trim() == resolved_item_id) {
+                                let was_cmd = it.get("comandado_at").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+                                    || raw_op.get("estado_comanda").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case("COMANDADO") || s.eq_ignore_ascii_case("ENTREGADO")).unwrap_or(false);
+                                if was_cmd || raw_op.get("modo_autorizacion").and_then(|v| v.as_str()).map(|s| s.eq_ignore_ascii_case("CAJA_CON_AUDITORIA")).unwrap_or(false) {
+                                    let cons = ord.get("consecutivo").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let mesa_n = ord.get("mesa_numero").and_then(|v| v.as_i64());
+                                    let q = it.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                                    let n = it.get("nombre_producto").and_then(|v| v.as_str()).unwrap_or("Producto");
+                                    let val = it.get("subtotal").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                    let it_id_evt = it.get("id").and_then(|v| v.as_str()).unwrap_or(item_id).to_string();
+                                    anul_item_evt = Some((cons, mesa_n, format!("{}x {}", q, n), val, it_id_evt));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some((cons, mesa_num, items_str, valor, it_id_evt)) = anul_item_evt {
+                    let ts_evt = raw_op.get("client_created_at").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let created_at = if ts_evt.is_empty() { iso_utc_from_ms(now_millis()) } else { ts_evt };
+                    let hora = raw_op.get("hora").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let caja = raw_op.get("caja_nombre").and_then(|v| v.as_str()).unwrap_or("Caja").to_string();
+                    let cajero = raw_op.get("usuario").or_else(|| raw_op.get("cajero_nombre")).and_then(|v| v.as_str()).unwrap_or("Cajero").to_string();
+                    let modo_auth = raw_op.get("modo_autorizacion").and_then(|v| v.as_str()).unwrap_or("PIN_SUPERVISOR").to_string();
+                    let motivo_cod = raw_op.get("motivo_codigo").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let motivo = raw_op.get("motivo").and_then(|v| v.as_str()).unwrap_or("Anulación de ítem comandado").to_string();
+                    let estado_rev = if modo_auth.eq_ignore_ascii_case("CAJA_CON_AUDITORIA") { "PENDIENTE_REVISION_ADMIN" } else { "NO_REQUIERE" };
+                    let evt_id = format!("evt-anul-item-{}", it_id_evt);
+                    let desc = format!("{} anuló \"{}\" después de comandar a cocina. Motivo: {}{}.", cajero, items_str, if motivo_cod.is_empty() { "".to_string() } else { format!("[{}] ", motivo_cod) }, motivo);
+                    Self::append_anulacion_evento_turno(
+                        root,
+                        &evt_id,
+                        "ITEM_BORRADO_POST_COMANDA",
+                        "ALTO",
+                        &caja,
+                        &cajero,
+                        if cons.is_empty() { None } else { Some(cons.as_str()) },
+                        mesa_num,
+                        valor,
+                        &desc,
+                        estado_rev,
+                        &motivo_cod,
+                        &motivo,
+                        &hora,
+                        &items_str,
+                        &modo_auth,
+                        &created_at,
+                    );
                 }
             }
         } else if action == "ASIGNAR_MESERO_ORDEN"
@@ -2188,6 +2327,56 @@ impl LanStore {
                     "mesa_numero": mesa_numero,
                     "valor_afectado": valor_afectado,
                     "descripcion": descripcion,
+                    "created_at": created_at
+                }));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_anulacion_evento_turno(
+        root: &mut serde_json::Value,
+        id: &str,
+        tipo_alerta: &str,
+        nivel_riesgo: &str,
+        caja_nombre: &str,
+        usuario_cajero: &str,
+        orden_consecutivo: Option<&str>,
+        mesa_numero: Option<i64>,
+        valor_afectado: f64,
+        descripcion: &str,
+        estado_revision: &str,
+        motivo_codigo: &str,
+        motivo: &str,
+        hora: &str,
+        items_anulados: &str,
+        modo_autorizacion: &str,
+        created_at: &str,
+    ) {
+        if let Some(obj) = root.as_object_mut() {
+            let arr = obj
+                .entry("eventosTurno".to_string())
+                .or_insert_with(|| serde_json::json!([]));
+            if let Some(a) = arr.as_array_mut() {
+                if !id.is_empty() && a.iter().any(|e| e.get("id").and_then(|v| v.as_str()) == Some(id)) {
+                    return;
+                }
+                a.push(serde_json::json!({
+                    "id": id,
+                    "tipo_alerta": tipo_alerta,
+                    "nivel_riesgo": nivel_riesgo,
+                    "caja_nombre": caja_nombre,
+                    "usuario_cajero": usuario_cajero,
+                    "orden_consecutivo": orden_consecutivo,
+                    "mesa_numero": mesa_numero,
+                    "valor_afectado": valor_afectado,
+                    "descripcion": descripcion,
+                    "estado_revision": estado_revision,
+                    "motivo_codigo": if motivo_codigo.is_empty() { serde_json::Value::Null } else { serde_json::json!(motivo_codigo) },
+                    "motivo": motivo,
+                    "hora": if hora.is_empty() { serde_json::Value::Null } else { serde_json::json!(hora) },
+                    "items_anulados": if items_anulados.is_empty() { serde_json::Value::Null } else { serde_json::json!(items_anulados) },
+                    "modo_autorizacion": modo_autorizacion,
                     "created_at": created_at
                 }));
             }
@@ -4439,6 +4628,7 @@ impl LanStore {
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
+            let mut anul_item_evt_live: Option<(String, Option<i64>, String, f64, String)> = None;
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
                 for ord in ordenes.iter_mut() {
                     let ord_matches = if !ord_id.is_empty() {
@@ -4453,9 +4643,11 @@ impl LanStore {
                         continue;
                     }
                     let mut touched = false;
+                    let ord_cons = ord.get("consecutivo").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let ord_mesa = ord.get("mesa_numero").and_then(|v| v.as_i64());
                     if let Some(items) = ord.get_mut("items").and_then(|i| i.as_array_mut()) {
                         for it in items.iter_mut() {
-                            let cur_id = it.get("id").and_then(|i| i.as_str()).unwrap_or("").trim();
+                            let cur_id = it.get("id").and_then(|i| i.as_str()).unwrap_or("").trim().to_string();
                             let matches_id = !item_id.is_empty() && cur_id == item_id;
                             let matches_gid = !op_gid.is_empty()
                                 && Self::item_group_instance_id(it).as_deref() == Some(op_gid);
@@ -4463,6 +4655,16 @@ impl LanStore {
                                 let tarifa = Self::resolve_item_tarifa(&productos_snap, it);
                                 if let Some(it_obj) = it.as_object_mut() {
                                     if action == "ANULAR_ITEM_ORDEN" || action == "ELIMINAR_ITEM_PENDIENTE" {
+                                        if action == "ANULAR_ITEM_ORDEN" {
+                                            let prev_ec = it_obj.get("estado_comanda").and_then(|v| v.as_str()).unwrap_or("PENDIENTE").to_uppercase();
+                                            let had_cmd_at = it_obj.get("comandado_at").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+                                            if prev_ec == "COMANDADO" || prev_ec == "ENTREGADO" || had_cmd_at {
+                                                let q = it_obj.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                                                let n = it_obj.get("nombre_producto").and_then(|v| v.as_str()).unwrap_or("Producto");
+                                                let sub_v = it_obj.get("subtotal").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                                anul_item_evt_live = Some((ord_cons.clone(), ord_mesa, format!("{}x {}", q, n), sub_v, cur_id));
+                                            }
+                                        }
                                         it_obj.insert("estado_comanda".to_string(), serde_json::json!("ANULADO"));
                                     } else if action == "ACTUALIZAR_NOTA_ITEM" {
                                         if let Some(n) = op_json.get("notas_comanda").cloned() {
@@ -4489,6 +4691,36 @@ impl LanStore {
                         Self::recalculate_order_totals_with_tax(ord);
                     }
                 }
+            }
+            if let Some((cons, mesa_num, items_str, valor, it_id_evt)) = anul_item_evt_live {
+                let iso_now = iso_utc_from_ms(ts);
+                let hora = colombia_hhmm_from_ms(ts);
+                let cajero = op_json.get("usuario").or_else(|| op_json.get("cajero_nombre")).and_then(|v| v.as_str()).unwrap_or("Cajero").to_string();
+                let modo_auth = op_json.get("modo_autorizacion").and_then(|v| v.as_str()).unwrap_or("PIN_SUPERVISOR").to_string();
+                let motivo_cod = op_json.get("motivo_codigo").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let motivo = op_json.get("motivo").and_then(|v| v.as_str()).unwrap_or("Anulación de ítem comandado").to_string();
+                let estado_rev = if modo_auth.eq_ignore_ascii_case("CAJA_CON_AUDITORIA") { "PENDIENTE_REVISION_ADMIN" } else { "NO_REQUIERE" };
+                let evt_id = format!("evt-anul-item-{}", it_id_evt);
+                let desc = format!("{} anuló \"{}\" después de comandar a cocina. Motivo: {}{}.", cajero, items_str, if motivo_cod.is_empty() { "".to_string() } else { format!("[{}] ", motivo_cod) }, motivo);
+                Self::append_anulacion_evento_turno(
+                    &mut root,
+                    &evt_id,
+                    "ITEM_BORRADO_POST_COMANDA",
+                    "ALTO",
+                    &req_caja_nombre,
+                    &cajero,
+                    if cons.is_empty() { None } else { Some(cons.as_str()) },
+                    mesa_num,
+                    valor,
+                    &desc,
+                    estado_rev,
+                    &motivo_cod,
+                    &motivo,
+                    &hora,
+                    &items_str,
+                    &modo_auth,
+                    &iso_now,
+                );
             }
         } else if action == "APLICAR_RECARGO_MENU_DIA" {
             let deduplicated = Self::apply_menu_dia_surcharge_on_root(&mut root, &op_json, None);
@@ -4812,6 +5044,7 @@ impl LanStore {
             let mut facturada_orden_json: Option<serde_json::Value> = None;
             let mut consumo_interno_entry: Option<serde_json::Value> = None;
             let mut assigned_offline_cons: Option<String> = None;
+            let mut anul_ord_evt_live: Option<(String, Option<i64>, String, f64)> = None;
             let fecha_op = op_json
                 .get("fecha")
                 .and_then(|v| v.as_str())
@@ -4963,6 +5196,41 @@ impl LanStore {
                             consumo_interno_entry = Some(cloned.clone());
                         }
                         facturada_orden_json = Some(cloned);
+                    } else if action == "ANULAR_ORDEN_COMPLETA" {
+                        let cmd_names: Vec<String> = ord
+                            .get("items")
+                            .and_then(|v| v.as_array())
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter(|it| {
+                                        let ec = it
+                                            .get("estado_comanda")
+                                            .and_then(|s| s.as_str())
+                                            .unwrap_or("PENDIENTE")
+                                            .to_uppercase();
+                                        ec == "COMANDADO"
+                                            || ec == "ENTREGADO"
+                                            || it
+                                                .get("comandado_at")
+                                                .and_then(|v| v.as_str())
+                                                .map(|s| !s.is_empty())
+                                                .unwrap_or(false)
+                                    })
+                                    .map(|it| {
+                                        let q = it.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                                        let n = it.get("nombre_producto").and_then(|v| v.as_str()).unwrap_or("Producto");
+                                        format!("{}x {}", q, n)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if !cmd_names.is_empty() {
+                            let cons = ord.get("consecutivo").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let mesa_n = ord.get("mesa_numero").and_then(|v| v.as_i64());
+                            let total = ord.get("gran_total").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            anul_ord_evt_live = Some((cons, mesa_n, cmd_names.join(", "), total));
+                        }
                     }
                 }
             }
@@ -4973,6 +5241,35 @@ impl LanStore {
             }
             if let Some(ci) = consumo_interno_entry {
                 Self::upsert_consumo_interno_hoy(&mut root, ci);
+            }
+            if let Some((cons, mesa_num, items_str, valor)) = anul_ord_evt_live {
+                let hora = colombia_hhmm_from_ms(ts);
+                let cajero = op_json.get("usuario").or_else(|| op_json.get("cajero_nombre")).and_then(|v| v.as_str()).unwrap_or("Cajero").to_string();
+                let modo_auth = op_json.get("modo_autorizacion").and_then(|v| v.as_str()).unwrap_or("PIN_SUPERVISOR").to_string();
+                let motivo_cod = op_json.get("motivo_codigo").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let motivo = op_json.get("motivo").and_then(|v| v.as_str()).unwrap_or("Ticket cancelado en caja").to_string();
+                let estado_rev = if modo_auth.eq_ignore_ascii_case("CAJA_CON_AUDITORIA") { "PENDIENTE_REVISION_ADMIN" } else { "NO_REQUIERE" };
+                let evt_id = format!("evt-anul-ord-{}", ord_id);
+                let desc = format!("Ticket {} cancelado por {}. Motivo: {}{}.", cons, cajero, if motivo_cod.is_empty() { "".to_string() } else { format!("[{}] ", motivo_cod) }, motivo);
+                Self::append_anulacion_evento_turno(
+                    &mut root,
+                    &evt_id,
+                    "ANULACION_ORDEN_COMPLETA",
+                    if valor > 0.0 { "MEDIO" } else { "BAJO" },
+                    &req_caja_nombre,
+                    &cajero,
+                    if cons.is_empty() { None } else { Some(cons.as_str()) },
+                    mesa_num,
+                    valor,
+                    &desc,
+                    estado_rev,
+                    &motivo_cod,
+                    &motivo,
+                    &hora,
+                    &items_str,
+                    &modo_auth,
+                    &iso_now,
+                );
             }
             if let Some(ord_out) = facturada_orden_json {
                 extra_resp.insert("orden".to_string(), ord_out);
@@ -6728,6 +7025,7 @@ mod tests {
             lan_shared_key: "key-123".to_string(),
             default_printer_ip: "win:POS-80".to_string(),
             establishment_node_id: "node-abc".to_string(),
+            ..LanNodeConfig::default()
         };
         save_lan_node_config_to_path(&cfg_path, &saved).expect("debe persistir lan_node_config.json");
         assert!(!tmp_dir.join("lan_node_config.json.tmp").exists());
@@ -8784,6 +9082,121 @@ mod tests {
                 serde_json::from_str(&store2.read_pending_ops()).unwrap();
             assert_eq!(pending_restored["pendingOps"][0]["fecha"], "2026-12-18");
         }
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_wp_f3_06_lan_node_config_backwards_compat_and_anulacion_auditoria() {
+        let base_dir = std::env::temp_dir().join(format!("eliana_wp_f3_06_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&base_dir);
+
+        // 1. Compatibilidad hacia atrás: archivo lan_node_config.json antiguo sin campos nuevos
+        let cfg_path = base_dir.join("lan_node_config.json");
+        std::fs::write(
+            &cfg_path,
+            r#"{"rol_terminal":"PRINCIPAL","caja_nombre":"Caja 1","lan_shared_key":"","default_printer_ip":"127.0.0.1:9100","establishment_node_id":"node-1"}"#,
+        )
+        .unwrap();
+        let legacy_cfg = load_lan_node_config_from_path(&cfg_path);
+        assert_eq!(legacy_cfg.politica_anulacion_comandados, "CAJA_CON_AUDITORIA");
+        assert!(!legacy_cfg.permitir_anulacion_auditoria_secundaria);
+
+        // 2. Persistencia de nuevos campos
+        let mut updated_cfg = legacy_cfg.clone();
+        updated_cfg.politica_anulacion_comandados = "ESTRICTO_PIN".to_string();
+        updated_cfg.permitir_anulacion_auditoria_secundaria = true;
+        save_lan_node_config_to_path(&cfg_path, &updated_cfg).unwrap();
+        let reloaded = load_lan_node_config_from_path(&cfg_path);
+        assert_eq!(reloaded.politica_anulacion_comandados, "ESTRICTO_PIN");
+        assert!(reloaded.permitir_anulacion_auditoria_secundaria);
+
+        // 3. Registro de PENDIENTE_REVISION_ADMIN en eventosTurno tras ANULAR_ITEM_ORDEN y ANULAR_ORDEN_COMPLETA
+        let snap_path = base_dir.join("snapshot.json");
+        let store = LanStore::new(snap_path, None);
+        let initial_state = serde_json::json!({
+            "success": true,
+            "mesas": [],
+            "ordenes": [
+                {
+                    "id": "ord-anul-item",
+                    "consecutivo": "POS-101",
+                    "mesa_numero": 4,
+                    "estado": "ABIERTA",
+                    "gran_total": 25000,
+                    "items": [
+                        {
+                            "id": "it-cmd-1",
+                            "nombre_producto": "Churrasco",
+                            "cantidad": 1,
+                            "precio_unitario": 25000,
+                            "subtotal": 25000,
+                            "estado_comanda": "COMANDADO",
+                            "comandado_at": "2026-12-20T15:00:00Z"
+                        }
+                    ]
+                },
+                {
+                    "id": "ord-anul-full",
+                    "consecutivo": "POS-102",
+                    "mesa_numero": 5,
+                    "estado": "ABIERTA",
+                    "gran_total": 18000,
+                    "items": [
+                        {
+                            "id": "it-cmd-2",
+                            "nombre_producto": "Bandeja",
+                            "cantidad": 1,
+                            "precio_unitario": 18000,
+                            "subtotal": 18000,
+                            "estado_comanda": "COMANDADO",
+                            "comandado_at": "2026-12-20T15:05:00Z"
+                        }
+                    ]
+                }
+            ],
+            "productos": [],
+            "sesiones": [],
+            "eventosTurno": [],
+            "pendingOps": [],
+            "idMap": {}
+        });
+        store.write_state(&initial_state.to_string());
+
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "ANULAR_ITEM_ORDEN",
+            "orden_id": "ord-anul-item",
+            "item_id": "it-cmd-1",
+            "motivo_codigo": "ERROR_DIGITACION",
+            "motivo": "Error de digitación",
+            "modo_autorizacion": "CAJA_CON_AUDITORIA",
+            "usuario": "Ana",
+            "caja_nombre": "Caja 1"
+        }));
+
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "ANULAR_ORDEN_COMPLETA",
+            "orden_id": "ord-anul-full",
+            "motivo_codigo": "CLIENTE_DESISTIO",
+            "motivo": "Cliente desistió",
+            "modo_autorizacion": "CAJA_CON_AUDITORIA",
+            "usuario": "Ana",
+            "caja_nombre": "Caja 1"
+        }));
+
+        let st: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let evts = st["eventosTurno"].as_array().unwrap();
+        assert_eq!(evts.len(), 2);
+        assert!(evts.iter().any(|e| e["estado_revision"] == "PENDIENTE_REVISION_ADMIN" && e["motivo_codigo"] == "ERROR_DIGITACION" && e["orden_consecutivo"] == "POS-101"));
+        assert!(evts.iter().any(|e| e["estado_revision"] == "PENDIENTE_REVISION_ADMIN" && e["motivo_codigo"] == "CLIENTE_DESISTIO" && e["orden_consecutivo"] == "POS-102"));
+
+        let pending: serde_json::Value = serde_json::from_str(&store.read_pending_ops()).unwrap();
+        let ops = pending["pendingOps"].as_array().unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0]["modo_autorizacion"], "CAJA_CON_AUDITORIA");
+        assert_eq!(ops[0]["motivo_codigo"], "ERROR_DIGITACION");
+        assert_eq!(ops[1]["modo_autorizacion"], "CAJA_CON_AUDITORIA");
+        assert_eq!(ops[1]["motivo_codigo"], "CLIENTE_DESISTIO");
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

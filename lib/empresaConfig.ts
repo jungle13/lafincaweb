@@ -30,6 +30,8 @@ export interface EmpresaConfig {
   opciones_principio_menu?: string[];
   opciones_principio_detalles?: OpcionRapidaMenu[];
   opciones_sopa_menu?: OpcionSopaMenu[];
+  politica_anulacion_comandados?: 'ESTRICTO_PIN' | 'CAJA_CON_AUDITORIA';
+  permitir_anulacion_auditoria_secundaria?: boolean;
 }
 
 export interface OpcionSopaMenu {
@@ -144,6 +146,8 @@ export const DEFAULT_EMPRESA_CONFIG: EmpresaConfig = {
     producto_id: null,
   })),
   opciones_sopa_menu: DEFAULT_OPCIONES_SOPA_MENU,
+  politica_anulacion_comandados: 'CAJA_CON_AUDITORIA',
+  permitir_anulacion_auditoria_secundaria: false,
 };
 
 export function normalizeEmpresaConfig(raw?: Partial<EmpresaConfig> | null): EmpresaConfig {
@@ -173,6 +177,11 @@ export function normalizeEmpresaConfig(raw?: Partial<EmpresaConfig> | null): Emp
     opciones_sopa_menu: hasExplicitSopas
       ? normalizeOpcionesSopaMenu(raw?.opciones_sopa_menu)
       : DEFAULT_OPCIONES_SOPA_MENU,
+    politica_anulacion_comandados:
+      String(raw?.politica_anulacion_comandados || '').trim().toUpperCase() === 'ESTRICTO_PIN'
+        ? 'ESTRICTO_PIN'
+        : 'CAJA_CON_AUDITORIA',
+    permitir_anulacion_auditoria_secundaria: raw?.permitir_anulacion_auditoria_secundaria === true,
   };
   return merged;
 }

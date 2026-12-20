@@ -253,6 +253,20 @@ export async function PUT(req: NextRequest) {
           }
         : {}),
       ...(hasSopa ? { opciones_sopa_menu: sopasList } : {}),
+      ...(Object.prototype.hasOwnProperty.call(body, 'politica_anulacion_comandados')
+        ? {
+            politica_anulacion_comandados:
+              String(body?.politica_anulacion_comandados || '').trim().toUpperCase() === 'ESTRICTO_PIN'
+                ? 'ESTRICTO_PIN'
+                : 'CAJA_CON_AUDITORIA',
+          }
+        : {}),
+      ...(Object.prototype.hasOwnProperty.call(body, 'permitir_anulacion_auditoria_secundaria')
+        ? {
+            permitir_anulacion_auditoria_secundaria:
+              body?.permitir_anulacion_auditoria_secundaria === true,
+          }
+        : {}),
       updated_at: new Date().toISOString(),
     };
 

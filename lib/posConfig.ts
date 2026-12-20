@@ -30,6 +30,58 @@ export type ModeloCajon =
   | 'POSLINE'
   | '3NSTAR_CD350';
 export type RolTerminal = 'PRINCIPAL' | 'SECUNDARIA' | 'COMANDERO';
+export type PoliticaAnulacionComandados = 'ESTRICTO_PIN' | 'CAJA_CON_AUDITORIA';
+export type MotivoCodigoAnulacion =
+  | 'ERROR_DIGITACION'
+  | 'CLIENTE_DESISTIO'
+  | 'DEVUELTO_COCINA'
+  | 'COMANDA_DUPLICADA'
+  | 'OTRO';
+
+export interface MotivoAnulacionOption {
+  code: MotivoCodigoAnulacion;
+  label: string;
+  requiresNote?: boolean;
+}
+
+export const MOTIVOS_ANULACION_COMANDADOS: readonly MotivoAnulacionOption[] = [
+  { code: 'ERROR_DIGITACION', label: 'Error de digitación' },
+  { code: 'CLIENTE_DESISTIO', label: 'Cliente desistió' },
+  { code: 'DEVUELTO_COCINA', label: 'Devuelto por cocina' },
+  { code: 'COMANDA_DUPLICADA', label: 'Comanda duplicada' },
+  { code: 'OTRO', label: 'Otro', requiresNote: true },
+] as const;
+
+export function isValidMotivoCodigoAnulacion(value: unknown): value is MotivoCodigoAnulacion {
+  const clean = String(value || '').trim().toUpperCase();
+  return MOTIVOS_ANULACION_COMANDADOS.some((m) => m.code === clean);
+}
+
+export function getMotivoLabelAnulacion(code: unknown): string {
+  const clean = String(code || '').trim().toUpperCase();
+  const found = MOTIVOS_ANULACION_COMANDADOS.find((m) => m.code === clean);
+  return found ? found.label : clean || 'Sin motivo';
+}
+
+export function normalizePoliticaAnulacion(value: unknown): PoliticaAnulacionComandados {
+  return String(value || '').trim().toUpperCase() === 'ESTRICTO_PIN'
+    ? 'ESTRICTO_PIN'
+    : 'CAJA_CON_AUDITORIA';
+}
+
+export function canCancelCommandedWithAudit(params: {
+  politicaAnulacionComandados?: PoliticaAnulacionComandados | string | null;
+  rolTerminal?: RolTerminal | string | null;
+  permitirAnulacionAuditoriaEnSecundaria?: boolean;
+}): boolean {
+  const rol = String(params.rolTerminal || 'PRINCIPAL').trim().toUpperCase();
+  if (rol === 'COMANDERO') return false;
+  const politica = normalizePoliticaAnulacion(params.politicaAnulacionComandados);
+  if (politica !== 'CAJA_CON_AUDITORIA') return false;
+  if (rol === 'PRINCIPAL') return true;
+  if (rol === 'SECUNDARIA') return params.permitirAnulacionAuditoriaEnSecundaria === true;
+  return false;
+}
 
 export interface ElianaPosConfig {
   // 1. Identidad del Comercio (configurable para cualquier negocio, cero texto quemado)
@@ -89,6 +141,10 @@ export interface ElianaPosConfig {
   opcionesPrincipioMenu?: string[];
   opcionesPrincipioDetalleMenu?: OpcionRapidaMenu[];
   opcionesSopaMenu?: OpcionSopaMenu[];
+
+  // 8. Política Antifraude de Anulación de Comandados (WP-F3-06)
+  politicaAnulacionComandados?: PoliticaAnulacionComandados;
+  permitirAnulacionAuditoriaEnSecundaria?: boolean;
 }
 
 export const POS_CONFIG_STORAGE_KEY = 'eliana_pos_terminal_config_v1';
@@ -145,6 +201,8 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
     producto_id: null,
   })),
   opcionesSopaMenu: DEFAULT_OPCIONES_SOPA_MENU,
+  politicaAnulacionComandados: 'CAJA_CON_AUDITORIA',
+  permitirAnulacionAuditoriaEnSecundaria: false,
 };
 
 export function getPresetForGiro(giro: GiroNegocio): Partial<ElianaPosConfig> {
@@ -245,6 +303,9 @@ export function loadElianaPosConfig(): ElianaPosConfig {
         Array.isArray(parsed.zonasMesas) && parsed.zonasMesas.length > 0
           ? parsed.zonasMesas
           : DEFAULT_ELIANA_POS_CONFIG.zonasMesas,
+      politicaAnulacionComandados: normalizePoliticaAnulacion(parsed.politicaAnulacionComandados),
+      permitirAnulacionAuditoriaEnSecundaria:
+        parsed.permitirAnulacionAuditoriaEnSecundaria === true,
     };
     if (needsPersist) {
       localStorage.setItem(
@@ -281,6 +342,8 @@ export function syncEmpresaToPosConfig(emp: {
   opciones_principio_menu?: string[];
   opciones_principio_detalles?: OpcionRapidaMenu[];
   opciones_sopa_menu?: OpcionSopaMenu[];
+  politica_anulacion_comandados?: PoliticaAnulacionComandados | string;
+  permitir_anulacion_auditoria_secundaria?: boolean;
 }): ElianaPosConfig {
   const current = loadElianaPosConfig();
   const hasExplicitPrincipios = Array.isArray(emp.opciones_principio_menu);
@@ -317,6 +380,14 @@ export function syncEmpresaToPosConfig(emp: {
     opcionesSopaMenu: Array.isArray(emp.opciones_sopa_menu)
       ? normalizeOpcionesSopaMenu(emp.opciones_sopa_menu)
       : current.opcionesSopaMenu ?? DEFAULT_OPCIONES_SOPA_MENU,
+    politicaAnulacionComandados:
+      emp.politica_anulacion_comandados !== undefined
+        ? normalizePoliticaAnulacion(emp.politica_anulacion_comandados)
+        : normalizePoliticaAnulacion(current.politicaAnulacionComandados),
+    permitirAnulacionAuditoriaEnSecundaria:
+      typeof emp.permitir_anulacion_auditoria_secundaria === 'boolean'
+        ? emp.permitir_anulacion_auditoria_secundaria
+        : current.permitirAnulacionAuditoriaEnSecundaria === true,
   };
   saveElianaPosConfig(next);
   return next;

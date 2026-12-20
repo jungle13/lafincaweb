@@ -1627,25 +1627,87 @@ export async function POST(request: NextRequest) {
 
       const wasCommanded = item.estado_comanda !== 'PENDIENTE' || Boolean(item.comandado_at);
       let authorizedBy: string | null = null;
+      let estadoRevisionEvento = 'NO_REQUIERE';
+      const modoAutorizacionReq = String(body.modo_autorizacion || '').trim().toUpperCase();
+      const motivoCodigoReq = String(body.motivo_codigo || '').trim().toUpperCase();
+      const validMotivos = new Set([
+        'ERROR_DIGITACION',
+        'CLIENTE_DESISTIO',
+        'DEVUELTO_COCINA',
+        'COMANDA_DUPLICADA',
+        'OTRO',
+      ]);
       if (wasCommanded) {
-        if (!supervisor_pin || !String(supervisor_pin).trim()) {
+        if (isComanderoReq) {
           return NextResponse.json(
             {
               success: false,
-              code: 'SUPERVISOR_REQUIRED',
-              error: 'Este producto ya fue comandado. Requiere contraseña de un usuario Administrativo.',
+              code: 'COMANDERO_FORBIDDEN',
+              error: 'Las comanderas no pueden anular ítems ya comandados.',
             },
             { status: 403 }
           );
         }
-        const supCheck = await verifySupervisorPin(String(supervisor_pin));
-        if (!supCheck.ok) {
-          return NextResponse.json(
-            { success: false, code: 'SUPERVISOR_REQUIRED', error: 'Clave administrativa incorrecta.' },
-            { status: 403 }
-          );
+
+        const { data: empPol } = await supabase
+          .from('empresa_config')
+          .select('politica_anulacion_comandados, permitir_anulacion_auditoria_secundaria')
+          .eq('id', 1)
+          .maybeSingle();
+        const serverPolicy =
+          String(empPol?.politica_anulacion_comandados || '').trim().toUpperCase() === 'ESTRICTO_PIN'
+            ? 'ESTRICTO_PIN'
+            : 'CAJA_CON_AUDITORIA';
+        const allowSecundaria = empPol?.permitir_anulacion_auditoria_secundaria === true;
+
+        let effectiveRol = String(body.rol_terminal || '').trim().toUpperCase();
+        if (!effectiveRol && body.caja_id) {
+          const { data: cajaPol } = await supabase
+            .from('pos_cajas')
+            .select('es_principal, tipo_terminal')
+            .eq('id', body.caja_id)
+            .maybeSingle();
+          if (cajaPol?.tipo_terminal === 'COMANDERO_SALON') {
+            effectiveRol = 'COMANDERO';
+          } else {
+            effectiveRol = cajaPol?.es_principal ? 'PRINCIPAL' : 'SECUNDARIA';
+          }
         }
-        authorizedBy = supCheck.supervisorName || cajeroNombre;
+        if (!effectiveRol) effectiveRol = 'PRINCIPAL';
+
+        const motivoValido =
+          validMotivos.has(motivoCodigoReq) &&
+          (motivoCodigoReq !== 'OTRO' || Boolean(String(motivo || '').trim()));
+        const canAuditWithoutPin =
+          !isComanderoReq &&
+          serverPolicy === 'CAJA_CON_AUDITORIA' &&
+          (effectiveRol === 'PRINCIPAL' || (effectiveRol === 'SECUNDARIA' && allowSecundaria)) &&
+          modoAutorizacionReq === 'CAJA_CON_AUDITORIA' &&
+          motivoValido;
+
+        if (canAuditWithoutPin) {
+          authorizedBy = `${cajeroNombre} (Auditoría Caja)`;
+          estadoRevisionEvento = 'PENDIENTE_REVISION_ADMIN';
+        } else {
+          if (!supervisor_pin || !String(supervisor_pin).trim()) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'SUPERVISOR_REQUIRED',
+                error: 'Este producto ya fue comandado. Requiere contraseña de un usuario Administrativo.',
+              },
+              { status: 403 }
+            );
+          }
+          const supCheck = await verifySupervisorPin(String(supervisor_pin));
+          if (!supCheck.ok) {
+            return NextResponse.json(
+              { success: false, code: 'SUPERVISOR_REQUIRED', error: 'Clave administrativa incorrecta.' },
+              { status: 403 }
+            );
+          }
+          authorizedBy = supCheck.supervisorName || cajeroNombre;
+        }
       }
 
       const nowIso = new Date().toISOString();
@@ -1698,7 +1760,8 @@ export async function POST(request: NextRequest) {
           orden_consecutivo: ord.consecutivo,
           mesa_numero: ord.mesa_numero,
           valor_afectado: Number(item.subtotal || 0),
-          descripcion: `${cajeroNombre} anuló "${item.nombre_producto}" ($${Number(item.subtotal || 0).toLocaleString('es-CO')}) ${isPostPrecuenta ? 'DESPUÉS de imprimir pre-cuenta' : 'después de comandar a cocina'}. Autorizó: ${authorizedBy || cajeroNombre}. Motivo: ${motivo}`,
+          estado_revision: estadoRevisionEvento,
+          descripcion: `${cajeroNombre} anuló "${item.nombre_producto}" ($${Number(item.subtotal || 0).toLocaleString('es-CO')}) ${isPostPrecuenta ? 'DESPUÉS de imprimir pre-cuenta' : 'después de comandar a cocina'}. Autorizó: ${authorizedBy || cajeroNombre}. Motivo: ${motivoCodigoReq ? `[${motivoCodigoReq}] ` : ''}${motivo}`,
         });
       }
 
@@ -2546,10 +2609,72 @@ export async function POST(request: NextRequest) {
       const tieneComandados = comandadosList.length > 0;
 
       let autorizadoPor = cajeroNombre || 'OPERADOR';
+      let estadoRevisionOrden = 'NO_REQUIERE';
+      const modoAuthOrden = String(body.modo_autorizacion || '').trim().toUpperCase();
+      const motivoCodOrden = String(body.motivo_codigo || '').trim().toUpperCase();
+      const validMotivosOrden = new Set([
+        'ERROR_DIGITACION',
+        'CLIENTE_DESISTIO',
+        'DEVUELTO_COCINA',
+        'COMANDA_DUPLICADA',
+        'OTRO',
+      ]);
       if (tieneComandados) {
-        const auth = await requireSupervisor();
-        if (!auth.ok) return auth.response;
-        autorizadoPor = auth.autorizadoPor;
+        if (isComanderoReq) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'COMANDERO_FORBIDDEN',
+              error: 'Las comanderas no pueden anular tickets con ítems ya comandados.',
+            },
+            { status: 403 }
+          );
+        }
+
+        const { data: empPol } = await supabase
+          .from('empresa_config')
+          .select('politica_anulacion_comandados, permitir_anulacion_auditoria_secundaria')
+          .eq('id', 1)
+          .maybeSingle();
+        const serverPolicy =
+          String(empPol?.politica_anulacion_comandados || '').trim().toUpperCase() === 'ESTRICTO_PIN'
+            ? 'ESTRICTO_PIN'
+            : 'CAJA_CON_AUDITORIA';
+        const allowSecundaria = empPol?.permitir_anulacion_auditoria_secundaria === true;
+
+        let effectiveRol = String(body.rol_terminal || '').trim().toUpperCase();
+        if (!effectiveRol && body.caja_id) {
+          const { data: cajaPol } = await supabase
+            .from('pos_cajas')
+            .select('es_principal, tipo_terminal')
+            .eq('id', body.caja_id)
+            .maybeSingle();
+          if (cajaPol?.tipo_terminal === 'COMANDERO_SALON') {
+            effectiveRol = 'COMANDERO';
+          } else {
+            effectiveRol = cajaPol?.es_principal ? 'PRINCIPAL' : 'SECUNDARIA';
+          }
+        }
+        if (!effectiveRol) effectiveRol = 'PRINCIPAL';
+
+        const motivoValido =
+          validMotivosOrden.has(motivoCodOrden) &&
+          (motivoCodOrden !== 'OTRO' || Boolean(String(motivo || '').trim()));
+        const canAuditWithoutPin =
+          !isComanderoReq &&
+          serverPolicy === 'CAJA_CON_AUDITORIA' &&
+          (effectiveRol === 'PRINCIPAL' || (effectiveRol === 'SECUNDARIA' && allowSecundaria)) &&
+          modoAuthOrden === 'CAJA_CON_AUDITORIA' &&
+          motivoValido;
+
+        if (canAuditWithoutPin) {
+          autorizadoPor = `${cajeroNombre || 'OPERADOR'} (Auditoría Caja)`;
+          estadoRevisionOrden = 'PENDIENTE_REVISION_ADMIN';
+        } else {
+          const auth = await requireSupervisor();
+          if (!auth.ok) return auth.response;
+          autorizadoPor = auth.autorizadoPor;
+        }
       }
 
       await supabase
@@ -2596,7 +2721,8 @@ export async function POST(request: NextRequest) {
         orden_consecutivo: orden.consecutivo,
         mesa_numero: orden.mesa_numero,
         valor_afectado: Number(orden.gran_total || 0),
-        descripcion: `Ticket ${orden.consecutivo} cancelado por ${cajeroNombre}. Motivo: ${motivo || 'Cancelación en caja'}.`,
+        estado_revision: estadoRevisionOrden,
+        descripcion: `Ticket ${orden.consecutivo} cancelado por ${cajeroNombre}. Motivo: ${motivoCodOrden ? `[${motivoCodOrden}] ` : ''}${motivo || 'Cancelación en caja'}.`,
       });
 
       void syncCrmOrderLifecycle(

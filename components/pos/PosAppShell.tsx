@@ -1085,7 +1085,14 @@ export default function PosAppShell({
         };
 
         const ensureSupervisorPinOffline = async () => {
-          if (!requiresSupervisorPinOffline(action, fullPayload, latestOrdenesRef.current)) {
+          if (
+            !requiresSupervisorPinOffline(action, fullPayload, latestOrdenesRef.current, {
+              politicaAnulacionComandados: posConfig.politicaAnulacionComandados,
+              rolTerminal: isComanderoMode ? 'COMANDERO' : posConfig.rolTerminal,
+              permitirAnulacionAuditoriaEnSecundaria:
+                posConfig.permitirAnulacionAuditoriaEnSecundaria,
+            })
+          ) {
             return;
           }
           const existingPin =
@@ -5694,54 +5701,81 @@ export default function PosAppShell({
       )}
 
       {/* Modal Confirmación Cancelar Ticket (Shift + Supr) */}
-      {showCancelarTicketModal && ordenActiva && (
-        <div className="fixed inset-0 z-[10000] bg-zinc-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-zinc-300 max-w-sm w-full p-5 space-y-4 shadow-2xl">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="font-bold text-base text-zinc-950">Cancelar Ticket</h3>
-                <p className="text-xs text-zinc-600 mt-1 leading-relaxed">
-                  ¿Desea cancelar el ticket <b className="text-zinc-950">{getOrdenTabLabel(ordenActiva)}</b> por monto de{' '}
-                  <b className="text-red-700 tabular-nums">{formatMoney(ordenActiva.gran_total)}</b>?
-                </p>
+      {showCancelarTicketModal && ordenActiva && (() => {
+        const orderHasCommanded = (ordenActiva.items || []).some(
+          (i) => i.estado_comanda !== 'PENDIENTE' && i.estado_comanda !== 'ANULADO'
+        );
+        if (orderHasCommanded) {
+          return (
+            <PosCancelCommandedItemModal
+              mode="ORDER"
+              orden={ordenActiva}
+              busyAction={busyAction}
+              errorMsg={cancelCommandedError}
+              isComanderoMode={isComanderoMode}
+              politicaAnulacionComandados={posConfig.politicaAnulacionComandados}
+              rolTerminal={posConfig.rolTerminal}
+              permitirAnulacionAuditoriaEnSecundaria={posConfig.permitirAnulacionAuditoriaEnSecundaria}
+              onConfirmCancel={async (params) => {
+                await handleConfirmarCancelarTicket(params);
+              }}
+              onClose={() => {
+                setShowCancelarTicketModal(false);
+                setCancelCommandedError(null);
+                focusCapture();
+              }}
+            />
+          );
+        }
+        return (
+          <div className="fixed inset-0 z-[10000] bg-zinc-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+            <div className="bg-white rounded-xl border border-zinc-300 max-w-sm w-full p-5 space-y-4 shadow-2xl">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="font-bold text-base text-zinc-950">Cancelar Ticket</h3>
+                  <p className="text-xs text-zinc-600 mt-1 leading-relaxed">
+                    ¿Desea cancelar el ticket <b className="text-zinc-950">{getOrdenTabLabel(ordenActiva)}</b> por monto de{' '}
+                    <b className="text-red-700 tabular-nums">{formatMoney(ordenActiva.gran_total)}</b>?
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCancelarTicketModal(false);
+                    focusCapture();
+                  }}
+                  className="p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowCancelarTicketModal(false);
-                  focusCapture();
-                }}
-                className="p-1 text-zinc-400 hover:text-zinc-700 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={busyAction}
-                onClick={() => {
-                  setShowCancelarTicketModal(false);
-                  focusCapture();
-                }}
-                className="px-4 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-semibold text-zinc-700 cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                autoFocus
-                disabled={busyAction}
-                onClick={() => void handleConfirmarCancelarTicket()}
-                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer focus:outline-none focus:ring-2 focus:ring-red-400"
-              >
-                {busyAction ? 'Cancelando...' : 'Aceptar'}
-              </button>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => {
+                    setShowCancelarTicketModal(false);
+                    focusCapture();
+                  }}
+                  className="px-4 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-xs font-semibold text-zinc-700 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  autoFocus
+                  disabled={busyAction}
+                  onClick={() => void handleConfirmarCancelarTicket()}
+                  className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer focus:outline-none focus:ring-2 focus:ring-red-400"
+                >
+                  {busyAction ? 'Cancelando...' : 'Aceptar'}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal F11 */}
       {showMayoreoModal && (
@@ -7001,9 +7035,14 @@ export default function PosAppShell({
       </ElianaModalScope>
       {cancelCommandedTarget && (
         <PosCancelCommandedItemModal
+          mode="ITEM"
           item={cancelCommandedTarget}
           busyAction={busyAction}
           errorMsg={cancelCommandedError}
+          isComanderoMode={isComanderoMode}
+          politicaAnulacionComandados={posConfig.politicaAnulacionComandados}
+          rolTerminal={posConfig.rolTerminal}
+          permitirAnulacionAuditoriaEnSecundaria={posConfig.permitirAnulacionAuditoriaEnSecundaria}
           onConfirmCancel={handleConfirmCancelCommanded}
           onClose={() => {
             setCancelCommandedTarget(null);

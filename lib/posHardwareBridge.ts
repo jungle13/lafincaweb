@@ -1166,6 +1166,8 @@ export async function syncLanNodeConfigToRust(
     lanSharedKey: cfg.lanSharedKey || '',
     defaultPrinterIp: cfg.ipImpresora || '127.0.0.1:9100',
     establishmentNodeId: establishmentNodeId || '',
+    politicaAnulacionComandados: cfg.politicaAnulacionComandados || 'CAJA_CON_AUDITORIA',
+    permitirAnulacionAuditoriaEnSecundaria: cfg.permitirAnulacionAuditoriaEnSecundaria === true,
   });
 }
 

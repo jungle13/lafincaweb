@@ -319,6 +319,12 @@ export interface EventoTurno {
   mesa_numero: number | null;
   valor_afectado: number;
   descripcion: string;
+  estado_revision?: string | null;
+  motivo_codigo?: string | null;
+  motivo?: string | null;
+  hora?: string | null;
+  items_anulados?: string | null;
+  modo_autorizacion?: string | null;
   created_at: string;
 }
 

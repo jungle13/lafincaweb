@@ -4,10 +4,12 @@ import React, { useEffect, useState } from 'react';
 import { Check, Copy, Cpu, Network, Plus, RefreshCw, RotateCcw, Settings, Store, Unlink, X } from 'lucide-react';
 import {
   getPresetForGiro,
+  normalizePoliticaAnulacion,
   type ElianaPosConfig,
   type GiroNegocio,
   type ModeloBascula,
   type ModeloCajon,
+  type PoliticaAnulacionComandados,
 } from '@/lib/posConfig';
 import { DEFAULT_OPCIONES_PRINCIPIO_MENU, loadCachedEmpresaConfig, saveCachedEmpresaConfig } from '@/lib/empresaConfig';
 import {
@@ -95,6 +97,14 @@ export default function PosTerminalSettingsModal({
           direccion: String(emp.direccion || '').trim() || prev.direccion,
           telefono: String(emp.telefono || '').trim() || prev.telefono,
           mensajePieTicket: String(emp.mensaje_pie_ticket || '').trim() || prev.mensajePieTicket,
+          politicaAnulacionComandados:
+            emp.politica_anulacion_comandados !== undefined
+              ? normalizePoliticaAnulacion(emp.politica_anulacion_comandados)
+              : prev.politicaAnulacionComandados,
+          permitirAnulacionAuditoriaEnSecundaria:
+            typeof emp.permitir_anulacion_auditoria_secundaria === 'boolean'
+              ? emp.permitir_anulacion_auditoria_secundaria
+              : prev.permitirAnulacionAuditoriaEnSecundaria,
           opcionesPrincipioMenu:
             Array.isArray(emp.opciones_principio_menu) && emp.opciones_principio_menu.length > 0
               ? emp.opciones_principio_menu
@@ -313,6 +323,50 @@ export default function PosTerminalSettingsModal({
                     {sw.label}
                   </label>
                 ))}
+              </div>
+
+              {/* Política Antifraude de Anulación de Comandados (WP-F3-06) */}
+              <div className="p-3 border border-amber-200 bg-amber-50/60 space-y-2.5">
+                <div>
+                  <label className="font-bold text-zinc-900 block">
+                    Política de Anulación de Ítems y Tickets Comandados
+                  </label>
+                  <p className="text-[11px] text-zinc-600 mt-0.5">
+                    Define si Caja Principal puede anular comandas con motivo tipificado e impresión obligatoria sin pedir PIN de supervisor. Las Comanderas siempre permanecen bloqueadas.
+                  </p>
+                </div>
+                <select
+                  value={normalizePoliticaAnulacion(draft.politicaAnulacionComandados)}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      politicaAnulacionComandados: e.target.value as PoliticaAnulacionComandados,
+                    })
+                  }
+                  className="w-full px-2.5 py-2 border border-zinc-300 bg-white font-semibold text-xs text-zinc-900"
+                >
+                  <option value="CAJA_CON_AUDITORIA">
+                    Caja Principal con Auditoría sin PIN (Recomendado — motivo tipificado + tirilla + revisión admin)
+                  </option>
+                  <option value="ESTRICTO_PIN">
+                    Estricto con PIN Supervisor (Exige clave administrativa en toda anulación comandada)
+                  </option>
+                </select>
+                {normalizePoliticaAnulacion(draft.politicaAnulacionComandados) === 'CAJA_CON_AUDITORIA' && (
+                  <label className="flex items-center gap-2 p-2 bg-white border border-amber-200 cursor-pointer text-[11px] font-semibold text-zinc-800">
+                    <input
+                      type="checkbox"
+                      checked={draft.permitirAnulacionAuditoriaEnSecundaria === true}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          permitirAnulacionAuditoriaEnSecundaria: e.target.checked,
+                        })
+                      }
+                    />
+                    <span>Permitir también en Cajas Secundarias de Facturación</span>
+                  </label>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3 pt-2 border-t border-zinc-200">
@@ -807,6 +861,11 @@ export default function PosTerminalSettingsModal({
                       impuesto_pct: nextDraft.porcentajeImpuesto,
                       giro_negocio: nextDraft.giro,
                       opciones_principio_menu: nextDraft.opcionesPrincipioMenu,
+                      politica_anulacion_comandados: normalizePoliticaAnulacion(
+                        nextDraft.politicaAnulacionComandados
+                      ),
+                      permitir_anulacion_auditoria_secundaria:
+                        nextDraft.permitirAnulacionAuditoriaEnSecundaria === true,
                     });
                     try {
                       const res = await posFetch('/api/empresa', {
