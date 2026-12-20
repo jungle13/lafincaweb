@@ -474,10 +474,10 @@ export async function GET(request: Request) {
     } else if (creditosHoyRpc !== null) {
       creditosMovs = creditosHoyRpc;
     } else {
-      // En modo live/delta solo traemos abonos de hoy para el cuadre de efectivo
+      // En modo live/delta traemos abonos de hoy para el cuadre de efectivo y medios electrónicos
       const { data: credHoy } = await supabase
         .from('pos_creditos_movimientos')
-        .select('id, fecha, tipo, metodo_pago, monto, cliente_nombre, created_at, sesion_caja_id')
+        .select('id, fecha, tipo, metodo_pago, monto, cliente_nombre, cliente_telefono, orden_id, orden_consecutivo, observaciones, caja_nombre, cajero_nombre, idempotency_key, created_at, sesion_caja_id')
         .eq('fecha', fecha);
       creditosMovs = credHoy || [];
     }
@@ -646,7 +646,13 @@ export async function GET(request: Request) {
       const vCred = ordsSes.reduce((a: number, o: any) => a + Number(o.pago_credito || 0), 0);
       const vProp = ordsSes.reduce((a: number, o: any) => a + Number(o.propina || 0), 0);
       const abEf = (creditosMovs || [])
-        .filter((m: any) => m.fecha === fecha && m.tipo === 'ABONO' && m.metodo_pago === 'EFECTIVO' && matchSes(m))
+        .filter((m: any) => m.fecha === fecha && m.tipo === 'ABONO' && String(m.metodo_pago || '').toUpperCase() === 'EFECTIVO' && matchSes(m))
+        .reduce((a: number, m: any) => a + Number(m.monto || 0), 0);
+      const abDat = (creditosMovs || [])
+        .filter((m: any) => m.fecha === fecha && m.tipo === 'ABONO' && String(m.metodo_pago || '').toUpperCase() === 'DATAFONO' && matchSes(m))
+        .reduce((a: number, m: any) => a + Number(m.monto || 0), 0);
+      const abTrf = (creditosMovs || [])
+        .filter((m: any) => m.fecha === fecha && m.tipo === 'ABONO' && String(m.metodo_pago || '').toUpperCase() === 'TRANSFERENCIA' && matchSes(m))
         .reduce((a: number, m: any) => a + Number(m.monto || 0), 0);
       const entEf = (alertas || [])
         .filter((a: any) => a.tipo_alerta === 'ENTRADA_EFECTIVO_CAJA' && matchSes(a))
@@ -668,6 +674,8 @@ export async function GET(request: Request) {
         total_propinas: vProp,
         total_vendido: vEf + vDat + vTrf + vCred,
         abonos_efectivo: abEf,
+        abonos_datafono: abDat,
+        abonos_transferencia: abTrf,
         entradas_efectivo: entEf,
         devoluciones_efectivo: devEf,
         total_salidas_calc: salSes,
@@ -675,9 +683,18 @@ export async function GET(request: Request) {
       };
     });
 
-    // Abonos y entradas en efectivo estrictos del turno/caja actual
-    const abonosEfectivoHoy = (creditosMovs || [])
-      .filter((m: any) => m.fecha === fecha && m.tipo === 'ABONO' && m.metodo_pago === 'EFECTIVO' && matchesActiveScope(m))
+    // Abonos de cartera (todos los métodos) y entradas en efectivo estrictos del turno/caja actual
+    const abonosCreditoHoy = (creditosMovs || []).filter(
+      (m: any) => m.fecha === fecha && m.tipo === 'ABONO' && matchesActiveScope(m)
+    );
+    const abonosEfectivoHoy = abonosCreditoHoy
+      .filter((m: any) => String(m.metodo_pago || '').toUpperCase() === 'EFECTIVO')
+      .reduce((acc: number, m: any) => acc + Number(m.monto || 0), 0);
+    const abonosDatafonoHoy = abonosCreditoHoy
+      .filter((m: any) => String(m.metodo_pago || '').toUpperCase() === 'DATAFONO')
+      .reduce((acc: number, m: any) => acc + Number(m.monto || 0), 0);
+    const abonosTransferenciaHoy = abonosCreditoHoy
+      .filter((m: any) => String(m.metodo_pago || '').toUpperCase() === 'TRANSFERENCIA')
       .reduce((acc: number, m: any) => acc + Number(m.monto || 0), 0);
     const entradasEfectivoHoy = (alertas || [])
       .filter((a: any) => a.tipo_alerta === 'ENTRADA_EFECTIVO_CAJA' && matchesActiveScope(a))
@@ -819,7 +836,10 @@ export async function GET(request: Request) {
       sesionActiva,
       jornadaCerradaTotal,
       salidasDiaCaja,
+      abonosCreditoHoy,
       abonosEfectivoHoy,
+      abonosDatafonoHoy,
+      abonosTransferenciaHoy,
       entradasEfectivoHoy,
       devolucionesEfectivoHoy,
       resumenTurnoCaja,
@@ -2742,32 +2762,130 @@ export async function POST(request: NextRequest) {
     }
 
 
-    // 12. Registrar Abono a Crédito de Cliente (Libro Mayor)
+    // 12. Registrar Abono a Crédito de Cliente (Libro Mayor — simple o mixto, idempotente, sin afectar ventas_diarias ni Impoconsumo)
     if (action === 'REGISTRAR_ABONO_CREDITO') {
-      const { cliente_nombre, cliente_telefono = '', monto, metodo_pago = 'EFECTIVO', observaciones = '' } = body;
-      const valor = Math.max(0, Math.round(Number(monto || 0)));
-      if (!cliente_nombre || valor <= 0) {
-        return NextResponse.json({ success: false, error: 'Cliente y monto mayor a cero son obligatorios' }, { status: 400 });
+      const {
+        cliente_nombre,
+        cliente_telefono = '',
+        monto,
+        metodo_pago = 'EFECTIVO',
+        pagos_abono,
+        orden_id = null,
+        orden_consecutivo = null,
+        fecha: fechaBody = null,
+        idempotency_key: rawIdemKey = null,
+        observaciones = '',
+      } = body;
+      const cleanCliente = String(cliente_nombre || '').trim();
+      const rawMetodosPermitidos = new Set(['EFECTIVO', 'DATAFONO', 'TRANSFERENCIA']);
+
+      // Normalizar patas de pago (simple o mixto). Bloquear CREDITO y CONSUMO_INTERNO.
+      const normalizedLegs: Array<{ metodo_pago: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA'; monto: number }> = [];
+      if (Array.isArray(pagos_abono) && pagos_abono.length > 0) {
+        for (const p of pagos_abono) {
+          const m = String(p?.metodo_pago || '').trim().toUpperCase();
+          const val = Math.max(0, Math.round(Number(p?.monto || 0)));
+          if (!rawMetodosPermitidos.has(m)) {
+            return NextResponse.json(
+              { success: false, error: `Método no permitido para abono de cartera: ${m}` },
+              { status: 400 }
+            );
+          }
+          if (val > 0) {
+            normalizedLegs.push({ metodo_pago: m as 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA', monto: val });
+          }
+        }
+      } else {
+        const m = String(metodo_pago || 'EFECTIVO').trim().toUpperCase();
+        const valor = Math.max(0, Math.round(Number(monto || 0)));
+        if (!rawMetodosPermitidos.has(m)) {
+          return NextResponse.json(
+            { success: false, error: `Método no permitido para abono de cartera: ${m}` },
+            { status: 400 }
+          );
+        }
+        if (valor > 0) {
+          normalizedLegs.push({ metodo_pago: m as 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA', monto: valor });
+        }
       }
-      const { data: abono, error: errAb } = await supabase
-        .from('pos_creditos_movimientos')
-        .insert({
-          fecha: todayStr,
-          cliente_nombre: String(cliente_nombre).trim(),
-          cliente_telefono: String(cliente_telefono || '').trim() || null,
-          tipo: 'ABONO',
-          monto: valor,
-          metodo_pago,
-          caja_nombre: cajaNombre,
-          caja_id: body.caja_id || null,
-          sesion_caja_id: body.sesion_caja_id || body.sesion_id || null,
-          cajero_nombre: cajeroNombre,
-          observaciones: observaciones || `Abono en ${metodo_pago}`,
-        })
-        .select('*')
-        .single();
-      if (errAb) throw errAb;
-      return NextResponse.json({ success: true, abono });
+
+      const totalAbono = normalizedLegs.reduce((acc, l) => acc + l.monto, 0);
+      if (!cleanCliente || totalAbono <= 0) {
+        return NextResponse.json(
+          { success: false, error: 'Cliente y monto mayor a cero son obligatorios' },
+          { status: 400 }
+        );
+      }
+
+      const fechaAbono =
+        typeof fechaBody === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fechaBody.trim())
+          ? fechaBody.trim()
+          : todayStr;
+      const baseIdemKey =
+        typeof rawIdemKey === 'string' && rawIdemKey.trim().length > 0 ? rawIdemKey.trim() : null;
+      const insertedRows: any[] = [];
+
+      for (let i = 0; i < normalizedLegs.length; i++) {
+        const leg = normalizedLegs[i];
+        const legKey = baseIdemKey ? (normalizedLegs.length === 1 ? baseIdemKey : `${baseIdemKey}:${i}`) : null;
+        if (legKey) {
+          const { data: existing } = await supabase
+            .from('pos_creditos_movimientos')
+            .select('*')
+            .eq('idempotency_key', legKey)
+            .maybeSingle();
+          if (existing) {
+            insertedRows.push(existing);
+            continue;
+          }
+        }
+        const { data: abonoRow, error: errAb } = await supabase
+          .from('pos_creditos_movimientos')
+          .insert({
+            fecha: fechaAbono,
+            cliente_nombre: cleanCliente,
+            cliente_telefono: String(cliente_telefono || '').trim() || null,
+            tipo: 'ABONO',
+            orden_id: orden_id || null,
+            orden_consecutivo: orden_consecutivo ? String(orden_consecutivo).trim() : null,
+            idempotency_key: legKey,
+            monto: leg.monto,
+            metodo_pago: leg.metodo_pago,
+            caja_nombre: cajaNombre,
+            caja_id: body.caja_id || null,
+            sesion_caja_id: body.sesion_caja_id || body.sesion_id || null,
+            cajero_nombre: cajeroNombre,
+            observaciones:
+              observaciones ||
+              (orden_consecutivo
+                ? `Abono ticket ${orden_consecutivo} (${leg.metodo_pago})`
+                : `Abono en ${leg.metodo_pago}`),
+          })
+          .select('*')
+          .single();
+        if (errAb) {
+          if (legKey && String((errAb as any).code || '') === '23505') {
+            const { data: existingDup } = await supabase
+              .from('pos_creditos_movimientos')
+              .select('*')
+              .eq('idempotency_key', legKey)
+              .maybeSingle();
+            if (existingDup) {
+              insertedRows.push(existingDup);
+              continue;
+            }
+          }
+          throw errAb;
+        }
+        if (abonoRow) insertedRows.push(abonoRow);
+      }
+
+      return NextResponse.json({
+        success: true,
+        abono: insertedRows[0] || null,
+        abonos: insertedRows,
+        deduplicated: Boolean(baseIdemKey) && insertedRows.length === normalizedLegs.length,
+      });
     }
 
     // 13. Devolución Post-Factura (RPC ACID + Anti sobre-devolución + Costo/Merma vs Reintegro Stock + PIN supervisor)

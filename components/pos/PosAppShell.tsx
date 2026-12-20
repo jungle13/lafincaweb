@@ -147,7 +147,7 @@ import {
 } from '@/lib/terminalIdentity';
 import { usePosShiftAndHardware } from '@/hooks/pos/usePosShiftAndHardware';
 import PosCashCutView from '@/components/pos/PosCashCutView';
-import PosCreditsModal from '@/components/pos/PosCreditsModal';
+import PosCreditsPortfolioView, { buildAbonoCarteraThermalPayload } from '@/components/pos/PosCreditsPortfolioView';
 import PosSalesHistoryView, { getBilledTicketItems } from '@/components/pos/PosSalesHistoryView';
 import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
 import PosProductsModule from '@/components/pos/PosProductsModule';
@@ -358,7 +358,10 @@ export default function PosAppShell({
     corteDepartamentosDia: [],
   });
   const [salidasDiaCaja, setSalidasDiaCaja] = useState(0);
+  const [abonosCreditoHoy, setAbonosCreditoHoy] = useState<Array<Record<string, unknown>>>([]);
   const [abonosEfectivoHoy, setAbonosEfectivoHoy] = useState(0);
+  const [abonosDatafonoHoy, setAbonosDatafonoHoy] = useState(0);
+  const [abonosTransferenciaHoy, setAbonosTransferenciaHoy] = useState(0);
   const [entradasEfectivoHoy, setEntradasEfectivoHoy] = useState(0);
   const [devolucionesEfectivoHoy, setDevolucionesEfectivoHoy] = useState(0);
   const [eventosTurno, setEventosTurno] = useState<EventoTurno[]>([]);
@@ -480,6 +483,12 @@ export default function PosAppShell({
   const [showArtComunModal, setShowArtComunModal] = useState(false);
   const [showVentasDiaModal, setShowVentasDiaModal] = useState(false);
   const [showCreditosModal, setShowCreditosModal] = useState(false);
+  useEffect(() => {
+    if (showCreditosModal) {
+      setShowCreditosModal(false);
+      setActiveTab('CARTERA');
+    }
+  }, [showCreditosModal]);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
   const [forceBlankCashierAfterCut, setForceBlankCashierAfterCut] = useState(false);
@@ -713,7 +722,12 @@ export default function PosAppShell({
       setConsolidadoDia(data.consolidadoDia as ConsolidadoDiaPos);
     }
     setSalidasDiaCaja(Number(data.salidasDiaCaja || 0));
+    if (Array.isArray(data.abonosCreditoHoy)) {
+      setAbonosCreditoHoy(data.abonosCreditoHoy as Array<Record<string, unknown>>);
+    }
     setAbonosEfectivoHoy(Number(data.abonosEfectivoHoy || 0));
+    setAbonosDatafonoHoy(Number(data.abonosDatafonoHoy || 0));
+    setAbonosTransferenciaHoy(Number(data.abonosTransferenciaHoy || 0));
     setEntradasEfectivoHoy(Number(data.entradasEfectivoHoy || 0));
     setDevolucionesEfectivoHoy(Number(data.devolucionesEfectivoHoy || 0));
     setEventosTurno((data.eventosTurno as EventoTurno[]) || []);
@@ -2947,6 +2961,7 @@ export default function PosAppShell({
         icon: Bell,
       });
       mods.push({ key: 'VENTAS_DIA', fKey: 'F5', label: 'Ventas / Dev.', icon: Receipt });
+      mods.push({ key: 'CARTERA', label: 'Cartera', icon: UserCheck });
       mods.push({ key: 'CORTE', fKey: 'Shift+F4', label: 'Corte de Caja', icon: Lock });
     }
     return mods;
@@ -3993,7 +4008,7 @@ export default function PosAppShell({
               {[
                 { key: 'F7', label: 'Entradas', icon: ArrowDownCircle, onClick: () => setCashFlowModal('ENTRADA'), disabled: false },
                 { key: 'F8', label: 'Salidas', icon: ArrowUpCircle, onClick: () => setCashFlowModal('SALIDA'), disabled: false },
-                { key: 'CARTERA', label: 'Créditos', icon: UserCheck, onClick: () => setShowCreditosModal(true), disabled: false },
+                { key: 'CARTERA', label: 'Cartera', icon: UserCheck, onClick: () => setActiveTab('CARTERA'), disabled: false },
                 {
                   key: 'DEL',
                   label: 'Borrar Art.',
@@ -5599,6 +5614,8 @@ export default function PosAppShell({
           sesionesHoy={sesionesHoy}
           salidasDiaCaja={salidasDiaCaja}
           abonosEfectivoHoy={abonosEfectivoHoy}
+          abonosDatafonoHoy={abonosDatafonoHoy}
+          abonosTransferenciaHoy={abonosTransferenciaHoy}
           entradasEfectivoHoy={entradasEfectivoHoy}
           devolucionesEfectivoHoy={devolucionesEfectivoHoy}
           corteDepartamentos={corteDepartamentos}
@@ -6019,6 +6036,126 @@ export default function PosAppShell({
         />
       )}
 
+      {/* ==================== CARTERA DE CLIENTES (2 COLUMNAS INTEGRADA EN SHELL) ==================== */}
+      {activeTab === 'CARTERA' && (
+        <PosCreditsPortfolioView
+          config={posConfig}
+          cajaNombre={cajaNombre}
+          cajeroNombre={cajeroNombre}
+          clientes={creditosClientes}
+          ordenes={[...ordenesFacturadasHoy, ...ordenes]}
+          busyAction={busyAction}
+          onReimprimirComprobanteOrden={async (orden) => {
+            const docPagoTitulo = posConfig.facturacionElectronicaDianActiva
+              ? 'DOCUMENTO EQUIVALENTE ELECTRÓNICO POS'
+              : 'COMPROBANTE DE PAGO';
+            await safePrintTicket({
+              titulo: docPagoTitulo,
+              subtitulo: 'COPIA',
+              consecutivo: orden.consecutivo,
+              fecha: orden.fecha,
+              caja: orden.caja_nombre,
+              cajero: orden.cajero_nombre,
+              mesero: orden.mesero_nombre || orden.cajero_nombre,
+              canal: orden.canal_venta,
+              mesaNumero: orden.mesa_numero,
+              clienteNombre: orden.cliente_nombre || undefined,
+              clienteTelefono: orden.cliente_telefono || undefined,
+              clienteDireccion: orden.cliente_direccion || undefined,
+              items: (orden.items || [])
+                .filter((it) => it.estado_comanda !== 'ANULADO')
+                .map((it) => ({
+                  nombre: it.nombre_producto,
+                  cantidad: it.cantidad,
+                  precioUnitario: it.precio_unitario,
+                  subtotal: it.subtotal,
+                  notas: it.notas_comanda || undefined,
+                })),
+              subtotal: orden.subtotal_bruto,
+              descuento: orden.descuento,
+              propina: orden.propina,
+              total: orden.gran_total,
+              metodoPago: orden.metodo_pago,
+              pagoEfectivo: orden.pago_efectivo,
+              pagoDatafono: orden.pago_datafono,
+              pagoTransferencia: orden.pago_transferencia,
+              pagoCredito: orden.pago_credito || 0,
+              footer: 'Documento interno de control - No equivale a factura electrónica',
+            });
+          }}
+          onRegistrarAbonoTicket={async ({
+            cliente_nombre,
+            cliente_telefono,
+            orden_id,
+            orden_consecutivo,
+            saldo_anterior,
+            abono,
+          }) => {
+            setBusyAction(true);
+            try {
+              const idemKey =
+                typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                  ? `abono-${crypto.randomUUID()}`
+                  : `abono-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+              const fechaAbono = getColombiaDateStr();
+              await executePosAction('REGISTRAR_ABONO_CREDITO', {
+                cliente_nombre,
+                cliente_telefono,
+                orden_id,
+                orden_consecutivo,
+                fecha: fechaAbono,
+                idempotency_key: idemKey,
+                monto: abono.monto_abono,
+                metodo_pago: abono.metodo_pago,
+                pagos_abono: abono.pagos_abono,
+                sesion_caja_id: sesionActiva?.id || null,
+                observaciones:
+                  abono.nota ||
+                  (orden_consecutivo
+                    ? `Abono ticket ${orden_consecutivo} (${abono.metodo_pago})`
+                    : `Abono cartera (${abono.metodo_pago})`),
+              });
+
+              const efLeg = abono.pagos_abono.find((p) => p.metodo_pago === 'EFECTIVO')?.monto || 0;
+              const datLeg = abono.pagos_abono.find((p) => p.metodo_pago === 'DATAFONO')?.monto || 0;
+              const trfLeg = abono.pagos_abono.find((p) => p.metodo_pago === 'TRANSFERENCIA')?.monto || 0;
+              setAbonosEfectivoHoy((prev) => prev + efLeg);
+              setAbonosDatafonoHoy((prev) => prev + datLeg);
+              setAbonosTransferenciaHoy((prev) => prev + trfLeg);
+
+              const ticketPayload = buildAbonoCarteraThermalPayload({
+                clienteNombre: cliente_nombre,
+                clienteTelefono: cliente_telefono,
+                consecutivo: orden_consecutivo,
+                fecha: fechaAbono,
+                cajaNombre,
+                cajeroNombre,
+                montoAbonado: abono.monto_abono,
+                pagosAbono: abono.pagos_abono,
+                efectivoRecibido: abono.efectivo_recibido,
+                cambioEntregado: abono.cambio_entregado,
+                saldoAnterior: saldo_anterior,
+                saldoRestante: Math.max(0, saldo_anterior - abono.monto_abono),
+                nota: abono.nota,
+                config: posConfig,
+              });
+              void safePrintTicket(ticketPayload).catch(() => undefined);
+
+              if (isOnline) {
+                await fetchPosState('full');
+              } else {
+                await fetchPosState('live');
+              }
+              notify('ok', `Abono de ${formatMoney(abono.monto_abono)} registrado.`);
+            } catch (e: unknown) {
+              notify('err', e instanceof Error ? e.message : 'Error registrando abono');
+            } finally {
+              setBusyAction(false);
+            }
+          }}
+        />
+      )}
+
       {/* ==================== F5: VENTAS Y DEVOLUCIONES (INTEGRADO) ==================== */}
       {activeTab === 'VENTAS_DIA' && (
         <PosSalesHistoryView
@@ -6028,6 +6165,10 @@ export default function PosAppShell({
           consumosInternosHoy={consumosInternosHoy}
           ordenesAnuladas={ordenesAnuladasHoy}
           devolucionesDia={devolucionesDia}
+          abonosCreditoHoy={abonosCreditoHoy as unknown as import('./types').CreditoMovimiento[]}
+          abonosEfectivoHoy={abonosEfectivoHoy}
+          abonosDatafonoHoy={abonosDatafonoHoy}
+          abonosTransferenciaHoy={abonosTransferenciaHoy}
           sesionesHoy={sesionesHoy}
           currentSesionId={sesionActiva?.id || null}
           cajeroActualNombre={cajeroNombre}
@@ -6451,25 +6592,7 @@ export default function PosAppShell({
         </div>
       )}
 
-      {showCreditosModal && (
-        <PosCreditsModal
-          clientes={creditosClientes}
-          busyAction={busyAction}
-          onClose={() => setShowCreditosModal(false)}
-          onRegistrarAbono={async (payload) => {
-            setBusyAction(true);
-            try {
-              await executePosAction('REGISTRAR_ABONO_CREDITO', payload);
-              await fetchPosState('full');
-              notify('ok', `Abono de ${formatMoney(payload.monto)} registrado.`);
-            } catch (e: unknown) {
-              notify('err', e instanceof Error ? e.message : 'Error registrando abono');
-            } finally {
-              setBusyAction(false);
-            }
-          }}
-        />
-      )}
+      {/* La vista completa de Cartera reemplaza el modal pequeño PosCreditsModal (WP-F3-07) */}
 
       {showSettingsModal && (
         <PosTerminalSettingsModal

@@ -9,7 +9,88 @@ import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import { useElianaNavLayer } from '@/components/ui/ElianaModalScope';
 import type { ClienteCreditoResumen, OperarioPos, PosOrden, PosOrdenItem, PosOrdenPago, ProductoVenta } from './types';
 
+export type CheckoutMode = 'VENTA_ORDEN' | 'ABONO_CARTERA';
+export type AbonoPaymentMethod = 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'MIXTO';
+export type AbonoLegMethod = 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA';
+
+export interface AbonoPagoLeg {
+  metodo_pago: AbonoLegMethod;
+  monto: number;
+}
+
+export interface ConfirmarAbonoPayload {
+  monto_abono: number;
+  metodo_pago: AbonoPaymentMethod;
+  pagos_abono: AbonoPagoLeg[];
+  efectivo_recibido: number;
+  cambio_entregado: number;
+  nota: string;
+}
+
+/**
+ * Devuelve únicamente los métodos de pago permitidos según el modo del modal.
+ * En modo ABONO_CARTERA quedan bloqueados CREDITO y CONSUMO_INTERNO.
+ */
+export function getAllowedCheckoutMethods(
+  checkoutMode: CheckoutMode = 'VENTA_ORDEN'
+): Array<'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO' | 'MIXTO' | 'CONSUMO_INTERNO'> {
+  if (checkoutMode === 'ABONO_CARTERA') {
+    return ['EFECTIVO', 'DATAFONO', 'TRANSFERENCIA', 'MIXTO'];
+  }
+  return ['EFECTIVO', 'DATAFONO', 'TRANSFERENCIA', 'CREDITO', 'MIXTO', 'CONSUMO_INTERNO'];
+}
+
+/**
+ * Valida y normaliza un abono de cartera en modo MIXTO.
+ * Prohibido incluir patas de CREDITO o CONSUMO_INTERNO.
+ */
+export function validateAbonoMixto(
+  pagos: Array<{ metodo_pago: string; monto: number }>,
+  montoAbonoObjetivo: number
+): { ok: boolean; error?: string; legs: AbonoPagoLeg[]; totalLegs: number } {
+  const allowed = new Set<string>(['EFECTIVO', 'DATAFONO', 'TRANSFERENCIA']);
+  const objetivo = Math.max(0, Math.round(Number(montoAbonoObjetivo || 0)));
+  if (objetivo <= 0) {
+    return { ok: false, error: 'El monto a abonar debe ser mayor a $0.', legs: [], totalLegs: 0 };
+  }
+  const legs: AbonoPagoLeg[] = [];
+  for (const p of pagos) {
+    const method = String(p?.metodo_pago || '').trim().toUpperCase();
+    const monto = Math.max(0, Math.round(Number(p?.monto || 0)));
+    if (!allowed.has(method)) {
+      return {
+        ok: false,
+        error: `Método no permitido en abono de cartera: ${method}.`,
+        legs: [],
+        totalLegs: 0,
+      };
+    }
+    if (monto > 0) {
+      legs.push({ metodo_pago: method as AbonoLegMethod, monto });
+    }
+  }
+  const totalLegs = legs.reduce((acc, l) => acc + l.monto, 0);
+  if (legs.length === 0) {
+    return { ok: false, error: 'Ingresa al menos un valor positivo.', legs: [], totalLegs: 0 };
+  }
+  if (totalLegs !== objetivo) {
+    return {
+      ok: false,
+      error: `La suma de los pagos (${formatMoney(totalLegs)}) debe coincidir exactamente con el abono (${formatMoney(objetivo)}).`,
+      legs,
+      totalLegs,
+    };
+  }
+  return { ok: true, legs, totalLegs };
+}
+
 interface PosCheckoutModalProps {
+  checkoutMode?: CheckoutMode;
+  abonoSaldoRestante?: number;
+  abonoClienteNombre?: string;
+  abonoClienteTelefono?: string;
+  abonoConsecutivo?: string;
+  onConfirmarAbono?: (payload: ConfirmarAbonoPayload) => Promise<void>;
   ordenActiva: PosOrden;
   itemsActivos: PosOrdenItem[];
   productos?: ProductoVenta[];
@@ -26,7 +107,7 @@ interface PosCheckoutModalProps {
     pago: Omit<PosOrdenPago, 'numero_pago' | 'id' | 'orden_id'>
   ) => Promise<PosOrdenPago | null>;
   onEliminarPagoParcial?: (pagoId: string) => Promise<void>;
-  onConfirmarCobro: (payload: {
+  onConfirmarCobro?: (payload: {
     metodo_pago: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO' | 'MIXTO' | 'CONSUMO_INTERNO';
     propina: number;
     descuento: number;
@@ -69,7 +150,385 @@ type FocusZone =
   | 'RIGHT_NOTA'
   | 'FINAL_CONFIRM';
 
-export default function PosCheckoutModal({
+export default function PosCheckoutModal(props: PosCheckoutModalProps) {
+  if (props.checkoutMode === 'ABONO_CARTERA') {
+    return (
+      <PosAbonoCheckoutInner
+        ordenActiva={props.ordenActiva}
+        saldoRestante={Math.max(0, Math.round(Number(props.abonoSaldoRestante ?? props.ordenActiva.pago_credito ?? props.ordenActiva.gran_total ?? 0)))}
+        clienteNombre={props.abonoClienteNombre || props.ordenActiva.cliente_nombre || 'Cliente'}
+        clienteTelefono={props.abonoClienteTelefono || props.ordenActiva.cliente_telefono || ''}
+        consecutivo={props.abonoConsecutivo || props.ordenActiva.consecutivo || ''}
+        busyAction={props.busyAction}
+        onClose={props.onClose}
+        onConfirmarAbono={props.onConfirmarAbono}
+      />
+    );
+  }
+  return <PosVentaCheckoutInner {...props} />;
+}
+
+function PosAbonoCheckoutInner({
+  saldoRestante,
+  clienteNombre,
+  clienteTelefono,
+  consecutivo,
+  busyAction,
+  onClose,
+  onConfirmarAbono,
+}: {
+  ordenActiva: PosOrden;
+  saldoRestante: number;
+  clienteNombre: string;
+  clienteTelefono: string;
+  consecutivo: string;
+  busyAction: boolean;
+  onClose: () => void;
+  onConfirmarAbono?: (payload: ConfirmarAbonoPayload) => Promise<void>;
+}) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const submittingRef = useRef(false);
+  const [montoAbono, setMontoAbono] = useState<number>(saldoRestante);
+  const [metodo, setMetodo] = useState<AbonoPaymentMethod>('EFECTIVO');
+  const [efectivoRecibido, setEfectivoRecibido] = useState<number>(saldoRestante);
+  const [mixEfectivo, setMixEfectivo] = useState<number>(0);
+  const [mixDatafono, setMixDatafono] = useState<number>(0);
+  const [mixTransferencia, setMixTransferencia] = useState<number>(0);
+  const [nota, setNota] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  useElianaNavLayer({
+    active: true,
+    containerRef: rootRef,
+    priority: 30,
+    onEscape: onClose,
+    autoFocusOnOpen: false,
+    trapArrows: false,
+  });
+
+  const allowedMethods = useMemo(
+    () => getAllowedCheckoutMethods('ABONO_CARTERA') as AbonoPaymentMethod[],
+    []
+  );
+
+  const safeMontoAbono = Math.max(0, Math.min(saldoRestante, Math.round(Number(montoAbono || 0))));
+  const montoRedondeadoEfectivo = roundToColombianCash50(safeMontoAbono).rounded;
+  const cambioEfectivo =
+    metodo === 'EFECTIVO'
+      ? Math.max(0, roundToColombianCash50(efectivoRecibido - montoRedondeadoEfectivo).rounded)
+      : metodo === 'MIXTO' && mixEfectivo > 0 && efectivoRecibido > mixEfectivo
+        ? Math.max(0, roundToColombianCash50(efectivoRecibido - mixEfectivo).rounded)
+        : 0;
+
+  const mixSuma = mixEfectivo + mixDatafono + mixTransferencia;
+  const mixDiferencia = safeMontoAbono - mixSuma;
+
+  const handleConfirm = async () => {
+    if (submittingRef.current || busyAction || !onConfirmarAbono) return;
+    setErrorMsg('');
+    if (safeMontoAbono <= 0 || safeMontoAbono > saldoRestante) {
+      setErrorMsg(`El monto a abonar debe ser mayor a $0 y máximo ${formatMoney(saldoRestante)}.`);
+      return;
+    }
+
+    let legs: AbonoPagoLeg[] = [];
+    let efRec = 0;
+    let cambio = 0;
+
+    if (metodo === 'EFECTIVO') {
+      const rec = Math.round(Number(efectivoRecibido || 0));
+      if (rec < montoRedondeadoEfectivo) {
+        setErrorMsg(`El efectivo recibido debe ser al menos ${formatMoney(montoRedondeadoEfectivo)}.`);
+        return;
+      }
+      legs = [{ metodo_pago: 'EFECTIVO', monto: safeMontoAbono }];
+      efRec = rec;
+      cambio = Math.max(0, roundToColombianCash50(rec - montoRedondeadoEfectivo).rounded);
+    } else if (metodo === 'DATAFONO') {
+      legs = [{ metodo_pago: 'DATAFONO', monto: safeMontoAbono }];
+    } else if (metodo === 'TRANSFERENCIA') {
+      legs = [{ metodo_pago: 'TRANSFERENCIA', monto: safeMontoAbono }];
+    } else {
+      const check = validateAbonoMixto(
+        [
+          { metodo_pago: 'EFECTIVO', monto: mixEfectivo },
+          { metodo_pago: 'DATAFONO', monto: mixDatafono },
+          { metodo_pago: 'TRANSFERENCIA', monto: mixTransferencia },
+        ],
+        safeMontoAbono
+      );
+      if (!check.ok) {
+        setErrorMsg(check.error || 'Revisa los montos del pago mixto.');
+        return;
+      }
+      legs = check.legs;
+      const efLeg = legs.find((l) => l.metodo_pago === 'EFECTIVO')?.monto || 0;
+      efRec = efLeg > 0 ? Math.max(efLeg, Math.round(Number(efectivoRecibido || efLeg))) : 0;
+      cambio = efLeg > 0 ? Math.max(0, roundToColombianCash50(efRec - efLeg).rounded) : 0;
+    }
+
+    submittingRef.current = true;
+    try {
+      const hasCash = legs.some((l) => l.metodo_pago === 'EFECTIVO' && l.monto > 0);
+      if (hasCash) {
+        void openCashDrawer().catch(() => undefined);
+      }
+      await onConfirmarAbono({
+        monto_abono: safeMontoAbono,
+        metodo_pago: metodo,
+        pagos_abono: legs,
+        efectivo_recibido: efRec,
+        cambio_entregado: cambio,
+        nota: nota.trim(),
+      });
+    } finally {
+      submittingRef.current = false;
+    }
+  };
+
+  return (
+    <div
+      ref={rootRef}
+      className="fixed inset-0 z-[10010] bg-black/60 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Registrar Abono de Cartera"
+    >
+      <div className="bg-white text-zinc-950 border border-zinc-300 shadow-2xl w-full max-w-2xl flex flex-col max-h-[92vh] overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-zinc-200 flex items-center justify-between bg-zinc-50 shrink-0">
+          <div>
+            <div className="text-[10px] font-bold uppercase tracking-wider text-blue-700">
+              Recaudo de Cartera — Sin Propina ni Descuento
+            </div>
+            <h2 className="text-base font-extrabold text-zinc-950">
+              Abonar Ticket {consecutivo || 'Crédito'}
+            </h2>
+            <p className="text-xs text-zinc-600">
+              {clienteNombre}
+              {clienteTelefono ? ` · ${clienteTelefono}` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 hover:bg-zinc-200 text-zinc-600 cursor-pointer"
+            aria-label="Cerrar"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 flex-1 min-h-0 overflow-y-auto">
+          <div className="grid grid-cols-2 gap-3 p-3 bg-zinc-50 border border-zinc-200">
+            <div>
+              <div className="text-[11px] font-semibold text-zinc-500 uppercase">Saldo Pendiente</div>
+              <div className="text-xl font-extrabold tabular-nums text-red-700">
+                {formatMoney(saldoRestante)}
+              </div>
+            </div>
+            <div>
+              <label className="text-[11px] font-semibold text-zinc-500 uppercase block mb-1">
+                Monto a Abonar (COP)
+              </label>
+              <CurrencyInput
+                value={montoAbono}
+                onValueChange={(val) => {
+                  const clamped = Math.max(0, Math.min(saldoRestante, Math.round(val)));
+                  setMontoAbono(clamped);
+                  if (metodo === 'EFECTIVO') setEfectivoRecibido(clamped);
+                }}
+                className="w-full px-3 py-1.5 border border-zinc-300 text-base font-extrabold tabular-nums text-zinc-950"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[11px] font-bold uppercase text-zinc-600 mb-2">
+              Medio de Pago (Crédito y Consumo Interno bloqueados)
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              {allowedMethods.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    setMetodo(m);
+                    setErrorMsg('');
+                    if (m === 'EFECTIVO') setEfectivoRecibido(safeMontoAbono);
+                    if (m === 'MIXTO' && mixSuma === 0) {
+                      setMixEfectivo(safeMontoAbono);
+                      setMixDatafono(0);
+                      setMixTransferencia(0);
+                      setEfectivoRecibido(safeMontoAbono);
+                    }
+                  }}
+                  className={`py-2.5 px-2 border text-xs font-extrabold cursor-pointer transition-colors ${
+                    metodo === m
+                      ? 'bg-zinc-950 text-white border-zinc-950'
+                      : 'bg-white text-zinc-800 border-zinc-300 hover:bg-zinc-100'
+                  }`}
+                >
+                  {m === 'DATAFONO' ? 'DATÁFONO' : m}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {metodo === 'EFECTIVO' && (
+            <div className="space-y-3 p-3.5 border border-zinc-200 bg-zinc-50">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex-1">
+                  <label className="text-[11px] font-bold uppercase text-zinc-600 block mb-1">
+                    Efectivo Recibido
+                  </label>
+                  <CurrencyInput
+                    value={efectivoRecibido}
+                    onValueChange={(v) => setEfectivoRecibido(Math.max(0, Math.round(v)))}
+                    className="w-full px-3 py-2 border border-zinc-300 bg-white text-lg font-extrabold tabular-nums"
+                  />
+                </div>
+                <div className="text-right min-w-[140px]">
+                  <div className="text-[11px] font-bold uppercase text-zinc-500">Vueltas ($50 COP)</div>
+                  <div className="text-2xl font-extrabold tabular-nums text-emerald-700">
+                    {formatMoney(cambioEfectivo)}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setEfectivoRecibido(montoRedondeadoEfectivo)}
+                  className="px-2.5 py-1 text-[11px] font-bold border border-zinc-300 bg-white hover:bg-zinc-100 cursor-pointer"
+                >
+                  Exacto ({formatMoney(montoRedondeadoEfectivo)})
+                </button>
+                {BILLETES.map((b) => (
+                  <button
+                    key={b}
+                    type="button"
+                    onClick={() => setEfectivoRecibido(b)}
+                    className="px-2.5 py-1 text-[11px] font-bold border border-zinc-300 bg-white hover:bg-zinc-100 tabular-nums cursor-pointer"
+                  >
+                    {formatMoney(b)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {metodo === 'MIXTO' && (
+            <div className="space-y-3 p-3.5 border border-zinc-200 bg-zinc-50">
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="text-[11px] font-bold text-zinc-600 block mb-1">Efectivo</label>
+                  <CurrencyInput
+                    value={mixEfectivo}
+                    onValueChange={(v) => {
+                      const next = Math.max(0, Math.round(v));
+                      setMixEfectivo(next);
+                      setEfectivoRecibido(next);
+                    }}
+                    className="w-full px-2.5 py-1.5 border border-zinc-300 bg-white text-sm font-bold tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-zinc-600 block mb-1">Datáfono</label>
+                  <CurrencyInput
+                    value={mixDatafono}
+                    onValueChange={(v) => setMixDatafono(Math.max(0, Math.round(v)))}
+                    className="w-full px-2.5 py-1.5 border border-zinc-300 bg-white text-sm font-bold tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-zinc-600 block mb-1">Transferencia</label>
+                  <CurrencyInput
+                    value={mixTransferencia}
+                    onValueChange={(v) => setMixTransferencia(Math.max(0, Math.round(v)))}
+                    className="w-full px-2.5 py-1.5 border border-zinc-300 bg-white text-sm font-bold tabular-nums"
+                  />
+                </div>
+              </div>
+              {mixEfectivo > 0 && (
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-zinc-200">
+                  <div className="flex-1">
+                    <label className="text-[11px] font-bold text-zinc-600 block mb-1">
+                      Efectivo entregado (para vueltas)
+                    </label>
+                    <CurrencyInput
+                      value={efectivoRecibido}
+                      onValueChange={(v) => setEfectivoRecibido(Math.max(0, Math.round(v)))}
+                      className="w-full px-2.5 py-1.5 border border-zinc-300 bg-white text-sm font-bold tabular-nums"
+                    />
+                  </div>
+                  <div className="text-right min-w-[120px]">
+                    <div className="text-[10px] font-bold uppercase text-zinc-500">Vueltas</div>
+                    <div className="text-lg font-extrabold tabular-nums text-emerald-700">
+                      {formatMoney(cambioEfectivo)}
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div
+                className={`text-xs font-bold tabular-nums ${
+                  mixDiferencia === 0 ? 'text-emerald-700' : 'text-red-700'
+                }`}
+              >
+                Suma patas: {formatMoney(mixSuma)} / Objetivo: {formatMoney(safeMontoAbono)}{' '}
+                {mixDiferencia !== 0 ? `(Diferencia: ${formatMoney(mixDiferencia)})` : '— Cuadre exacto'}
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="text-[11px] font-bold uppercase text-zinc-600 block mb-1">
+              Nota del Recibo (opcional)
+            </label>
+            <input
+              type="text"
+              value={nota}
+              onChange={(e) => setNota(e.target.value)}
+              placeholder="Ej: Pago parcial recibido en caja..."
+              className="w-full px-3 py-2 border border-zinc-300 text-xs"
+            />
+          </div>
+
+          {errorMsg && (
+            <div className="p-2.5 bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+              {errorMsg}
+            </div>
+          )}
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-zinc-200 bg-zinc-50 flex items-center justify-between shrink-0">
+          <div className="text-xs text-zinc-600 tabular-nums">
+            Saldo restante tras abono:{' '}
+            <strong className="text-zinc-950">{formatMoney(Math.max(0, saldoRestante - safeMontoAbono))}</strong>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 border border-zinc-300 bg-white text-xs font-bold text-zinc-700 hover:bg-zinc-100 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={busyAction || safeMontoAbono <= 0 || (metodo === 'MIXTO' && mixDiferencia !== 0)}
+              onClick={handleConfirm}
+              className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white text-xs font-extrabold cursor-pointer flex items-center gap-1.5"
+            >
+              <Check className="w-4 h-4" />
+              Confirmar Abono {formatMoney(safeMontoAbono)}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PosVentaCheckoutInner({
   ordenActiva,
   itemsActivos,
   productos = [],
@@ -593,7 +1052,7 @@ export default function PosCheckoutModal({
     if (busyAction || rightEfInsuficiente || ningunSeleccionado) return;
 
     if (metodoPago === 'CONSUMO_INTERNO' && pagosRegistrados.length === 0) {
-      await onConfirmarCobro({
+      await onConfirmarCobro?.({
         metodo_pago: 'CONSUMO_INTERNO',
         propina: 0,
         descuento: 0,
@@ -648,7 +1107,7 @@ export default function PosCheckoutModal({
               ? 'CREDITO'
               : 'EFECTIVO';
 
-    await onConfirmarCobro({
+    await onConfirmarCobro?.({
       metodo_pago: metodoFinal,
       propina: propinaTotalTicket,
       descuento: descuentoValor,

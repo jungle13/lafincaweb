@@ -1,6 +1,6 @@
 import type { CargoPermissions, PosCargoRecord } from '@/lib/rbacPermissions';
 
-export type PosTab = 'VENTAS' | 'MESAS' | 'DOMICILIOS' | 'CRM_PEDIDOS' | 'COCINA' | 'PRODUCTOS' | 'INVENTARIO' | 'VENTAS_DIA' | 'CORTE';
+export type PosTab = 'VENTAS' | 'MESAS' | 'DOMICILIOS' | 'CRM_PEDIDOS' | 'CARTERA' | 'COCINA' | 'PRODUCTOS' | 'INVENTARIO' | 'VENTAS_DIA' | 'CORTE';
 
 export type EstadoCocinaKds = 'PENDIENTE' | 'NUEVO' | 'PREPARANDO' | 'LISTO' | 'ENTREGADO';
 
@@ -328,15 +328,27 @@ export interface EventoTurno {
   created_at: string;
 }
 
+export interface AbonoCreditoPago {
+  metodo_pago: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA';
+  monto: number;
+  monto_recibido?: number;
+  cambio_devuelto?: number;
+}
+
 export interface CreditoMovimiento {
   id: string;
   fecha: string;
   cliente_nombre: string;
   cliente_telefono: string | null;
   tipo: 'CARGO_CREDITO' | 'ABONO' | 'REVERSO_ABONO';
+  orden_id?: string | null;
   orden_consecutivo: string | null;
   monto: number;
   metodo_pago: string;
+  caja_nombre?: string | null;
+  sesion_caja_id?: string | null;
+  cajero_nombre?: string | null;
+  idempotency_key?: string | null;
   observaciones: string | null;
   created_at: string;
 }
@@ -400,6 +412,10 @@ export interface CierreResumen {
   ventasTransf: number;
   ventasCredito?: number;
   totalAbonosEfectivo?: number;
+  totalAbonosDatafono?: number;
+  totalAbonosTransferencia?: number;
+  datafonoEsperado?: number;
+  transferenciaEsperada?: number;
   totalEntradasEfectivo?: number;
   totalDevolucionesEfectivo?: number;
   totalVendidoPos: number;
@@ -425,6 +441,8 @@ export interface SesionCajaResumenHoy extends SesionCaja {
   total_propinas?: number;
   total_vendido?: number;
   abonos_efectivo?: number;
+  abonos_datafono?: number;
+  abonos_transferencia?: number;
   entradas_efectivo?: number;
   devoluciones_efectivo?: number;
   efectivo_esperado?: number;

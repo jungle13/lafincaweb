@@ -24,7 +24,7 @@ import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import { printDetailedSalesStrip, printSummarySalesStrip } from '@/lib/posHardwareBridge';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import { normalizeReturnManualAmount } from '@/lib/posReturnsEngine';
-import type { DevolucionDia, PosOrden, PosOrdenItem, SesionCajaResumenHoy } from './types';
+import type { CreditoMovimiento, DevolucionDia, PosOrden, PosOrdenItem, SesionCajaResumenHoy } from './types';
 
 interface PosSalesHistoryViewProps {
   currentCajaNombre: string;
@@ -33,6 +33,10 @@ interface PosSalesHistoryViewProps {
   consumosInternosHoy: PosOrden[];
   ordenesAnuladas?: PosOrden[];
   devolucionesDia: DevolucionDia[];
+  abonosCreditoHoy?: CreditoMovimiento[];
+  abonosEfectivoHoy?: number;
+  abonosDatafonoHoy?: number;
+  abonosTransferenciaHoy?: number;
   sesionesHoy?: SesionCajaResumenHoy[];
   currentSesionId?: string | null;
   cajeroActualNombre?: string;
@@ -126,6 +130,10 @@ export default function PosSalesHistoryView({
   consumosInternosHoy,
   ordenesAnuladas = [],
   devolucionesDia,
+  abonosCreditoHoy = [],
+  abonosEfectivoHoy = 0,
+  abonosDatafonoHoy = 0,
+  abonosTransferenciaHoy = 0,
   sesionesHoy = [],
   currentSesionId = null,
   cajeroActualNombre = 'Cajero',
@@ -519,6 +527,29 @@ export default function PosSalesHistoryView({
           </div>
         </div>
       </div>
+
+      {/* Recaudo / Abonos de Cartera del día (NO inflan Total Ventas Comerciales ni impuestos) */}
+      {(abonosCreditoHoy.length > 0 || abonosEfectivoHoy > 0 || abonosDatafonoHoy > 0 || abonosTransferenciaHoy > 0) && (
+        <div className="bg-sky-50 border border-sky-200 rounded-lg px-3 py-2 shrink-0 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-2 py-0.5 bg-sky-700 text-white text-[10px] font-extrabold uppercase rounded">
+              Recaudo / Abono de Cartera
+            </span>
+            <span className="text-sky-900 font-semibold">
+              {abonosCreditoHoy.length} movimiento(s) · Total:{' '}
+              {formatMoney(abonosEfectivoHoy + abonosDatafonoHoy + abonosTransferenciaHoy)}
+            </span>
+            <span className="text-sky-800">
+              Efec: <strong>{formatMoney(abonosEfectivoHoy)}</strong> · Datáfono:{' '}
+              <strong>{formatMoney(abonosDatafonoHoy)}</strong> · Transf:{' '}
+              <strong>{formatMoney(abonosTransferenciaHoy)}</strong>
+            </span>
+          </div>
+          <span className="text-[10px] font-semibold text-sky-700">
+            No suma a Total Ventas Comerciales ni Impoconsumo 8%
+          </span>
+        </div>
+      )}
 
       {/* 2. Sub-navegación táctil + Filtros */}
       <div className="bg-white border border-zinc-200 rounded-xl p-2.5 flex flex-col gap-2 shrink-0">

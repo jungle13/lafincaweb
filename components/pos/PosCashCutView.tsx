@@ -36,6 +36,8 @@ interface PosCashCutViewProps {
   sesionesHoy: SesionCajaResumenHoy[];
   salidasDiaCaja: number;
   abonosEfectivoHoy: number;
+  abonosDatafonoHoy?: number;
+  abonosTransferenciaHoy?: number;
   entradasEfectivoHoy: number;
   devolucionesEfectivoHoy: number;
   corteDepartamentos: CorteDepartamento[];
@@ -197,6 +199,8 @@ export default function PosCashCutView({
   sesionesHoy,
   salidasDiaCaja,
   abonosEfectivoHoy,
+  abonosDatafonoHoy = 0,
+  abonosTransferenciaHoy = 0,
   entradasEfectivoHoy,
   devolucionesEfectivoHoy,
   corteDepartamentos,
@@ -255,6 +259,12 @@ export default function PosCashCutView({
       devolucionesEfectivoHoy
   );
   const efectivoEsperado = roundToColombianCash50(Math.max(0, efectivoEsperadoRaw)).rounded;
+  const datafonoEsperado = Math.max(0, Math.round(Number(resumenDia.totalDatafono || 0) + Number(abonosDatafonoHoy || 0)));
+  const transferenciaEsperada = Math.max(0, Math.round(Number(resumenDia.totalTransferencia || 0) + Number(abonosTransferenciaHoy || 0)));
+  const totalAbonosCarteraTurno = Math.max(
+    0,
+    Math.round(Number(abonosEfectivoHoy || 0) + Number(abonosDatafonoHoy || 0) + Number(abonosTransferenciaHoy || 0))
+  );
 
   const totalCreditoTurno = Number(resumenDia.totalCredito || 0);
   const totalVendidoTurno =
@@ -630,6 +640,36 @@ export default function PosCashCutView({
                   <span>Efectivo Esperado en Cajón</span>
                   <span>{formatMoney(efectivoEsperado)}</span>
                 </div>
+                {(abonosDatafonoHoy > 0 || abonosTransferenciaHoy > 0 || totalAbonosCarteraTurno > 0) && (
+                  <div className="mt-2 p-2.5 rounded-md bg-sky-50 border border-sky-200 space-y-1 text-[11px]">
+                    <div className="font-bold text-sky-900 uppercase tracking-wide text-[10px]">
+                      Arqueo Medios Electrónicos + Recaudo Cartera
+                    </div>
+                    <div className="flex justify-between text-sky-800">
+                      <span>Datáfono Esperado (Ventas + Abonos):</span>
+                      <span className="font-bold">{formatMoney(datafonoEsperado)}</span>
+                    </div>
+                    {abonosDatafonoHoy > 0 && (
+                      <div className="flex justify-between text-sky-700 text-[10px] pl-2">
+                        <span>Incluye Abono Cartera Datáfono:</span>
+                        <span className="font-semibold">+{formatMoney(abonosDatafonoHoy)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-sky-800">
+                      <span>Transferencia Esperada (Ventas + Abonos):</span>
+                      <span className="font-bold">{formatMoney(transferenciaEsperada)}</span>
+                    </div>
+                    {abonosTransferenciaHoy > 0 && (
+                      <div className="flex justify-between text-sky-700 text-[10px] pl-2">
+                        <span>Incluye Abono Cartera Transferencia:</span>
+                        <span className="font-semibold">+{formatMoney(abonosTransferenciaHoy)}</span>
+                      </div>
+                    )}
+                    <div className="text-[10px] text-sky-700 pt-0.5">
+                      Los abonos no inflan Total Vendido Turno ni Impoconsumo 8%.
+                    </div>
+                  </div>
+                )}
                 <div className="mt-2 p-2.5 rounded-md bg-zinc-50 border border-zinc-200 space-y-1 text-[11px]">
                   <div className="font-bold text-zinc-800 uppercase tracking-wide text-[10px]">
                     Discriminación DIAN · Impoconsumo (8% — Form. 310)

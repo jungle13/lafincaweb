@@ -2437,6 +2437,8 @@ impl LanStore {
             obj.insert("salidasDiaCaja".to_string(), serde_json::json!(0.0));
             obj.insert("entradasEfectivoHoy".to_string(), serde_json::json!(0.0));
             obj.insert("abonosEfectivoHoy".to_string(), serde_json::json!(0.0));
+            obj.insert("abonosDatafonoHoy".to_string(), serde_json::json!(0.0));
+            obj.insert("abonosTransferenciaHoy".to_string(), serde_json::json!(0.0));
             obj.insert("devolucionesEfectivoHoy".to_string(), serde_json::json!(0.0));
             let sal_map = obj
                 .entry("salidasPorCaja".to_string())
@@ -2628,42 +2630,221 @@ impl LanStore {
         req_caja_nombre: &str,
         hora_op: &str,
     ) {
-        let metodo = op_json
-            .get("metodo_pago")
+        let base_idem_key = op_json
+            .get("idempotency_key")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_uppercase();
-        let monto = op_json.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
-        if metodo != "EFECTIVO" || monto <= 0.0 {
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        // Deduplicación idempotente por idempotency_key
+        if let Some(ref idem) = base_idem_key {
+            let already_applied = root
+                .get("abonosCreditoHoy")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter().any(|m| {
+                        let k = m.get("idempotency_key").and_then(|v| v.as_str()).unwrap_or("");
+                        k == idem || k.starts_with(&format!("{}:", idem))
+                    })
+                })
+                .unwrap_or(false);
+            if already_applied {
+                return;
+            }
+        }
+
+        // Normalizar patas de pago (simple o mixto); bloquear CREDITO y CONSUMO_INTERNO
+        let mut legs: Vec<(String, f64)> = Vec::new();
+        if let Some(arr) = op_json.get("pagos_abono").and_then(|v| v.as_array()) {
+            for p in arr {
+                let m = p
+                    .get("metodo_pago")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_uppercase();
+                let val = p.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0).round();
+                if (m == "EFECTIVO" || m == "DATAFONO" || m == "TRANSFERENCIA") && val > 0.0 {
+                    legs.push((m, val));
+                }
+            }
+        } else {
+            let m = op_json
+                .get("metodo_pago")
+                .and_then(|v| v.as_str())
+                .unwrap_or("EFECTIVO")
+                .trim()
+                .to_uppercase();
+            let val = op_json.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0).round();
+            if (m == "EFECTIVO" || m == "DATAFONO" || m == "TRANSFERENCIA") && val > 0.0 {
+                legs.push((m, val));
+            }
+        }
+
+        if legs.is_empty() {
             return;
         }
+
         let ses_id = Self::resolve_active_session_id_for_caja(root, req_caja_nombre, op_json);
-        let next_ab = Self::bump_session_map_value(root, "abonosPorSesion", &ses_id, monto);
-        if let Some(obj) = root.as_object_mut() {
-            obj.insert("abonosEfectivoHoy".to_string(), serde_json::json!(next_ab));
-        }
-        let base_inicial = root
-            .get("sesionActiva")
-            .and_then(|s| s.get("efectivo_inicial").or_else(|| s.get("base_inicial")))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
-        let ef_en_caja = totals
-            .get("efectivoEsperado")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
         let cliente = op_json
             .get("cliente_nombre")
             .and_then(|v| v.as_str())
-            .unwrap_or("Cliente");
-        Self::push_flujo_efectivo_row(
-            root,
-            hora_op,
-            &format!("Abono crédito (Efectivo): {}", cliente),
-            monto,
-            ef_en_caja,
-        );
+            .unwrap_or("Cliente")
+            .trim()
+            .to_string();
+        let telefono = op_json
+            .get("cliente_telefono")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let orden_id = op_json
+            .get("orden_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let orden_consecutivo = op_json
+            .get("orden_consecutivo")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let fecha_op = op_json
+            .get("fecha")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                root.get("fecha")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            });
+        let obs_base = op_json
+            .get("observaciones")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let cajero = op_json
+            .get("cajero_nombre")
+            .or_else(|| op_json.get("usuario"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Cajero")
+            .to_string();
+
+        let legs_len = legs.len();
+        let mut ef_delta = 0.0;
+        let mut new_movs: Vec<serde_json::Value> = Vec::new();
+
+        for (idx, (metodo, monto)) in legs.into_iter().enumerate() {
+            let leg_key = base_idem_key.as_ref().map(|k| {
+                if legs_len == 1 {
+                    k.clone()
+                } else {
+                    format!("{}:{}", k, idx)
+                }
+            });
+
+            if metodo == "EFECTIVO" {
+                let next_ab = Self::bump_session_map_value(root, "abonosPorSesion", &ses_id, monto);
+                if let Some(obj) = root.as_object_mut() {
+                    obj.insert("abonosEfectivoHoy".to_string(), serde_json::json!(next_ab));
+                }
+                ef_delta += monto;
+            } else if metodo == "DATAFONO" {
+                let next_ab = Self::bump_session_map_value(root, "abonosDatafonoPorSesion", &ses_id, monto);
+                if let Some(obj) = root.as_object_mut() {
+                    obj.insert("abonosDatafonoHoy".to_string(), serde_json::json!(next_ab));
+                }
+            } else if metodo == "TRANSFERENCIA" {
+                let next_ab = Self::bump_session_map_value(root, "abonosTransferenciaPorSesion", &ses_id, monto);
+                if let Some(obj) = root.as_object_mut() {
+                    obj.insert("abonosTransferenciaHoy".to_string(), serde_json::json!(next_ab));
+                }
+            }
+
+            let mov_id = leg_key
+                .clone()
+                .unwrap_or_else(|| format!("abono-off-{}-{}", hora_op, idx));
+            let obs = if !obs_base.is_empty() {
+                obs_base.clone()
+            } else {
+                format!("Abono en {}", metodo)
+            };
+            new_movs.push(serde_json::json!({
+                "id": mov_id,
+                "fecha": fecha_op,
+                "cliente_nombre": cliente,
+                "cliente_telefono": telefono,
+                "tipo": "ABONO",
+                "orden_id": orden_id,
+                "orden_consecutivo": orden_consecutivo,
+                "idempotency_key": leg_key,
+                "monto": monto,
+                "metodo_pago": metodo,
+                "caja_nombre": req_caja_nombre,
+                "sesion_caja_id": ses_id,
+                "cajero_nombre": cajero,
+                "observaciones": obs,
+                "created_at": hora_op
+            }));
+        }
+
+        // Actualizar abonosCreditoHoy y creditosClientes en estado local
+        if let Some(obj) = root.as_object_mut() {
+            let ab_arr = obj
+                .entry("abonosCreditoHoy".to_string())
+                .or_insert_with(|| serde_json::json!([]));
+            if let Some(arr) = ab_arr.as_array_mut() {
+                for m in &new_movs {
+                    arr.push(m.clone());
+                }
+            }
+
+            if let Some(clientes) = obj.get_mut("creditosClientes").and_then(|v| v.as_array_mut()) {
+                let total_abono: f64 = new_movs
+                    .iter()
+                    .map(|m| m.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0))
+                    .sum();
+                if let Some(cli) = clientes.iter_mut().find(|c| {
+                    c.get("cliente_nombre")
+                        .and_then(|v| v.as_str())
+                        .map(|n| n.trim().eq_ignore_ascii_case(&cliente))
+                        .unwrap_or(false)
+                }) {
+                    if let Some(c_obj) = cli.as_object_mut() {
+                        let prev_ab = c_obj.get("total_abonos").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let prev_saldo = c_obj.get("saldo").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        c_obj.insert("total_abonos".to_string(), serde_json::json!(prev_ab + total_abono));
+                        c_obj.insert("saldo".to_string(), serde_json::json!((prev_saldo - total_abono).max(0.0)));
+                        let movs_entry = c_obj
+                            .entry("movimientos".to_string())
+                            .or_insert_with(|| serde_json::json!([]));
+                        if let Some(m_arr) = movs_entry.as_array_mut() {
+                            for m in new_movs.into_iter().rev() {
+                                m_arr.insert(0, m);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if ef_delta > 0.0 {
+            let base_inicial = root
+                .get("sesionActiva")
+                .and_then(|s| s.get("efectivo_inicial").or_else(|| s.get("base_inicial")))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
+            let ef_en_caja = totals
+                .get("efectivoEsperado")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            Self::push_flujo_efectivo_row(
+                root,
+                hora_op,
+                &format!("Abono crédito (Efectivo): {}", cliente),
+                ef_delta,
+                ef_en_caja,
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2881,6 +3062,8 @@ impl LanStore {
 
         let entradas_efectivo = read_ses_or_top("entradasPorSesion", "entradasEfectivoHoy");
         let abonos_efectivo = read_ses_or_top("abonosPorSesion", "abonosEfectivoHoy");
+        let abonos_datafono = read_ses_or_top("abonosDatafonoPorSesion", "abonosDatafonoHoy");
+        let abonos_transferencia = read_ses_or_top("abonosTransferenciaPorSesion", "abonosTransferenciaHoy");
         let devoluciones_efectivo = read_ses_or_top("devolucionesPorSesion", "devolucionesEfectivoHoy");
         let salidas_caja = if let Some(map) = root.get("salidasPorSesion").and_then(|v| v.as_object()) {
             if !ses_id.is_empty() {
@@ -2908,6 +3091,8 @@ impl LanStore {
             - devoluciones_efectivo)
             .max(0.0);
         let efectivo_esperado = round_cop_50(efectivo_esperado_raw);
+        let datafono_esperado = (ventas_datafono + abonos_datafono).max(0.0);
+        let transferencia_esperada = (ventas_transferencia + abonos_transferencia).max(0.0);
 
         serde_json::json!({
             "baseInicial": base_inicial,
@@ -2917,6 +3102,10 @@ impl LanStore {
             "ventasCredito": ventas_credito,
             "totalPropinas": total_propinas,
             "totalAbonosEfectivo": abonos_efectivo,
+            "totalAbonosDatafono": abonos_datafono,
+            "totalAbonosTransferencia": abonos_transferencia,
+            "datafonoEsperado": datafono_esperado,
+            "transferenciaEsperada": transferencia_esperada,
             "totalEntradasEfectivo": entradas_efectivo,
             "totalDevolucionesEfectivo": devoluciones_efectivo,
             "totalSalidasCaja": salidas_caja,
@@ -3003,6 +3192,10 @@ impl LanStore {
         let total_vendido = totals["totalVendido"].as_f64().unwrap_or(0.0);
         let total_salidas = totals["totalSalidasCaja"].as_f64().unwrap_or(0.0);
         let abonos_ef = totals["totalAbonosEfectivo"].as_f64().unwrap_or(0.0);
+        let abonos_dat = totals["totalAbonosDatafono"].as_f64().unwrap_or(0.0);
+        let abonos_trf = totals["totalAbonosTransferencia"].as_f64().unwrap_or(0.0);
+        let dat_esperado = totals["datafonoEsperado"].as_f64().unwrap_or(ventas_dat + abonos_dat);
+        let trf_esperada = totals["transferenciaEsperada"].as_f64().unwrap_or(ventas_trf + abonos_trf);
         let entradas_ef = totals["totalEntradasEfectivo"].as_f64().unwrap_or(0.0);
         let dev_ef = totals["totalDevolucionesEfectivo"].as_f64().unwrap_or(0.0);
         let ef_esperado = totals["efectivoEsperado"].as_f64().unwrap_or(0.0);
@@ -3033,6 +3226,8 @@ impl LanStore {
                             s_obj.insert("total_salidas_calc".to_string(), serde_json::json!(total_salidas));
                             s_obj.insert("total_salidas".to_string(), serde_json::json!(total_salidas));
                             s_obj.insert("abonos_efectivo".to_string(), serde_json::json!(abonos_ef));
+                            s_obj.insert("abonos_datafono".to_string(), serde_json::json!(abonos_dat));
+                            s_obj.insert("abonos_transferencia".to_string(), serde_json::json!(abonos_trf));
                             s_obj.insert("entradas_efectivo".to_string(), serde_json::json!(entradas_ef));
                             s_obj.insert("devoluciones_efectivo".to_string(), serde_json::json!(dev_ef));
                             s_obj.insert("efectivo_esperado".to_string(), serde_json::json!(ef_esperado));
@@ -3064,6 +3259,8 @@ impl LanStore {
             obj.insert("salidasDiaCaja".to_string(), serde_json::json!(0.0));
             obj.insert("entradasEfectivoHoy".to_string(), serde_json::json!(0.0));
             obj.insert("abonosEfectivoHoy".to_string(), serde_json::json!(0.0));
+            obj.insert("abonosDatafonoHoy".to_string(), serde_json::json!(0.0));
+            obj.insert("abonosTransferenciaHoy".to_string(), serde_json::json!(0.0));
             obj.insert("devolucionesEfectivoHoy".to_string(), serde_json::json!(0.0));
             if let Some(sm) = obj.get_mut("salidasPorCaja").and_then(|v| v.as_object_mut()) {
                 sm.insert(req_caja_nombre.to_string(), serde_json::json!(0.0));
@@ -3084,6 +3281,10 @@ impl LanStore {
             "ventasTransf": ventas_trf,
             "ventasCredito": ventas_cred,
             "totalAbonosEfectivo": abonos_ef,
+            "totalAbonosDatafono": abonos_dat,
+            "totalAbonosTransferencia": abonos_trf,
+            "datafonoEsperado": dat_esperado,
+            "transferenciaEsperada": trf_esperada,
             "totalEntradasEfectivo": entradas_ef,
             "totalDevolucionesEfectivo": dev_ef,
             "totalVendidoPos": total_vendido,
@@ -9197,6 +9398,143 @@ mod tests {
         assert_eq!(ops[0]["motivo_codigo"], "ERROR_DIGITACION");
         assert_eq!(ops[1]["modo_autorizacion"], "CAJA_CON_AUDITORIA");
         assert_eq!(ops[1]["motivo_codigo"], "CLIENTE_DESISTIO");
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_wp_f3_07_abono_credito_mixto_offline_and_overlay_and_cierre() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_lan_abono_mixto_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&base_dir);
+        let snap_path = base_dir.join("snapshot.json");
+        let store = LanStore::new(snap_path, None);
+        let initial_state = serde_json::json!({
+            "fecha": "2026-12-20",
+            "sesionActiva": {
+                "id": "ses-1",
+                "caja_nombre": "Caja 1",
+                "cajero_nombre": "Ana",
+                "efectivo_inicial": 100000.0,
+                "base_inicial": 100000.0,
+                "estado": "ABIERTA"
+            },
+            "sesiones": [{
+                "id": "ses-1",
+                "caja_nombre": "Caja 1",
+                "cajero_nombre": "Ana",
+                "efectivo_inicial": 100000.0,
+                "base_inicial": 100000.0,
+                "estado": "ABIERTA"
+            }],
+            "ordenes": [{
+                "id": "ord-venta-1",
+                "consecutivo": "POS-500",
+                "fecha": "2026-12-20",
+                "caja_nombre": "Caja 1",
+                "sesion_caja_id": "ses-1",
+                "estado": "FACTURADA",
+                "metodo_pago": "DATAFONO",
+                "pago_efectivo": 0.0,
+                "pago_datafono": 40000.0,
+                "pago_transferencia": 10000.0,
+                "pago_credito": 0.0,
+                "gran_total": 50000.0
+            }],
+            "creditosClientes": [{
+                "cliente_nombre": "Carlos Perez",
+                "cliente_telefono": "3001234567",
+                "total_cargos": 80000.0,
+                "total_abonos": 0.0,
+                "saldo": 80000.0,
+                "movimientos": [{
+                    "id": "mov-cargo-1",
+                    "fecha": "2026-12-19",
+                    "tipo": "CARGO_CREDITO",
+                    "orden_id": "ord-cred-99",
+                    "orden_consecutivo": "POS-099",
+                    "monto": 80000.0,
+                    "metodo_pago": "CREDITO"
+                }]
+            }],
+            "abonosCreditoHoy": [],
+            "abonosEfectivoHoy": 0.0,
+            "abonosDatafonoHoy": 0.0,
+            "abonosTransferenciaHoy": 0.0
+        });
+        let _ = store.write_state(&initial_state.to_string());
+
+        let abono_op = serde_json::json!({
+            "action": "REGISTRAR_ABONO_CREDITO",
+            "cliente_nombre": "Carlos Perez",
+            "cliente_telefono": "3001234567",
+            "orden_id": "ord-cred-99",
+            "orden_consecutivo": "POS-099",
+            "fecha": "2026-12-20",
+            "idempotency_key": "abono-idem-mixto-1",
+            "monto": 60000.0,
+            "metodo_pago": "MIXTO",
+            "pagos_abono": [
+                { "metodo_pago": "EFECTIVO", "monto": 20000.0 },
+                { "metodo_pago": "DATAFONO", "monto": 15000.0 },
+                { "metodo_pago": "TRANSFERENCIA", "monto": 25000.0 }
+            ],
+            "caja_nombre": "Caja 1",
+            "sesion_caja_id": "ses-1",
+            "cajero_nombre": "Ana"
+        });
+        let _ = store.apply_and_queue_action(abono_op.clone());
+
+        let st: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st["abonosEfectivoHoy"], 20000.0);
+        assert_eq!(st["abonosDatafonoHoy"], 15000.0);
+        assert_eq!(st["abonosTransferenciaHoy"], 25000.0);
+        assert_eq!(st["creditosClientes"][0]["saldo"], 20000.0);
+        assert_eq!(st["creditosClientes"][0]["total_abonos"], 60000.0);
+        assert_eq!(st["abonosCreditoHoy"].as_array().unwrap().len(), 3);
+
+        // Verificar idempotencia en apply_pending_overlay
+        let mut root_overlay = st.clone();
+        LanStore::apply_abono_credito_on_root(&mut root_overlay, &abono_op, "Caja 1", "10:00");
+        assert_eq!(root_overlay["abonosEfectivoHoy"], 20000.0);
+        assert_eq!(root_overlay["abonosDatafonoHoy"], 15000.0);
+        assert_eq!(root_overlay["abonosTransferenciaHoy"], 25000.0);
+
+        // Verificar replay desde cero en apply_pending_overlay
+        let mut fresh_overlay = initial_state.clone();
+        LanStore::apply_abono_credito_on_root(&mut fresh_overlay, &abono_op, "Caja 1", "10:00");
+        assert_eq!(fresh_overlay["abonosEfectivoHoy"], 20000.0);
+        assert_eq!(fresh_overlay["abonosDatafonoHoy"], 15000.0);
+        assert_eq!(fresh_overlay["abonosTransferenciaHoy"], 25000.0);
+        assert_eq!(fresh_overlay["creditosClientes"][0]["saldo"], 20000.0);
+
+        // Verificar Corte X/Z offline: abonos suman a efectivo/datáfono/transf esperados pero NO a totalVendido
+        let cierre_res = LanStore::apply_cierre_turno_on_root(
+            &mut fresh_overlay,
+            &serde_json::json!({
+                "caja_nombre": "Caja 1",
+                "sesion_caja_id": "ses-1",
+                "efectivo_contado": 120000.0,
+                "datafonos_contados": 55000.0,
+                "transferencias_contadas": 35000.0
+            }),
+            "Caja 1",
+            false,
+            "2026-12-20T18:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(cierre_res["totalVendido"], 50000.0);
+        assert_eq!(cierre_res["efectivoEsperado"], 120000.0); // 100k base + 20k abono ef
+        assert_eq!(cierre_res["totalAbonosEfectivo"], 20000.0);
+        assert_eq!(cierre_res["totalAbonosDatafono"], 15000.0);
+        assert_eq!(cierre_res["totalAbonosTransferencia"], 25000.0);
+        assert_eq!(cierre_res["datafonoEsperado"], 55000.0); // 40k venta + 15k abono
+        assert_eq!(cierre_res["transferenciaEsperada"], 35000.0); // 10k venta + 25k abono
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }
