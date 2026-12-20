@@ -1056,10 +1056,8 @@ export default function PosAppShell({
             throw new Error(String(lanRes.error || 'Operación rechazada por Caja Principal LAN.'));
           }
           if (lanRes?.success) {
-            if (posConfig.rolTerminal !== 'PRINCIPAL') {
-              setIsOnline(false);
-              setLanConnected(true);
-            }
+            setIsOnline(false);
+            setLanConnected(true);
             pendingLanCountRef.current += 1;
             setPendingLanCount((c) => c + 1);
             if (shouldReconcileLanStateAfterMutation(inFlightPosMutationsRef.current)) {
@@ -1140,6 +1138,8 @@ export default function PosAppShell({
             (err instanceof Error && /network|fetch|timeout|failed to fetch|aborted/i.test(err.message));
           if (isAbortOrNetwork) {
             cloudFailureStreakRef.current += 1;
+            setIsOnline(false);
+            setLanConnected(true);
             await ensureSupervisorPinOffline();
             return await runLanFallback();
           }
@@ -1389,7 +1389,9 @@ export default function PosAppShell({
 
   useEffect(() => {
     if (isLanHostedWeb) return;
-    setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setIsOnline(false);
+    }
     const goOnline = () => {
       void syncBidirectionalWithCloud();
     };
@@ -3255,22 +3257,6 @@ export default function PosAppShell({
             </button>
           </div>
         </div>
-      )}
-
-      {supervisorPrompt && (
-        <PosSupervisorPinModal
-          actionLabel={supervisorPrompt.actionLabel}
-          onConfirm={(pin) => {
-            const res = supervisorPrompt.resolve;
-            setSupervisorPrompt(null);
-            res(pin);
-          }}
-          onCancel={() => {
-            const res = supervisorPrompt.resolve;
-            setSupervisorPrompt(null);
-            res(null);
-          }}
-        />
       )}
 
       {forceCloseMode && (
@@ -7029,7 +7015,7 @@ export default function PosAppShell({
         </div>
       )}
 
-      {mandatoryWaitLabel && (
+      {mandatoryWaitLabel && !supervisorPrompt && (
         <div
           data-pos-modal="true"
           className="fixed inset-0 z-[10050] bg-zinc-950/60 backdrop-blur-[1px] flex items-center justify-center p-4"
@@ -7042,6 +7028,22 @@ export default function PosAppShell({
             <p className="text-xs text-zinc-600">{mandatoryWaitLabel}</p>
           </div>
         </div>
+      )}
+
+      {supervisorPrompt && (
+        <PosSupervisorPinModal
+          actionLabel={supervisorPrompt.actionLabel}
+          onConfirm={(pin) => {
+            const res = supervisorPrompt.resolve;
+            setSupervisorPrompt(null);
+            res(pin);
+          }}
+          onCancel={() => {
+            const res = supervisorPrompt.resolve;
+            setSupervisorPrompt(null);
+            res(null);
+          }}
+        />
       )}
     </div>
   );

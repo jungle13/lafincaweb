@@ -1526,19 +1526,32 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     }
 
     setBusyAction(true);
-    setMandatoryWaitLabel('Validando autorización de Supervisor y anulando ticket en cocina...');
     try {
       await orderMutationChainRef.current;
-      await executePosAction('ANULAR_ORDEN_COMPLETA', {
+      const res = await executePosAction('ANULAR_ORDEN_COMPLETA', {
         orden_id: targetId,
         motivo: 'Ticket cancelado en caja',
       });
+      if (res?.lan || res?.offline) {
+        setOrdenes((prev) =>
+          prev.map((o) =>
+            o.id === targetOrden.id || o.id === targetId
+              ? { ...o, estado: 'ANULADA' }
+              : o
+          )
+        );
+        setMesas((prev) =>
+          cancelOptimisticUncommandedOrder(ordenes, prev, targetOrden.id).mesas
+        );
+      }
       setShowCancelarTicketModal(false);
       activeOrdenIdSyncRef.current = null;
       setOrdenActivaId(null);
       setSelectedItemId(null);
       onSetNavZone?.('SEARCH');
-      await fetchPosState('live');
+      if (!res?.lan && !res?.offline) {
+        await fetchPosState('live');
+      }
       focusCapture();
       notify('ok', `Ticket ${getOrdenTabLabel(targetOrden)} cancelado.`);
     } catch (e: unknown) {

@@ -20,9 +20,9 @@ export default function PosSupervisorPinModal({
   return (
     <ElianaModalScope
       open
-      priority={50}
+      priority={90}
       onClose={onCancel}
-      className="fixed inset-0 z-[10050] bg-zinc-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-[10120] bg-zinc-950/65 backdrop-blur-xs flex items-center justify-center p-4"
     >
       <form
         onSubmit={(e) => {
