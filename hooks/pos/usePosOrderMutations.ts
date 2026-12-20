@@ -2160,6 +2160,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
                   ...o,
                   consecutivo: finalConsecutivo,
                   estado: 'FACTURADA',
+                  estado_domicilio:
+                    o.canal_venta === 'DOMICILIO' ? 'ENTREGADO' : o.estado_domicilio,
                   metodo_pago: payload.metodo_pago,
                   gran_total: totalFinal,
                 }
@@ -2401,13 +2403,12 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
   );
 
   const handleCrearDomicilio = useCallback(
-    (options?: { allowEmpty?: boolean }) => {
-      const allowEmpty = Boolean(options?.allowEmpty);
+    () => {
       const isEdit = Boolean(domModoEdicion && ordenActiva);
       const isConv = Boolean(domModoConversion && ordenActiva && !isEdit);
 
-      if (!allowEmpty && !isEdit && (!domNombre.trim() || !domTelefono.trim() || !domDireccion.trim())) {
-        notify('err', 'Nombre, teléfono y dirección son obligatorios (o usa "Crear Ticket Domicilio Ahora").');
+      if (!domNombre.trim() || !domTelefono.trim() || !domDireccion.trim()) {
+        notify('err', 'Nombre, teléfono y dirección son obligatorios para el domicilio.');
         return;
       }
       const cleanNombre = domNombre.trim();
@@ -2508,7 +2509,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         setOrdenes((prev) => [domOrd, ...prev]);
         setOrdenActivaId(newUuid);
         setActiveTab('VENTAS');
-        notify('ok', allowEmpty ? 'Ticket de domicilio abierto ($0 envío). Agrega los platos.' : 'Domicilio creado.');
+        notify('ok', 'Domicilio creado.');
 
         enqueueOrderMutation(newUuid, async () => {
           try {

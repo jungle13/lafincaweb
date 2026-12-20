@@ -1585,7 +1585,12 @@ export default function PosAppShell({
   }, [mesas, zonaFiltro, isComanderoMode, comanderoTableFilter, activeWaiter?.nombre_cajero, ordenByIdMap]);
 
   const ordenesDomicilio = useMemo(
-    () => ordenes.filter((o) => o.canal_venta === 'DOMICILIO' && o.estado !== 'ANULADA'),
+    () =>
+      ordenes.filter(
+        (o) =>
+          o.canal_venta === 'DOMICILIO' &&
+          (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA')
+      ),
     [ordenes]
   );
 
@@ -2391,6 +2396,16 @@ export default function PosAppShell({
   principioModalSetterRef.current = setPrincipioModalTarget;
   reenviarComandaFocusSetterRef.current = setReenviarComandaFocusBtn;
   focusedAsignarMesaIdxSetterRef.current = setFocusedAsignarMesaIdx;
+
+  // Mantener selección/foco de Despacho de Domicilios válido cuando un ticket se cobra o sale de la lista
+  useEffect(() => {
+    if (ordenesDomicilio.length === 0) {
+      if (domNavMode === 'CARDS') setDomNavMode('NEW_BTN');
+      if (focusedDomIdx !== 0) setFocusedDomIdx(0);
+    } else if (focusedDomIdx >= ordenesDomicilio.length) {
+      setFocusedDomIdx(ordenesDomicilio.length - 1);
+    }
+  }, [ordenesDomicilio.length, domNavMode, focusedDomIdx, setDomNavMode, setFocusedDomIdx]);
 
   const resolveAndFocusMesaQuery = useCallback(
     (rawQuery: string) => {
@@ -4033,7 +4048,11 @@ export default function PosAppShell({
                       Abono {formatMoney(pagadoParcialOrd)} · Falta {formatMoney(faltaOrd)}
                     </span>
                   )}
-                  {ord.canal_venta === 'DOMICILIO' && ord.estado_domicilio === 'EN_DOMICILIO_POR_COBRAR' && (
+                  {ord.canal_venta === 'DOMICILIO' &&
+                    ord.estado !== 'FACTURADA' &&
+                    ord.estado !== 'ANULADA' &&
+                    ord.estado !== 'DEVUELTA' &&
+                    ord.estado_domicilio === 'EN_DOMICILIO_POR_COBRAR' && (
                     <span className="px-1.5 py-0.5 rounded bg-amber-500 text-white text-[10px] font-extrabold uppercase tracking-tight">
                       CONTRAENTREGA · POR COBRAR
                     </span>
@@ -5353,7 +5372,10 @@ export default function PosAppShell({
                           Caja: {dom.caja_nombre}
                         </span>
                       )}
-                      {dom.estado_domicilio === 'EN_DOMICILIO_POR_COBRAR' ? (
+                      {dom.estado !== 'FACTURADA' &&
+                      dom.estado !== 'ANULADA' &&
+                      dom.estado !== 'DEVUELTA' &&
+                      dom.estado_domicilio === 'EN_DOMICILIO_POR_COBRAR' ? (
                         <span className="text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500 text-white uppercase tracking-tight">
                           CONTRAENTREGA · POR COBRAR
                         </span>
@@ -6672,7 +6694,7 @@ export default function PosAppShell({
             <div className="space-y-2 pt-1">
               <button
                 type="button"
-                onClick={() => handleCrearDomicilio({ allowEmpty: domModoEdicion })}
+                onClick={() => handleCrearDomicilio()}
                 className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm cursor-pointer"
               >
                 {domModoEdicion
@@ -6681,15 +6703,6 @@ export default function PosAppShell({
                     ? 'Convertir a Domicilio'
                     : 'Crear Domicilio'}
               </button>
-              {!domModoEdicion && !domModoConversion && (
-                <button
-                  type="button"
-                  onClick={() => handleCrearDomicilio({ allowEmpty: true })}
-                  className="w-full py-2.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 text-zinc-900 font-bold text-xs cursor-pointer"
-                >
-                  Crear Ticket Domicilio Ahora (agregar platos primero)
-                </button>
-              )}
             </div>
           </div>
         </div>

@@ -1234,6 +1234,20 @@ impl LanStore {
                     if let Some(o_obj) = ord.as_object_mut() {
                         o_obj.insert("estado".to_string(), serde_json::json!(next_estado));
                         if action == "FACTURAR_ORDEN" {
+                            let is_dom = o_obj
+                                .get("canal_venta")
+                                .and_then(|v| v.as_str())
+                                == Some("DOMICILIO")
+                                || o_obj
+                                    .get("estado_domicilio")
+                                    .and_then(|v| v.as_str())
+                                    == Some("EN_DOMICILIO_POR_COBRAR");
+                            if is_dom {
+                                o_obj.insert(
+                                    "estado_domicilio".to_string(),
+                                    serde_json::json!("ENTREGADO"),
+                                );
+                            }
                             if let Some(co) = raw_op.get("consecutivo_offline").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                                 o_obj.insert("consecutivo_offline".to_string(), serde_json::json!(co));
                                 let cur_cons = o_obj.get("consecutivo").and_then(|v| v.as_str()).unwrap_or("");
@@ -4867,6 +4881,20 @@ impl LanStore {
                         o_obj.insert("bloqueada_cobro_por".to_string(), serde_json::Value::Null);
                         o_obj.insert("bloqueada_cobro_hasta_ms".to_string(), serde_json::Value::Null);
                         if action == "FACTURAR_ORDEN" {
+                            let is_dom = o_obj
+                                .get("canal_venta")
+                                .and_then(|v| v.as_str())
+                                == Some("DOMICILIO")
+                                || o_obj
+                                    .get("estado_domicilio")
+                                    .and_then(|v| v.as_str())
+                                    == Some("EN_DOMICILIO_POR_COBRAR");
+                            if is_dom {
+                                o_obj.insert(
+                                    "estado_domicilio".to_string(),
+                                    serde_json::json!("ENTREGADO"),
+                                );
+                            }
                             // Consecutivo offline persistente OFF-{CAJA_TAG}-{YYMMDD}-{SEQ:04}
                             let cur_cons = o_obj
                                 .get("consecutivo")
@@ -7762,6 +7790,70 @@ mod tests {
         assert_eq!(st_overlay["ordenes"][0]["estado"].as_str(), Some("PRECUENTA"));
         assert_eq!(st_overlay["ordenes"][0]["estado_domicilio"].as_str(), Some("EN_DOMICILIO_POR_COBRAR"));
         assert_eq!(st_overlay["ordenes"][0]["costo_domicilio"].as_f64(), Some(4000.0));
+        assert_eq!(st_overlay["ordenes"][0]["gran_total"].as_f64(), Some(24000.0));
+
+        drop(store);
+        let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_wp_f3_03_facturar_domicilio_contraentrega_marks_entregado_offline_and_overlay() {
+        let base_dir = std::env::temp_dir().join(format!("eliana_wp_f3_03_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_dir);
+        let tmp_file = base_dir.join("lan_state.json");
+        let store = LanStore::new(tmp_file, None);
+
+        let ord_uuid = "99999999-2222-3333-4444-555555555555";
+        let initial_state = serde_json::json!({
+            "ordenes": [{
+                "id": ord_uuid,
+                "consecutivo": "DOM-99",
+                "canal_venta": "DOMICILIO",
+                "estado": "PRECUENTA",
+                "estado_domicilio": "EN_DOMICILIO_POR_COBRAR",
+                "cliente_nombre": "María Pérez",
+                "cliente_telefono": "3109876543",
+                "cliente_direccion": "Cll 45 # 12-30",
+                "domiciliario_nombre": "Juan Moto",
+                "subtotal_bruto": 20000,
+                "descuento": 0,
+                "propina": 0,
+                "costo_domicilio": 4000,
+                "gran_total": 24000,
+                "items": [
+                    { "id": "it-99", "nombre_producto": "Bandeja", "cantidad": 1, "precio_unitario": 20000, "subtotal": 20000, "estado_comanda": "ENTREGADO" }
+                ]
+            }],
+            "mesas": [],
+            "productos": [],
+            "categorias": [],
+            "zonas": [],
+            "operarios": []
+        });
+        store.write_state(&initial_state.to_string());
+
+        // Facturar offline en apply_and_queue_action
+        let fact_res = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": ord_uuid,
+            "metodo_pago": "EFECTIVO",
+            "pago_efectivo": 24000,
+            "efectivo_recibido": 24000,
+            "cambio_entregado": 0,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "Eliana"
+        }));
+        assert_eq!(fact_res["success"].as_bool(), Some(true));
+        let st_fact: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_fact["ordenes"][0]["estado"].as_str(), Some("FACTURADA"));
+        assert_eq!(st_fact["ordenes"][0]["estado_domicilio"].as_str(), Some("ENTREGADO"));
+        assert_eq!(st_fact["ordenes"][0]["gran_total"].as_f64(), Some(24000.0));
+
+        // Re-hidratar estado viejo (PRECUENTA + EN_DOMICILIO_POR_COBRAR) para verificar apply_pending_overlay
+        store.write_state(&initial_state.to_string());
+        let st_overlay: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_overlay["ordenes"][0]["estado"].as_str(), Some("FACTURADA"));
+        assert_eq!(st_overlay["ordenes"][0]["estado_domicilio"].as_str(), Some("ENTREGADO"));
         assert_eq!(st_overlay["ordenes"][0]["gran_total"].as_f64(), Some(24000.0));
 
         drop(store);

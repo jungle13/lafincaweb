@@ -11,15 +11,21 @@ import {
 } from '@/components/pos/PosCashCutView';
 import type { PosOrden } from '@/components/pos/types';
 
-describe('WP-08: Domicilios ágiles, contraentrega y paridad fiscal 8%', () => {
-  it('inicia domicilio con costo_domicilio $0 y recalcula gran_total al editar manualmente', () => {
+describe('WP-08 / WP-F3-03: Domicilios obligatorios, despacho limpio, contraentrega y paridad fiscal 8%', () => {
+  it('inicia domicilio con datos obligatorios y costo_domicilio $0 editable manualmente', () => {
     const base = createOptimisticOrderBase({
       id: 'dom-001',
       cajaNombre: 'CAJA PRINCIPAL',
       cajeroNombre: 'Eliana',
       canalVenta: 'DOMICILIO',
+      clienteNombre: 'Ana Gómez',
+      clienteTelefono: '3101234567',
+      clienteDireccion: 'Cra 80 # 14-20',
       costoDomicilio: 0,
     });
+    expect(base.cliente_nombre).toBe('Ana Gómez');
+    expect(base.cliente_telefono).toBe('3101234567');
+    expect(base.cliente_direccion).toBe('Cra 80 # 14-20');
     expect(base.costo_domicilio).toBe(0);
     expect(base.gran_total).toBe(0);
 
@@ -157,5 +163,151 @@ describe('WP-08: Domicilios ágiles, contraentrega y paridad fiscal 8%', () => {
     });
     expect(corteZBloqueado.allowed).toBe(false);
     expect(corteZBloqueado.blocked).toBe(true);
+  });
+
+  it('WP-F3-03: rechaza crear/editar/convertir domicilio si falta cliente_nombre, cliente_telefono o cliente_direccion', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const root = process.cwd();
+    const mutationsSrc = fs.readFileSync(path.join(root, 'hooks/pos/usePosOrderMutations.ts'), 'utf8');
+    const shellSrc = fs.readFileSync(path.join(root, 'components/pos/PosAppShell.tsx'), 'utf8');
+
+    // No debe existir opción ni botón de creación vacía
+    expect(shellSrc).not.toContain('Crear Ticket Domicilio Ahora');
+    expect(shellSrc).not.toContain('handleCrearDomicilio({ allowEmpty');
+    expect(mutationsSrc).not.toContain('allowEmpty');
+
+    // Contrato de validación estricta en handleCrearDomicilio (sin excepción !isEdit ni !allowEmpty)
+    expect(mutationsSrc).toContain(
+      "if (!domNombre.trim() || !domTelefono.trim() || !domDireccion.trim()) {"
+    );
+
+    const validateDomicilioDatos = (d: {
+      cliente_nombre?: string;
+      cliente_telefono?: string;
+      cliente_direccion?: string;
+    }) =>
+      Boolean(
+        d.cliente_nombre?.trim() &&
+          d.cliente_telefono?.trim() &&
+          d.cliente_direccion?.trim()
+      );
+
+    expect(
+      validateDomicilioDatos({
+        cliente_nombre: 'Ana Gómez',
+        cliente_telefono: '3101234567',
+        cliente_direccion: 'Cra 80 # 14-20',
+      })
+    ).toBe(true);
+    expect(
+      validateDomicilioDatos({
+        cliente_nombre: '   ',
+        cliente_telefono: '3101234567',
+        cliente_direccion: 'Cra 80 # 14-20',
+      })
+    ).toBe(false);
+    expect(
+      validateDomicilioDatos({
+        cliente_nombre: 'Ana Gómez',
+        cliente_telefono: '',
+        cliente_direccion: 'Cra 80 # 14-20',
+      })
+    ).toBe(false);
+    expect(
+      validateDomicilioDatos({
+        cliente_nombre: 'Ana Gómez',
+        cliente_telefono: '3101234567',
+        cliente_direccion: '  ',
+      })
+    ).toBe(false);
+  });
+
+  it('WP-F3-03: excluye FACTURADA, ANULADA y DEVUELTA de ordenesDomicilio y oculta tag CONTRAENTREGA tras cobrar', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const root = process.cwd();
+    const mutationsSrc = fs.readFileSync(path.join(root, 'hooks/pos/usePosOrderMutations.ts'), 'utf8');
+    const shellSrc = fs.readFileSync(path.join(root, 'components/pos/PosAppShell.tsx'), 'utf8');
+
+    // Contrato estricto de filtro de Despacho de Domicilios
+    expect(shellSrc).toContain(
+      "o.canal_venta === 'DOMICILIO' &&\n          (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA')"
+    );
+    // Blindaje del tag CONTRAENTREGA · POR COBRAR contra estados cerrados/históricos
+    expect(shellSrc).toContain("ord.estado !== 'FACTURADA' &&");
+    expect(shellSrc).toContain("ord.estado !== 'ANULADA' &&");
+    expect(shellSrc).toContain("ord.estado !== 'DEVUELTA' &&");
+    // Limpieza optimista en executeConfirmarCobro
+    expect(mutationsSrc).toContain(
+      "estado_domicilio:\n                    o.canal_venta === 'DOMICILIO' ? 'ENTREGADO' : o.estado_domicilio,"
+    );
+
+    const makeDom = (
+      id: string,
+      estado: PosOrden['estado'],
+      estadoDomicilio: string
+    ): PosOrden => ({
+      ...createOptimisticOrderBase({
+        id,
+        cajaNombre: 'CAJA PRINCIPAL',
+        cajeroNombre: 'Eliana',
+        canalVenta: 'DOMICILIO',
+        clienteNombre: 'Carlos',
+        clienteTelefono: '3101112233',
+        clienteDireccion: 'Cll 5 # 10-20',
+        costoDomicilio: 4000,
+      }),
+      estado,
+      estado_domicilio: estadoDomicilio,
+      gran_total: 24000,
+    });
+
+    const filterDespacho = (list: PosOrden[]) =>
+      list.filter(
+        (o) =>
+          o.canal_venta === 'DOMICILIO' &&
+          (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA')
+      );
+
+    const shouldShowContraentregaTag = (o: PosOrden) =>
+      o.canal_venta === 'DOMICILIO' &&
+      o.estado !== 'FACTURADA' &&
+      o.estado !== 'ANULADA' &&
+      o.estado !== 'DEVUELTA' &&
+      o.estado_domicilio === 'EN_DOMICILIO_POR_COBRAR';
+
+    const ordenes: PosOrden[] = [
+      makeDom('dom-abierta', 'ABIERTA', 'RECIBIDO'),
+      makeDom('dom-precuenta', 'PRECUENTA', 'EN_DOMICILIO_POR_COBRAR'),
+      makeDom('dom-facturada', 'FACTURADA', 'EN_DOMICILIO_POR_COBRAR'),
+      makeDom('dom-anulada', 'ANULADA', 'EN_DOMICILIO_POR_COBRAR'),
+      makeDom('dom-devuelta', 'DEVUELTA', 'EN_DOMICILIO_POR_COBRAR'),
+    ];
+
+    const despacho = filterDespacho(ordenes);
+    expect(despacho.map((o) => o.id)).toEqual(['dom-abierta', 'dom-precuenta']);
+    expect(shouldShowContraentregaTag(ordenes[1])).toBe(true);
+    expect(shouldShowContraentregaTag(ordenes[2])).toBe(false);
+    expect(shouldShowContraentregaTag(ordenes[3])).toBe(false);
+    expect(shouldShowContraentregaTag(ordenes[4])).toBe(false);
+
+    // Simular transición optimista de executeConfirmarCobro
+    const afterCobro = ordenes.map((o) =>
+      o.id === 'dom-precuenta'
+        ? {
+            ...o,
+            estado: 'FACTURADA' as const,
+            estado_domicilio:
+              o.canal_venta === 'DOMICILIO' ? 'ENTREGADO' : o.estado_domicilio,
+          }
+        : o
+    );
+    const cobrada = afterCobro.find((o) => o.id === 'dom-precuenta')!;
+    expect(cobrada.estado).toBe('FACTURADA');
+    expect(cobrada.estado_domicilio).toBe('ENTREGADO');
+    expect(shouldShowContraentregaTag(cobrada)).toBe(false);
+    expect(filterDespacho(afterCobro).map((o) => o.id)).toEqual(['dom-abierta']);
+    expect(getDomiciliosPorCobrar(afterCobro)).toHaveLength(0);
   });
 });
