@@ -826,13 +826,8 @@ export default function PosSalesHistoryView({
                         setSelectedOrdenId(o.id);
                         setSalesNavZone('DETAIL');
                       }}
-                      className={`w-full px-3.5 py-3 text-left flex items-center justify-between gap-2 cursor-pointer transition ${
-                        active
-                          ? 'bg-blue-50 border-l-4 border-l-blue-600'
-                          : isFocusedRow
-                            ? 'bg-zinc-100 border-l-4 border-l-zinc-900'
-                            : 'hover:bg-zinc-50'
-                      }`}
+                      data-row-state={active ? 'selected' : isFocusedRow ? 'focused' : 'normal'}
+                      className="eliana-sales-ticket-row w-full px-3.5 py-3 text-left flex items-center justify-between gap-2 cursor-pointer border-l-4 transition-colors"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-1.5 flex-wrap">

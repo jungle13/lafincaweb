@@ -313,3 +313,64 @@
 .eliana-pos-editorial .eliana-touch-scroll::-webkit-scrollbar {
   display: none;
 }
+
+/* ============================================================================
+   F5 VENTAS — Filas de tickets con alto contraste (normal / hover / focused / selected)
+   Sin saltos de layout (border-l-4 constante) y alcance aislado a F5 Ventas.
+   ============================================================================ */
+
+/* LIGHT */
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .eliana-sales-ticket-row[data-row-state="normal"] {
+  background-color: #FFFFFF;
+  border-left-color: transparent;
+}
+
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .eliana-sales-ticket-row[data-row-state="focused"] {
+  background-color: #F4F4F5;
+  border-left-color: #18181B;
+}
+
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .eliana-sales-ticket-row[data-row-state="normal"]:hover,
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .eliana-sales-ticket-row[data-row-state="focused"]:hover {
+  background-color: #EEF6FF;
+  border-left-color: #0284C7;
+}
+
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .eliana-sales-ticket-row[data-row-state="normal"]:hover .text-zinc-950,
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .eliana-sales-ticket-row[data-row-state="focused"]:hover .text-zinc-950 {
+  color: #09090B;
+}
+
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .eliana-sales-ticket-row[data-row-state="selected"],
+.eliana-pos-editorial[data-pos-theme="LIGHT"] .eliana-sales-ticket-row[data-row-state="selected"]:hover {
+  background-color: #DBEAFE;
+  border-left-color: #2563EB;
+}
+
+/* DARK */
+.eliana-pos-editorial[data-pos-theme="DARK"] .eliana-sales-ticket-row[data-row-state="normal"] {
+  background-color: #14151B;
+  border-left-color: transparent;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .eliana-sales-ticket-row[data-row-state="focused"] {
+  background-color: #232530;
+  border-left-color: #E4E4E7;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .eliana-sales-ticket-row[data-row-state="normal"]:hover,
+.eliana-pos-editorial[data-pos-theme="DARK"] .eliana-sales-ticket-row[data-row-state="focused"]:hover {
+  background-color: #1E2636;
+  border-left-color: #38BDF8;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .eliana-sales-ticket-row[data-row-state="normal"]:hover .text-zinc-950,
+.eliana-pos-editorial[data-pos-theme="DARK"] .eliana-sales-ticket-row[data-row-state="focused"]:hover .text-zinc-950 {
+  color: #FFFFFF !important;
+}
+
+.eliana-pos-editorial[data-pos-theme="DARK"] .eliana-sales-ticket-row[data-row-state="selected"],
+.eliana-pos-editorial[data-pos-theme="DARK"] .eliana-sales-ticket-row[data-row-state="selected"]:hover {
+  background-color: rgba(37, 99, 235, 0.28);
+  border-left-color: #60A5FA;
+}
