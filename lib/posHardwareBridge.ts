@@ -2050,6 +2050,89 @@ export async function printSummarySalesStrip(
   return { ok: res.ok, error: res.error };
 }
 
+export async function printSalesReportRawText(params: {
+  title: string;
+  rawText: string;
+  consecutivo: string;
+  anchoMm: 58 | 80;
+  configOverride?: ElianaPosConfig;
+}): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string }> {
+  const baseCfg = params.configOverride || loadElianaPosConfig();
+  const cfg: ElianaPosConfig = {
+    ...baseCfg,
+    anchoTicketMm: params.anchoMm,
+  };
+  const res = await sendRawTicketOutput(
+    params.title,
+    params.rawText,
+    cfg,
+    undefined,
+    {
+      categoria: 'Cierres_y_Tickets',
+      consecutivo: params.consecutivo,
+      prefix: params.title,
+    },
+    { allowDuplicate: true }
+  );
+  return { ok: res.ok, mode: res.mode, error: res.error };
+}
+
+export async function exportThermalReportPdf(params: {
+  filename: string;
+  rawText: string;
+  anchoMm: 58 | 80;
+  consecutivo?: string;
+  categoria?: PrintablePdfCategory;
+}): Promise<{ ok: boolean; savedToTauri?: boolean; path?: string; error?: string }> {
+  try {
+    const lines = params.rawText.replace(/\r/g, '').split('\n');
+    const widthMm = params.anchoMm === 58 ? 58 : 80;
+    const heightMm = Math.max(95, lines.length * 4.1 + 18);
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: [widthMm, heightMm],
+    });
+    doc.setFont('courier', 'normal');
+    doc.setFontSize(widthMm === 58 ? 7.5 : 8.5);
+
+    let y = 7;
+    for (const line of lines) {
+      doc.text(line, 3.5, y);
+      y += 4;
+    }
+
+    const cleanFile = params.filename.endsWith('.pdf')
+      ? params.filename
+      : `${params.filename}.pdf`;
+
+    if (isTauriDesktop()) {
+      const cfg = loadElianaPosConfig();
+      const bytes = Array.from(new Uint8Array(doc.output('arraybuffer')));
+      const cleanName = cleanFile.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const saveRes = await invokeTauri<string>('save_printable_pdf', {
+        fechaCarpeta: getBogotaDateFolder(),
+        categoriaCarpeta: params.categoria || 'Cierres_y_Tickets',
+        nombreArchivo: cleanName,
+        pdfBytes: bytes,
+        customBaseDir: cfg.carpetaImpresionesPdf?.trim() || null,
+      });
+      if (saveRes.ok) {
+        return { ok: true, savedToTauri: true, path: saveRes.data };
+      }
+      return { ok: false, error: saveRes.error };
+    }
+
+    doc.save(cleanFile);
+    return { ok: true, savedToTauri: false };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'No se pudo generar el PDF térmico',
+    };
+  }
+}
+
 export interface LocalDbStatusInfo {
   dbPath: string;
   sizeBytes: number;

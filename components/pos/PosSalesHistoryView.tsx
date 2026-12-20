@@ -21,9 +21,9 @@ import {
 import { formatMoney } from '@/lib/formatters';
 import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
-import { printDetailedSalesStrip, printSummarySalesStrip } from '@/lib/posHardwareBridge';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import { normalizeReturnManualAmount } from '@/lib/posReturnsEngine';
+import PosSalesPrintBuilderModal from './PosSalesPrintBuilderModal';
 import type { CreditoMovimiento, DevolucionDia, PosOrden, PosOrdenItem, SesionCajaResumenHoy } from './types';
 
 interface PosSalesHistoryViewProps {
@@ -170,10 +170,7 @@ export default function PosSalesHistoryView({
   const [anularMotivo, setAnularMotivo] = useState('');
   const [anularPin, setAnularPin] = useState('');
   const [anularError, setAnularError] = useState<string | null>(null);
-  const [printScope, setPrintScope] = useState<'DIA_POR_TURNOS' | 'TURNO_ACTUAL' | 'FILTRADOS'>('DIA_POR_TURNOS');
-  const [printFormat, setPrintFormat] = useState<'RESUMIDO' | 'DETALLADO'>('DETALLADO');
-  const [printingStrip, setPrintingStrip] = useState(false);
-  const [stripMessage, setStripMessage] = useState<string | null>(null);
+  const [showPrintBuilderModal, setShowPrintBuilderModal] = useState(false);
 
   const cajasDisponibles = useMemo(() => {
     const set = new Set<string>();
@@ -578,100 +575,15 @@ export default function PosSalesHistoryView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 bg-zinc-50 border border-zinc-300 rounded-lg p-1">
-              <select
-                value={printFormat}
-                onChange={(e) => setPrintFormat(e.target.value as 'RESUMIDO' | 'DETALLADO')}
-                aria-label="Formato de impresión de ventas"
-                className="px-2 py-1 rounded text-xs font-bold bg-white text-zinc-800 border border-zinc-200 outline-none cursor-pointer"
-              >
-                <option value="RESUMIDO">Resumido (1x1)</option>
-                <option value="DETALLADO">Detallado (Insumos)</option>
-              </select>
-              <select
-                value={printScope}
-                onChange={(e) => setPrintScope(e.target.value as 'DIA_POR_TURNOS' | 'TURNO_ACTUAL' | 'FILTRADOS')}
-                aria-label="Alcance de tira detallada"
-                className="px-2 py-1 rounded text-xs font-bold bg-white text-zinc-800 border border-zinc-200 outline-none cursor-pointer"
-              >
-                <option value="DIA_POR_TURNOS">Todo el Día por Turnos</option>
-                <option value="TURNO_ACTUAL">Turno Actual</option>
-                <option value="FILTRADOS">Tickets Filtrados</option>
-              </select>
-              <button
-                type="button"
-                disabled={printingStrip || busyAction}
-                onClick={async () => {
-                  setPrintingStrip(true);
-                  setStripMessage(null);
-                  try {
-                    const ordenesUnicasMap = new Map<string, PosOrden>();
-                    for (const o of ordenesFacturadas) ordenesUnicasMap.set(o.id, o);
-                    for (const o of consumosInternosHoy) ordenesUnicasMap.set(o.id, o);
-                    const todasOrdenes = Array.from(ordenesUnicasMap.values());
-
-                    let targetOrdenes = todasOrdenes;
-                    let targetDevs = devolucionesDia;
-                    let scopeLabel = 'TODO EL DIA POR TURNOS';
-
-                    if (printScope === 'TURNO_ACTUAL') {
-                      scopeLabel = currentSesionId ? 'TURNO ACTUAL' : `CAJA ${currentCajaNombre}`;
-                      targetOrdenes = todasOrdenes.filter((o) =>
-                        currentSesionId
-                          ? o.sesion_caja_id === currentSesionId
-                          : (o.caja_nombre || currentCajaNombre) === currentCajaNombre
-                      );
-                      targetDevs = devolucionesDia.filter((d) =>
-                        currentSesionId
-                          ? d.sesion_caja_id === currentSesionId
-                          : (d.caja_nombre || currentCajaNombre) === currentCajaNombre
-                      );
-                    } else if (printScope === 'FILTRADOS') {
-                      scopeLabel = `TICKETS FILTRADOS (${ticketsFiltrados.length})`;
-                      targetOrdenes = ticketsFiltrados.filter((t) => t.estado !== 'ANULADA');
-                      const ids = new Set(targetOrdenes.map((t) => t.id));
-                      targetDevs = devolucionesDia.filter((d) => ids.has(d.orden_id));
-                    }
-
-                    if (targetOrdenes.length === 0 && targetDevs.length === 0) {
-                      setStripMessage('No hay ventas ni devoluciones en el alcance elegido.');
-                      return;
-                    }
-
-                    const payload = {
-                      fecha: getColombiaDateStr(),
-                      scopeLabel,
-                      impresoPor: cajeroActualNombre,
-                      cajaActual: currentCajaNombre,
-                      ordenes: targetOrdenes.map((o) => ({
-                        ...o,
-                        items: getBilledTicketItems(
-                          o,
-                          targetDevs.filter((d) => d.orden_id === o.id)
-                        ),
-                      })),
-                      devoluciones: targetDevs,
-                      sesiones: sesionesHoy,
-                    };
-                    const res =
-                      printFormat === 'RESUMIDO'
-                        ? await printSummarySalesStrip(payload)
-                        : await printDetailedSalesStrip(payload);
-                    setStripMessage(
-                      res.ok
-                        ? `${printFormat === 'RESUMIDO' ? 'Reporte resumido' : 'Tira detallada'} enviada (${targetOrdenes.length} comprobante(s)) y archivada en PDF.`
-                        : `Error al imprimir reporte: ${res.error || 'Impresora no disponible'}`
-                    );
-                  } finally {
-                    setPrintingStrip(false);
-                  }
-                }}
-                className="px-3 py-1.5 rounded-md bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                {printingStrip ? 'Imprimiendo...' : 'Imprimir Ventas'}
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => setShowPrintBuilderModal(true)}
+              className="px-3.5 py-2 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Imprimir Ventas
+            </button>
 
             <div className="relative w-full sm:w-64">
               <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -701,14 +613,6 @@ export default function PosSalesHistoryView({
             )}
           </div>
         </div>
-        {stripMessage && (
-          <div className="px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-xs font-semibold text-blue-900 flex items-center justify-between">
-            <span>{stripMessage}</span>
-            <button type="button" onClick={() => setStripMessage(null)} className="text-blue-700 font-bold ml-3 cursor-pointer">
-              Cerrar
-            </button>
-          </div>
-        )}
 
         {subTab === 'FACTURAS' && showFilters && (
           <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-100">
@@ -1575,6 +1479,35 @@ export default function PosSalesHistoryView({
           </div>
         </div>
       )}
+
+      <PosSalesPrintBuilderModal
+        open={showPrintBuilderModal}
+        onClose={() => setShowPrintBuilderModal(false)}
+        fecha={getColombiaDateStr()}
+        cajaActual={currentCajaNombre}
+        impresoPor={cajeroActualNombre}
+        currentSesionId={currentSesionId}
+        ordenesDia={Array.from(
+          new Map([...ordenesFacturadas, ...consumosInternosHoy].map((o) => [o.id, o])).values()
+        ).map((o) => ({
+          ...o,
+          items: getBilledTicketItems(
+            o,
+            devolucionesDia.filter((d) => d.orden_id === o.id)
+          ),
+        }))}
+        ordenesFiltradas={ticketsFiltrados
+          .filter((t) => t.estado !== 'ANULADA')
+          .map((o) => ({
+            ...o,
+            items: getBilledTicketItems(
+              o,
+              devolucionesDia.filter((d) => d.orden_id === o.id)
+            ),
+          }))}
+        devolucionesDia={devolucionesDia}
+        abonosCreditoHoy={abonosCreditoHoy}
+      />
     </div>
   );
 }
