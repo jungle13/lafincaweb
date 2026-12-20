@@ -404,6 +404,8 @@ export default function PosAppShell({
   const [composerState, setComposerState] = useState<GroupComposerState>(() =>
     createInitialGroupComposerState('TODAS')
   );
+  const composerStateRef = useRef<GroupComposerState>(composerState);
+  composerStateRef.current = composerState;
   const [incompleteGroupPrompt, setIncompleteGroupPrompt] = useState<{
     count: number;
     action: 'COMANDAR' | 'COBRAR';
@@ -1804,11 +1806,31 @@ export default function PosAppShell({
     const nextId = ordenActiva?.id ?? null;
     prevOrdenActivaIdRef.current = nextId;
     if (prevId === nextId) return;
-    const isNewOptimisticCreation = prevId === null && Boolean(nextId?.startsWith('opt-ord-'));
     const isOptimisticResolution =
       Boolean(prevId && nextId) && optimisticOrderIdMapRef.current[prevId!] === nextId;
-    if (isNewOptimisticCreation || isOptimisticResolution) {
+    if (isOptimisticResolution) {
       return;
+    }
+    if (prevId === null && nextId !== null) {
+      const currentComposer = composerStateRef.current;
+      const activeInstId = currentComposer.activeGroupInstanceId;
+      const queueInstIds = currentComposer.queueInstanceIds;
+      if (activeInstId || queueInstIds.length > 0) {
+        const queueSet = new Set(queueInstIds);
+        const activatedItems =
+          ordenActiva?.items ??
+          latestOrdenesRef.current.find((o) => o.id === nextId)?.items ??
+          [];
+        const matchesPendingGroupItem = activatedItems.some((it) => {
+          if (it.estado_comanda !== 'PENDIENTE') return false;
+          const parsed = deserializeGroupInstanceFromItem(it);
+          const instId = parsed?.meta.group_instance_id;
+          return Boolean(instId && (instId === activeInstId || queueSet.has(instId)));
+        });
+        if (matchesPendingGroupItem) {
+          return;
+        }
+      }
     }
     setComposerState((prev) => ({
       ...prev,

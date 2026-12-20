@@ -192,8 +192,10 @@ export function useMenuDelDiaFlow({
 
   useEffect(() => {
     const prev = prevOrdenIdRef.current;
-    prevOrdenIdRef.current = ordenActivaId;
-    if (prev && ordenActivaId && prev !== ordenActivaId && !prev.startsWith('opt-ord-')) {
+    const next = ordenActivaId;
+    prevOrdenIdRef.current = next;
+    if (prev === next) return;
+    if ((prev && next && prev !== next) || (prev && !next)) {
       activeMenuGroupIdRef.current = null;
       activeProteinaItemIdRef.current = null;
       const initial = createInitialMenuDelDiaFlowState();

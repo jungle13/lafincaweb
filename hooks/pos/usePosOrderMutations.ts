@@ -572,8 +572,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       enqueueOrderMutation(capturedOrdKey, async () => {
         try {
           const resolvedOrdenId =
-            optimisticOrderIdMapRef.current[capturedOrdKey] ||
-            (capturedOrdKey.startsWith('opt-ord-') ? undefined : capturedOrdKey);
+            optimisticOrderIdMapRef.current[capturedOrdKey] || capturedOrdKey;
 
           if (consolidatedTarget && resolvedOrdenId) {
             const resolvedItemId =
@@ -618,7 +617,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
             optimisticItemIdMapRef.current[tempItemId] = matchedRealItem.id;
           }
           if (realOrd?.id) {
-            if (capturedOrdKey.startsWith('opt-ord-') && !optimisticOrderIdMapRef.current[capturedOrdKey]) {
+            if (realOrd.id !== capturedOrdKey && !optimisticOrderIdMapRef.current[capturedOrdKey]) {
               optimisticOrderIdMapRef.current[capturedOrdKey] = realOrd.id;
               if (activeOrdenIdSyncRef.current === capturedOrdKey) {
                 activeOrdenIdSyncRef.current = realOrd.id;
@@ -762,8 +761,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       enqueueOrderMutation(capturedOrdKey, async () => {
         try {
           const resolvedOrdenId =
-            optimisticOrderIdMapRef.current[capturedOrdKey] ||
-            (capturedOrdKey.startsWith('opt-ord-') ? undefined : capturedOrdKey);
+            optimisticOrderIdMapRef.current[capturedOrdKey] || capturedOrdKey;
 
           if (consolidatedTarget && resolvedOrdenId) {
             const parsedCons = deserializeGroupInstanceFromItem(consolidatedTarget);
@@ -820,7 +818,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           }
 
           if (realOrd?.id) {
-            if (capturedOrdKey.startsWith('opt-ord-') && !optimisticOrderIdMapRef.current[capturedOrdKey]) {
+            if (realOrd.id !== capturedOrdKey && !optimisticOrderIdMapRef.current[capturedOrdKey]) {
               optimisticOrderIdMapRef.current[capturedOrdKey] = realOrd.id;
               if (activeOrdenIdSyncRef.current === capturedOrdKey) {
                 activeOrdenIdSyncRef.current = realOrd.id;
@@ -1105,7 +1103,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         await orderMutationChainRef.current;
         const currentOrdId = activeOrdenIdSyncRef.current || ordenActiva?.id || undefined;
         const resolvedOrdId = currentOrdId
-          ? optimisticOrderIdMapRef.current[currentOrdId] || (currentOrdId.startsWith('opt-ord-') ? undefined : currentOrdId)
+          ? optimisticOrderIdMapRef.current[currentOrdId] || currentOrdId
           : undefined;
         const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
           orden_id: resolvedOrdId,
@@ -1127,7 +1125,12 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         });
         await fetchPosState();
         const resOrden = res.orden as PosOrden | undefined;
-        if (resOrden?.id) setOrdenActivaId(resOrden.id);
+        if (resOrden?.id) {
+          if (currentOrdId && resOrden.id !== currentOrdId && !optimisticOrderIdMapRef.current[currentOrdId]) {
+            optimisticOrderIdMapRef.current[currentOrdId] = resOrden.id;
+          }
+          setOrdenActivaId(resOrden.id);
+        }
         setCompoundWizardProd(null);
         setCaptureInput('');
         focusCapture();
@@ -1164,7 +1167,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       await orderMutationChainRef.current;
       const currentOrdId = activeOrdenIdSyncRef.current || ordenActiva?.id || undefined;
       const resolvedOrdId = currentOrdId
-        ? optimisticOrderIdMapRef.current[currentOrdId] || (currentOrdId.startsWith('opt-ord-') ? undefined : currentOrdId)
+        ? optimisticOrderIdMapRef.current[currentOrdId] || currentOrdId
         : undefined;
       const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
         orden_id: resolvedOrdId,
@@ -1184,7 +1187,12 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       });
       await fetchPosState();
       const resOrden = res.orden as PosOrden | undefined;
-      if (resOrden?.id) setOrdenActivaId(resOrden.id);
+      if (resOrden?.id) {
+        if (currentOrdId && resOrden.id !== currentOrdId && !optimisticOrderIdMapRef.current[currentOrdId]) {
+          optimisticOrderIdMapRef.current[currentOrdId] = resOrden.id;
+        }
+        setOrdenActivaId(resOrden.id);
+      }
       setShowVariosModal(false);
       focusCapture();
       notify('ok', `"${variosNombre.trim()}" agregado.`);
