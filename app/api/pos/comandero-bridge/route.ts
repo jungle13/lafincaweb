@@ -2,13 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import {
+  hashOperarioPassword,
   hashWaiterPin,
   isComanderoActionAllowed,
   isOrderOwnedByWaiter,
   resolvePendingGroupItemForUpdate,
   validateGroupItemsServerPricing,
 } from '@/lib/posMultiTerminal';
-import { resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
+import { getServerUsersMap, normalizeSystemRole } from '@/lib/authServer';
+import { SUPER_ADMIN_USERNAMES, resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
 import { verifyStrictAnnulmentAuthorizerPin } from '@/lib/supervisorAuth';
 import { registrarMermaPorCancelacionComandada } from '@/services/kardexService';
 import { formatThermalTicket } from '@/lib/posHardwareBridge';
@@ -194,7 +196,7 @@ export async function GET(req: NextRequest) {
           .order('nombre', { ascending: true }),
         supabase
           .from('libro_caja_usuarios')
-          .select('id, username, nombre_cajero, cargo_area, permisos_override, telefono, correo, rol_sistema, pos_pin, password_pin')
+          .select('id, username, nombre_cajero, cargo_area, permisos_override, telefono, correo, rol_sistema, pos_pin, password_pin, password_sistema')
           .eq('activo', true)
           .order('nombre_cajero', { ascending: true }),
         supabase.from('pos_cargos').select('*').order('orden', { ascending: true }),
@@ -207,7 +209,7 @@ export async function GET(req: NextRequest) {
           .eq('activa', true),
         supabase
           .from('pos_dispositivos')
-          .select('id, nombre, tipo, rol_uso, conexion, direccion, ancho_papel, activo')
+          .select('id, nombre, tipo, rol_uso, conexion, direccion, ancho_papel, caja_host_usb_id, host_ip_lan, caja_asignada_id, es_contingencia_cocina, activo')
           .eq('activo', true),
       ]);
 
@@ -243,8 +245,11 @@ export async function GET(req: NextRequest) {
       operarios = await Promise.all(
         (opsData || []).map(async (op: any) => {
           const rawPin = String(op.pos_pin || op.password_pin || '').trim();
+          const rawPass = String(op.password_sistema || '').trim();
           const pin_hash = rawPin ? await hashWaiterPin(String(op.id), rawPin) : undefined;
+          const pass_hash = rawPass ? await hashOperarioPassword(String(op.id), rawPass) : undefined;
           const cargoName = String(op.cargo_area || 'Servicio').trim();
+          const unameLower = String(op.username || '').trim().toLowerCase();
           const perms = resolveEffectivePermissions({
             username: op.username,
             role: op.rol_sistema,
@@ -252,6 +257,12 @@ export async function GET(req: NextRequest) {
             cargoRecord: cargosByName.get(cargoName.toLowerCase()),
             override: (op.permisos_override as Partial<CargoPermissions> | null) || null,
           });
+          const normRole = normalizeSystemRole(op.rol_sistema, op.username);
+          const is_admin_authorizer =
+            normRole === 'ADMIN' ||
+            normRole === 'GESTOR' ||
+            perms.acceso_admin_total === true ||
+            (SUPER_ADMIN_USERNAMES as readonly string[]).includes(unameLower);
           return {
             id: op.id,
             username: op.username,
@@ -262,6 +273,8 @@ export async function GET(req: NextRequest) {
             rol_sistema: op.rol_sistema,
             has_pin: Boolean(rawPin),
             ...(pin_hash ? { pin_hash } : {}),
+            ...(pass_hash ? { pass_hash } : {}),
+            is_admin_authorizer,
             acceso_admin_total: perms.acceso_admin_total,
             acceso_pos_caja: perms.acceso_pos_caja,
             acceso_comandas: perms.acceso_comandas,
@@ -270,6 +283,32 @@ export async function GET(req: NextRequest) {
           };
         })
       );
+      const existingUsernames = new Set(
+        operarios.map((o: any) => String(o.username || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const srvUsers = getServerUsersMap();
+      for (const [srvUsername, srvRec] of Object.entries(srvUsers)) {
+        const cleanU = String(srvUsername || '').trim().toLowerCase();
+        if (!cleanU || existingUsernames.has(cleanU)) continue;
+        const srvPass = String(srvRec?.password || '').trim();
+        if (!srvPass) continue;
+        const virtualId = `srv:${cleanU}`;
+        operarios.push({
+          id: virtualId,
+          username: cleanU,
+          nombre_cajero: srvRec?.name || cleanU,
+          cargo_area: 'Administración',
+          rol_sistema: 'ADMIN',
+          has_pin: false,
+          pass_hash: await hashOperarioPassword(virtualId, srvPass),
+          is_admin_authorizer: true,
+          acceso_admin_total: true,
+          acceso_pos_caja: true,
+          acceso_comandas: true,
+          es_domiciliario: false,
+          aplica_consumo_personal: false,
+        });
+      }
     }
 
     const ordenesEnriquecidas = (ordenes || []).map((o: any) => ({
@@ -955,7 +994,7 @@ export async function POST(req: NextRequest) {
         resolveEmpresaThermalConfig(),
       ]);
       const ticketContent = formatThermalTicket({
-        titulo: 'PREFACTURA',
+        titulo: 'PRECUENTA',
         subtitulo: 'Documento informativo - No es factura',
         consecutivo: ord.consecutivo,
         fecha: new Date().toLocaleString('es-CO'),

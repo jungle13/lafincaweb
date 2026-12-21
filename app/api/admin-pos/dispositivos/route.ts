@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
+import {
+  ADMIN_ACCESS_HEADER,
+  AUTH_COOKIE_NAME,
+  normalizeSystemRole,
+  verifyAdminAccessToken,
+  verifyAuthToken,
+} from '@/lib/authServer';
 import { invalidatePosCatalogCache } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
@@ -12,6 +18,10 @@ function getSupabase() {
 }
 
 async function isAdminOrBoundCajaReq(req: NextRequest): Promise<boolean> {
+  const adminAccessTok = req.headers.get(ADMIN_ACCESS_HEADER)?.trim();
+  if (adminAccessTok && (await verifyAdminAccessToken(adminAccessTok))) {
+    return true;
+  }
   const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
   const authHeader = req.headers.get('authorization');
   const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;

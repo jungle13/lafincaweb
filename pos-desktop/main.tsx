@@ -15,6 +15,7 @@ import {
   getLocalIpAddress,
   getOrCreateDeviceId,
   loadTerminalBinding,
+  saveTerminalBinding,
   type TerminalBindingCache,
 } from '@/lib/terminalIdentity';
 import {
@@ -22,6 +23,7 @@ import {
   buildDesktopSuiteSsoUrl,
   clearDesktopAuthSession,
   DESKTOP_SERVER_URL_KEY,
+  DESKTOP_TOKEN_KEY,
   getApiBaseUrl,
   getCachedOfflineSession,
   getStoredDesktopToken,
@@ -120,12 +122,20 @@ function DesktopAuthGate() {
       try {
         const devId = binding?.deviceId || getOrCreateDeviceId();
         const ip = await getLocalIpAddress();
+        const needsToken = !getStoredDesktopToken() && !binding?.deviceToken;
         const res = await posFetch(
-          `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}`,
+          `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}${needsToken ? '&issue_token=1' : ''}`,
           { timeoutMs: 3500 }
         );
         if (res.ok) {
           const data = await res.json();
+          if (typeof data?.device_token === 'string' && data.device_token.trim()) {
+            try {
+              localStorage.setItem(DESKTOP_TOKEN_KEY, data.device_token.trim());
+            } catch {
+              // ignore storage errors
+            }
+          }
           if (data?.success && data.bound === false && binding) {
             await clearTerminalBinding();
             binding = null;
@@ -149,6 +159,10 @@ function DesktopAuthGate() {
               ipCajaPrincipal: derivedRole === 'PRINCIPAL' ? '127.0.0.1:4545' : pIp,
             };
             saveElianaPosConfig(nextCfg);
+            const emittedToken =
+              typeof data?.device_token === 'string' && data.device_token.trim()
+                ? data.device_token.trim()
+                : undefined;
             if (!binding) {
               binding = {
                 deviceId: devId,
@@ -157,6 +171,7 @@ function DesktopAuthGate() {
                 rolTerminal: derivedRole,
                 esPrincipal: Boolean(b.es_principal),
                 ipCajaPrincipal: nextCfg.ipCajaPrincipal,
+                ...(emittedToken ? { deviceToken: emittedToken } : {}),
                 pairedAt: new Date().toISOString(),
               };
             } else {
@@ -166,7 +181,11 @@ function DesktopAuthGate() {
                 rolTerminal: derivedRole,
                 esPrincipal: Boolean(b.es_principal),
                 ipCajaPrincipal: nextCfg.ipCajaPrincipal,
+                ...(emittedToken ? { deviceToken: emittedToken } : {}),
               };
+            }
+            if (emittedToken) {
+              void saveTerminalBinding(binding);
             }
           }
         }

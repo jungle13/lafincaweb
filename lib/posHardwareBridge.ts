@@ -916,7 +916,7 @@ export async function sendRawTicketOutput(
   cfg: ElianaPosConfig,
   printerIpOverride?: string,
   pdfMeta?: { categoria: PrintablePdfCategory; consecutivo: string; prefix?: string },
-  options?: { allowDuplicate?: boolean; targetLanHost?: string | null }
+  options?: { allowDuplicate?: boolean; targetLanHost?: string | null; isLocalToCurrentTerminal?: boolean }
 ): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string; deduplicated?: boolean }> {
   const upTitle = (title || '').toUpperCase();
   let stationPrinter = '';
@@ -959,31 +959,22 @@ export async function sendRawTicketOutput(
 
   return enqueueSerializedPrint(printerIp, async () => {
     const isComandero = isComanderoTerminal(cfg);
-    const remoteHost =
-      options?.targetLanHost ||
-      (isComandero && cfg.imprimirComandasPorPrincipal !== false ? cfg.ipCajaPrincipal : '');
-    let lanError: string | undefined;
-    if (remoteHost) {
-      const remoteRes = await lanRemotePrint(remoteHost, { printerIp, content: rawText });
-      if (remoteRes.ok) return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser' };
-      lanError = remoteRes.error;
-      if (!isComandero && (!isTauriDesktop() || options?.targetLanHost)) {
-        return { ok: false, mode: isTauriDesktop() ? 'tauri' : 'browser', error: remoteRes.error, rawText };
-      }
-    }
+    const isLocalUsb = options?.isLocalToCurrentTerminal === true;
+    const isUsbTarget = /^(usb|win|spool):/i.test(printerIp);
+    const isDirectTcp = !isUsbTarget && /^(\d{1,3}\.){3}\d{1,3}(:\d+)?$/.test(printerIp.trim());
+    const estacionCloud =
+      upTitle.includes('PRECUENTA') || upTitle.includes('PREFACTURA') ? 'CAJA' : 'COCINA';
 
-    if (isComandero) {
+    const tryCloudQueueFallback = async (prevErr?: string) => {
       try {
         const { posFetch } = await import('@/lib/posApiClient');
-        const estacion =
-          upTitle.includes('PRECUENTA') || upTitle.includes('PREFACTURA') ? 'PRECUENTA' : 'COCINA';
-        const jobKey = `cmd-bridge-${cfg.nombreCaja || 'cmd'}-${estacion}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const jobKey = `cmd-bridge-${cfg.nombreCaja || 'cmd'}-${estacionCloud}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const cloudRes = await posFetch('/api/pos', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             action: 'ENCOLAR_IMPRESION_COMANDA',
-            estacion,
+            estacion: estacionCloud,
             printer_ip: printerIp,
             contenido_escpos: rawText,
             job_key: jobKey,
@@ -992,22 +983,72 @@ export async function sendRawTicketOutput(
         });
         const cloudData = (await cloudRes.json().catch(() => null)) as { success?: boolean; error?: string } | null;
         if (cloudRes.ok && cloudData?.success) {
-          return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser' };
+          return { ok: true, mode: (isTauriDesktop() ? 'tauri' : 'browser') as 'tauri' | 'browser' };
         }
         return {
           ok: false,
-          mode: isTauriDesktop() ? 'tauri' : 'browser',
-          error: cloudData?.error || lanError || `Error encolando impresión remota (HTTP ${cloudRes.status})`,
+          mode: (isTauriDesktop() ? 'tauri' : 'browser') as 'tauri' | 'browser',
+          error: cloudData?.error || prevErr || `Error encolando impresión remota (HTTP ${cloudRes.status})`,
           rawText,
         };
       } catch (err: unknown) {
         return {
           ok: false,
-          mode: isTauriDesktop() ? 'tauri' : 'browser',
-          error: lanError || (err instanceof Error ? err.message : 'Sin conexión para imprimir desde comandera'),
+          mode: (isTauriDesktop() ? 'tauri' : 'browser') as 'tauri' | 'browser',
+          error: prevErr || (err instanceof Error ? err.message : 'Sin conexión para imprimir desde comandera'),
           rawText,
         };
       }
+    };
+
+    // 1) Impresora USB conectada localmente a la propia Comandera PC: imprimir directo por Spooler
+    if (isLocalUsb && isTauriDesktop()) {
+      const localRes = await invokeTauri<string>('print_escpos_ticket', {
+        printerIp,
+        content: rawText,
+      });
+      if (localRes.ok) return { ok: true, mode: 'tauri' };
+      return { ok: false, mode: 'tauri', error: localRes.error, rawText };
+    }
+
+    // 2) TCP/IP (:9100) en Tauri Desktop (incluyendo Comanderas PC): intentar socket directo antes de relevo :4545
+    if (isDirectTcp && isTauriDesktop() && !options?.targetLanHost) {
+      const directRes = await invokeTauri<string>('print_escpos_ticket', {
+        printerIp,
+        content: rawText,
+      });
+      if (directRes.ok) return { ok: true, mode: 'tauri' };
+      let relayError = directRes.error;
+      if (cfg.ipCajaPrincipal) {
+        const relayRes = await lanRemotePrint(cfg.ipCajaPrincipal, { printerIp, content: rawText });
+        if (relayRes.ok) return { ok: true, mode: 'tauri' };
+        relayError = relayRes.error || relayError;
+      }
+      if (isComandero) {
+        return tryCloudQueueFallback(relayError);
+      }
+      return { ok: false, mode: 'tauri', error: relayError, rawText };
+    }
+
+    // 3) USB conectada a otra terminal / Caja Principal (targetLanHost) o relevo Comandera
+    const remoteHost =
+      options?.targetLanHost ||
+      (!isLocalUsb && isComandero && cfg.imprimirComandasPorPrincipal !== false ? cfg.ipCajaPrincipal : '');
+    let lanError: string | undefined;
+    if (remoteHost) {
+      const remoteRes = await lanRemotePrint(remoteHost, { printerIp, content: rawText });
+      if (remoteRes.ok) return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser' };
+      lanError = remoteRes.error;
+      if (isComandero) {
+        return tryCloudQueueFallback(lanError);
+      }
+      if (!isTauriDesktop() || options?.targetLanHost) {
+        return { ok: false, mode: isTauriDesktop() ? 'tauri' : 'browser', error: remoteRes.error, rawText };
+      }
+    }
+
+    if (isComandero && !isTauriDesktop()) {
+      return tryCloudQueueFallback(lanError);
     }
 
     if (isTauriDesktop()) {
@@ -1016,6 +1057,9 @@ export async function sendRawTicketOutput(
         content: rawText,
       });
       if (res.ok) return { ok: true, mode: 'tauri' };
+      if (isComandero) {
+        return tryCloudQueueFallback(res.error);
+      }
       return { ok: false, mode: 'tauri', error: res.error, rawText };
     }
 
@@ -1088,7 +1132,7 @@ export async function printSalidaEfectivoTicket(
 export async function printThermalTicket(
   ticket: ThermalTicketData,
   printerIpOverride?: string,
-  options?: { allowDuplicate?: boolean; targetLanHost?: string | null }
+  options?: { allowDuplicate?: boolean; targetLanHost?: string | null; isLocalToCurrentTerminal?: boolean }
 ): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string; rawText?: string; deduplicated?: boolean }> {
   const cfg = loadElianaPosConfig();
   const rawText = formatThermalTicket(ticket, cfg);

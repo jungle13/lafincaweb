@@ -1514,12 +1514,18 @@ export default function ComanderoMobileApp() {
     notify('ok', 'Precuenta enviada a impresora.');
 
     const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+    const prevPrintSeq = Number(
+      (state.mesas.find((m) => m.orden_activa_id === targetOrderId) as { precuenta_impresa_count?: number } | undefined)
+        ?.precuenta_impresa_count || 0
+    );
+    const nextPrintSeq = prevPrintSeq + 1;
+    const precuentaJobKey = `precuenta:${resolvedOrdId}:${nextPrintSeq}`;
 
     let precuentaTicketText = '';
     let precuentaPrinterAddr = '';
     let lanPrintPromise: Promise<{ success: boolean; error?: string }> | null = null;
 
-    if (transportMode === 'LAN_CONNECTED') {
+    if (lanConfig.hostIp) {
       const activos = (snapshotOrden.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
       const groupedPrecuenta = sortAndGroupMenuDelDiaItems(activos);
       const waiterName = activeWaiter?.nombre_cajero || snapshotOrden.mesero_nombre || 'Mesero';
@@ -1576,6 +1582,7 @@ export default function ComanderoMobileApp() {
         'PRECUENTA',
         {
           lanOnly: true,
+          jobKey: precuentaJobKey,
           ...(resolvedPrinter.targetLanHost ? { overrideHostIp: resolvedPrinter.targetLanHost } : {}),
         }
       ).catch(() => ({ success: false, error: 'LAN print error' }));
@@ -1599,7 +1606,8 @@ export default function ComanderoMobileApp() {
               precuentaTicketText,
               precuentaPrinterAddr,
               resolvedOrdId,
-              'PRECUENTA'
+              'PRECUENTA',
+              { jobKey: precuentaJobKey }
             ).catch(() => {});
           }
         }

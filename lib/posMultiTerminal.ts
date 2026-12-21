@@ -272,6 +272,11 @@ export async function hashWaiterPin(userId: string, pin: string): Promise<string
   return sha256HexSafe(input);
 }
 
+export async function hashOperarioPassword(userId: string, password: string): Promise<string> {
+  const input = `pospass:${userId}:${password.trim()}`;
+  return sha256HexSafe(input);
+}
+
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface GroupItemValidationEntry {

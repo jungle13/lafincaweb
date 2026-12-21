@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
+import {
+  ADMIN_ACCESS_HEADER,
+  AUTH_COOKIE_NAME,
+  normalizeSystemRole,
+  verifyAdminAccessToken,
+  verifyAuthToken,
+} from '@/lib/authServer';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import { generatePairingCode } from '@/lib/comanderoBridgeSecurity';
 import { invalidatePosCatalogCache } from '@/lib/posCatalogCache';
@@ -37,6 +43,10 @@ function getSupabase() {
 }
 
 async function isAdminReq(req: NextRequest): Promise<boolean> {
+  const adminAccessTok = req.headers.get(ADMIN_ACCESS_HEADER)?.trim();
+  if (adminAccessTok && (await verifyAdminAccessToken(adminAccessTok))) {
+    return true;
+  }
   const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
   const authHeader = req.headers.get('authorization');
   const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;

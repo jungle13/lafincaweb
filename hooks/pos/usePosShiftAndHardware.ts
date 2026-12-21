@@ -362,6 +362,7 @@ export function usePosShiftAndHardware({
       const res = await printThermalTicket(ticket, route.direccion, {
         ...options,
         targetLanHost: route.targetLanHost,
+        isLocalToCurrentTerminal: route.isLocalToCurrentTerminal,
       });
       if (!res.ok) {
         const errMsg = res.error || 'Error de conexión con impresora térmica';

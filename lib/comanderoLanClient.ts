@@ -792,11 +792,13 @@ export async function printComandaSmart(
   printerIp = '',
   ordenId?: string,
   estacion = 'COCINA',
-  options?: { lanOnly?: boolean; overrideHostIp?: string }
+  options?: { lanOnly?: boolean; overrideHostIp?: string; jobKey?: string }
 ): Promise<{ success: boolean; error?: string }> {
   if (!content.trim()) return { success: true };
 
-  const jobKey = `cmd-${cfg.deviceId || 'term'}-${ordenId || 'test'}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const jobKey =
+    (options?.jobKey && options.jobKey.trim()) ||
+    `cmd-${cfg.deviceId || 'term'}-${ordenId || 'test'}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const effectiveHostIp = options?.overrideHostIp || cfg.hostIp;
   let lanPrintFailed = false;
   const skipPrintLan = Boolean(cfg.deviceToken) && isLanCurrentlyIsolated();

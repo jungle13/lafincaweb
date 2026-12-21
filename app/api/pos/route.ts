@@ -10,13 +10,23 @@ import { createHash } from 'crypto';
 import { supabase } from '@/lib/supabase';
 import { invalidateVentasCache } from '@/lib/ventasCache';
 import { recalcularHojaDiaria } from '@/services/libroCajaService';
-import { AUTH_COOKIE_NAME, getAuthEnforcementMode, normalizeSystemRole, signAuthToken, validateAdminCredentials, verifyAuthToken } from '@/lib/authServer';
+import {
+  AUTH_COOKIE_NAME,
+  getAuthEnforcementMode,
+  getServerUsersMap,
+  normalizeSystemRole,
+  signAdminAccessToken,
+  signAuthToken,
+  validateAdminCredentials,
+  verifyAuthToken,
+} from '@/lib/authServer';
 import { verifyStrictAnnulmentAuthorizerPin, verifySupervisorPin } from '@/lib/supervisorAuth';
 import { formatColombiaTime, getColombiaDateStr, sanitizeColombiaTimeToIso } from '@/lib/dateUtils';
 import { createLogger } from '@/lib/logger';
 import { getContiguousTableAnalysis, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
 import {
   evaluateCheckoutLock,
+  hashOperarioPassword,
   hashWaiterPin,
   isComanderoActionAllowed,
   isOrderOwnedByWaiter,
@@ -24,7 +34,7 @@ import {
   resolvePendingGroupItemForUpdate,
   validateGroupItemsServerPricing,
 } from '@/lib/posMultiTerminal';
-import { resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
+import { SUPER_ADMIN_USERNAMES, resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
 import {
   normalizeEmpresaConfig,
   normalizeOpcionesPrincipioDetalle,
@@ -430,7 +440,7 @@ export async function GET(request: Request) {
           .limit(200),
         supabase
           .from('libro_caja_usuarios')
-          .select('id, username, nombre_cajero, cargo_area, permisos_override, telefono, correo, rol_sistema, pos_pin, password_pin')
+          .select('id, username, nombre_cajero, cargo_area, permisos_override, telefono, correo, rol_sistema, pos_pin, password_pin, password_sistema')
           .eq('activo', true)
           .order('nombre_cajero', { ascending: true }),
         supabase.from('pos_cargos').select('*').order('orden', { ascending: true }).order('nombre', { ascending: true }),
@@ -475,8 +485,11 @@ export async function GET(request: Request) {
       operariosRows = await Promise.all(
         (opsData || []).map(async (op: any) => {
           const rawPin = String(op.pos_pin || op.password_pin || '').trim();
+          const rawPass = String(op.password_sistema || '').trim();
           const pin_hash = rawPin ? await hashWaiterPin(String(op.id), rawPin) : undefined;
+          const pass_hash = rawPass ? await hashOperarioPassword(String(op.id), rawPass) : undefined;
           const cargoName = String(op.cargo_area || 'Servicio').trim();
+          const unameLower = String(op.username || '').trim().toLowerCase();
           const perms = resolveEffectivePermissions({
             username: op.username,
             role: op.rol_sistema,
@@ -484,6 +497,12 @@ export async function GET(request: Request) {
             cargoRecord: cargosByName.get(cargoName.toLowerCase()),
             override: (op.permisos_override as Partial<CargoPermissions> | null) || null,
           });
+          const normRole = normalizeSystemRole(op.rol_sistema, op.username);
+          const is_admin_authorizer =
+            normRole === 'ADMIN' ||
+            normRole === 'GESTOR' ||
+            perms.acceso_admin_total === true ||
+            (SUPER_ADMIN_USERNAMES as readonly string[]).includes(unameLower);
           return {
             id: op.id,
             username: op.username,
@@ -494,6 +513,8 @@ export async function GET(request: Request) {
             rol_sistema: op.rol_sistema,
             has_pin: Boolean(rawPin),
             ...(pin_hash ? { pin_hash } : {}),
+            ...(pass_hash ? { pass_hash } : {}),
+            is_admin_authorizer,
             acceso_admin_total: perms.acceso_admin_total,
             acceso_pos_caja: perms.acceso_pos_caja,
             acceso_comandas: perms.acceso_comandas,
@@ -502,6 +523,33 @@ export async function GET(request: Request) {
           };
         })
       );
+      // Entradas virtuales solo-hash para usuarios de servidor (DEFAULT_SERVER_USERS / AUTH_USERS_JSON)
+      const existingUsernames = new Set(
+        operariosRows.map((o: any) => String(o.username || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const srvUsers = getServerUsersMap();
+      for (const [srvUsername, srvRec] of Object.entries(srvUsers)) {
+        const cleanU = String(srvUsername || '').trim().toLowerCase();
+        if (!cleanU || existingUsernames.has(cleanU)) continue;
+        const srvPass = String(srvRec?.password || '').trim();
+        if (!srvPass) continue;
+        const virtualId = `srv:${cleanU}`;
+        operariosRows.push({
+          id: virtualId,
+          username: cleanU,
+          nombre_cajero: srvRec?.name || cleanU,
+          cargo_area: 'Administración',
+          rol_sistema: 'ADMIN',
+          has_pin: false,
+          pass_hash: await hashOperarioPassword(virtualId, srvPass),
+          is_admin_authorizer: true,
+          acceso_admin_total: true,
+          acceso_pos_caja: true,
+          acceso_comandas: true,
+          es_domiciliario: false,
+          aplica_consumo_personal: false,
+        });
+      }
       categoriasRows = catsData || [];
       zonasRows = zonasData || [];
       clientesRows = clisData || [];
@@ -1242,6 +1290,101 @@ export async function POST(request: NextRequest) {
     };
 
     const fromOutboxBatchGlobal = body.__from_outbox_batch === true;
+
+    if (action === 'VERIFY_ADMIN_SETTINGS_ACCESS') {
+      const credential = String(body.credential ?? body.pin ?? '').trim();
+      const targetUsername = String(body.username || '').trim().toLowerCase();
+      if (!credential) {
+        return NextResponse.json(
+          { ok: false, code: 'INVALID_CREDENTIALS' },
+          { status: 401 }
+        );
+      }
+
+      // 1) Validar contra usuarios de servidor (DEFAULT_SERVER_USERS / AUTH_USERS_JSON)
+      const srvUsers = getServerUsersMap();
+      const srvCandidates = targetUsername
+        ? (srvUsers[targetUsername] ? [[targetUsername, srvUsers[targetUsername]] as const] : [])
+        : Object.entries(srvUsers);
+      for (const [uname] of srvCandidates) {
+        const matched = validateAdminCredentials(uname, credential);
+        if (matched) {
+          const adminAccessToken = await signAdminAccessToken(matched.name, matched.username);
+          return NextResponse.json({
+            ok: true,
+            code: 'OK',
+            authorizerName: matched.name,
+            adminAccessToken,
+          });
+        }
+      }
+
+      // 2) Validar contra libro_caja_usuarios (password_sistema, pos_pin, password_pin)
+      const [{ data: dbUsers }, { data: dbCargos }] = await Promise.all([
+        supabase
+          .from('libro_caja_usuarios')
+          .select('id, username, nombre_cajero, cargo_area, permisos_override, rol_sistema, pos_pin, password_pin, password_sistema, activo')
+          .eq('activo', true),
+        supabase.from('pos_cargos').select('*'),
+      ]);
+
+      const cargosByName = new Map<string, Partial<CargoPermissions>>();
+      for (const c of dbCargos || []) {
+        if (c?.nombre) cargosByName.set(String(c.nombre).trim().toLowerCase(), c as Partial<CargoPermissions>);
+      }
+
+      let matchedNonAdmin = false;
+      for (const u of dbUsers || []) {
+        const unameLower = String(u.username || '').trim().toLowerCase();
+        if (targetUsername && unameLower !== targetUsername) continue;
+        const p1 = String(u.password_sistema || '').trim();
+        const p2 = String(u.pos_pin || '').trim();
+        const p3 = String(u.password_pin || '').trim();
+        const credMatch =
+          (p1 && p1 === credential) ||
+          (p2 && p2 === credential) ||
+          (p3 && p3 === credential);
+        if (!credMatch) continue;
+
+        const cargoName = String(u.cargo_area || 'Servicio').trim();
+        const perms = resolveEffectivePermissions({
+          username: u.username,
+          role: u.rol_sistema,
+          cargoArea: cargoName,
+          cargoRecord: cargosByName.get(cargoName.toLowerCase()),
+          override: (u.permisos_override as Partial<CargoPermissions> | null) || null,
+        });
+        const normRole = normalizeSystemRole(u.rol_sistema, u.username);
+        const isAdminAuth =
+          normRole === 'ADMIN' ||
+          normRole === 'GESTOR' ||
+          perms.acceso_admin_total === true ||
+          (SUPER_ADMIN_USERNAMES as readonly string[]).includes(unameLower);
+
+        if (isAdminAuth) {
+          const authorizerName = String(u.nombre_cajero || u.username || 'Administrador').trim();
+          const adminAccessToken = await signAdminAccessToken(authorizerName, unameLower || 'admin');
+          return NextResponse.json({
+            ok: true,
+            code: 'OK',
+            authorizerName,
+            adminAccessToken,
+          });
+        }
+        matchedNonAdmin = true;
+      }
+
+      if (matchedNonAdmin) {
+        return NextResponse.json(
+          { ok: false, code: 'INSUFFICIENT_PERMISSIONS' },
+          { status: 403 }
+        );
+      }
+      return NextResponse.json(
+        { ok: false, code: 'INVALID_CREDENTIALS' },
+        { status: 401 }
+      );
+    }
     const checkOutboxOrderAlreadyFinalized = async (
       targetOrdenId: unknown
     ): Promise<NextResponse | null> => {

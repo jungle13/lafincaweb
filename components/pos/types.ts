@@ -37,6 +37,8 @@ export interface OperarioPos {
   rol_sistema?: string;
   has_pin?: boolean;
   pin_hash?: string;
+  pass_hash?: string;
+  is_admin_authorizer?: boolean;
   permisos_override?: Partial<CargoPermissions> | null;
   acceso_admin_total?: boolean;
   acceso_pos_caja?: boolean;

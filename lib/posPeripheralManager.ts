@@ -65,6 +65,7 @@ export interface ResolvedPrinterRoute {
   dispositivo: PosDispositivo | null;
   direccion: string;
   targetLanHost: string | null;
+  isLocalToCurrentTerminal?: boolean;
   anchoPapel: 58 | 80;
 }
 
@@ -168,17 +169,28 @@ export function resolvePrinterForAction(params: {
   }
 
   let targetLanHost: string | null = null;
-  if (
-    isUsbSpoolTarget(chosen.direccion) &&
-    chosen.caja_host_usb_id &&
-    currentCaja?.id &&
-    chosen.caja_host_usb_id !== currentCaja.id
-  ) {
-    const hostCaja = cajasCatalogo.find((c) => c.id === chosen!.caja_host_usb_id);
-    if (hostCaja?.ip_local) {
-      targetLanHost = hostCaja.ip_local;
-    } else if (chosen.host_ip_lan) {
-      targetLanHost = chosen.host_ip_lan;
+  let isLocalToCurrentTerminal = false;
+  if (isUsbSpoolTarget(chosen.direccion)) {
+    const isCurrentComandero =
+      currentCaja?.tipo_terminal === 'COMANDERO_SALON' ||
+      fallbackConfig.rolTerminal === 'COMANDERO';
+    if (chosen.caja_host_usb_id && currentCaja?.id && chosen.caja_host_usb_id === currentCaja.id) {
+      targetLanHost = null;
+      isLocalToCurrentTerminal = true;
+    } else if (chosen.caja_host_usb_id && chosen.caja_host_usb_id !== currentCaja?.id) {
+      const hostCaja = cajasCatalogo.find((c) => c.id === chosen!.caja_host_usb_id);
+      targetLanHost =
+        hostCaja?.ip_local ||
+        chosen.host_ip_lan ||
+        fallbackConfig.ipCajaPrincipal ||
+        null;
+    } else if (!chosen.caja_host_usb_id && isCurrentComandero) {
+      const principal = cajasCatalogo.find((c) => c.es_principal);
+      targetLanHost =
+        principal?.ip_local ||
+        chosen.host_ip_lan ||
+        fallbackConfig.ipCajaPrincipal ||
+        null;
     }
   }
 
@@ -186,6 +198,7 @@ export function resolvePrinterForAction(params: {
     dispositivo: chosen,
     direccion: chosen.direccion,
     targetLanHost,
+    ...(isLocalToCurrentTerminal ? { isLocalToCurrentTerminal: true } : {}),
     anchoPapel: chosen.ancho_papel === 80 ? 80 : 58,
   };
 }

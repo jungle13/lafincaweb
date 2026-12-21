@@ -6,12 +6,16 @@ import ElianaModalScope from '@/components/ui/ElianaModalScope';
 
 interface PosSupervisorPinModalProps {
   actionLabel: string;
+  errorMessage?: string | null;
+  busy?: boolean;
   onConfirm: (pin: string) => void;
   onCancel: () => void;
 }
 
 export default function PosSupervisorPinModal({
   actionLabel,
+  errorMessage,
+  busy = false,
   onConfirm,
   onCancel,
 }: PosSupervisorPinModalProps) {
@@ -55,9 +59,16 @@ export default function PosSupervisorPinModal({
           autoFocus
           value={pin}
           onChange={(e) => setPin(e.target.value)}
+          disabled={busy}
           placeholder="Ingresa PIN / Contraseña de Supervisor"
-          className="w-full px-3 py-2.5 border border-zinc-300 focus:border-blue-600 rounded-xl text-sm font-bold outline-none"
+          className="w-full px-3 py-2.5 border border-zinc-300 focus:border-blue-600 rounded-xl text-sm font-bold outline-none disabled:opacity-60"
         />
+
+        {errorMessage && (
+          <p className="text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+            {errorMessage}
+          </p>
+        )}
 
         <div className="flex justify-end gap-2">
           <button

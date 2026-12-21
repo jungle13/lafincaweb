@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  ADMIN_ACCESS_HEADER,
   AUTH_COOKIE_NAME,
   CAJERO_COOKIE_NAME,
   getAuthEnforcementMode,
   logSecurityAudit,
   normalizeSystemRole,
+  verifyAdminAccessToken,
   verifyAuthToken,
 } from '@/lib/authServer';
 import { resolveEffectivePermissions } from '@/lib/rbacPermissions';
@@ -77,7 +79,7 @@ function applyCorsHeaders(res: NextResponse, origin: string | null): NextRespons
   res.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.headers.set(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Eliana-Token, X-Eliana-Lan-Key, X-Eliana-Device-Id, X-Eliana-Device-Token, Cache-Control, Pragma'
+    'Content-Type, Authorization, X-Eliana-Token, X-Eliana-Admin-Access, X-Eliana-Lan-Key, X-Eliana-Device-Id, X-Eliana-Device-Token, Cache-Control, Pragma'
   );
   return res;
 }
@@ -234,6 +236,18 @@ export async function middleware(req: NextRequest) {
     const res = NextResponse.next();
     res.headers.set('x-security-audit', 'missing-cajero-or-admin-session');
     return applyCorsHeaders(res, corsOrigin);
+  }
+
+  // Token efímero de sesión Admin en terminal (X-Eliana-Admin-Access, scope=POS_TERMINAL_ADMIN)
+  // Compatible 100% con Edge Runtime (Web Crypto API, sin node:crypto).
+  if (
+    pathname.startsWith('/api/admin-pos/cajas') ||
+    pathname.startsWith('/api/admin-pos/dispositivos')
+  ) {
+    const adminAccessTok = req.headers.get(ADMIN_ACCESS_HEADER)?.trim();
+    if (adminAccessTok && (await verifyAdminAccessToken(adminAccessTok))) {
+      return applyCorsHeaders(NextResponse.next(), corsOrigin);
+    }
   }
 
   // Comanderos de Escritorio / Cajas vinculados con device_token (eliana_dt_...) sin usuario personal

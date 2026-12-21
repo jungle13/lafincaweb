@@ -79,7 +79,7 @@ describe('WP-AUTO-03 — Indicador silencioso de 3 estados para cajero', () => {
     expect(src).toContain('setShowSyncInspector((prev) => !prev)');
 
     // Props de soporte pasadas al modal de configuración
-    expect(src).toContain('canAccessSupportDiagnostics={canAccessSupportDiagnostics}');
+    expect(src).toContain('canAccessSupportDiagnostics={isSettingsAdminAuthorized || canAccessSupportDiagnostics}');
     expect(src).toContain('onOpenSyncInspector={() => setShowSyncInspector(true)}');
     expect(src).toContain('pendingSyncCount={pendingLanCount + offlineQueue.length}');
     expect(src).toContain('quarantinedCount={quarantinedOpsCount}');

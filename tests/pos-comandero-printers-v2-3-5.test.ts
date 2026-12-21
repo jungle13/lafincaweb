@@ -30,9 +30,11 @@ const mockCajaState: Record<string, any> = {
 
 vi.mock('@/lib/authServer', () => ({
   AUTH_COOKIE_NAME: 'la_finca_token',
+  ADMIN_ACCESS_HEADER: 'x-eliana-admin-access',
   checkRateLimit: () => ({ allowed: true }),
   normalizeSystemRole: () => 'ADMIN',
   verifyAuthToken: async () => ({ username: 'admin', role: 'ADMIN', name: 'Admin' }),
+  verifyAdminAccessToken: async () => null,
 }));
 
 vi.mock('@supabase/supabase-js', () => ({

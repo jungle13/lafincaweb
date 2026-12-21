@@ -2,6 +2,8 @@ import { SUPER_ADMIN_USERNAMES, type CargoPermissions } from '@/lib/rbacPermissi
 
 export const AUTH_COOKIE_NAME = 'la_finca_token';
 export const CAJERO_COOKIE_NAME = 'la_finca_cajero_token';
+export const ADMIN_ACCESS_HEADER = 'x-eliana-admin-access';
+export const POS_TERMINAL_ADMIN_SCOPE = 'POS_TERMINAL_ADMIN';
 
 export type AuthEnforcementMode = 'audit' | 'enforce';
 
@@ -13,6 +15,7 @@ export interface VerifiedSession {
   role: SystemRole | 'admin' | 'cajero';
   cargo?: string;
   permissions?: CargoPermissions;
+  scope?: string;
   iat: number;
   exp: number;
 }
@@ -111,6 +114,7 @@ export async function signAuthToken(
     role: SystemRole | 'admin' | 'cajero';
     cargo?: string;
     permissions?: CargoPermissions;
+    scope?: string;
   },
   ttlSeconds = 2592000 // 30 días
 ): Promise<string> {
@@ -121,6 +125,7 @@ export async function signAuthToken(
     role: payload.role,
     ...(payload.cargo ? { cargo: payload.cargo } : {}),
     ...(payload.permissions ? { permissions: payload.permissions } : {}),
+    ...(payload.scope ? { scope: payload.scope } : {}),
     iat: now,
     exp: now + ttlSeconds,
   };
@@ -166,14 +171,7 @@ export async function verifyAuthToken(token: string | undefined | null): Promise
   }
 }
 
-export function validateAdminCredentials(
-  username: string,
-  password: string
-): { username: string; name: string } | null {
-  const cleanUser = username.trim().toLowerCase();
-  const cleanPass = password.trim();
-  if (!cleanUser || !cleanPass) return null;
-
+export function getServerUsersMap(): Record<string, ServerUserRecord> {
   let usersMap: Record<string, ServerUserRecord> = DEFAULT_SERVER_USERS;
   if (process.env.AUTH_USERS_JSON) {
     try {
@@ -185,7 +183,42 @@ export function validateAdminCredentials(
       console.error('[authServer] AUTH_USERS_JSON inválido, usando mapa por defecto:', e);
     }
   }
+  return usersMap;
+}
 
+export async function signAdminAccessToken(
+  authorizerName: string,
+  username: string,
+  ttlSeconds = 1800 // 30 minutos
+): Promise<string> {
+  return signAuthToken(
+    {
+      username,
+      name: authorizerName,
+      role: 'ADMIN',
+      scope: POS_TERMINAL_ADMIN_SCOPE,
+    },
+    ttlSeconds
+  );
+}
+
+export async function verifyAdminAccessToken(
+  token: string | undefined | null
+): Promise<VerifiedSession | null> {
+  const session = await verifyAuthToken(token);
+  if (!session || session.scope !== POS_TERMINAL_ADMIN_SCOPE) return null;
+  return session;
+}
+
+export function validateAdminCredentials(
+  username: string,
+  password: string
+): { username: string; name: string } | null {
+  const cleanUser = username.trim().toLowerCase();
+  const cleanPass = password.trim();
+  if (!cleanUser || !cleanPass) return null;
+
+  const usersMap = getServerUsersMap();
   const record = usersMap[cleanUser];
   if (record && record.password === cleanPass) {
     return { username: cleanUser, name: record.name || cleanUser };

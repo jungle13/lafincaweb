@@ -132,6 +132,8 @@ import {
   recordPosCloudSuccess,
   resetPosCloudCircuit,
   requiresSupervisorPinOffline,
+  setPosAdminAccessToken,
+  verifyAdminSettingsAccess,
   verifySupervisorPinOffline,
 } from '@/lib/posApiClient';
 import PosBusyIndicator from '@/components/ui/PosBusyIndicator';
@@ -581,6 +583,12 @@ export default function PosAppShell({
     }
   }, [showCreditosModal]);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [isSettingsAdminAuthorized, setIsSettingsAdminAuthorized] = useState(false);
+  const closeSettingsModal = useCallback(() => {
+    setShowSettingsModal(false);
+    setIsSettingsAdminAuthorized(false);
+    setPosAdminAccessToken(null);
+  }, []);
   const [showExitModal, setShowExitModal] = useState(false);
   const [forceBlankCashierAfterCut, setForceBlankCashierAfterCut] = useState(false);
   const [standbyMode, setStandbyMode] = useState(false);
@@ -3981,13 +3989,25 @@ export default function PosAppShell({
           onMinimizeDesktop={() => void minimizeDesktopApp()}
           onCloseDesktop={() => void closeDesktopApp()}
           onOpenSettingsAdmin={async () => {
-            const pin = await requestSupervisorPin('Configuración de Terminal');
-            if (!pin) return;
-            const ok = await verifySupervisorPinOffline(pin, operarios);
-            if (!ok.ok) {
-              notify('err', 'PIN de Administrador incorrecto.');
+            const cred = await requestSupervisorPin('Configuración de Terminal');
+            if (!cred) return;
+            const res = await verifyAdminSettingsAccess(cred, {
+              operarios,
+              lanHost: effectiveLanHost || posConfig.ipCajaPrincipal,
+              lanKey: posConfig.lanSharedKey,
+            });
+            if (!res.ok) {
+              const msg =
+                res.code === 'INSUFFICIENT_PERMISSIONS'
+                  ? 'Este usuario no tiene permisos de administración (requiere ADMIN o GESTOR).'
+                  : res.code === 'NO_CONNECTION'
+                    ? 'Sin conexión con Caja Principal ni Servidor para validar permisos.'
+                    : 'Contraseña o PIN incorrecto.';
+              notify('err', msg);
               return;
             }
+            setPosAdminAccessToken(res.adminAccessToken || null);
+            setIsSettingsAdminAuthorized(true);
             setShowSettingsModal(true);
           }}
           onSelectWaiter={(waiter) => {
@@ -4052,7 +4072,7 @@ export default function PosAppShell({
         {showSettingsModal && (
           <PosTerminalSettingsModal
             config={posConfig}
-            canAccessSupportDiagnostics={canAccessSupportDiagnostics}
+            canAccessSupportDiagnostics={isSettingsAdminAuthorized || canAccessSupportDiagnostics}
             onOpenSyncInspector={() => setShowSyncInspector(true)}
             pendingSyncCount={pendingLanCount + offlineQueue.length}
             quarantinedCount={quarantinedOpsCount}
@@ -4064,10 +4084,10 @@ export default function PosAppShell({
               setPosConfig(normalizedNext);
               saveElianaPosConfig(normalizedNext);
               void syncLanNodeConfigToRust(normalizedNext, deviceId);
-              setShowSettingsModal(false);
+              closeSettingsModal();
               notify('ok', 'Configuración de terminal guardada.');
             }}
-            onClose={() => setShowSettingsModal(false)}
+            onClose={closeSettingsModal}
           />
         )}
       </>
@@ -4809,13 +4829,25 @@ export default function PosAppShell({
               onClick={async () => {
                 setShowMoreToolsMenu(false);
                 if (isComanderoMode) {
-                  const pin = await requestSupervisorPin('Configuración de Terminal');
-                  if (!pin) return;
-                  const ok = await verifySupervisorPinOffline(pin);
-                  if (!ok.ok) {
-                    notify('err', 'PIN de Administrador incorrecto.');
+                  const cred = await requestSupervisorPin('Configuración de Terminal');
+                  if (!cred) return;
+                  const res = await verifyAdminSettingsAccess(cred, {
+                    operarios,
+                    lanHost: effectiveLanHost || posConfig.ipCajaPrincipal,
+                    lanKey: posConfig.lanSharedKey,
+                  });
+                  if (!res.ok) {
+                    const msg =
+                      res.code === 'INSUFFICIENT_PERMISSIONS'
+                        ? 'Este usuario no tiene permisos de administración (requiere ADMIN o GESTOR).'
+                        : res.code === 'NO_CONNECTION'
+                          ? 'Sin conexión con Caja Principal ni Servidor para validar permisos.'
+                          : 'Contraseña o PIN incorrecto.';
+                    notify('err', msg);
                     return;
                   }
+                  setPosAdminAccessToken(res.adminAccessToken || null);
+                  setIsSettingsAdminAuthorized(true);
                 }
                 setShowSettingsModal(true);
               }}
@@ -7638,11 +7670,11 @@ export default function PosAppShell({
       {showSettingsModal && (
         <PosTerminalSettingsModal
           config={posConfig}
-          canAccessSupportDiagnostics={canAccessSupportDiagnostics}
+          canAccessSupportDiagnostics={isSettingsAdminAuthorized || canAccessSupportDiagnostics}
           onOpenSyncInspector={() => setShowSyncInspector(true)}
           pendingSyncCount={pendingLanCount + offlineQueue.length}
           quarantinedCount={quarantinedOpsCount}
-          onClose={() => setShowSettingsModal(false)}
+          onClose={closeSettingsModal}
           onSave={(next) => {
             const normalizedNext = {
               ...next,

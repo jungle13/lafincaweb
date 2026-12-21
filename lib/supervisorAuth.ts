@@ -1,6 +1,25 @@
 import { supabase } from '@/lib/supabase';
 import { normalizeSystemRole, validateAdminCredentials } from '@/lib/authServer';
 
+export type AdminSettingsAccessCode =
+  | 'OK'
+  | 'INVALID_CREDENTIALS'
+  | 'INSUFFICIENT_PERMISSIONS'
+  | 'NO_CONNECTION';
+
+export interface AdminSettingsAccessResult {
+  ok: boolean;
+  code: AdminSettingsAccessCode;
+  authorizerName?: string;
+  adminAccessToken?: string;
+}
+
+export const ADMIN_SETTINGS_ERROR_MESSAGES: Record<Exclude<AdminSettingsAccessCode, 'OK'>, string> = {
+  INVALID_CREDENTIALS: 'Contraseña o PIN incorrecto.',
+  INSUFFICIENT_PERMISSIONS: 'Este usuario no tiene permisos de administración (requiere ADMIN o GESTOR).',
+  NO_CONNECTION: 'Sin conexión con Caja Principal ni Servidor para validar permisos.',
+};
+
 export async function verifySupervisorPin(
   pin: string | undefined | null
 ): Promise<{ ok: true; supervisorName: string } | { ok: false }> {

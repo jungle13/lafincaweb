@@ -205,6 +205,200 @@ export interface OfflineOperarioFallback {
   acceso_admin_total?: boolean;
   acceso_pos_caja?: boolean;
   pin_hash?: string;
+  pass_hash?: string;
+  is_admin_authorizer?: boolean;
+}
+
+export type AdminSettingsAccessCode =
+  | 'OK'
+  | 'INVALID_CREDENTIALS'
+  | 'INSUFFICIENT_PERMISSIONS'
+  | 'NO_CONNECTION';
+
+export interface AdminSettingsAccessResult {
+  ok: boolean;
+  code: AdminSettingsAccessCode;
+  authorizerName?: string;
+  adminAccessToken?: string;
+}
+
+let inMemoryAdminAccessToken: string | null = null;
+
+export function setPosAdminAccessToken(token: string | null): void {
+  inMemoryAdminAccessToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getPosAdminAccessToken(): string | null {
+  return inMemoryAdminAccessToken;
+}
+
+export async function verifyAdminSettingsAccess(
+  credential: string,
+  options?: {
+    username?: string;
+    operarios?: OfflineOperarioFallback[];
+    lanHost?: string | null;
+    lanKey?: string | null;
+  }
+): Promise<AdminSettingsAccessResult> {
+  const cleanCred = String(credential || '').trim();
+  if (!cleanCred) {
+    return { ok: false, code: 'INVALID_CREDENTIALS' };
+  }
+  const cleanUser = options?.username ? String(options.username).trim().toLowerCase() : undefined;
+
+  // 1) Online: POST /api/pos action VERIFY_ADMIN_SETTINGS_ACCESS
+  if (!isNavigatorExplicitlyOffline()) {
+    try {
+      const res = await posFetch('/api/pos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'VERIFY_ADMIN_SETTINGS_ACCESS',
+          credential: cleanCred,
+          ...(cleanUser ? { username: cleanUser } : {}),
+        }),
+        timeoutMs: 4500,
+        bypassCircuit: true,
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        code?: AdminSettingsAccessCode;
+        authorizerName?: string;
+        adminAccessToken?: string;
+      } | null;
+      if (data && data.code) {
+        if (res.ok && data.ok && data.code === 'OK') {
+          return {
+            ok: true,
+            code: 'OK',
+            authorizerName: data.authorizerName,
+            adminAccessToken: data.adminAccessToken,
+          };
+        }
+        if (res.status === 403 || data.code === 'INSUFFICIENT_PERMISSIONS') {
+          return { ok: false, code: 'INSUFFICIENT_PERMISSIONS' };
+        }
+        if (res.status === 401 || data.code === 'INVALID_CREDENTIALS') {
+          return { ok: false, code: 'INVALID_CREDENTIALS' };
+        }
+      }
+    } catch {
+      // Caer a respaldo LAN :4545
+    }
+  }
+
+  // 2) Respaldo LAN: POST http://<lanHost>:4545/lan/verify-admin
+  const rawHost = String(options?.lanHost || '').trim();
+  if (rawHost) {
+    const cleanHost = rawHost.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const hostWithPort = cleanHost.includes(':') ? cleanHost : `${cleanHost}:4545`;
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const lk = String(options?.lanKey || '').trim();
+      if (lk) headers['X-Eliana-Lan-Key'] = lk;
+      const lanRes = await fetch(`http://${hostWithPort}/lan/verify-admin`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          credential: cleanCred,
+          ...(cleanUser ? { username: cleanUser } : {}),
+        }),
+        signal: AbortSignal.timeout(3000),
+      });
+      const lanData = (await lanRes.json().catch(() => null)) as {
+        ok?: boolean;
+        code?: AdminSettingsAccessCode;
+        authorizerName?: string;
+      } | null;
+      if (lanData && lanData.code) {
+        if (lanRes.ok && lanData.ok && lanData.code === 'OK') {
+          return {
+            ok: true,
+            code: 'OK',
+            authorizerName: lanData.authorizerName,
+          };
+        }
+        if (lanRes.status === 403 || lanData.code === 'INSUFFICIENT_PERMISSIONS') {
+          return { ok: false, code: 'INSUFFICIENT_PERMISSIONS' };
+        }
+        if (lanRes.status === 401 || lanData.code === 'INVALID_CREDENTIALS') {
+          return { ok: false, code: 'INVALID_CREDENTIALS' };
+        }
+      }
+    } catch {
+      // Caer a caché local en memoria / OFFLINE_USERS_KEY
+    }
+  }
+
+  // 3) Caché local: operarios en memoria y/o OFFLINE_USERS_KEY
+  let hadAnyCachedUsers = false;
+  let matchedNonAdmin = false;
+
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(OFFLINE_USERS_KEY);
+      if (raw) {
+        const users = JSON.parse(raw) as OfflineUserRecord[];
+        if (Array.isArray(users) && users.length > 0) {
+          hadAnyCachedUsers = true;
+          for (const u of users) {
+            const uLower = (u.username || '').trim().toLowerCase();
+            if (cleanUser && uLower !== cleanUser) continue;
+            const expectedPinHash = await sha256Hex(`pin:${u.username}:${cleanCred}`);
+            const expectedPassHash = await sha256Hex(`${u.username}:${cleanCred}`);
+            const matches = u.pinHash === expectedPinHash || u.passHash === expectedPassHash;
+            if (!matches) continue;
+            const hasAdminPriv =
+              u.role === 'ADMIN' ||
+              u.role === 'GESTOR' ||
+              isSuperAdminUsername(u.username);
+            if (hasAdminPriv) {
+              return { ok: true, code: 'OK', authorizerName: u.name || u.username };
+            }
+            matchedNonAdmin = true;
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  const ops = options?.operarios;
+  if (Array.isArray(ops) && ops.length > 0) {
+    hadAnyCachedUsers = true;
+    for (const op of ops) {
+      const opUser = (op.username || '').trim().toLowerCase();
+      if (cleanUser && opUser !== cleanUser) continue;
+      if (!op.pin_hash && !op.pass_hash) continue;
+      const expectedPinHash = op.pin_hash ? await sha256Hex(`pospin:${op.id}:${cleanCred}`) : '';
+      const expectedPassHash = op.pass_hash ? await sha256Hex(`pospass:${op.id}:${cleanCred}`) : '';
+      const matches =
+        (Boolean(op.pin_hash) && op.pin_hash === expectedPinHash) ||
+        (Boolean(op.pass_hash) && op.pass_hash === expectedPassHash);
+      if (!matches) continue;
+      const hasAdminPriv =
+        op.is_admin_authorizer === true ||
+        (op.is_admin_authorizer !== false &&
+          (op.rol_sistema === 'ADMIN' ||
+            op.rol_sistema === 'GESTOR' ||
+            op.acceso_admin_total === true ||
+            isSuperAdminUsername(op.username)));
+      if (hasAdminPriv) {
+        return {
+          ok: true,
+          code: 'OK',
+          authorizerName: op.nombre_cajero || op.username || 'Administrador',
+        };
+      }
+      matchedNonAdmin = true;
+    }
+  }
+
+  if (matchedNonAdmin) return { ok: false, code: 'INSUFFICIENT_PERMISSIONS' };
+  if (hadAnyCachedUsers) return { ok: false, code: 'INVALID_CREDENTIALS' };
+  return { ok: false, code: 'NO_CONNECTION' };
 }
 
 function isSuperAdminUsername(username?: string): boolean {
@@ -861,6 +1055,13 @@ export async function posFetch(
     if (devId && devId.trim()) {
       mergedHeaders.set('X-Eliana-Device-Id', devId.trim());
     }
+  }
+  if (
+    inMemoryAdminAccessToken &&
+    !mergedHeaders.has('X-Eliana-Admin-Access') &&
+    (path.includes('/api/admin-pos/') || path.includes('/api/pos/cajas'))
+  ) {
+    mergedHeaders.set('X-Eliana-Admin-Access', inMemoryAdminAccessToken);
   }
 
   const startedAt = Date.now();
