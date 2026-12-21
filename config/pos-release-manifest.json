@@ -222,7 +222,7 @@
       "title": "Administración POS",
       "brandPrefix": "Admin",
       "brandAccent": "POS",
-      "subtitle": "Cajas, zonas, mesas, clientes y monitoreo",
+      "subtitle": "Cajas, impresoras, usuarios, zonas, mesas y clientes",
       "categoryGroup": "ADMINISTRACIÓN",
       "areaBadge": "ADMIN",
       "href": "/admin-pos",
@@ -230,7 +230,7 @@
       "cashierAllowed": false,
       "version": "1.0.1",
       "updatedAt": "2026-11-30",
-      "description": "Configuración de cajas terminales, comanderos de salón, zonas, clientes y monitoreo en vivo.",
+      "description": "Configuración de cajas terminales, comanderos de salón, impresoras, usuarios, zonas, mesas y clientes.",
       "changelog": "Selector de Tipo de Terminal (Caja de Cobro vs Comandero de Salón)."
     },
     "CRM": {

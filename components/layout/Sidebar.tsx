@@ -91,7 +91,7 @@ const NAV_SECTIONS: NavSection[] = [
   {
     title: 'CONFIGURACIÓN',
     items: [
-      { label: 'Administración POS y Tributaria', href: '/admin-pos', icon: Building2, adminOnly: true },
+      { label: 'Administración POS', href: '/admin-pos', icon: Building2, adminOnly: true },
       { label: 'Catálogo Productos POS', href: '/productos-venta', icon: UtensilsCrossed },
       { label: 'Fichas Técnicas y Recetas', href: '/recetas', icon: BookOpen },
       { label: 'Maestro de Insumos', href: '/catalogo', icon: Beef },

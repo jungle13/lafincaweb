@@ -8,6 +8,16 @@ const nextConfig = {
         destination: '/chat-bot',
         permanent: true,
       },
+      {
+        source: '/torre-de-control',
+        destination: '/admin-pos',
+        permanent: false,
+      },
+      {
+        source: '/monitoreo',
+        destination: '/admin-pos',
+        permanent: false,
+      },
     ];
   },
 };

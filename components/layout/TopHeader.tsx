@@ -30,7 +30,7 @@ const VIEW_TITLES: Record<string, string> = {
   '/proveedores': 'Proveedores',
   '/productos-venta': 'Catálogo Productos POS',
   '/operarios': 'Gestión de Operarios',
-  '/admin-pos': 'Administración POS y Tributaria',
+  '/admin-pos': 'Administración POS',
   '/informes': 'Centro de Informes Contables y Gerenciales',
   '/chat-bot': 'Asistente IA (Telegram)',
 };

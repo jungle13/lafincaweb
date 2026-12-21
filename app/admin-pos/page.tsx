@@ -15,18 +15,15 @@ import {
   Monitor,
   ShieldAlert,
   Unlink,
-  Activity,
   Printer,
 } from 'lucide-react';
-import PosMonitoringDashboard from '@/components/pos/PosMonitoringDashboard';
 import AdminDispositivosCocinaTab from '@/components/admin-pos/AdminDispositivosCocinaTab';
 import AdminUsuariosPersonalPanel from '@/components/admin-pos/AdminUsuariosPersonalPanel';
 import AdminClientesPanel from '@/components/admin-pos/AdminClientesPanel';
 import PosCategoriasManagerPanel from '@/components/admin-pos/PosCategoriasManagerPanel';
 import type { PosCargoRecord } from '@/lib/rbacPermissions';
 import { hasFullSuiteAccess } from '@/lib/suiteAccess';
-
-type AdminTab = 'MONITOREO' | 'CAJAS' | 'DISPOSITIVOS' | 'USUARIOS' | 'MESAS' | 'CLIENTES' | 'CATEGORIAS';
+import { type AdminPosTab, resolveAdminPosTabFromSearch } from '@/lib/adminPosTabResolver';
 
 interface CajaAdmin {
   id: string;
@@ -88,7 +85,7 @@ export default function AdminPosPage() {
   const { user } = useAuth();
   const isAdmin = hasFullSuiteAccess(user);
 
-  const [tab, setTab] = useState<AdminTab>('CAJAS');
+  const [tab, setTab] = useState<AdminPosTab>('CAJAS');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -148,6 +145,15 @@ export default function AdminPosPage() {
     if (isAdmin) void loadAll();
   }, [isAdmin, loadAll]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const resolved = resolveAdminPosTabFromSearch(window.location.search);
+    setTab(resolved.tab);
+    if (resolved.shouldCleanUrl) {
+      window.history.replaceState(null, '', '/admin-pos');
+    }
+  }, []);
+
   if (!isAdmin) {
     return (
       <div className="min-h-[calc(100vh-3.5rem)] flex items-center justify-center p-6 bg-slate-50">
@@ -169,7 +175,7 @@ export default function AdminPosPage() {
             <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#71717A] mb-0.5">
               CONFIGURACIÓN TERMINAL
             </div>
-            <h1 className="text-base sm:text-lg font-bold text-[#111111]">Administración del Punto POS</h1>
+            <h1 className="text-base sm:text-lg font-bold text-[#111111]">Administración POS</h1>
             <p className="text-xs text-[#52525B] mt-0.5">
               Gestión centralizada de personal operativo, zonas y mesas, clientes y categorías de alimentos.
             </p>
@@ -192,7 +198,6 @@ export default function AdminPosPage() {
         <div className="flex items-center overflow-x-auto no-scrollbar border border-[#E4E4E7] bg-[#FAFAFA]">
           {(
             [
-              { id: 'MONITOREO', label: 'Torre de Control', icon: Activity },
               { id: 'CAJAS', label: `Cajas (${cajas.length})`, icon: Monitor },
               { id: 'DISPOSITIVOS', label: 'Dispositivos y Cocina', icon: Printer },
               { id: 'USUARIOS', label: `Usuarios y Roles (${operarios.length})`, icon: Users },
@@ -229,9 +234,6 @@ export default function AdminPosPage() {
           </div>
         ) : (
           <>
-            {/* TAB MONITOREO: TORRE DE CONTROL */}
-            {tab === 'MONITOREO' && <PosMonitoringDashboard />}
-
             {/* TAB DISPOSITIVOS Y COCINA (IMPRESORAS TÉRMICAS, CAJONES MONEDEROS, KANBAN) */}
             {tab === 'DISPOSITIVOS' && <AdminDispositivosCocinaTab notify={notify} />}
 

@@ -180,8 +180,8 @@ describe('WP-CAT-03 — Contratos estáticos de APIs, rutas y paneles', () => {
     expect(adminPosPage).toContain('PosCategoriasManagerPanel');
     expect(adminPosPage).not.toContain("id: 'PERSONAL'");
     expect(adminPosPage).not.toContain("id: 'ACCESOS'");
-    // Fuera de alcance en WP-CAT-03: MONITOREO debe seguir presente hasta WP-CAT-04
-    expect(adminPosPage).toContain("'MONITOREO'");
+    // WP-CAT-04: MONITOREO retirado definitivamente de /admin-pos
+    expect(adminPosPage).not.toContain("'MONITOREO'");
   });
 
   it('nuevos paneles y helper tienen 0 imports next/* y 0 window.confirm', () => {
