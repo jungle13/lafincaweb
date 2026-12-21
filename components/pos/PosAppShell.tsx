@@ -147,7 +147,9 @@ import {
 } from '@/lib/terminalIdentity';
 import { usePosShiftAndHardware } from '@/hooks/pos/usePosShiftAndHardware';
 import PosCashCutView from '@/components/pos/PosCashCutView';
+import PosClientsModuleView, { type PosClientsReturnContext } from '@/components/pos/PosClientsModuleView';
 import PosCreditsPortfolioView, { buildAbonoCarteraThermalPayload, mergeOptimisticCreditCargo } from '@/components/pos/PosCreditsPortfolioView';
+import { normalizePhoneDigits } from '@/lib/posClientesUtils';
 import PosSalesHistoryView, { getBilledTicketItems } from '@/components/pos/PosSalesHistoryView';
 import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
 import PosProductsModule from '@/components/pos/PosProductsModule';
@@ -455,6 +457,21 @@ export default function PosAppShell({
   const [showAsignarClienteModal, setShowAsignarClienteModal] = useState(false);
   const [asignarNombre, setAsignarNombre] = useState('');
   const [asignarTel, setAsignarTel] = useState('');
+
+  // Flujo WP-F4-05: retorno desde F12 / Cartera / Alt+C hacia módulo CLIENTES
+  const [pendingCheckoutReturnDraft, setPendingCheckoutReturnDraft] = useState<{
+    ordenId: string;
+    consecutivo?: string | null;
+    metodoPago?: string;
+    mixtoEfectivo?: number;
+    mixtoDatafono?: number;
+    mixtoTransferencia?: number;
+    mixtoCredito?: number;
+    descuentoValor?: number;
+    propinaValor?: number;
+  } | null>(null);
+  const [preselectedCreditClient, setPreselectedCreditClient] = useState<PosCliente | null>(null);
+  const [clientsModuleContext, setClientsModuleContext] = useState<PosClientsReturnContext | null>(null);
 
   const [showDomicilioModal, setShowDomicilioModal] = useState(false);
   const [showDomicilioChargeModeModal, setShowDomicilioChargeModeModal] = useState(false);
@@ -3062,6 +3079,189 @@ export default function PosAppShell({
     }
   };
 
+  // Helper WP-F4-05: abre el formulario corto integrado en CLIENTES con contexto de retorno
+  const openCreateClientInModule = useCallback(
+    (options?: {
+      initialQuery?: string;
+      returnTo?: 'VENTAS' | 'CARTERA' | 'TICKET';
+      checkoutDraft?: {
+        ordenId: string;
+        consecutivo?: string | null;
+        metodoPago?: string;
+        mixtoEfectivo?: number;
+        mixtoDatafono?: number;
+        mixtoTransferencia?: number;
+        mixtoCredito?: number;
+        descuentoValor?: number;
+        propinaValor?: number;
+      } | null;
+    }) => {
+      if (options?.checkoutDraft) {
+        setPendingCheckoutReturnDraft(options.checkoutDraft);
+      } else if (options?.returnTo !== 'VENTAS') {
+        setPendingCheckoutReturnDraft(null);
+      }
+      setClientsModuleContext(
+        options?.returnTo
+          ? {
+              returnTo: options.returnTo,
+              initialQuery: options.initialQuery,
+              ordenConsecutivo: options.checkoutDraft?.consecutivo || ordenActiva?.consecutivo || null,
+            }
+          : null
+      );
+      setShowCobroModal(false);
+      setShowAsignarClienteModal(false);
+      setActiveTab('CLIENTES');
+    },
+    [ordenActiva?.consecutivo]
+  );
+
+  const handleUseClienteInTicket = useCallback(
+    (cliente: PosCliente) => {
+      setPreselectedCreditClient(cliente);
+      if (clientsModuleContext?.returnTo === 'VENTAS' && pendingCheckoutReturnDraft) {
+        setActiveTab('VENTAS');
+        setClientsModuleContext(null);
+        setPendingCheckoutReturnDraft(null);
+        setShowCobroModal(true);
+        return;
+      }
+      if (clientsModuleContext?.returnTo === 'CARTERA') {
+        setActiveTab('CARTERA');
+        setClientsModuleContext(null);
+        return;
+      }
+      if (ordenActiva) {
+        void handleAsignarClienteValores(cliente.nombre, cliente.telefono || '');
+        setClientsModuleContext(null);
+        setPendingCheckoutReturnDraft(null);
+        setActiveTab('VENTAS');
+        focusCapture();
+        return;
+      }
+      setClientsModuleContext(null);
+      setActiveTab('VENTAS');
+    },
+    [
+      clientsModuleContext,
+      focusCapture,
+      handleAsignarClienteValores,
+      ordenActiva,
+      pendingCheckoutReturnDraft,
+    ]
+  );
+
+  const handleCreateClientePos = useCallback(
+    async (payload: { nombre: string; telefono: string; direccion: string; notas: string }): Promise<PosCliente> => {
+      const clientId = generatePosUuid();
+      const telNorm = normalizePhoneDigits(payload.telefono);
+      const optimistic: PosCliente = {
+        id: clientId,
+        nombre: payload.nombre,
+        telefono: payload.telefono,
+        telefono_normalizado: telNorm,
+        direccion: payload.direccion || '',
+        notas: payload.notas || '',
+        activo: true,
+        updated_at: new Date().toISOString(),
+      };
+      const prevSnapshot = clientesDomicilioCache;
+      setClientesDomicilioCache((prev) => [optimistic, ...prev.filter((c) => c.id !== clientId)]);
+      try {
+        const res = await executePosAction('CREAR_CLIENTE_POS', {
+          id: clientId,
+          nombre: payload.nombre,
+          telefono: payload.telefono,
+          direccion: payload.direccion,
+          notas: payload.notas,
+        });
+        const serverCliente = (res?.cliente as PosCliente | undefined) || optimistic;
+        setClientesDomicilioCache((prev) => [
+          serverCliente,
+          ...prev.filter((c) => c.id !== clientId && c.id !== serverCliente.id),
+        ]);
+        notify('ok', `Cliente creado: ${serverCliente.nombre}`);
+        if (clientsModuleContext) {
+          handleUseClienteInTicket(serverCliente);
+        }
+        return serverCliente;
+      } catch (err: unknown) {
+        setClientesDomicilioCache(prevSnapshot);
+        throw err;
+      }
+    },
+    [clientesDomicilioCache, clientsModuleContext, executePosAction, handleUseClienteInTicket, notify]
+  );
+
+  const handleUpdateClientePos = useCallback(
+    async (payload: {
+      id: string;
+      nombre: string;
+      telefono: string;
+      direccion: string;
+      notas: string;
+    }): Promise<PosCliente> => {
+      const telNorm = normalizePhoneDigits(payload.telefono);
+      const prevSnapshot = clientesDomicilioCache;
+      const existing = prevSnapshot.find((c) => c.id === payload.id);
+      const optimistic: PosCliente = {
+        ...(existing || { id: payload.id }),
+        id: payload.id,
+        nombre: payload.nombre,
+        telefono: payload.telefono,
+        telefono_normalizado: telNorm,
+        direccion: payload.direccion || '',
+        notas: payload.notas || '',
+        activo: existing?.activo !== false,
+        updated_at: new Date().toISOString(),
+      };
+      setClientesDomicilioCache((prev) => prev.map((c) => (c.id === payload.id ? optimistic : c)));
+      try {
+        const res = await executePosAction('ACTUALIZAR_CLIENTE_POS', {
+          id: payload.id,
+          nombre: payload.nombre,
+          telefono: payload.telefono,
+          direccion: payload.direccion,
+          notas: payload.notas,
+        });
+        const serverCliente = (res?.cliente as PosCliente | undefined) || optimistic;
+        setClientesDomicilioCache((prev) =>
+          prev.map((c) => (c.id === payload.id ? serverCliente : c))
+        );
+        notify('ok', `Cliente actualizado: ${serverCliente.nombre}`);
+        return serverCliente;
+      } catch (err: unknown) {
+        setClientesDomicilioCache(prevSnapshot);
+        throw err;
+      }
+    },
+    [clientesDomicilioCache, executePosAction, notify]
+  );
+
+  const handleDeleteClientePos = useCallback(
+    async (cliente: PosCliente): Promise<void> => {
+      const prevSnapshot = clientesDomicilioCache;
+      setClientesDomicilioCache((prev) =>
+        prev.map((c) => (c.id === cliente.id ? { ...c, activo: false } : c))
+      );
+      try {
+        const res = await executePosAction('ELIMINAR_CLIENTE_POS', { id: cliente.id });
+        if (res?.deleted === true) {
+          setClientesDomicilioCache((prev) => prev.filter((c) => c.id !== cliente.id));
+        }
+        notify('ok', `Cliente "${cliente.nombre}" desactivado / eliminado.`);
+      } catch (err: unknown) {
+        setClientesDomicilioCache(prevSnapshot);
+        throw err;
+      }
+    },
+    [clientesDomicilioCache, executePosAction, notify]
+  );
+
+  // Evitar warning de variables reservadas para WP-F4-06 (preselectedCreditClient / openCreateClientInModule)
+  void preselectedCreditClient;
+
   const navModules = useMemo(() => {
     const mods: Array<{ key: PosTab; fKey?: string; label: string; icon: typeof ScanBarcode }> = [
       { key: 'VENTAS', fKey: 'F1', label: isComanderoMode ? 'Pedidos' : 'Ventas', icon: ScanBarcode },
@@ -3093,6 +3293,7 @@ export default function PosAppShell({
       });
       mods.push({ key: 'VENTAS_DIA', fKey: 'F5', label: 'Ventas / Dev.', icon: Receipt });
       mods.push({ key: 'CARTERA', label: 'Cartera', icon: UserCheck });
+      mods.push({ key: 'CLIENTES', fKey: 'Shift+F9', label: 'Clientes', icon: Users });
       mods.push({ key: 'CORTE', fKey: 'Shift+F4', label: 'Corte de Caja', icon: Lock });
     }
     return mods;
@@ -5836,11 +6037,15 @@ export default function PosAppShell({
       {/* Modal Asignar Cliente / Personal (Inteligente: Teléfono opcional primero + Nombre + Creación rápida) */}
       {showAsignarClienteModal && (
         <PosAssignClientModal
+          clientes={clientesDomicilioCache}
           initialNombre={asignarNombre}
           initialTelefono={asignarTel}
           busyAction={busyAction}
           notify={notify}
           onAssign={handleAsignarClienteValores}
+          onRequestCreateClient={(initialQuery) =>
+            openCreateClientInModule({ initialQuery, returnTo: 'TICKET' })
+          }
           onClose={() => {
             setShowAsignarClienteModal(false);
             focusCapture();
@@ -6164,6 +6369,35 @@ export default function PosAppShell({
             focusCapture();
           }}
           notify={notify}
+        />
+      )}
+
+      {/* ==================== MÓDULO CLIENTES (2 PANELES INTEGRADO EN SHELL, NO MODAL) ==================== */}
+      {activeTab === 'CLIENTES' && !isComanderoMode && (
+        <PosClientsModuleView
+          clientes={clientesDomicilioCache}
+          creditosClientes={creditosClientes}
+          busyAction={busyAction}
+          returnContext={clientsModuleContext}
+          hasActiveOrder={Boolean(ordenActiva)}
+          activeOrderConsecutivo={ordenActiva?.consecutivo || null}
+          onCreateCliente={handleCreateClientePos}
+          onUpdateCliente={handleUpdateClientePos}
+          onDeleteOrDeactivateCliente={handleDeleteClientePos}
+          onUseClienteInTicket={handleUseClienteInTicket}
+          onCancelReturnContext={() => {
+            const target = clientsModuleContext?.returnTo;
+            setClientsModuleContext(null);
+            if (target === 'CARTERA') {
+              setActiveTab('CARTERA');
+            } else if (target === 'VENTAS' && pendingCheckoutReturnDraft) {
+              setPendingCheckoutReturnDraft(null);
+              setActiveTab('VENTAS');
+              setShowCobroModal(true);
+            } else {
+              setActiveTab('VENTAS');
+            }
+          }}
         />
       )}
 

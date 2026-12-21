@@ -1,6 +1,6 @@
 import type { CargoPermissions, PosCargoRecord } from '@/lib/rbacPermissions';
 
-export type PosTab = 'VENTAS' | 'MESAS' | 'DOMICILIOS' | 'CRM_PEDIDOS' | 'CARTERA' | 'COCINA' | 'PRODUCTOS' | 'INVENTARIO' | 'VENTAS_DIA' | 'CORTE';
+export type PosTab = 'VENTAS' | 'MESAS' | 'DOMICILIOS' | 'CRM_PEDIDOS' | 'CLIENTES' | 'CARTERA' | 'COCINA' | 'PRODUCTOS' | 'INVENTARIO' | 'VENTAS_DIA' | 'CORTE';
 
 export type EstadoCocinaKds = 'PENDIENTE' | 'NUEVO' | 'PREPARANDO' | 'LISTO' | 'ENTREGADO';
 

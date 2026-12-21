@@ -2,7 +2,8 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Phone, Plus, Search, UserCheck, UserPlus, X } from 'lucide-react';
-import { posFetch } from '@/lib/posApiClient';
+import { searchPosClientes, normalizePhoneDigits } from '@/lib/posClientesUtils';
+import type { PosCliente } from '@/components/pos/types';
 
 export interface PosCrmClientOption {
   id: string;
@@ -14,27 +15,27 @@ export interface PosCrmClientOption {
 }
 
 interface PosAssignClientModalProps {
+  clientes?: PosCliente[];
   initialNombre: string;
   initialTelefono: string;
   busyAction: boolean;
   onAssign: (nombre: string, telefono: string) => void;
+  onRequestCreateClient?: (initialQuery: string) => void;
   onClose: () => void;
   notify?: (type: 'ok' | 'err', msg: string) => void;
 }
 
 export default function PosAssignClientModal({
+  clientes: localClientes = [],
   initialNombre,
   initialTelefono,
   busyAction,
   onAssign,
+  onRequestCreateClient,
   onClose,
-  notify,
 }: PosAssignClientModalProps) {
   const [telefono, setTelefono] = useState(initialTelefono);
   const [nombre, setNombre] = useState(initialNombre);
-  const [clientes, setClientes] = useState<PosCrmClientOption[]>([]);
-  const [loadingList, setLoadingList] = useState(false);
-  const [creatingClient, setCreatingClient] = useState(false);
   const [activeField, setActiveField] = useState<'TEL' | 'NAME' | null>('TEL');
   const [highlightIdx, setHighlightIdx] = useState(0);
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
@@ -43,100 +44,53 @@ export default function PosAssignClientModal({
   const nameRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    let active = true;
-    setLoadingList(true);
-    posFetch('/api/crm?lite=1')
-      .then((r) => r.json())
-      .then((d) => {
-        if (active && d?.success && Array.isArray(d.clientes)) {
-          setClientes(d.clientes);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoadingList(false);
-      });
     setTimeout(() => telRef.current?.focus(), 20);
-    return () => {
-      active = false;
-    };
   }, []);
 
+  // Catálogo local offline-first (solo pos_clientes activos)
+  const activeClientes = useMemo(
+    () => localClientes.filter((c) => c && c.activo !== false),
+    [localClientes]
+  );
+
   const suggestions = useMemo(() => {
-    const qTel = telefono.replace(/\D/g, '');
-    const qName = nombre.trim().toLowerCase();
-    if (!qTel && !qName) {
-      return clientes.slice(0, 6);
+    const query = activeField === 'TEL'
+      ? telefono.trim() || nombre.trim()
+      : activeField === 'NAME'
+        ? nombre.trim() || telefono.trim()
+        : (nombre.trim() || telefono.trim());
+    if (!query) {
+      return activeClientes.slice(0, 6);
     }
-    return clientes
-      .filter((c) => {
-        const cTel = String(c.telefono || '').replace(/\D/g, '');
-        const cName = String(c.nombre_contacto || '').toLowerCase();
-        const cEmp = String(c.empresa_entidad || '').toLowerCase();
-        if (activeField === 'TEL' && qTel) {
-          return cTel.includes(qTel) || cName.includes(qTel);
-        }
-        if (activeField === 'NAME' && qName) {
-          return cName.includes(qName) || cEmp.includes(qName) || (qTel && cTel.includes(qTel));
-        }
-        return (qTel && cTel.includes(qTel)) || (qName && (cName.includes(qName) || cEmp.includes(qName)));
-      })
-      .slice(0, 7);
-  }, [clientes, telefono, nombre, activeField]);
+    return searchPosClientes(activeClientes, query).slice(0, 7);
+  }, [activeClientes, telefono, nombre, activeField]);
 
   useEffect(() => {
     setHighlightIdx(0);
   }, [telefono, nombre, activeField]);
 
-  const handleSelectSuggestion = (cli: PosCrmClientOption) => {
+  const handleSelectSuggestion = (cli: PosCliente) => {
     setSelectedClientId(cli.id);
     setTelefono(cli.telefono || '');
-    setNombre(cli.nombre_contacto || '');
+    setNombre(cli.nombre || '');
     setActiveField(null);
   };
 
   const hasExactExisting = useMemo(() => {
     if (selectedClientId) return true;
-    const qTel = telefono.replace(/\D/g, '');
+    const qTel = normalizePhoneDigits(telefono);
     const qName = nombre.trim().toLowerCase();
-    return clientes.some((c) => {
-      const cTel = String(c.telefono || '').replace(/\D/g, '');
-      const cName = String(c.nombre_contacto || '').trim().toLowerCase();
+    return activeClientes.some((c) => {
+      const cTel = normalizePhoneDigits(c.telefono_normalizado || c.telefono);
+      const cName = String(c.nombre || '').trim().toLowerCase();
       return (qTel.length >= 7 && cTel === qTel) || (qName.length >= 2 && cName === qName);
     });
-  }, [clientes, telefono, nombre, selectedClientId]);
+  }, [activeClientes, telefono, nombre, selectedClientId]);
 
-  const handleCreateAndAssign = async () => {
-    const cleanName = nombre.trim();
-    const cleanTel = telefono.trim();
-    if (!cleanName) {
-      nameRef.current?.focus();
-      notify?.('err', 'Ingresa el nombre del cliente para registrarlo.');
-      return;
-    }
-    setCreatingClient(true);
-    try {
-      const res = await posFetch('/api/crm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'CREAR_CLIENTE',
-          nombre_contacto: cleanName,
-          telefono: cleanTel,
-          permitir_sin_telefono: true,
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (res.ok && json?.success && json?.cliente) {
-        onAssign(json.cliente.nombre_contacto || cleanName, json.cliente.telefono || cleanTel);
-        return;
-      }
-      onAssign(cleanName, cleanTel);
-    } catch {
-      onAssign(cleanName, cleanTel);
-    } finally {
-      setCreatingClient(false);
-    }
+  const handleOpenCreateClientModule = () => {
+    const initialQuery = telefono.trim() || nombre.trim();
+    onClose();
+    onRequestCreateClient?.(initialQuery);
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, field: 'TEL' | 'NAME') => {
@@ -213,7 +167,7 @@ export default function PosAssignClientModal({
         <div className="space-y-1">
           <label className="text-[11px] font-bold text-zinc-600 flex items-center justify-between">
             <span>Teléfono (opcional — busca cliente existente)</span>
-            {loadingList && <span className="text-[10px] text-zinc-400">Cargando directorio...</span>}
+            <span className="text-[10px] text-zinc-400">{activeClientes.length} locales</span>
           </label>
           <div className="relative">
             <Phone className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -272,9 +226,9 @@ export default function PosAssignClientModal({
                 }`}
               >
                 <div className="min-w-0">
-                  <div className="font-bold text-xs truncate">{cli.nombre_contacto}</div>
-                  {cli.empresa_entidad && (
-                    <div className="text-[10.5px] text-zinc-500 truncate">{cli.empresa_entidad}</div>
+                  <div className="font-bold text-xs truncate">{cli.nombre}</div>
+                  {cli.direccion && (
+                    <div className="text-[10.5px] text-zinc-500 truncate">{cli.direccion}</div>
                   )}
                 </div>
                 <span className="font-mono text-[11px] text-zinc-600 shrink-0">
@@ -285,27 +239,34 @@ export default function PosAssignClientModal({
           </div>
         )}
 
-        {/* Acción rápida para guardar cliente nuevo si no existe */}
-        {nombre.trim().length >= 2 && !hasExactExisting && (
+        {/* Acción rápida para abrir el formulario corto del módulo CLIENTES */}
+        {onRequestCreateClient && !hasExactExisting && (
           <button
             type="button"
-            disabled={creatingClient || busyAction}
-            onClick={() => void handleCreateAndAssign()}
+            disabled={busyAction}
+            onClick={handleOpenCreateClientModule}
             className="w-full py-2 px-3 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <UserPlus className="w-3.5 h-3.5" />
-            <span>
-              {creatingClient
-                ? 'Guardando cliente...'
-                : `Guardar "${nombre.trim()}" como cliente nuevo y asignar`}
-            </span>
+            <span>+ Crear Cliente</span>
           </button>
         )}
 
         <div className="flex items-center gap-2 pt-1">
+          {onRequestCreateClient && hasExactExisting && (
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={handleOpenCreateClientModule}
+              className="py-2.5 px-3 rounded-md border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>+ Crear Cliente</span>
+            </button>
+          )}
           <button
             type="submit"
-            disabled={busyAction || creatingClient}
+            disabled={busyAction}
             className="flex-1 py-2.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5"
           >
             <Plus className="w-3.5 h-3.5" />

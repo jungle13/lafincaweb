@@ -490,7 +490,12 @@ export function createPosKeyDownHandler(
       if (!ctx.isComanderoMode) ctx.setCashFlowModal('SALIDA');
       return;
     }
-    if (e.key === 'F9') {
+    if (e.key === 'F9' && e.shiftKey) {
+      e.preventDefault();
+      if (!ctx.isComanderoMode) ctx.setActiveTab('CLIENTES');
+      return;
+    }
+    if (e.key === 'F9' && !e.shiftKey) {
       e.preventDefault();
       if (!ctx.isComanderoMode) ctx.setActiveTab('CRM_PEDIDOS');
       return;
