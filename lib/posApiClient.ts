@@ -406,6 +406,42 @@ function isSuperAdminUsername(username?: string): boolean {
   return !!clean && (SUPER_ADMIN_USERNAMES as readonly string[]).includes(clean);
 }
 
+/**
+ * Depura `eliana_offline_users_v1` eliminando usuarios que ya no están activos
+ * en la lista de `operarios` recibida en `scope === 'full'`.
+ */
+export function pruneOfflineUsersCache(
+  operarios: Array<{ username?: string | null; activo?: boolean | null }>
+): number {
+  if (typeof window === 'undefined' || !Array.isArray(operarios)) return 0;
+  try {
+    const raw = localStorage.getItem(OFFLINE_USERS_KEY);
+    if (!raw) return 0;
+    const cached = JSON.parse(raw) as OfflineUserRecord[];
+    if (!Array.isArray(cached) || cached.length === 0) return 0;
+
+    const activeUsernames = new Set<string>();
+    for (const op of operarios) {
+      if (op?.activo === false) continue;
+      const u = String(op?.username || '').trim().toLowerCase();
+      if (u) activeUsernames.add(u);
+    }
+
+    const filtered = cached.filter((u) => {
+      const uLower = String(u?.username || '').trim().toLowerCase();
+      return Boolean(uLower) && activeUsernames.has(uLower);
+    });
+
+    const removed = cached.length - filtered.length;
+    if (removed > 0) {
+      localStorage.setItem(OFFLINE_USERS_KEY, JSON.stringify(filtered));
+    }
+    return removed;
+  } catch {
+    return 0;
+  }
+}
+
 export async function authenticateOffline(
   username: string,
   password: string,

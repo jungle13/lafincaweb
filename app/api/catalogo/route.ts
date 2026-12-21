@@ -8,27 +8,26 @@ import {
   normalizeTipoControlInventario,
 } from '@/lib/inventoryConversionEngine';
 
+import {
+  bumpPosCatalogVersion,
+  getInsumosCatalogCache,
+  setInsumosCatalogCache,
+} from '@/lib/posCatalogCache';
+
 export const dynamic = 'force-dynamic';
 
-let cachedCatalog: Record<string, unknown>[] | null = null;
-let cacheExpiry = 0;
 const CACHE_TTL_MS = 60 * 1000;
-
-function invalidateCatalogCache() {
-  cachedCatalog = null;
-  cacheExpiry = 0;
-}
 
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const forceRefresh = searchParams.get('fresh') === '1';
-    const now = Date.now();
+    const cachedCatalog = !forceRefresh ? getInsumosCatalogCache() : null;
 
-    if (!forceRefresh && cachedCatalog && now < cacheExpiry) {
+    if (cachedCatalog) {
       return NextResponse.json(
         { success: true, data: cachedCatalog, cached: true },
-        { headers: { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120' } }
+        { headers: { 'Cache-Control': 'private, no-store' } }
       );
     }
 
@@ -77,12 +76,11 @@ export async function GET(request: Request) {
       };
     });
 
-    cachedCatalog = enriched;
-    cacheExpiry = now + CACHE_TTL_MS;
+    setInsumosCatalogCache(enriched, CACHE_TTL_MS);
 
     return NextResponse.json(
-      { success: true, data: cachedCatalog },
-      { headers: { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120' } }
+      { success: true, data: enriched },
+      { headers: { 'Cache-Control': 'private, no-store' } }
     );
   } catch (err: unknown) {
     return NextResponse.json(
@@ -207,7 +205,7 @@ export async function POST(request: Request) {
         .eq('id', producto_pos_id);
     }
 
-    invalidateCatalogCache();
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, data: created });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -329,7 +327,7 @@ export async function PUT(request: Request) {
       }
     }
 
-    invalidateCatalogCache();
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, data: updated });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -355,7 +353,7 @@ export async function DELETE(request: Request) {
 
     if (error) throw error;
 
-    invalidateCatalogCache();
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, message: 'Insumo desactivado del catálogo' });
   } catch (err: unknown) {
     return NextResponse.json(

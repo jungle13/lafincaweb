@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
+import {
+  bumpPosCatalogVersion,
+  getRecetasDefaultCache,
+  invalidateRecetasDefaultCache,
+  setRecetasDefaultCache,
+} from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
-
-let cachedRecetasDefault: { data: any; expiry: number } | null = null;
 
 // 1. GET: Obtener todas las recetas oficiales con sus insumos y el catálogo de insumos
 export async function GET(request: Request) {
@@ -13,8 +17,9 @@ export async function GET(request: Request) {
     const search = searchParams.get('search');
     const subcategoria = searchParams.get('subcategoria');
 
-    if (!search && (!subcategoria || subcategoria === 'ALL') && cachedRecetasDefault && Date.now() < cachedRecetasDefault.expiry) {
-      return NextResponse.json(cachedRecetasDefault.data, {
+    const cachedRecetas = !search && (!subcategoria || subcategoria === 'ALL') ? getRecetasDefaultCache() : null;
+    if (cachedRecetas) {
+      return NextResponse.json(cachedRecetas, {
         headers: { 'Cache-Control': 'no-store, max-age=0' }
       });
     }
@@ -128,7 +133,7 @@ export async function GET(request: Request) {
     };
 
     if (!search && (!subcategoria || subcategoria === 'ALL')) {
-      cachedRecetasDefault = { data: payload, expiry: Date.now() + 30000 };
+      setRecetasDefaultCache(payload, 30000);
     }
 
     return NextResponse.json(payload, {
@@ -142,7 +147,7 @@ export async function GET(request: Request) {
 // 2. POST: Vincular un insumo a un plato en recetas_detalle
 export async function POST(request: Request) {
   try {
-    cachedRecetasDefault = null;
+    invalidateRecetasDefaultCache();
     const body = await request.json();
     const { plato_id, insumo_id, porciones_por_plato, cantidad_por_porcion_kg, cantidad } = body;
 
@@ -185,6 +190,7 @@ export async function POST(request: Request) {
       .single();
 
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, data });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
@@ -194,7 +200,7 @@ export async function POST(request: Request) {
 // 3. PUT: Actualizar cantidad o porciones de un insumo en recetas_detalle
 export async function PUT(request: Request) {
   try {
-    cachedRecetasDefault = null;
+    invalidateRecetasDefaultCache();
     const body = await request.json();
     const { id, cantidad, porciones_por_plato, cantidad_por_porcion_kg } = body;
 
@@ -233,6 +239,7 @@ export async function PUT(request: Request) {
       .single();
 
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, data });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 500 });
@@ -242,7 +249,7 @@ export async function PUT(request: Request) {
 // 4. DELETE: Eliminar un ingrediente de una receta o desvincular receta del plato
 export async function DELETE(request: Request) {
   try {
-    cachedRecetasDefault = null;
+    invalidateRecetasDefaultCache();
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
     const plato_id = searchParams.get('plato_id');
@@ -250,10 +257,12 @@ export async function DELETE(request: Request) {
     if (id) {
       const { error } = await supabase.from('recetas_detalle').delete().eq('id', id);
       if (error) throw error;
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true });
     } else if (plato_id) {
       await supabase.from('recetas_detalle').delete().eq('plato_id', plato_id);
       await supabase.from('productos_venta').update({ es_receta: false }).eq('id', plato_id);
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true });
     }
 

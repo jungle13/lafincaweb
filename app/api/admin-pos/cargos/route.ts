@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
 import { FULL_ADMIN_PERMISSIONS } from '@/lib/rbacPermissions';
+import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -70,6 +71,7 @@ export async function POST(req: NextRequest) {
 
     const { data, error } = await supabase.from('pos_cargos').insert(payload).select('*').single();
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, cargo: data });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -140,6 +142,7 @@ export async function PUT(req: NextRequest) {
         .eq('cargo_area', existing.nombre);
     }
 
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, cargo: data });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -181,6 +184,7 @@ export async function DELETE(req: NextRequest) {
 
     const { error } = await supabase.from('pos_cargos').delete().eq('id', id);
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true });
   } catch (err: unknown) {
     return NextResponse.json(

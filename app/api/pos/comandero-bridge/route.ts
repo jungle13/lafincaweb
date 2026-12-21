@@ -21,6 +21,7 @@ import {
   hashDeviceToken,
   isPrincipalOnlineByHeartbeat,
 } from '@/lib/comanderoBridgeSecurity';
+import { getPosCatalogVersionCached } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -145,9 +146,7 @@ export async function GET(req: NextRequest) {
     const [
       { data: mesas, error: errM },
       { data: ordenes, error: errO },
-      { data: maxProd },
-      { data: maxGrp },
-      { data: maxOpt },
+      catalogVersion,
     ] = await Promise.all([
       supabase.from('pos_mesas').select('*').order('numero', { ascending: true }),
       supabase
@@ -155,22 +154,14 @@ export async function GET(req: NextRequest) {
         .select('*, items:pos_orden_items(*), pagos_detalle:pos_orden_pagos(*)')
         .or(`fecha.eq.${todayStr},estado.in.(ABIERTA,PRECUENTA)`)
         .order('created_at', { ascending: false }),
-      supabase.from('productos_venta').select('updated_at').order('updated_at', { ascending: false }).limit(1).maybeSingle(),
-      supabase.from('pos_producto_grupos').select('created_at').order('created_at', { ascending: false }).limit(1).maybeSingle(),
-      supabase.from('pos_producto_grupo_opciones').select('created_at').order('created_at', { ascending: false }).limit(1).maybeSingle(),
+      getPosCatalogVersionCached(supabase),
     ]);
 
     if (errM) throw errM;
     if (errO) throw errO;
 
-    const catalogTimestamps = [maxProd?.updated_at, maxGrp?.created_at, maxOpt?.created_at]
-      .filter((ts): ts is string => typeof ts === 'string' && ts.length > 0)
-      .map((ts) => new Date(ts).getTime())
-      .filter((ms) => Number.isFinite(ms));
-    const catalogVersion =
-      catalogTimestamps.length > 0 ? new Date(Math.max(...catalogTimestamps)).toISOString() : null;
-
     let productos: unknown[] | undefined;
+    let categorias: unknown[] | undefined;
     let operarios: unknown[] | undefined;
     let empresaConfig: Record<string, unknown> | undefined;
     let cajasCatalogo: unknown[] | undefined;
@@ -179,6 +170,7 @@ export async function GET(req: NextRequest) {
     if (!lite) {
       const [
         { data: prodsData },
+        { data: catsData },
         { data: opsData },
         { data: cargosData },
         { data: gruposComp },
@@ -194,6 +186,11 @@ export async function GET(req: NextRequest) {
           )
           .eq('activo', true)
           .order('nombre', { ascending: true }),
+        supabase
+          .from('pos_categorias')
+          .select('id, nombre, es_inventariable, requiere_comanda, orden, activa')
+          .eq('activa', true)
+          .order('orden', { ascending: true }),
         supabase
           .from('libro_caja_usuarios')
           .select('id, username, nombre_cajero, cargo_area, permisos_override, telefono, correo, rol_sistema, pos_pin, password_pin, password_sistema')
@@ -218,6 +215,7 @@ export async function GET(req: NextRequest) {
       }
       cajasCatalogo = cajasData || [];
       dispositivos = dispData || [];
+      categorias = catsData || [];
 
       const opcionesByGrupo = new Map<string, any[]>();
       for (const op of opcionesComp || []) {
@@ -323,6 +321,7 @@ export async function GET(req: NextRequest) {
       mesas: mesas || [],
       ordenes: ordenesEnriquecidas,
       ...(productos !== undefined ? { productos } : {}),
+      ...(categorias !== undefined ? { categorias } : {}),
       ...(operarios !== undefined ? { operarios } : {}),
       ...(empresaConfig !== undefined ? { empresaConfig } : {}),
       ...(cajasCatalogo !== undefined ? { cajasCatalogo } : {}),

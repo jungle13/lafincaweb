@@ -6,6 +6,7 @@ import {
   resolveEffectivePermissions,
   type CargoPermissions,
 } from '@/lib/rbacPermissions';
+import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -120,6 +121,7 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, operario: data });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Error creando operario';
@@ -210,6 +212,7 @@ export async function PUT(req: NextRequest) {
       .single();
 
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, operario: data });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Error actualizando operario';
@@ -251,6 +254,7 @@ export async function DELETE(req: NextRequest) {
 
     const { error } = await supabase.from('libro_caja_usuarios').delete().eq('id', id);
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Error eliminando personal';

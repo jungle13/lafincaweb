@@ -152,7 +152,9 @@ async function syncCrmOrderLifecycle(
 }
 
 import {
+  bumpPosCatalogVersion,
   getPosCatalogCache,
+  getPosCatalogVersionCached,
   setPosCatalogCache,
 } from '@/lib/posCatalogCache';
 
@@ -444,7 +446,7 @@ export async function GET(request: Request) {
           .eq('activo', true)
           .order('nombre_cajero', { ascending: true }),
         supabase.from('pos_cargos').select('*').order('orden', { ascending: true }).order('nombre', { ascending: true }),
-        supabase.from('pos_categorias').select('id, nombre, es_inventariable, requiere_comanda, orden').eq('activa', true).order('orden', { ascending: true }),
+        supabase.from('pos_categorias').select('id, nombre, es_inventariable, requiere_comanda, orden, activa').eq('activa', true).order('orden', { ascending: true }),
         supabase.from('pos_zonas').select('id, nombre, orden').eq('activa', true).order('orden', { ascending: true }),
         supabase
           .from('pos_clientes')
@@ -912,6 +914,9 @@ export async function GET(request: Request) {
     }
     const pedidosCrmPendientesCount = pedidosCrm.filter((p) => p.estado_operativo === 'PENDIENTE_CAJA').length;
 
+    const resolvedCatalogVersion = await getPosCatalogVersionCached(supabase, catalogVersion);
+    catalogVersion = resolvedCatalogVersion;
+
     const responsePayload = {
       success: true,
       scope,
@@ -1006,10 +1011,14 @@ export async function GET(request: Request) {
       });
       const etag = `"${createHash('sha1').update(sigSource).digest('hex').slice(0, 16)}"`;
       const ifNoneMatch = request.headers.get('if-none-match');
+      const liveHeaders = {
+        ETag: etag,
+        'Cache-Control': 'private, no-cache, must-revalidate',
+      };
       if (ifNoneMatch && ifNoneMatch === etag) {
-        return new NextResponse(null, { status: 304, headers: { ETag: etag } });
+        return new NextResponse(null, { status: 304, headers: liveHeaders });
       }
-      return NextResponse.json(responsePayload, { headers: { ETag: etag } });
+      return NextResponse.json(responsePayload, { headers: liveHeaders });
     }
 
     return NextResponse.json(responsePayload);
@@ -3346,6 +3355,7 @@ export async function POST(request: NextRequest) {
         }
         throw errIns;
       }
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, insumo: createdInsumo });
     }
 
@@ -4830,13 +4840,23 @@ export async function POST(request: NextRequest) {
       const validPaso = ['PROTEINA', 'PRINCIPIO', 'SOPA'].includes(String(paso_menu_dia || '').toUpperCase())
         ? String(paso_menu_dia).toUpperCase()
         : null;
+      const totalVal = Number(precio_total || 0);
+      const rawTarifa = body.tarifa_impoconsumo;
+      const tarifaImp =
+        rawTarifa !== undefined && rawTarifa !== null && String(rawTarifa).trim() !== ''
+          ? Math.max(0, Number(rawTarifa))
+          : 8.0;
+      const netoVal = tarifaImp > 0 ? Math.round(totalVal / (1 + tarifaImp / 100)) : totalVal;
+      const nowIso = new Date().toISOString();
       const payload = {
         codigo: String(codigo || `P-${Date.now().toString().slice(-4)}`).trim(),
         nombre: String(nombre).trim(),
         categoria: catUpper,
         costo_unitario: Number(costo_unitario || 0),
-        precio_total: Number(precio_total || 0),
-        precio_neto: Math.round(Number(precio_total || 0) / 1.08),
+        precio_total: totalVal,
+        precio_neto: netoVal,
+        tarifa_impoconsumo: tarifaImp,
+        impoconsumo: totalVal - netoVal,
         precio_mayoreo: Number(precio_mayoreo || 0),
         existencia: Number(existencia || 0),
         inv_minimo: Number(inv_minimo || 0),
@@ -4851,11 +4871,13 @@ export async function POST(request: NextRequest) {
         ...(paso_menu_dia !== undefined ? { paso_menu_dia: validPaso } : {}),
         ...(orden_menu_dia !== undefined ? { orden_menu_dia: Number(orden_menu_dia || 100) } : {}),
         activo: true,
+        updated_at: nowIso,
       };
       const { data, error } = id
         ? await supabase.from('productos_venta').update(payload).eq('id', id).select('*').single()
         : await supabase.from('productos_venta').insert(payload).select('*').single();
       if (error) throw error;
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, producto: data });
     }
 
@@ -4864,8 +4886,12 @@ export async function POST(request: NextRequest) {
       if (denied) return denied;
       const { id } = body;
       if (!id) return NextResponse.json({ success: false, error: 'id requerido' }, { status: 400 });
-      const { error } = await supabase.from('productos_venta').update({ activo: false }).eq('id', id);
+      const { error } = await supabase
+        .from('productos_venta')
+        .update({ activo: false, updated_at: new Date().toISOString() })
+        .eq('id', id);
       if (error) throw error;
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true });
     }
 
@@ -4896,7 +4922,10 @@ export async function POST(request: NextRequest) {
             : Math.max(0, ant + Math.abs(cantNum));
       const delta = nueva - ant;
 
-      await supabase.from('productos_venta').update({ existencia: nueva }).eq('id', prod.id);
+      await supabase
+        .from('productos_venta')
+        .update({ existencia: nueva, updated_at: new Date().toISOString() })
+        .eq('id', prod.id);
       const { data: mov, error: errM } = await supabase
         .from('pos_inventario_movimientos')
         .insert({
@@ -4920,6 +4949,7 @@ export async function POST(request: NextRequest) {
         .select('*')
         .single();
       if (errM) throw errM;
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, movimiento: mov, existencia_nueva: nueva });
     }
 
@@ -5290,6 +5320,7 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true });
     }
 
@@ -5320,6 +5351,7 @@ export async function POST(request: NextRequest) {
           })
           .eq('id', it.producto_id);
       }
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true });
     }
 
@@ -5365,6 +5397,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, error: empErr.message }, { status: 500 });
       }
 
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({
         success: true,
         empresa: normalizeEmpresaConfig(updatedEmpresa),
@@ -5592,6 +5625,7 @@ export async function POST(request: NextRequest) {
         await supabase.from('empresa_config').update(empPatch).eq('id', 1);
       }
 
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, producto_id: targetProductoId });
     }
 
@@ -5647,6 +5681,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, error: updErr.message }, { status: 500 });
       }
 
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, producto: updatedProd });
     }
 
@@ -6067,6 +6102,7 @@ export async function POST(request: NextRequest) {
           throw insErr;
         }
 
+        await bumpPosCatalogVersion(supabase);
         return NextResponse.json({ success: true, cliente: created });
       }
 
@@ -6157,6 +6193,7 @@ export async function POST(request: NextRequest) {
           .single();
         if (updErr) throw updErr;
 
+        await bumpPosCatalogVersion(supabase);
         return NextResponse.json({ success: true, cliente: updated });
       }
 
@@ -6204,6 +6241,7 @@ export async function POST(request: NextRequest) {
             .select(CLIENTE_SELECT_COLS)
             .single();
           if (sdErr) throw sdErr;
+          await bumpPosCatalogVersion(supabase);
           return NextResponse.json({
             success: true,
             deleted: false,
@@ -6217,6 +6255,7 @@ export async function POST(request: NextRequest) {
           .delete()
           .eq('id', targetId);
         if (delErr) throw delErr;
+        await bumpPosCatalogVersion(supabase);
         return NextResponse.json({
           success: true,
           deleted: true,

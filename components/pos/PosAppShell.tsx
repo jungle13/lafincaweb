@@ -130,6 +130,7 @@ import {
   POS_CLOUD_FORCE_SYNC_EVENT,
   PosCloudUnavailableError,
   posFetch,
+  pruneOfflineUsersCache,
   recordPosCloudFailure,
   recordPosCloudSuccess,
   resetPosCloudCircuit,
@@ -471,6 +472,7 @@ export default function PosAppShell({
   latestOrdenesRef.current = ordenes;
   const lanVersionRef = useRef<number>(1);
   const lastCatalogVersionRef = useRef<string | null>(null);
+  const catalogRefreshInFlightRef = useRef<boolean>(false);
   const serverCursorRef = useRef<string | null>(null);
   const cloudFailureStreakRef = useRef(0);
   const lastLanHealAtRef = useRef(0);
@@ -860,14 +862,15 @@ export default function PosAppShell({
     } else if (
       incomingCatalogVer &&
       lastCatalogVersionRef.current &&
-      incomingCatalogVer !== lastCatalogVersionRef.current
+      incomingCatalogVer !== lastCatalogVersionRef.current &&
+      !catalogRefreshInFlightRef.current
     ) {
-      lastCatalogVersionRef.current = incomingCatalogVer;
+      catalogRefreshInFlightRef.current = true;
       setTimeout(() => {
-        void fetchPosStateRef.current?.('full');
+        void Promise.resolve(fetchPosStateRef.current?.('full', { force: true })).finally(() => {
+          catalogRefreshInFlightRef.current = false;
+        });
       }, 0);
-    } else if (incomingCatalogVer && !lastCatalogVersionRef.current) {
-      lastCatalogVersionRef.current = incomingCatalogVer;
     }
     if (!staleness.skipCashFields) {
       setSesionActiva((data.sesionActiva as SesionCaja) || null);
@@ -897,7 +900,14 @@ export default function PosAppShell({
     setConsumosInternosHoy((data.consumosInternosHoy as PosOrden[]) || []);
     setGananciaEstimadaHoy(Number(data.gananciaEstimadaHoy || 0));
     if (Array.isArray(data.movimientosInventario)) setMovimientosInventario(data.movimientosInventario as InventarioMovimiento[]);
-    if (Array.isArray(data.operarios)) setOperarios(data.operarios as OperarioPos[]);
+    if (Array.isArray(data.operarios)) {
+      setOperarios(data.operarios as OperarioPos[]);
+      if (opts?.scope === 'full' || Array.isArray(data.productos)) {
+        pruneOfflineUsersCache(
+          data.operarios as Array<{ username?: string | null; activo?: boolean | null }>
+        );
+      }
+    }
     if (Array.isArray(data.insumos)) setInsumosCatalogo(data.insumos as InsumoCatalogItem[]);
     if (Array.isArray(data.subcategoriasPos)) {
       setSubcategoriasPos(data.subcategoriasPos as SubcategoriaPosOption[]);

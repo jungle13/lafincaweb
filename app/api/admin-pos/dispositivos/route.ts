@@ -7,7 +7,7 @@ import {
   verifyAdminAccessToken,
   verifyAuthToken,
 } from '@/lib/authServer';
-import { invalidatePosCatalogCache } from '@/lib/posCatalogCache';
+import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 import {
   buildCanonicalPrinterKey,
   deduplicatePrintersAndRemapCajas,
@@ -148,7 +148,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: 'No autorizado para limpiar dispositivos.' }, { status: 403 });
       }
       const cleaned = await persistDeduplicationCleanup(supabase);
-      invalidatePosCatalogCache();
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({
         success: true,
         dispositivos: cleaned.dispositivos,
@@ -280,7 +280,7 @@ export async function POST(req: NextRequest) {
           }
         }
       }
-      invalidatePosCatalogCache();
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, dispositivos: registered });
     }
 
@@ -344,7 +344,7 @@ export async function POST(req: NextRequest) {
         .select('*')
         .single();
       if (updErr) throw updErr;
-      invalidatePosCatalogCache();
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, dispositivo: upd, upserted: true });
     }
 
@@ -375,7 +375,7 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (error) throw error;
-    invalidatePosCatalogCache();
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, dispositivo: data });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -406,8 +406,10 @@ export async function PUT(req: NextRequest) {
           .select('*')
           .single();
         if (error) throw error;
+        await bumpPosCatalogVersion(supabase);
         return NextResponse.json({ success: true, dispositivo: data });
       }
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, dispositivo: null });
     }
 
@@ -441,7 +443,7 @@ export async function PUT(req: NextRequest) {
       .single();
 
     if (error) throw error;
-    invalidatePosCatalogCache();
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, dispositivo: data });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -478,7 +480,7 @@ export async function DELETE(req: NextRequest) {
     ]);
     const { error } = await supabase.from('pos_dispositivos').delete().eq('id', id);
     if (error) throw error;
-    invalidatePosCatalogCache();
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true });
   } catch (err: unknown) {
     return NextResponse.json(

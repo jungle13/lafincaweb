@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import './desktop.css';
 import localManifestJson from '@/config/pos-release-manifest.json';
@@ -47,6 +47,7 @@ import {
   enqueueThermalPrintJob,
   getDesktopAppVersion,
   installAndRestartDesktopUpdate,
+  lanSyncSnapshot,
   minimizeDesktopApp,
   openExternalBrowser,
   openSuiteModuleWindow,
@@ -104,6 +105,9 @@ function DesktopAuthGate() {
   const [syncedWebMap, setSyncedWebMap] = useState(() => getSyncedWebModuleVersions());
   const [isStandby, setIsStandby] = useState(false);
   const [bootSplashDone, setBootSplashDone] = useState(false);
+  const keepaliveCatalogVersionRef = useRef<string | null>(null);
+  const keepaliveFullSyncInFlightRef = useRef<boolean>(false);
+
   const [openShiftOwner, setOpenShiftOwner] = useState<{
     cajero_nombre: string;
     usuario_username?: string | null;
@@ -308,6 +312,36 @@ function DesktopAuthGate() {
           });
         } else {
           setOpenShiftOwner(null);
+        }
+
+        const incomingCatalogVer =
+          typeof data?.catalogVersion === 'string' && data.catalogVersion
+            ? data.catalogVersion
+            : null;
+        if (
+          incomingCatalogVer &&
+          incomingCatalogVer !== keepaliveCatalogVersionRef.current &&
+          !keepaliveFullSyncInFlightRef.current
+        ) {
+          keepaliveFullSyncInFlightRef.current = true;
+          void (async () => {
+            try {
+              const fullRes = await posFetch(
+                `/api/pos?fecha=${encodeURIComponent(fecha)}&caja=${encodeURIComponent(terminalBinding.cajaNombre)}&scope=full&device_id=${encodeURIComponent(terminalBinding.deviceId)}`,
+                { cache: 'no-store', timeoutMs: 8000 }
+              );
+              if (!fullRes.ok || !active) return;
+              const fullData = await fullRes.json();
+              if (fullData?.success && Array.isArray(fullData.productos)) {
+                await lanSyncSnapshot('127.0.0.1:4545', fullData);
+                keepaliveCatalogVersionRef.current = incomingCatalogVer;
+              }
+            } catch {
+              // Se reintentará en el siguiente ciclo de keepalive
+            } finally {
+              keepaliveFullSyncInFlightRef.current = false;
+            }
+          })();
         }
 
         const pendingPrints = Array.isArray(data?.impresionesRemotasPendientes)

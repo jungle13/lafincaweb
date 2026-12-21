@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
+import Link from 'next/link';
 import { 
   Beef, 
   Search, 
@@ -14,7 +15,9 @@ import {
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
-  FileDown
+  FileDown,
+  UtensilsCrossed,
+  BookOpen
 } from 'lucide-react';
 import Modal from '@/components/ui/Modal';
 import ExportCatalogoPdfModal from '@/components/catalogo/ExportCatalogoPdfModal';
@@ -194,6 +197,14 @@ export default function CatalogoPage() {
 
   const totalInsumos = insumos.length;
   const totalCarnes = insumos.filter((i) => i.es_carne).length;
+
+  const linkedInsumoIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of productosPos) {
+      if (p.insumo_id) set.add(p.insumo_id);
+    }
+    return set;
+  }, [productosPos]);
 
   // Conteo dinámico estandarizado por cada subcategoría activa
   const dynamicSubcategoryTabs = useMemo(() => {
@@ -402,6 +413,33 @@ export default function CatalogoPage() {
 
   return (
     <div className="w-full max-w-[1600px] mx-auto space-y-3 font-normal animate-fade-in text-xs">
+      {/* Barra superior contigua de navegación del Catálogo */}
+      <nav
+        aria-label="Navegación de Catálogo"
+        className="flex items-center gap-1.5 overflow-x-auto no-scrollbar bg-slate-100/90 border border-slate-200 rounded-xl p-1"
+      >
+        <Link
+          href="/productos-venta"
+          className="px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap text-slate-600 hover:text-slate-900 hover:bg-white transition-colors flex items-center gap-1.5"
+        >
+          <UtensilsCrossed className="w-3.5 h-3.5" />
+          <span>Productos para la Venta</span>
+        </Link>
+        <Link
+          href="/catalogo"
+          className="px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap bg-slate-900 text-white shadow-2xs flex items-center gap-1.5"
+        >
+          <Beef className="w-3.5 h-3.5" />
+          <span>Insumos de Preparación</span>
+        </Link>
+        <Link
+          href="/recetas"
+          className="px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap text-slate-600 hover:text-slate-900 hover:bg-white transition-colors flex items-center gap-1.5"
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>Recetas y Costeo</span>
+        </Link>
+      </nav>
       
       {/* ------------------------------------------------------------ */}
       {/* BARRA SUPERIOR SOBRIA (Estilo GitHub / Costeo Diario)         */}
@@ -607,13 +645,20 @@ export default function CatalogoPage() {
 
                       {/* Nombre Clicable para editar */}
                       <td className="py-2 px-3">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(item)}
-                          className="font-semibold text-slate-900 hover:text-orange-600 transition-colors cursor-pointer text-left"
-                        >
-                          {item.nombre}
-                        </button>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="font-semibold text-slate-900 hover:text-orange-600 transition-colors cursor-pointer text-left"
+                          >
+                            {item.nombre}
+                          </button>
+                          {linkedInsumoIds.has(item.id) && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-50 text-blue-700 border border-blue-200 whitespace-nowrap">
+                              Venta Directa POS
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Categoría */}
@@ -739,6 +784,11 @@ export default function CatalogoPage() {
                     <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-700 font-medium border border-slate-200">
                       {item.subcategoria_concepto || item.categoria}
                     </span>
+                    {linkedInsumoIds.has(item.id) && (
+                      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                        Venta Directa POS
+                      </span>
+                    )}
                   </div>
                 </div>
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
 import { normalizePhoneDigits, validatePosClienteInput } from '@/lib/posClientesUtils';
+import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -151,6 +152,7 @@ export async function POST(req: NextRequest) {
       .select('*')
       .single();
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, cliente: data });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -240,6 +242,7 @@ export async function PUT(req: NextRequest) {
       .select('*')
       .single();
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, cliente: data });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -289,11 +292,13 @@ export async function DELETE(req: NextRequest) {
         .select('*')
         .single();
       if (sdErr) throw sdErr;
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, deleted: false, softDeleted: true, cliente: softDel });
     }
 
     const { error } = await supabase.from('pos_clientes').delete().eq('id', id);
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, deleted: true, softDeleted: false });
   } catch (err: unknown) {
     return NextResponse.json(

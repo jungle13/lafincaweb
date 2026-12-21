@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
+import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -53,6 +54,7 @@ export async function POST(req: NextRequest) {
         .select('*')
         .single();
       if (error) throw error;
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, zona: data });
     }
 
@@ -70,6 +72,7 @@ export async function POST(req: NextRequest) {
       .select('*')
       .single();
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, mesa: data });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -104,6 +107,7 @@ export async function PUT(req: NextRequest) {
       if (oldNombre && oldNombre !== nombre) {
         await supabase.from('pos_mesas').update({ zona: nombre }).eq('zona', oldNombre);
       }
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, zona: data });
     }
 
@@ -119,6 +123,7 @@ export async function PUT(req: NextRequest) {
       .select('*')
       .single();
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, mesa: data });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -142,6 +147,7 @@ export async function DELETE(req: NextRequest) {
     if (kind === 'ZONA') {
       const { error } = await supabase.from('pos_zonas').delete().eq('id', id);
       if (error) throw error;
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true });
     }
 
@@ -151,6 +157,7 @@ export async function DELETE(req: NextRequest) {
     }
     const { error } = await supabase.from('pos_mesas').delete().eq('id', id);
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true });
   } catch (err: unknown) {
     return NextResponse.json(

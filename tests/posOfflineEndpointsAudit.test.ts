@@ -94,7 +94,7 @@ describe('WP-RES-02: F8 offline-first y auditoría de endpoints online-only', ()
     expect(crm).toContain('Modo sin internet: mostrando últimos pedidos CRM sincronizados');
     expect(crm).toContain('disabled={busyAction || lockedByOther || !isOnline}');
 
-    const menuAdmin = readText('components/pos/PosMenuDelDiaAdminModal.tsx');
+    const menuAdmin = readText('components/pos/PosGroupsAndMenuManager.tsx');
     expect(menuAdmin).toContain('timeoutMs: 4000');
     expect(menuAdmin).toContain('navigator.onLine === false');
 

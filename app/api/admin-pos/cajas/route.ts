@@ -9,7 +9,7 @@ import {
 } from '@/lib/authServer';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import { generatePairingCode } from '@/lib/comanderoBridgeSecurity';
-import { invalidatePosCatalogCache } from '@/lib/posCatalogCache';
+import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -126,6 +126,7 @@ export async function POST(req: NextRequest) {
       .single();
     if (error) throw error;
 
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, caja: data });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -159,7 +160,7 @@ export async function PUT(req: NextRequest) {
         .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
         .single();
       if (error) throw error;
-      invalidatePosCatalogCache();
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, caja: data });
     }
 
@@ -191,7 +192,7 @@ export async function PUT(req: NextRequest) {
         .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
         .single();
       if (error) throw error;
-      invalidatePosCatalogCache();
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, caja: data });
     }
 
@@ -225,7 +226,7 @@ export async function PUT(req: NextRequest) {
       .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
       .single();
     if (error) throw error;
-    invalidatePosCatalogCache();
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, caja: data });
   } catch (err: unknown) {
     const errMsg =
@@ -253,6 +254,7 @@ export async function DELETE(req: NextRequest) {
     const supabase = getSupabase();
     const { error } = await supabase.from('pos_cajas').delete().eq('id', id);
     if (error) throw error;
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true });
   } catch (err: unknown) {
     return NextResponse.json(

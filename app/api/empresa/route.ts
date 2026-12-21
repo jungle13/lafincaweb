@@ -8,6 +8,7 @@ import {
   normalizeOpcionesSopaMenu,
 } from '@/lib/empresaConfig';
 import { computeNitCheckDigit } from '@/lib/colombianTaxEngine';
+import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,6 +31,7 @@ export async function GET() {
       return NextResponse.json({ success: true, empresa: DEFAULT_EMPRESA_CONFIG });
     }
 
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({
       success: true,
       empresa: normalizeEmpresaConfig(data),
@@ -129,6 +131,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({
       success: true,
       empresa: normalizeEmpresaConfig(data),
@@ -189,6 +192,7 @@ export async function PUT(req: NextRequest) {
       if (errPartial) {
         return NextResponse.json({ success: false, error: errPartial.message }, { status: 500 });
       }
+      await bumpPosCatalogVersion(supabase);
       return NextResponse.json({ success: true, empresa: normalizeEmpresaConfig(updatedPartial) });
     }
 
@@ -280,6 +284,7 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
 
+    await bumpPosCatalogVersion(supabase);
     return NextResponse.json({ success: true, empresa: data });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Error guardando configuración de empresa';
