@@ -2958,6 +2958,7 @@ export async function POST(request: NextRequest) {
     // 12. Registrar Abono a Crédito de Cliente (Libro Mayor — simple o mixto, idempotente, sin afectar ventas_diarias ni Impoconsumo)
     if (action === 'REGISTRAR_ABONO_CREDITO') {
       const {
+        cliente_id = null,
         cliente_nombre,
         cliente_telefono = '',
         monto,
@@ -2969,6 +2970,8 @@ export async function POST(request: NextRequest) {
         idempotency_key: rawIdemKey = null,
         observaciones = '',
       } = body;
+      const cleanClienteId =
+        typeof cliente_id === 'string' && cliente_id.trim().length > 0 ? cliente_id.trim() : null;
       const cleanCliente = String(cliente_nombre || '').trim();
       const rawMetodosPermitidos = new Set(['EFECTIVO', 'DATAFONO', 'TRANSFERENCIA']);
 
@@ -3036,6 +3039,7 @@ export async function POST(request: NextRequest) {
           .from('pos_creditos_movimientos')
           .insert({
             fecha: fechaAbono,
+            cliente_id: cleanClienteId,
             cliente_nombre: cleanCliente,
             cliente_telefono: String(cliente_telefono || '').trim() || null,
             tipo: 'ABONO',

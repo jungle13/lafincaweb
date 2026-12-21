@@ -3768,6 +3768,11 @@ impl LanStore {
         }
 
         let ses_id = Self::resolve_active_session_id_for_caja(root, req_caja_nombre, op_json);
+        let cliente_id: Option<String> = op_json
+            .get("cliente_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let cliente = op_json
             .get("cliente_nombre")
             .and_then(|v| v.as_str())
@@ -3780,6 +3785,7 @@ impl LanStore {
             .unwrap_or("")
             .trim()
             .to_string();
+        let telefono_norm = Self::normalize_phone_digits(&telefono);
         let orden_id = op_json
             .get("orden_id")
             .and_then(|v| v.as_str())
@@ -3858,6 +3864,7 @@ impl LanStore {
             new_movs.push(serde_json::json!({
                 "id": mov_id,
                 "fecha": fecha_op,
+                "cliente_id": cliente_id,
                 "cliente_nombre": cliente,
                 "cliente_telefono": telefono,
                 "tipo": "ABONO",
@@ -3892,13 +3899,48 @@ impl LanStore {
                     .iter()
                     .map(|m| m.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0))
                     .sum();
-                if let Some(cli) = clientes.iter_mut().find(|c| {
-                    c.get("cliente_nombre")
-                        .and_then(|v| v.as_str())
-                        .map(|n| n.trim().eq_ignore_ascii_case(&cliente))
-                        .unwrap_or(false)
-                }) {
-                    if let Some(c_obj) = cli.as_object_mut() {
+                let match_idx = if let Some(ref cid) = cliente_id {
+                    clientes.iter().position(|c| {
+                        c.get("cliente_id")
+                            .and_then(|v| v.as_str())
+                            .map(|id| id.trim() == cid.as_str())
+                            .unwrap_or(false)
+                    })
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    if telefono_norm.len() >= 7 {
+                        clientes.iter().position(|c| {
+                            let c_tel = Self::normalize_phone_digits(
+                                c.get("cliente_telefono").and_then(|v| v.as_str()).unwrap_or(""),
+                            );
+                            c_tel.len() >= 7 && c_tel == telefono_norm
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    clientes.iter().position(|c| {
+                        c.get("cliente_nombre")
+                            .and_then(|v| v.as_str())
+                            .map(|n| n.trim().eq_ignore_ascii_case(&cliente))
+                            .unwrap_or(false)
+                    })
+                });
+                if let Some(idx) = match_idx {
+                    if let Some(c_obj) = clientes[idx].as_object_mut() {
+                        if let Some(ref cid) = cliente_id {
+                            if c_obj
+                                .get("cliente_id")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim().is_empty())
+                                .unwrap_or(true)
+                            {
+                                c_obj.insert("cliente_id".to_string(), serde_json::json!(cid));
+                            }
+                        }
                         let prev_ab = c_obj.get("total_abonos").and_then(|v| v.as_f64()).unwrap_or(0.0);
                         let prev_saldo = c_obj.get("saldo").and_then(|v| v.as_f64()).unwrap_or(0.0);
                         c_obj.insert("total_abonos".to_string(), serde_json::json!(prev_ab + total_abono));
@@ -12544,6 +12586,137 @@ mod tests {
         assert_eq!(entry["saldo"], 60000.0);
         assert_eq!(entry["cliente_nombre"], "Carlos Offline");
         assert_eq!(entry["movimientos"].as_array().unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_f4_07_offline_cliente_credito_abono_mixto_cliente_id() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_f4_07_abono_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&base_dir).unwrap();
+        let store = LanStore::new(base_dir.join("lan.json"), None);
+
+        let initial_state = serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-20",
+            "mesas": [],
+            "clientes": [],
+            "sesiones": [{
+                "id": "ses-f407-1",
+                "fecha": "2026-12-20",
+                "caja_nombre": "Caja 1",
+                "cajero_nombre": "ELIANA",
+                "numero_turno": 1,
+                "efectivo_inicial": 100000.0,
+                "hora_apertura": "2026-12-20T12:00:00.000Z",
+                "estado": "ABIERTA"
+            }],
+            "ordenes": [{
+                "id": "ord-f407-1",
+                "consecutivo": "OFF-C1-261220-001",
+                "fecha": "2026-12-20",
+                "canal_venta": "MOSTRADOR_LLEVAR",
+                "estado": "ABIERTA",
+                "gran_total": 90000.0,
+                "subtotal_bruto": 90000.0,
+                "items": []
+            }],
+            "creditosClientes": [],
+            "abonosCreditoHoy": [],
+            "abonosEfectivoHoy": 0.0,
+            "abonosDatafonoHoy": 0.0,
+            "abonosTransferenciaHoy": 0.0
+        });
+        store.write_state(&initial_state.to_string());
+
+        // 1. Crear cliente offline con UUID v4
+        let cli_id = "88888888-8888-4888-8888-888888888888";
+        let r_cli = store.apply_and_queue_action(serde_json::json!({
+            "action": "CREAR_CLIENTE_POS",
+            "id": cli_id,
+            "nombre": "Lucía Cartera Offline",
+            "telefono": "3124445566"
+        }));
+        assert_eq!(r_cli["success"], true);
+
+        // 2. Facturar orden a CREDITO con cliente_id
+        let r_fact = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "ord-f407-1",
+            "metodo_pago": "CREDITO",
+            "pago_credito": 90000.0,
+            "cliente_id": cli_id,
+            "cliente_nombre": "Lucía Cartera Offline",
+            "caja_nombre": "Caja 1",
+            "sesion_caja_id": "ses-f407-1",
+            "cajero_nombre": "ELIANA"
+        }));
+        assert_eq!(r_fact["success"], true);
+
+        // 3. Registrar abono MIXTO con cliente_id (y nombre intencionalmente distinto para probar match prioritario por cliente_id)
+        let r_ab = store.apply_and_queue_action(serde_json::json!({
+            "action": "REGISTRAR_ABONO_CREDITO",
+            "cliente_id": cli_id,
+            "cliente_nombre": "Alias Desactualizado",
+            "cliente_telefono": "",
+            "orden_id": "ord-f407-1",
+            "orden_consecutivo": "OFF-C1-261220-001",
+            "idempotency_key": "abono-f407-mix-1",
+            "metodo_pago": "MIXTO",
+            "pagos_abono": [
+                { "metodo_pago": "EFECTIVO", "monto": 20000.0 },
+                { "metodo_pago": "DATAFONO", "monto": 15000.0 },
+                { "metodo_pago": "TRANSFERENCIA", "monto": 25000.0 }
+            ],
+            "caja_nombre": "Caja 1",
+            "sesion_caja_id": "ses-f407-1",
+            "cajero_nombre": "ELIANA"
+        }));
+        assert_eq!(r_ab["success"], true);
+
+        let st: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st["abonosEfectivoHoy"].as_f64(), Some(20000.0));
+        assert_eq!(st["abonosDatafonoHoy"].as_f64(), Some(15000.0));
+        assert_eq!(st["abonosTransferenciaHoy"].as_f64(), Some(25000.0));
+        assert_eq!(st["creditosClientes"][0]["cliente_id"], cli_id);
+        assert_eq!(st["creditosClientes"][0]["saldo"].as_f64(), Some(30000.0));
+        assert_eq!(st["creditosClientes"][0]["total_abonos"].as_f64(), Some(60000.0));
+        assert!(st["abonosCreditoHoy"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["cliente_id"].as_str() == Some(cli_id)));
+
+        // 4. Sobrevive write_state + apply_pending_overlay desde snapshot viejo
+        store.write_state(&initial_state.to_string());
+        let st_after: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_after["abonosEfectivoHoy"].as_f64(), Some(20000.0));
+        assert_eq!(st_after["abonosDatafonoHoy"].as_f64(), Some(15000.0));
+        assert_eq!(st_after["abonosTransferenciaHoy"].as_f64(), Some(25000.0));
+        let entry = st_after["creditosClientes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["cliente_id"].as_str() == Some(cli_id))
+            .expect("debe encontrar cliente por cliente_id tras overlay");
+        assert_eq!(entry["saldo"].as_f64(), Some(30000.0));
+        assert_eq!(entry["total_abonos"].as_f64(), Some(60000.0));
+        assert_eq!(
+            st_after["abonosCreditoHoy"].as_array().unwrap().len(),
+            3
+        );
+        assert!(st_after["abonosCreditoHoy"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["cliente_id"].as_str() == Some(cli_id)));
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

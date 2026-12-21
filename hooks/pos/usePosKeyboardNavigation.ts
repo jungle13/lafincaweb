@@ -466,7 +466,12 @@ export function createPosKeyDownHandler(
       if (!ctx.isComanderoMode) ctx.setActiveTab('INVENTARIO');
       return;
     }
-    if (e.key === 'F5') {
+    if (e.key === 'F5' && e.shiftKey) {
+      e.preventDefault();
+      if (!ctx.isComanderoMode) ctx.setActiveTab('CARTERA');
+      return;
+    }
+    if (e.key === 'F5' && !e.shiftKey) {
       e.preventDefault();
       if (!ctx.isComanderoMode) ctx.setActiveTab('VENTAS_DIA');
       return;

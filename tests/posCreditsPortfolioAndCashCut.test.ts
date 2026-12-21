@@ -54,17 +54,16 @@ describe('WP-F3-07 — Cartera, Abonos con PosCheckoutModal y Cuadre X/Z', () =>
       { metodo_pago: 'TRANSFERENCIA', monto: 30000 },
     ]);
 
-    // Verificar en código fuente que PosAbonoCheckoutInner no renderiza propina ni descuento
+    // Verificar en código fuente que PosCheckoutModal unificó ABONO_CARTERA sin PosAbonoCheckoutInner y bloquea propina/descuento
     const modalSource = readFileSync(
       resolve(process.cwd(), 'components/pos/PosCheckoutModal.tsx'),
       'utf8'
     );
-    const abonoInnerStart = modalSource.indexOf('function PosAbonoCheckoutInner');
-    const abonoInnerEnd = modalSource.indexOf('function PosVentaCheckoutInner');
-    const abonoInnerCode = modalSource.slice(abonoInnerStart, abonoInnerEnd);
-    expect(abonoInnerCode).not.toContain('propinaValor');
-    expect(abonoInnerCode).not.toContain('descuentoValor');
-    expect(abonoInnerCode).toContain('Sin Propina ni Descuento');
+    expect(modalSource).not.toContain('function PosAbonoCheckoutInner');
+    expect(modalSource).toContain("const isAbonoMode = checkoutMode === 'ABONO_CARTERA'");
+    expect(modalSource).toContain('const effectiveHabilitaPropinas = isAbonoMode ? false : habilitaPropinas');
+    expect(modalSource).toContain('!isAbonoMode && !esSeleccionParcial && metodoPago !== \'CONSUMO_INTERNO\'');
+    expect(modalSource).toContain('Sin Propina ni Descuento');
   });
 
   it('2. Abono mixto (Efectivo + Transferencia) vinculado a orden_id cuadra efectivo/electrónico en X/Z sin alterar ventas ni Impoconsumo', () => {

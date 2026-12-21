@@ -4351,7 +4351,7 @@ export default function PosAppShell({
               {[
                 { key: 'F7', label: 'Entradas', icon: ArrowDownCircle, onClick: () => setCashFlowModal('ENTRADA'), disabled: false },
                 { key: 'F8', label: 'Salidas', icon: ArrowUpCircle, onClick: () => setCashFlowModal('SALIDA'), disabled: false },
-                { key: 'CARTERA', label: 'Cartera', icon: UserCheck, onClick: () => setActiveTab('CARTERA'), disabled: false },
+                { key: 'CARTERA', badge: 'Shift+F5', label: 'Cartera', icon: UserCheck, onClick: () => setActiveTab('CARTERA'), disabled: false },
                 {
                   key: 'DEL',
                   label: 'Borrar Art.',
@@ -4375,7 +4375,7 @@ export default function PosAppShell({
                   >
                     <Icon className="w-3.5 h-3.5 text-zinc-500" />
                     <span className="eliana-kbd px-1 py-0.5 bg-zinc-100 border border-zinc-200 text-[10px] font-mono font-semibold text-zinc-700">
-                      {btn.key}
+                      {'badge' in btn && btn.badge ? btn.badge : btn.key}
                     </span>
                     <span>{btn.label}</span>
                   </button>
@@ -6437,9 +6437,11 @@ export default function PosAppShell({
           config={posConfig}
           cajaNombre={cajaNombre}
           cajeroNombre={cajeroNombre}
+          activeSesionId={sesionActiva?.id || null}
           clientes={creditosClientes}
           ordenes={[...ordenesFacturadasHoy, ...ordenes]}
           busyAction={busyAction}
+          onOpenCreateClient={() => openCreateClientInModule({ returnTo: 'CARTERA' })}
           onReimprimirComprobanteOrden={async (orden) => {
             const docPagoTitulo = posConfig.facturacionElectronicaDianActiva
               ? 'DOCUMENTO EQUIVALENTE ELECTRÓNICO POS'
@@ -6479,6 +6481,7 @@ export default function PosAppShell({
             });
           }}
           onRegistrarAbonoTicket={async ({
+            cliente_id,
             cliente_nombre,
             cliente_telefono,
             orden_id,
@@ -6494,6 +6497,7 @@ export default function PosAppShell({
                   : `abono-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
               const fechaAbono = getColombiaDateStr();
               await executePosAction('REGISTRAR_ABONO_CREDITO', {
+                cliente_id: cliente_id || null,
                 cliente_nombre,
                 cliente_telefono,
                 orden_id,
