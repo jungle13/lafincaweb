@@ -944,6 +944,240 @@ export async function GET(request: Request) {
   }
 }
 
+const OUTBOX_ORDER_MUTATION_ACTIONS = new Set([
+  'ABRIR_O_AGREGAR_ORDEN',
+  'ACTUALIZAR_ITEM_GRUPO_ORDEN',
+  'ACTUALIZAR_ITEM_PRECIO_CANTIDAD',
+  'ACTUALIZAR_NOTA_ITEM',
+  'ACTUALIZAR_NOTA_ORDEN',
+  'ANULAR_ITEM_ORDEN',
+  'ENVIAR_COMANDA',
+  'IMPRIMIR_PRECUENTA',
+  'CAMBIAR_CANAL_ORDEN',
+  'ASIGNAR_MESERO_ORDEN',
+  'ASIGNAR_CLIENTE_ORDEN',
+  'ASIGNAR_DOMICILIARIO_ORDEN',
+  'ACTUALIZAR_DATOS_DOMICILIO',
+  'ACTUALIZAR_ESTADO_DOMICILIO',
+  'DESPACHAR_DOMICILIO_CONTRAENTREGA',
+  'REGISTRAR_PAGO_PARCIAL',
+  'ELIMINAR_PAGO_PARCIAL',
+  'ACTUALIZAR_ESTADO_COCINA',
+  'APLICAR_RECARGO_MENU_DIA',
+  'CONVERTIR_O_REVERTIR_GRUPO',
+  'FACTURAR_ORDEN',
+  'ANULAR_ORDEN_COMPLETA',
+]);
+
+function isFinalizedOrderState(estado: unknown): boolean {
+  const st = String(estado || '').trim().toUpperCase();
+  return st === 'FACTURADA' || st === 'ANULADA' || st === 'DEVUELTA' || st === 'CERRADA';
+}
+
+async function resolveOrCreateContingencyCreditClient(
+  sb: typeof supabase,
+  input: {
+    clienteId?: string | null;
+    nombre?: string | null;
+    telefono?: string | null;
+    direccion?: string | null;
+  }
+): Promise<{ id: string; nombre: string; telefono: string } | null> {
+  const cleanId = typeof input.clienteId === 'string' && input.clienteId.trim() ? input.clienteId.trim() : null;
+  const cleanNombre = String(input.nombre || '').trim();
+  const cleanTelRaw = String(input.telefono || '').trim();
+  const cleanTelNorm = normalizePhoneDigits(cleanTelRaw);
+  const cleanDir = String(input.direccion || '').trim() || null;
+
+  if (cleanId) {
+    const { data: byId } = await sb
+      .from('pos_clientes')
+      .select('id, nombre, telefono, activo')
+      .eq('id', cleanId)
+      .maybeSingle();
+    if (byId?.id) {
+      return {
+        id: String(byId.id),
+        nombre: String(byId.nombre || cleanNombre || 'Cliente Crédito Offline').trim(),
+        telefono: String(byId.telefono || cleanTelRaw || '').trim(),
+      };
+    }
+  }
+
+  if (cleanTelNorm.length >= 7) {
+    const { data: byTel } = await sb
+      .from('pos_clientes')
+      .select('id, nombre, telefono')
+      .eq('telefono_normalizado', cleanTelNorm)
+      .limit(1)
+      .maybeSingle();
+    if (byTel?.id) {
+      return {
+        id: String(byTel.id),
+        nombre: String(byTel.nombre || cleanNombre || 'Cliente Crédito Offline').trim(),
+        telefono: String(byTel.telefono || cleanTelRaw || '').trim(),
+      };
+    }
+  }
+
+  if (cleanNombre) {
+    const { data: byName } = await sb
+      .from('pos_clientes')
+      .select('id, nombre, telefono')
+      .ilike('nombre', cleanNombre)
+      .limit(1)
+      .maybeSingle();
+    if (byName?.id) {
+      return {
+        id: String(byName.id),
+        nombre: String(byName.nombre || cleanNombre).trim(),
+        telefono: String(byName.telefono || cleanTelRaw || '').trim(),
+      };
+    }
+  }
+
+  const fallbackNombre = cleanNombre || 'Cliente Crédito Offline';
+  const fallbackTel = cleanTelNorm.length >= 7 ? cleanTelRaw : '0000000000';
+  const fallbackTelNorm = cleanTelNorm.length >= 7 ? cleanTelNorm : '0000000000';
+
+  const { data: inserted, error: insErr } = await sb
+    .from('pos_clientes')
+    .insert({
+      nombre: fallbackNombre,
+      telefono: fallbackTel,
+      telefono_normalizado: fallbackTelNorm,
+      direccion: cleanDir,
+      etiqueta: 'CONTINGENCIA_OFFLINE',
+      activo: true,
+    })
+    .select('id, nombre, telefono')
+    .single();
+
+  if (inserted?.id) {
+    return {
+      id: String(inserted.id),
+      nombre: String(inserted.nombre || fallbackNombre).trim(),
+      telefono: String(inserted.telefono || fallbackTel).trim(),
+    };
+  }
+
+  if (insErr && String((insErr as { code?: string }).code || '') === '23505') {
+    const { data: existingAfterRace } = await sb
+      .from('pos_clientes')
+      .select('id, nombre, telefono')
+      .or(`telefono_normalizado.eq.${fallbackTelNorm},nombre.ilike.${fallbackNombre}`)
+      .limit(1)
+      .maybeSingle();
+    if (existingAfterRace?.id) {
+      return {
+        id: String(existingAfterRace.id),
+        nombre: String(existingAfterRace.nombre || fallbackNombre).trim(),
+        telefono: String(existingAfterRace.telefono || fallbackTel).trim(),
+      };
+    }
+  }
+
+  return null;
+}
+
+async function ensureOutboxSessionReconciled(
+  sb: typeof supabase,
+  body: Record<string, unknown>,
+  ctx: { cajaNombre: string; cajeroNombre: string; todayStr: string }
+): Promise<{ sesionId: string; originalId: string; remapped: boolean; created: boolean } | null> {
+  if (body.__from_outbox_batch !== true) return null;
+  const rawSesId = String(body.sesion_caja_id || body.sesion_id || '').trim();
+  if (!rawSesId || !isValidUuidV4(rawSesId)) return null;
+
+  const { data: existingById } = await sb
+    .from('libro_caja_sesiones')
+    .select('id')
+    .eq('id', rawSesId)
+    .maybeSingle();
+  if (existingById?.id) {
+    return { sesionId: rawSesId, originalId: rawSesId, remapped: false, created: false };
+  }
+
+  const targetCajaId = typeof body.caja_id === 'string' && body.caja_id.trim() ? body.caja_id.trim() : null;
+  const targetCajaNombre = String(body.caja_nombre || ctx.cajaNombre || 'CAJA PRINCIPAL').trim();
+  const targetFecha =
+    typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha.trim())
+      ? body.fecha.trim()
+      : ctx.todayStr;
+
+  let sameCajaQuery = sb
+    .from('libro_caja_sesiones')
+    .select('id, estado, hora_apertura')
+    .eq('fecha', targetFecha)
+    .order('hora_apertura', { ascending: false });
+  if (targetCajaId) {
+    sameCajaQuery = sameCajaQuery.eq('caja_id', targetCajaId);
+  } else {
+    sameCajaQuery = sameCajaQuery.ilike('caja_nombre', targetCajaNombre);
+  }
+  const { data: existingRows } = await sameCajaQuery;
+  const rows = Array.isArray(existingRows) ? existingRows : [];
+  const openExisting = rows.find((r) => String(r?.estado || '').toUpperCase() === 'ABIERTA');
+  if (openExisting?.id) {
+    return {
+      sesionId: String(openExisting.id),
+      originalId: rawSesId,
+      remapped: String(openExisting.id) !== rawSesId,
+      created: false,
+    };
+  }
+  if (rows.length > 0 && rows[0]?.id) {
+    return {
+      sesionId: String(rows[0].id),
+      originalId: rawSesId,
+      remapped: String(rows[0].id) !== rawSesId,
+      created: false,
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const { data: inserted, error: insErr } = await sb
+    .from('libro_caja_sesiones')
+    .insert({
+      id: rawSesId,
+      fecha: targetFecha,
+      caja_id: targetCajaId,
+      caja_nombre: targetCajaNombre,
+      cajero_nombre: String(body.cajero_nombre || ctx.cajeroNombre || 'CAJERO').trim(),
+      numero_turno: Number(body.numero_turno || 1),
+      hora_apertura: nowIso,
+      efectivo_inicial: Math.max(0, Number(body.efectivo_inicial || 0)),
+      estado: 'ABIERTA',
+    })
+    .select('id')
+    .single();
+
+  if (inserted?.id) {
+    return { sesionId: String(inserted.id), originalId: rawSesId, remapped: false, created: true };
+  }
+
+  if (insErr && String((insErr as { code?: string }).code || '') === '23505') {
+    const { data: openAfterRace } = await sb
+      .from('libro_caja_sesiones')
+      .select('id')
+      .ilike('caja_nombre', targetCajaNombre)
+      .eq('estado', 'ABIERTA')
+      .order('hora_apertura', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (openAfterRace?.id) {
+      return {
+        sesionId: String(openAfterRace.id),
+        originalId: rawSesId,
+        remapped: String(openAfterRace.id) !== rawSesId,
+        created: false,
+      };
+    }
+  }
+
+  return null;
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -993,6 +1227,75 @@ export async function POST(request: NextRequest) {
         { status: 403 }
       );
     };
+
+    const fromOutboxBatchGlobal = body.__from_outbox_batch === true;
+    const checkOutboxOrderAlreadyFinalized = async (
+      targetOrdenId: unknown
+    ): Promise<NextResponse | null> => {
+      if (!fromOutboxBatchGlobal) return null;
+      const oid = String(targetOrdenId || '').trim();
+      if (!oid) return null;
+      const { data: ordRow } = await supabase
+        .from('pos_ordenes')
+        .select('*')
+        .eq('id', oid)
+        .maybeSingle();
+      if (ordRow && isFinalizedOrderState(ordRow.estado)) {
+        const estadoUp = String(ordRow.estado || '').trim().toUpperCase();
+        if (action === 'FACTURAR_ORDEN' && estadoUp === 'FACTURADA') {
+          const consecutivoOffline =
+            typeof body.consecutivo_offline === 'string' ? body.consecutivo_offline.trim() : '';
+          const refTag = consecutivoOffline ? `[REF-OFFLINE: ${consecutivoOffline}]` : '';
+          if (refTag) {
+            const prevObs = String(ordRow.observaciones || '').trim();
+            if (!prevObs.includes(refTag)) {
+              const mergedObs = prevObs ? `${prevObs} ${refTag}` : refTag;
+              await supabase
+                .from('pos_ordenes')
+                .update({ observaciones: mergedObs })
+                .eq('id', ordRow.id);
+              ordRow.observaciones = mergedObs;
+            }
+          }
+          if (!body.mantener_mesa_ocupada) {
+            await supabase
+              .from('pos_mesas')
+              .update({
+                estado: 'LIBRE',
+                orden_activa_id: null,
+                mesero_actual: null,
+                abierta_at: null,
+                estado_manual: null,
+                motivo_estado: null,
+                estado_manual_por: null,
+                estado_manual_at: null,
+              })
+              .eq('orden_activa_id', ordRow.id);
+          }
+          return NextResponse.json({
+            success: true,
+            idempotent: true,
+            alreadySynced: true,
+            alreadyInvoiced: true,
+            orden: ordRow,
+          });
+        }
+        return NextResponse.json({
+          success: true,
+          idempotent: true,
+          alreadySynced: true,
+          orden: ordRow,
+          orden_id: ordRow.id,
+        });
+      }
+      return null;
+    };
+
+    // Guardia global temprana para mutaciones tardías/duplicadas en outbox sobre órdenes ya finalizadas
+    if (fromOutboxBatchGlobal && OUTBOX_ORDER_MUTATION_ACTIONS.has(action) && body.orden_id) {
+      const earlyFinalizedAck = await checkOutboxOrderAlreadyFinalized(body.orden_id);
+      if (earlyFinalizedAck) return earlyFinalizedAck;
+    }
 
     // Validación estricta de permisos para Terminales Comandero de Salón ($0 Dinero)
     let isComanderoReq = String(body.rol_terminal || '').toUpperCase() === 'COMANDERO';
@@ -1077,33 +1380,6 @@ export async function POST(request: NextRequest) {
         }
       }
     }
-
-    const fromOutboxBatchGlobal = body.__from_outbox_batch === true;
-    const isFinalizedOrderState = (estado: unknown): boolean => {
-      const st = String(estado || '').trim().toUpperCase();
-      return st === 'FACTURADA' || st === 'ANULADA';
-    };
-    const checkOutboxOrderAlreadyFinalized = async (
-      targetOrdenId: unknown
-    ): Promise<NextResponse | null> => {
-      if (!fromOutboxBatchGlobal) return null;
-      const oid = String(targetOrdenId || '').trim();
-      if (!oid) return null;
-      const { data: ordRow } = await supabase
-        .from('pos_ordenes')
-        .select('id, estado')
-        .eq('id', oid)
-        .maybeSingle();
-      if (ordRow && isFinalizedOrderState(ordRow.estado)) {
-        return NextResponse.json({
-          success: true,
-          idempotent: true,
-          alreadySynced: true,
-          orden_id: ordRow.id,
-        });
-      }
-      return null;
-    };
 
     // 0. Candado preventivo anti-doble-cobro (Checkout Lease 90s)
     if (action === 'BLOQUEAR_ORDEN_COBRO') {
@@ -1639,7 +1915,7 @@ export async function POST(request: NextRequest) {
       });
       if (rpcErr) {
         const msg = String(rpcErr.message || '');
-        if (fromOutboxBatchGlobal && body.orden_id && /facturada|anulada/i.test(msg)) {
+        if (fromOutboxBatchGlobal && body.orden_id && /cerrada|facturada|anulada|devuelta/i.test(msg)) {
           return NextResponse.json({
             success: true,
             idempotent: true,
@@ -1647,7 +1923,7 @@ export async function POST(request: NextRequest) {
             orden_id: String(body.orden_id),
           });
         }
-        if (/uuid|not found|no existe|cerrada|facturada|anulada/i.test(msg)) {
+        if (/uuid|not found|no existe|cerrada|facturada|anulada|devuelta/i.test(msg)) {
           return NextResponse.json({ success: false, error: msg }, { status: 422 });
         }
         throw rpcErr;
@@ -2256,17 +2532,21 @@ export async function POST(request: NextRequest) {
         if (ordCheck) {
           const lockStatus = evaluateCheckoutLock(ordCheck, cajaNombre);
           if (!lockStatus.ok) {
-            return NextResponse.json(
-              {
-                success: false,
-                code: lockStatus.code,
-                error:
-                  lockStatus.code === 'ALREADY_INVOICED'
-                    ? `La orden ${ordCheck.consecutivo || ''} ya fue cobrada en ${ordCheck.caja_nombre || 'otra caja'}.`
-                    : lockStatus.error,
-              },
-              { status: 409 }
-            );
+            if (fromOutboxBatchGlobal && lockStatus.code === 'ORDER_LOCKED_BY_OTHER_CAJA') {
+              // Ignora el candado efímero de 90s en replays de outbox para no rechazar ventas ya cobradas en contingencia.
+            } else {
+              return NextResponse.json(
+                {
+                  success: false,
+                  code: lockStatus.code,
+                  error:
+                    lockStatus.code === 'ALREADY_INVOICED'
+                      ? `La orden ${ordCheck.consecutivo || ''} ya fue cobrada en ${ordCheck.caja_nombre || 'otra caja'}.`
+                      : lockStatus.error,
+                },
+                { status: 409 }
+              );
+            }
           }
         }
       }
@@ -2294,35 +2574,66 @@ export async function POST(request: NextRequest) {
         typeof body.cliente_telefono === 'string' ? body.cliente_telefono : undefined;
 
       if (requiresStrictCreditClient) {
-        if (!canonicalClienteId) {
-          return NextResponse.json(
-            {
-              success: false,
-              code: 'CREDIT_REGISTERED_CLIENT_REQUIRED',
-              error: 'Para facturar a crédito debes seleccionar un cliente registrado y activo.',
-            },
-            { status: 400 }
-          );
-        }
-        const { data: cliRow, error: cliErr } = await supabase
-          .from('pos_clientes')
-          .select('id, nombre, telefono, activo')
-          .eq('id', canonicalClienteId)
-          .maybeSingle();
+        if (fromOutboxBatchGlobal) {
+          let resolvedCli: { id: string; nombre: string; telefono: string } | null = null;
+          if (canonicalClienteId) {
+            const { data: cliRow } = await supabase
+              .from('pos_clientes')
+              .select('id, nombre, telefono, activo')
+              .eq('id', canonicalClienteId)
+              .maybeSingle();
+            if (cliRow?.id) {
+              resolvedCli = {
+                id: String(cliRow.id),
+                nombre: String(cliRow.nombre || canonicalClienteNombre || 'Cliente Crédito Offline').trim(),
+                telefono: String(cliRow.telefono || canonicalClienteTelefono || '').trim(),
+              };
+            }
+          }
+          if (!resolvedCli) {
+            resolvedCli = await resolveOrCreateContingencyCreditClient(supabase, {
+              clienteId: canonicalClienteId,
+              nombre: canonicalClienteNombre,
+              telefono: canonicalClienteTelefono,
+              direccion: typeof body.cliente_direccion === 'string' ? body.cliente_direccion : null,
+            });
+          }
+          if (resolvedCli) {
+            canonicalClienteId = resolvedCli.id;
+            canonicalClienteNombre = resolvedCli.nombre;
+            canonicalClienteTelefono = resolvedCli.telefono;
+          }
+        } else {
+          if (!canonicalClienteId) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'CREDIT_REGISTERED_CLIENT_REQUIRED',
+                error: 'Para facturar a crédito debes seleccionar un cliente registrado y activo.',
+              },
+              { status: 400 }
+            );
+          }
+          const { data: cliRow, error: cliErr } = await supabase
+            .from('pos_clientes')
+            .select('id, nombre, telefono, activo')
+            .eq('id', canonicalClienteId)
+            .maybeSingle();
 
-        if (cliErr || !cliRow || cliRow.activo !== true) {
-          return NextResponse.json(
-            {
-              success: false,
-              code: 'CREDIT_REGISTERED_CLIENT_REQUIRED',
-              error: 'Para facturar a crédito debes seleccionar un cliente registrado y activo.',
-            },
-            { status: 400 }
-          );
+          if (cliErr || !cliRow || cliRow.activo !== true) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'CREDIT_REGISTERED_CLIENT_REQUIRED',
+                error: 'Para facturar a crédito debes seleccionar un cliente registrado y activo.',
+              },
+              { status: 400 }
+            );
+          }
+          canonicalClienteId = String(cliRow.id);
+          canonicalClienteNombre = String(cliRow.nombre || '').trim();
+          canonicalClienteTelefono = String(cliRow.telefono || '').trim();
         }
-        canonicalClienteId = String(cliRow.id);
-        canonicalClienteNombre = String(cliRow.nombre || '').trim();
-        canonicalClienteTelefono = String(cliRow.telefono || '').trim();
       }
 
       const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_facturar_orden', {
@@ -2450,6 +2761,31 @@ export async function POST(request: NextRequest) {
       }
       if (!targetSesionId) {
         return NextResponse.json({ success: false, error: 'No se encontró sesión de caja activa para cerrar.' }, { status: 400 });
+      }
+
+      if (fromOutboxBatchGlobal) {
+        const { data: existingSes } = await supabase
+          .from('libro_caja_sesiones')
+          .select('id, estado')
+          .eq('id', targetSesionId)
+          .maybeSingle();
+        const existingEstado = String(existingSes?.estado || '').trim().toUpperCase();
+        if (existingSes?.id && (existingEstado === 'CERRADA_PARCIAL' || existingEstado === 'CERRADA_TOTAL')) {
+          if (isTotal && existingEstado === 'CERRADA_PARCIAL') {
+            await supabase
+              .from('libro_caja_sesiones')
+              .update({
+                estado: 'CERRADA_TOTAL',
+                tipo_cierre: 'TOTAL',
+              })
+              .eq('id', targetSesionId);
+          }
+          return NextResponse.json({
+            success: true,
+            idempotent: true,
+            alreadyClosed: true,
+          });
+        }
       }
 
       const { data: resumenObj, error: rpcErr } = await supabase.rpc('rpc_calcular_cierre_caja', {
@@ -3198,9 +3534,23 @@ export async function POST(request: NextRequest) {
         idempotency_key: rawIdemKey = null,
         observaciones = '',
       } = body;
-      const cleanClienteId =
+      let cleanClienteId =
         typeof cliente_id === 'string' && cliente_id.trim().length > 0 ? cliente_id.trim() : null;
-      const cleanCliente = String(cliente_nombre || '').trim();
+      let cleanCliente = String(cliente_nombre || '').trim();
+      let cleanClienteTel = String(cliente_telefono || '').trim();
+      if (fromOutboxBatchGlobal && (!cleanClienteId || !cleanCliente)) {
+        const contingencyCli = await resolveOrCreateContingencyCreditClient(supabase, {
+          clienteId: cleanClienteId,
+          nombre: cleanCliente,
+          telefono: cleanClienteTel,
+          direccion: typeof body.cliente_direccion === 'string' ? body.cliente_direccion : null,
+        });
+        if (contingencyCli) {
+          cleanClienteId = contingencyCli.id;
+          if (!cleanCliente) cleanCliente = contingencyCli.nombre;
+          if (!cleanClienteTel) cleanClienteTel = contingencyCli.telefono;
+        }
+      }
       const rawMetodosPermitidos = new Set(['EFECTIVO', 'DATAFONO', 'TRANSFERENCIA']);
 
       // Normalizar patas de pago (simple o mixto). Bloquear CREDITO y CONSUMO_INTERNO.
@@ -3269,7 +3619,7 @@ export async function POST(request: NextRequest) {
             fecha: fechaAbono,
             cliente_id: cleanClienteId,
             cliente_nombre: cleanCliente,
-            cliente_telefono: String(cliente_telefono || '').trim() || null,
+            cliente_telefono: cleanClienteTel || null,
             tipo: 'ABONO',
             orden_id: orden_id || null,
             orden_consecutivo: orden_consecutivo ? String(orden_consecutivo).trim() : null,
@@ -3456,21 +3806,13 @@ export async function POST(request: NextRequest) {
         if (fromOutboxBatchGlobal) {
           const ordAck = await checkOutboxOrderAlreadyFinalized(orden_id);
           if (ordAck) return ordAck;
-          if (item_id) {
-            const { data: existingItem } = await supabase
-              .from('pos_orden_items')
-              .select('id, estado_comanda')
-              .eq('id', String(item_id))
-              .maybeSingle();
-            const itemEstado = String(existingItem?.estado_comanda || '').trim().toUpperCase();
-            if (itemEstado === 'COMANDADO' || itemEstado === 'ANULADO') {
-              return NextResponse.json({
-                success: true,
-                idempotent: true,
-                alreadySynced: true,
-                orden_id: String(orden_id),
-              });
-            }
+          if (itemLookup.status === 403 || itemLookup.status === 404) {
+            return NextResponse.json({
+              success: true,
+              idempotent: true,
+              alreadySynced: true,
+              orden_id: String(orden_id),
+            });
           }
         }
         return NextResponse.json(
@@ -3724,133 +4066,6 @@ export async function POST(request: NextRequest) {
 
       const updated = await recalcularTotalesOrden(orden_id);
       return NextResponse.json({ success: true, ...(updated || {}) });
-    }
-
-    // 14B. Actualizar opciones/componentes de un ítem de grupo PENDIENTE (sin PIN de supervisor)
-    if (action === 'ACTUALIZAR_ITEM_GRUPO_ORDEN') {
-      const {
-        orden_id,
-        item_id,
-        group_instance_id,
-        producto_id,
-        codigo_producto,
-        nombre_producto,
-        cantidad,
-        precio_unitario,
-        notas_comanda,
-        componentes_compuesto,
-      } = body;
-
-      if (!orden_id) {
-        return NextResponse.json({ success: false, error: 'orden_id es requerido' }, { status: 400 });
-      }
-      const finalizedAck = await checkOutboxOrderAlreadyFinalized(orden_id);
-      if (finalizedAck) return finalizedAck;
-
-      const compsArr = Array.isArray(componentes_compuesto)
-        ? (componentes_compuesto as Array<Record<string, unknown>>)
-        : [];
-      const metaEntry = compsArr.find((c) => c && c.grupo === '__GROUP_META__');
-      const targetGroupInstanceId = String(
-        group_instance_id || metaEntry?.group_instance_id || ''
-      ).trim();
-
-      if (!item_id && !targetGroupInstanceId) {
-        return NextResponse.json(
-          { success: false, error: 'item_id o group_instance_id es requerido' },
-          { status: 400 }
-        );
-      }
-
-      const itemLookup = await resolvePendingGroupItemForUpdate(
-        supabase,
-        String(orden_id),
-        item_id ? String(item_id) : null,
-        targetGroupInstanceId || null
-      );
-      if (!itemLookup.ok) {
-        if (fromOutboxBatchGlobal) {
-          const ordAck = await checkOutboxOrderAlreadyFinalized(orden_id);
-          if (ordAck) return ordAck;
-          if (item_id) {
-            const { data: existingItem } = await supabase
-              .from('pos_orden_items')
-              .select('id, estado_comanda')
-              .eq('id', String(item_id))
-              .maybeSingle();
-            const itemEstado = String(existingItem?.estado_comanda || '').trim().toUpperCase();
-            if (itemEstado === 'COMANDADO' || itemEstado === 'ANULADO') {
-              return NextResponse.json({
-                success: true,
-                idempotent: true,
-                alreadySynced: true,
-                orden_id: String(orden_id),
-              });
-            }
-          }
-        }
-        return NextResponse.json(
-          { success: false, error: itemLookup.error },
-          { status: itemLookup.status }
-        );
-      }
-      const targetItem = itemLookup.item;
-
-      const validation = await validateGroupItemsServerPricing(
-        supabase,
-        [
-          {
-            producto_id: producto_id || targetItem.producto_id,
-            precio_unitario,
-            componentes_compuesto: compsArr,
-          },
-        ],
-        { requireGroupMeta: true }
-      );
-      if (!validation.ok) {
-        return NextResponse.json(
-          { success: false, error: validation.error || 'Precio de grupo inválido' },
-          { status: validation.status || 422 }
-        );
-      }
-
-      const entry = validation.entries?.[0] || {};
-      const cantNum = Math.max(0.01, Number(cantidad ?? targetItem.cantidad ?? 1));
-      const precioNum = Math.max(
-        0,
-        Math.round(Number(entry.expectedPrice ?? precio_unitario ?? targetItem.precio_unitario ?? 0))
-      );
-      const subtotal = Math.round(cantNum * precioNum);
-      const tarifaImpuesto = Number(entry.tarifaImpuesto ?? targetItem.tarifa_impuesto ?? 8);
-      const impuestoValor =
-        tarifaImpuesto > 0 ? Math.max(0, subtotal - Math.round(subtotal / (1 + tarifaImpuesto / 100))) : 0;
-
-      const { error: updErr } = await supabase
-        .from('pos_orden_items')
-        .update({
-          producto_id: entry.resolvedProductoId || producto_id || targetItem.producto_id,
-          codigo_producto:
-            codigo_producto !== undefined
-              ? String(codigo_producto)
-              : entry.resolvedCodigo ?? targetItem.codigo_producto,
-          nombre_producto:
-            nombre_producto !== undefined
-              ? String(nombre_producto)
-              : entry.resolvedNombre ?? targetItem.nombre_producto,
-          cantidad: cantNum,
-          precio_unitario: precioNum,
-          subtotal,
-          tarifa_impuesto: tarifaImpuesto,
-          impuesto_valor: impuestoValor,
-          ...(notas_comanda !== undefined ? { notas_comanda } : {}),
-          componentes_compuesto: compsArr,
-        })
-        .eq('id', String(targetItem.id));
-
-      if (updErr) throw updErr;
-
-      const updated = await recalcularTotalesOrden(String(orden_id));
-      return NextResponse.json({ success: true, item_id: targetItem.id, ...(updated || {}) });
     }
 
     // 15D. Devolución completa de un ticket facturado (RPC ACID + PIN supervisor)
@@ -5218,6 +5433,22 @@ export async function POST(request: NextRequest) {
         }
 
         try {
+          if (String(resolvedOp.action || '') !== 'ABRIR_TURNO_CAJA') {
+            const sesRec = await ensureOutboxSessionReconciled(supabase, resolvedOp, {
+              cajaNombre,
+              cajeroNombre,
+              todayStr,
+            });
+            if (sesRec && sesRec.remapped) {
+              idMap[sesRec.originalId] = sesRec.sesionId;
+              if (resolvedOp.sesion_caja_id === sesRec.originalId) {
+                resolvedOp.sesion_caja_id = sesRec.sesionId;
+              }
+              if (resolvedOp.sesion_id === sesRec.originalId) {
+                resolvedOp.sesion_id = sesRec.sesionId;
+              }
+            }
+          }
           const subReq = new NextRequest(internalUrl, {
             method: 'POST',
             headers: forwardHeaders,

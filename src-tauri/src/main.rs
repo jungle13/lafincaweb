@@ -489,8 +489,20 @@ impl LanStore {
                         }
                     }
                 }
+                let auto_requeued = db.auto_requeue_quarantine_for_version("wp_auto_v1");
+                if auto_requeued > 0 {
+                    if let Some(obj) = root.as_object_mut() {
+                        obj.insert("quarantinedOps".to_string(), serde_json::json!([]));
+                    }
+                    changed = true;
+                }
                 if Self::reconcile_pending_ops_with_sqlite(&mut root, db) {
                     changed = true;
+                }
+                if auto_requeued > 0 || changed {
+                    if let Some(arr) = root.get_mut("pendingOps").and_then(|v| v.as_array_mut()) {
+                        sort_pending_ops_by_seq_and_queued_at(arr);
+                    }
                 }
                 if changed {
                     if let Ok(patched) = serde_json::to_string(&root) {
@@ -13727,5 +13739,77 @@ mod tests {
             .filter_map(|o| o.get("op_id").and_then(|v| v.as_str()))
             .collect();
         assert_eq!(q_ids, vec!["q-99", "q-500", "q-1000"]);
+    }
+
+    #[test]
+    fn wp_auto_02_auto_requeue_quarantine_for_version_once_and_sorted() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_wp_auto_02_requeue_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&base_dir).expect("mkdir");
+        let db_path = base_dir.join("eliana_pos_local.db");
+        let state_path = base_dir.join("lan_state.json");
+
+        let op1_payload = serde_json::json!({
+            "op_id": "op-h-1",
+            "seq": 10,
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": "11111111-1111-4111-8111-111111111111"
+        });
+        let op2_payload = serde_json::json!({
+            "op_id": "op-h-2",
+            "seq": 2,
+            "action": "ABRIR_TURNO_CAJA",
+            "sesion_id": "22222222-2222-4222-8222-222222222222"
+        });
+
+        let seed_state = serde_json::json!({
+            "lanVersion": 1,
+            "pendingOps": [],
+            "quarantinedOps": [
+                { "op_id": "op-h-1", "payload": op1_payload },
+                { "op_id": "op-h-2", "payload": op2_payload }
+            ]
+        })
+        .to_string();
+        std::fs::write(&state_path, &seed_state).expect("write seed state");
+
+        {
+            let db = local_db::LocalPosDb::open(db_path.clone()).expect("open db 1");
+            db.save_snapshot_and_index(&seed_state);
+            db.enqueue_outbox("op-h-1", "idemp-h-1", "ABRIR_O_AGREGAR_ORDEN", &op1_payload.to_string());
+            db.enqueue_outbox("op-h-2", "idemp-h-2", "ABRIR_TURNO_CAJA", &op2_payload.to_string());
+            assert!(db.quarantine_outbox_op("op-h-1", None, "HTTP 422", Some(422)));
+            assert!(db.quarantine_outbox_op("op-h-2", None, "HTTP 403", Some(403)));
+            assert_eq!(db.get_quarantined_ops().len(), 2);
+            assert_eq!(db.get_status().pending_outbox_count, 0);
+
+            // Primer arranque de LanStore::new con wp_auto_v1: reincorpora ambas y ordena por seq
+            let store = LanStore::new(state_path.clone(), Some(db));
+            let raw = store.read_raw_cached();
+            let root: serde_json::Value = serde_json::from_str(&raw).expect("parse root");
+            assert_eq!(root["quarantinedOps"].as_array().map(|a| a.len()).unwrap_or(99), 0);
+            let pending = root["pendingOps"].as_array().expect("pendingOps array");
+            assert_eq!(pending.len(), 2);
+            assert_eq!(pending[0]["op_id"].as_str(), Some("op-h-2"));
+            assert_eq!(pending[1]["op_id"].as_str(), Some("op-h-1"));
+
+            let db_ref = store.local_db.as_ref().unwrap();
+            assert_eq!(db_ref.get_quarantined_ops().len(), 0);
+            assert_eq!(db_ref.get_status().pending_outbox_count, 2);
+
+            // Si vuelve a caer en cuarentena bajo la misma versión, el segundo arranque NO la reencola
+            assert!(db_ref.quarantine_outbox_op("op-h-1", None, "HTTP 422 repeat", Some(422)));
+            assert_eq!(db_ref.auto_requeue_quarantine_for_version("wp_auto_v1"), 0);
+            assert_eq!(db_ref.get_quarantined_ops().len(), 1);
+        }
+
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

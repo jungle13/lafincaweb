@@ -555,7 +555,7 @@ export async function resolvePendingGroupItemForUpdate(
   groupInstanceId?: string | null
 ): Promise<
   | { ok: true; item: Record<string, unknown> }
-  | { ok: false; status: number; error: string }
+  | { ok: false; status: number; error: string; existingNonPendingState?: string | null }
 > {
   const cleanItemId = String(itemId || '').trim();
   const cleanGroupInstId = String(groupInstanceId || '').trim();
@@ -595,14 +595,52 @@ export async function resolvePendingGroupItemForUpdate(
   }
 
   if (!targetItem) {
+    // Búsqueda secundaria sin filtrar estado_comanda != 'ANULADO' para distinguir
+    // ítems ya COMANDADO / ENTREGADO / ANULADO de ítems inexistentes o consolidados.
+    let secondaryItem: Record<string, unknown> | null = null;
+    if (cleanItemId && UUID_REGEX.test(cleanItemId)) {
+      const { data: secById } = await supabaseClient
+        .from('pos_orden_items')
+        .select('*')
+        .eq('id', cleanItemId)
+        .eq('orden_id', ordenId)
+        .maybeSingle();
+      if (secById) secondaryItem = secById as Record<string, unknown>;
+    }
+    if (!secondaryItem && cleanGroupInstId) {
+      const { data: secItems } = await supabaseClient
+        .from('pos_orden_items')
+        .select('*')
+        .eq('orden_id', ordenId);
+      secondaryItem =
+        ((secItems || []) as Array<Record<string, unknown>>).find((it) => {
+          const comps = Array.isArray(it.componentes_compuesto)
+            ? (it.componentes_compuesto as Array<Record<string, unknown>>)
+            : [];
+          return comps.some((c) => c && String(c.group_instance_id || '').trim() === cleanGroupInstId);
+        }) || null;
+    }
+    if (secondaryItem) {
+      const secEstado = String(secondaryItem.estado_comanda || '').trim().toUpperCase();
+      if (secEstado === 'COMANDADO' || secEstado === 'ENTREGADO' || secEstado === 'ANULADO') {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Solo se pueden modificar opciones de grupo en ítems con estado PENDIENTE.',
+          existingNonPendingState: secEstado,
+        };
+      }
+    }
     return { ok: false, status: 404, error: 'Ítem de grupo no encontrado en la orden.' };
   }
 
-  if (String(targetItem.estado_comanda || '') !== 'PENDIENTE') {
+  const targetEstado = String(targetItem.estado_comanda || '').trim().toUpperCase();
+  if (targetEstado !== 'PENDIENTE') {
     return {
       ok: false,
       status: 403,
       error: 'Solo se pueden modificar opciones de grupo en ítems con estado PENDIENTE.',
+      existingNonPendingState: targetEstado || null,
     };
   }
 

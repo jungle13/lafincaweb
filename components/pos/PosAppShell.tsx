@@ -1585,6 +1585,26 @@ export default function PosAppShell({
             }
             const qInfo = await lanGetQuarantinedOps(cur.effectiveLanHost);
             setQuarantinedOpsCount(qInfo.count);
+            if (
+              qInfo.count > 0 &&
+              typeof window !== 'undefined' &&
+              window.localStorage.getItem('eliana_autoheal_quarantine_v1') !== 'done'
+            ) {
+              try {
+                await lanRetryQuarantinedOps(cur.effectiveLanHost);
+                window.localStorage.setItem('eliana_autoheal_quarantine_v1', 'done');
+                const lanResAfterHeal = await lanGetPendingOpsDetailed(cur.effectiveLanHost);
+                if (lanResAfterHeal.ok) {
+                  lanOps = lanResAfterHeal.pendingOps;
+                  pendingLanCountRef.current = lanOps.length;
+                  setPendingLanCount(lanOps.length);
+                }
+                const qInfoAfter = await lanGetQuarantinedOps(cur.effectiveLanHost);
+                setQuarantinedOpsCount(qInfoAfter.count);
+              } catch {
+                // Reintentará en el próximo ciclo si el puente LAN no respondió
+              }
+            }
           }
 
           const currentOfflineQueue = offlineQueueRef.current;
@@ -4192,7 +4212,20 @@ export default function PosAppShell({
             saveElianaPosConfig(nextCfg);
             void syncLanNodeConfigToRust(nextCfg);
             void refreshTerminalCajas(payload.device_id, payload.ip_local, { timeoutMs: 3000 });
-            await fetchPosState();
+            const isLocalShift =
+              Boolean(data?.lan) ||
+              Boolean(data?.offline) ||
+              !isOnline ||
+              lanConnected ||
+              getPosCloudCircuitState().isOpen;
+            if (isLocalShift) {
+              const freshLan = await lanGetState(effectiveLanHost, payload.caja_nombre);
+              if (freshLan) {
+                applyPosPayload(freshLan, Date.now(), { persistSnapshot: true, scope: 'lan' });
+              }
+            } else {
+              await fetchPosState();
+            }
             notify('ok', `Turno abierto en ${payload.caja_nombre}.`);
           } catch (e: unknown) {
             const msg = e instanceof Error ? e.message : 'Credenciales inválidas';
@@ -6607,7 +6640,20 @@ export default function PosAppShell({
               if (res?.lan || res?.offline || !isOnline) {
                 void exportLocalBackupNow().catch(() => {});
               }
-              await fetchPosState();
+              const isLocalCierre =
+                Boolean(res?.lan) ||
+                Boolean(res?.offline) ||
+                !isOnline ||
+                lanConnected ||
+                getPosCloudCircuitState().isOpen;
+              if (isLocalCierre) {
+                const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
+                if (freshLan) {
+                  applyPosPayload(freshLan, Date.now(), { persistSnapshot: true, scope: 'lan' });
+                }
+              } else {
+                await fetchPosState();
+              }
               notify('ok', `${tipo === 'CIERRE_TOTAL_CAJA' ? 'Cierre Total (Z)' : 'Cierre Parcial (X)'} ejecutado.`);
               return (res.resumen as CierreResumen) || null;
             } catch (e: unknown) {

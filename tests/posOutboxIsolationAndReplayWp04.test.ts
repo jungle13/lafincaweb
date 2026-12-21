@@ -231,7 +231,9 @@ describe('WP-SYNC-04 · Aislamiento orden: vs sesion: y replay idempotente', () 
     expect(routeSrc).toContain('const fromOutboxBatchGlobal = body.__from_outbox_batch === true;');
     expect(routeSrc).toContain('if (!fromOutboxBatchGlobal) return null;');
     expect(routeSrc).toContain('alreadySynced: true');
-    expect(routeSrc).toContain("return st === 'FACTURADA' || st === 'ANULADA';");
+    expect(routeSrc).toContain(
+      "return st === 'FACTURADA' || st === 'ANULADA' || st === 'DEVUELTA' || st === 'CERRADA';"
+    );
 
     // Invariantes preservados: CREDIT_REGISTERED_CLIENT_REQUIRED intacto y 422/409 para llamadas live
     expect(routeSrc).toContain("code: 'CREDIT_REGISTERED_CLIENT_REQUIRED'");

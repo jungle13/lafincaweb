@@ -681,6 +681,53 @@ impl LocalPosDb {
         }
     }
 
+    pub fn auto_requeue_quarantine_for_version(&self, heal_tag: &str) -> usize {
+        let clean_tag = heal_tag.trim();
+        if clean_tag.is_empty() {
+            return 0;
+        }
+        let Ok(mut guard) = self.conn.lock() else {
+            return 0;
+        };
+        let current_tag: Option<String> = guard
+            .query_row(
+                "SELECT value_json FROM kv_snapshot WHERE key = 'sync_autoheal_version'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        if current_tag.as_deref() == Some(clean_tag) {
+            return 0;
+        }
+        let Ok(tx) = guard.transaction() else {
+            return 0;
+        };
+        let requeued = tx
+            .execute(
+                "UPDATE sync_outbox
+                 SET status = 'PENDING',
+                     retries = 0,
+                     next_retry_ms = 0,
+                     quarantined_at_ms = NULL
+                 WHERE status = 'QUARANTINE'",
+                [],
+            )
+            .unwrap_or(0);
+        let ts = now_ms();
+        let _ = tx.execute(
+            "INSERT INTO kv_snapshot (key, value_json, updated_at_ms)
+             VALUES ('sync_autoheal_version', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET
+               value_json = excluded.value_json,
+               updated_at_ms = excluded.updated_at_ms",
+            params![clean_tag, ts],
+        );
+        if tx.commit().is_err() {
+            return 0;
+        }
+        requeued
+    }
+
     pub fn retry_quarantined_ops(&self, op_id: Option<&str>) -> Vec<serde_json::Value> {
         let Ok(mut guard) = self.conn.lock() else {
             return Vec::new();
