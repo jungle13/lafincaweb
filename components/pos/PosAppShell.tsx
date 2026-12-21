@@ -109,7 +109,7 @@ import {
 } from '@/lib/posOutboxSyncEngine';
 import {
   DEFAULT_POS_SYNC_TELEMETRY,
-  resolvePosSyncBadgeState,
+  resolveCashierSyncIndicatorState,
   type PosSyncTelemetryState,
 } from '@/lib/posSyncDiagnostics';
 import PosSyncInspectorDrawer from '@/components/pos/PosSyncInspectorDrawer';
@@ -236,7 +236,11 @@ import {
   type ComanderoTableStatusFilter,
 } from '@/lib/posMultiTerminal';
 import { formatDurationHMS, isTauriDesktop } from '@/lib/empresaConfig';
-import { canUserAccessHub } from '@/lib/rbacPermissions';
+import {
+  canUserAccessHub,
+  SUPER_ADMIN_USERNAMES,
+  type CargoPermissions,
+} from '@/lib/rbacPermissions';
 
 import type {
   CierreResumen,
@@ -275,7 +279,12 @@ const OFFLINE_QUEUE_KEY = 'eliana_pos_offline_queue_v1';
 const LAST_PAYMENT_KEY = 'eliana_pos_last_payment_v1';
 
 export interface PosAppShellProps {
-  user?: { username: string; name: string; role: string } | null;
+  user?: {
+    username: string;
+    name: string;
+    role: string;
+    permissions?: Partial<CargoPermissions> | null;
+  } | null;
   initialTab?: PosTab;
   hasPendingUpdate?: boolean;
   targetUpdateVersion?: string | null;
@@ -308,6 +317,15 @@ export default function PosAppShell({
 }: PosAppShellProps = {}) {
   const user = propUser;
   const userCanAccessHub = canUserAccessHub(user);
+  const canAccessSupportDiagnostics = Boolean(
+    user &&
+      (String(user.role || '').trim().toUpperCase() === 'ADMIN' ||
+        String(user.role || '').trim().toUpperCase() === 'GESTOR' ||
+        user.permissions?.acceso_admin_total === true ||
+        (SUPER_ADMIN_USERNAMES as readonly string[]).includes(
+          String(user.username || '').trim().toLowerCase()
+        ))
+  );
   const goDashboard = useCallback(() => {
     if (!userCanAccessHub) {
       clearDesktopAuthSession();
@@ -373,6 +391,18 @@ export default function PosAppShell({
   const [isOnline, setIsOnline] = useState(true);
   const [lanConnected, setLanConnected] = useState(false);
   const [syncingProgress, setSyncingProgress] = useState<{ current: number; total: number } | null>(null);
+  const [showSyncingBadge, setShowSyncingBadge] = useState(false);
+  const isSyncTransferActive = Boolean(syncingProgress && syncingProgress.total > 0);
+  useEffect(() => {
+    if (!isSyncTransferActive) {
+      setShowSyncingBadge(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setShowSyncingBadge(true);
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [isSyncTransferActive]);
   const [pendingLanCount, setPendingLanCount] = useState(0);
   const [quarantinedOpsCount, setQuarantinedOpsCount] = useState(0);
   const [oldestPendingAgeHours, setOldestPendingAgeHours] = useState(0);
@@ -1354,7 +1384,6 @@ export default function PosAppShell({
           offlineQueueRef.current = updated;
           setOfflineQueue(updated);
           localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(updated));
-          notify('ok', `Guardado en respaldo local (${updated.length} en cola).`);
           return { success: true, offline: true };
         };
 
@@ -1636,7 +1665,6 @@ export default function PosAppShell({
           let remainingLocalLength = currentOfflineQueue.length;
 
           if (totalOps > 0) {
-            setSyncingProgress({ current: 0, total: totalOps });
             const persistedMap = shouldReadLocalLan ? await lanGetIdMap(cur.effectiveLanHost) : {};
             const tempIdMap: Record<string, string> = { ...persistedMap };
             const newMappings: Record<string, string> = {};
@@ -1659,7 +1687,6 @@ export default function PosAppShell({
                 failedLanOpRetriesRef.current.delete(aid);
               }
               processed += validAutoAckIds.length;
-              setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
             }
 
             const chunkSize = 6;
@@ -1685,12 +1712,11 @@ export default function PosAppShell({
               carriedBlockedEntities = new Set(blockedEntities);
 
               if (preparedOps.length === 0) {
-                processed += pendingLanSlice.length;
-                setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
                 syncDiagnosticsRef.current.phase = 'WAITING_BACKOFF';
                 break;
               }
 
+              setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
               const readyRefSet = new Set(readyOps);
 
               try {
@@ -1749,10 +1775,10 @@ export default function PosAppShell({
                         timestampIso: new Date().toISOString(),
                         opId,
                       };
+                      const prev = failedLanOpRetriesRef.current.get(opId);
+                      const nextTries = (prev?.count ?? 0) + 1;
                       if (status >= 400 && status < 500) {
-                        const prev = failedLanOpRetriesRef.current.get(opId);
-                        const nextTries = (prev?.count ?? 0) + 1;
-                        if (nextTries >= 5) {
+                        if (nextTries >= 3) {
                           const qRes = await lanQuarantinePendingOp(cur.effectiveLanHost, {
                             op_id: opId,
                             reason: fop?.error || `HTTP ${status}`,
@@ -1766,18 +1792,24 @@ export default function PosAppShell({
                             } else {
                               setQuarantinedOpsCount((c) => c + 1);
                             }
-                            notify(
-                              'err',
-                              `Operación ${opId} enviada a cuarentena SQLite tras 5 intentos (sin pérdida de datos).`
-                            );
                           }
                         } else {
-                          const backoffMs = Math.min(60000, 4000 * Math.pow(2, nextTries - 1));
+                          const fourXxScheduleMs = [5000, 15000, 30000];
+                          const backoffMs =
+                            fourXxScheduleMs[Math.min(nextTries - 1, fourXxScheduleMs.length - 1)];
                           failedLanOpRetriesRef.current.set(opId, {
                             count: nextTries,
                             nextRetryAt: Date.now() + backoffMs,
                           });
                         }
+                      } else {
+                        const fiveXxScheduleMs = [10000, 30000, 60000, 300000];
+                        const backoffMs =
+                          fiveXxScheduleMs[Math.min(nextTries - 1, fiveXxScheduleMs.length - 1)];
+                        failedLanOpRetriesRef.current.set(opId, {
+                          count: nextTries,
+                          nextRetryAt: Date.now() + backoffMs,
+                        });
                       }
                     }
                   }
@@ -1906,13 +1938,6 @@ export default function PosAppShell({
             offlineQueueRef.current = remainingLocal;
             setOfflineQueue(remainingLocal);
             localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingLocal));
-
-            if (ackedIds.length > 0 || remainingLocalLength < localToDrain.length) {
-              notify(
-                'ok',
-                `Sincronización completada (${ackedIds.length} operaciones LAN subidas al servidor).`
-              );
-            }
           }
 
           // Paso 2 (PULL): Desbloquear lanConnected y reconciliar estado full SOLO si ambas colas quedaron limpias
@@ -3886,6 +3911,20 @@ export default function PosAppShell({
     return () => window.removeEventListener('keydown', onShortcutLogout, true);
   }, [handleCloseUserSessionOnly]);
 
+  // Atajo oculto de soporte técnico para abrir/cerrar el Inspector Avanzado de Sincronización
+  useEffect(() => {
+    const onShortcutSyncInspector = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      if (e.ctrlKey && e.shiftKey && e.altKey && e.code === 'KeyD') {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowSyncInspector((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onShortcutSyncInspector, true);
+    return () => window.removeEventListener('keydown', onShortcutSyncInspector, true);
+  }, []);
+
   // Acceso 100% hermético: nunca renderiza la interfaz del POS hasta validar turno abierto (en Cajas) o Mesero (en Comanderos)
   if (isComanderoMode && !isStandaloneDesktop && !bootSplashDone) {
     return (
@@ -4013,6 +4052,10 @@ export default function PosAppShell({
         {showSettingsModal && (
           <PosTerminalSettingsModal
             config={posConfig}
+            canAccessSupportDiagnostics={canAccessSupportDiagnostics}
+            onOpenSyncInspector={() => setShowSyncInspector(true)}
+            pendingSyncCount={pendingLanCount + offlineQueue.length}
+            quarantinedCount={quarantinedOpsCount}
             onSave={(next) => {
               const normalizedNext = {
                 ...next,
@@ -4318,45 +4361,25 @@ export default function PosAppShell({
           {/* Controles rápidos visibles siempre en fila superior en móvil/tablet */}
           <div className="flex items-center gap-1.5 text-xs lg:hidden shrink-0">
             {(() => {
-              const badge = resolvePosSyncBadgeState({
-                syncingProgress,
-                quarantinedOpsCount,
-                pendingTotal: pendingLanCount + offlineQueue.length,
+              const indicator = resolveCashierSyncIndicatorState({
                 isOnline,
                 circuitOpen: getPosCloudCircuitState().isOpen,
-                lastSyncError: syncDiagnosticsRef.current.lastSyncError,
-                phase: syncDiagnosticsRef.current.phase,
-                cajaNombre,
-                cajeroNombre,
+                isActivelySyncing: showSyncingBadge,
               });
               const badgeCls =
-                badge.variant === 'SYNCING'
+                indicator.variant === 'SYNCING'
                   ? 'bg-blue-50 text-blue-800 border-blue-200'
-                  : badge.variant === 'QUARANTINE'
-                    ? 'bg-red-50 text-red-800 border-red-300'
-                    : badge.variant === 'ERROR_SYNC'
-                      ? 'bg-amber-50 text-amber-900 border-amber-300'
-                      : badge.variant === 'OFFLINE_LAN'
-                        ? 'bg-amber-50 text-amber-900 border-amber-200'
-                        : 'bg-emerald-50 text-emerald-900 border-emerald-200';
-              const dotCls =
-                badge.variant === 'SYNCING'
-                  ? 'bg-blue-500 animate-pulse'
-                  : badge.variant === 'QUARANTINE'
-                    ? 'bg-red-500'
-                    : badge.variant === 'ERROR_SYNC' || badge.variant === 'OFFLINE_LAN'
-                      ? 'bg-amber-500'
-                      : 'bg-emerald-500';
+                  : indicator.variant === 'LOCAL'
+                    ? 'bg-amber-50 text-amber-900 border-amber-200'
+                    : 'bg-emerald-50 text-emerald-900 border-emerald-200';
               return (
-                <button
-                  type="button"
-                  onClick={() => setShowSyncInspector(true)}
-                  title={badge.title}
-                  className={`inline-flex items-center gap-1.5 px-2 h-8 border text-[10px] font-mono font-bold cursor-pointer ${badgeCls}`}
+                <div
+                  title={indicator.title}
+                  className={`inline-flex items-center gap-1.5 px-2 h-8 border text-[10px] font-mono font-bold cursor-default select-none ${badgeCls}`}
                 >
-                  <span className={`eliana-status-dot w-2 h-2 shrink-0 ${dotCls}`} />
-                  <span className="max-w-[110px] truncate">{badge.label}</span>
-                </button>
+                  <span className={`eliana-status-dot w-2 h-2 shrink-0 ${indicator.dotClass}`} />
+                  <span className="max-w-[110px] truncate">{indicator.label}</span>
+                </div>
               );
             })()}
 
@@ -4479,44 +4502,24 @@ export default function PosAppShell({
 
         <div className="hidden lg:flex items-center gap-1.5 text-xs relative lg:order-2 ml-auto shrink-0">
           {(() => {
-            const badge = resolvePosSyncBadgeState({
-              syncingProgress,
-              quarantinedOpsCount,
-              pendingTotal: pendingLanCount + offlineQueue.length,
+            const indicator = resolveCashierSyncIndicatorState({
               isOnline,
               circuitOpen: getPosCloudCircuitState().isOpen,
-              lastSyncError: syncDiagnosticsRef.current.lastSyncError,
-              phase: syncDiagnosticsRef.current.phase,
-              cajaNombre,
-              cajeroNombre,
+              isActivelySyncing: showSyncingBadge,
             });
             const badgeCls =
-              badge.variant === 'SYNCING'
+              indicator.variant === 'SYNCING'
                 ? 'bg-blue-50 text-blue-800 border-blue-200'
-                : badge.variant === 'QUARANTINE'
-                  ? 'bg-red-50 text-red-800 border-red-300'
-                  : badge.variant === 'ERROR_SYNC'
-                    ? 'bg-amber-50 text-amber-900 border-amber-300'
-                    : badge.variant === 'OFFLINE_LAN'
-                      ? 'bg-amber-50 text-amber-900 border-amber-200'
-                      : 'bg-emerald-50 text-emerald-900 border-emerald-200';
-            const dotCls =
-              badge.variant === 'SYNCING'
-                ? 'bg-blue-500 animate-pulse'
-                : badge.variant === 'QUARANTINE'
-                  ? 'bg-red-500'
-                  : badge.variant === 'ERROR_SYNC' || badge.variant === 'OFFLINE_LAN'
-                    ? 'bg-amber-500'
-                    : 'bg-emerald-500';
+                : indicator.variant === 'LOCAL'
+                  ? 'bg-amber-50 text-amber-900 border-amber-200'
+                  : 'bg-emerald-50 text-emerald-900 border-emerald-200';
             return (
-              <button
-                type="button"
-                onClick={() => setShowSyncInspector(true)}
-                title={badge.title}
-                className={`hidden md:inline-flex items-center gap-2 px-2.5 h-8 rounded-lg border text-[11px] font-bold cursor-pointer transition whitespace-nowrap ${badgeCls}`}
+              <div
+                title={indicator.title}
+                className={`hidden md:inline-flex items-center gap-2 px-2.5 h-8 rounded-lg border text-[11px] font-bold cursor-default select-none transition whitespace-nowrap ${badgeCls}`}
               >
-                <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
-                <span className="truncate max-w-[160px]">{badge.label}</span>
+                <span className={`w-2 h-2 rounded-full shrink-0 ${indicator.dotClass}`} />
+                <span className="truncate max-w-[160px]">{indicator.label}</span>
                 <span className="text-zinc-400">|</span>
                 <span className="truncate max-w-[140px]">
                   {cajaNombre.replace(/^CAJA\s+/i, '')} · {cajeroNombre}
@@ -4530,7 +4533,7 @@ export default function PosAppShell({
                     </span>
                   </>
                 )}
-              </button>
+              </div>
             );
           })()}
 
@@ -4823,52 +4826,6 @@ export default function PosAppShell({
           </div>
         )}
       </header>
-
-      {(quarantinedOpsCount > 0 || oldestPendingAgeHours >= 24) && !isLanHostedWeb && (
-        <div
-          className={`shrink-0 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs border-b ${
-            quarantinedOpsCount > 0
-              ? 'bg-red-50 text-red-900 border-red-200'
-              : 'bg-amber-50 text-amber-900 border-amber-200'
-          }`}
-        >
-          <span className="font-semibold">
-            {quarantinedOpsCount > 0
-              ? `${quarantinedOpsCount} operación(es) en cuarentena SQLite (payload preservado, requiere revisión).`
-              : `Aviso: la operación pendiente más antigua lleva más de ${Math.floor(oldestPendingAgeHours)} horas sin sincronizar.`}
-          </span>
-          <div className="flex items-center gap-2 shrink-0">
-            {quarantinedOpsCount > 0 && (
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await lanRetryQuarantinedOps(effectiveLanHost);
-                  if (res.success) {
-                    setQuarantinedOpsCount(res.quarantinedCount ?? 0);
-                    setPendingLanCount(res.pendingCount ?? 0);
-                    notify('ok', `Reincorporadas ${res.requeuedCount ?? 0} operación(es) para reintento.`);
-                    void syncBidirectionalWithCloud();
-                  }
-                }}
-                className="px-2.5 py-1 rounded border border-red-300 bg-white text-red-800 font-bold hover:bg-red-100 cursor-pointer"
-              >
-                Reintentar cuarentena
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                void exportLocalBackupNow()
-                  .then(() => notify('ok', 'Respaldo local .db/.csv exportado.'))
-                  .catch(() => notify('err', 'No se pudo exportar respaldo local.'));
-              }}
-              className="px-2.5 py-1 rounded border border-amber-300 bg-white text-amber-900 font-bold hover:bg-amber-100 cursor-pointer"
-            >
-              Exportar respaldo .db/.csv
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* ==================== F1: VENTAS (Keep-Alive DOM 0ms) ==================== */}
       <div className={activeTab === 'VENTAS' ? 'flex-1 flex flex-col min-h-0 overflow-hidden' : 'hidden'}>
@@ -7681,6 +7638,10 @@ export default function PosAppShell({
       {showSettingsModal && (
         <PosTerminalSettingsModal
           config={posConfig}
+          canAccessSupportDiagnostics={canAccessSupportDiagnostics}
+          onOpenSyncInspector={() => setShowSyncInspector(true)}
+          pendingSyncCount={pendingLanCount + offlineQueue.length}
+          quarantinedCount={quarantinedOpsCount}
           onClose={() => setShowSettingsModal(false)}
           onSave={(next) => {
             const normalizedNext = {

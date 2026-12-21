@@ -37,6 +37,52 @@ export const DEFAULT_POS_SYNC_TELEMETRY: PosSyncTelemetryState = {
   lastSuccessAtIso: null,
 };
 
+export type PosCashierSyncIndicatorVariant = 'ONLINE' | 'SYNCING' | 'LOCAL';
+
+export interface PosCashierSyncIndicatorState {
+  variant: PosCashierSyncIndicatorVariant;
+  label: string;
+  title: string;
+  dotClass: string;
+}
+
+/**
+ * Resolver minimalista y sereno de 3 estados para la barra superior del cajero.
+ * Prohibido exponer fracciones, conteos pendientes o vocabulario técnico.
+ */
+export function resolveCashierSyncIndicatorState(params: {
+  isOnline: boolean;
+  circuitOpen: boolean;
+  isActivelySyncing: boolean;
+}): PosCashierSyncIndicatorState {
+  const { isOnline, circuitOpen, isActivelySyncing } = params;
+
+  if (!isOnline || circuitOpen) {
+    return {
+      variant: 'LOCAL',
+      label: 'Modo local',
+      title: 'Trabajando en Caja Principal. Todas tus ventas y cierres están seguros.',
+      dotClass: 'bg-amber-400',
+    };
+  }
+
+  if (isActivelySyncing) {
+    return {
+      variant: 'SYNCING',
+      label: 'Sincronizando',
+      title: 'Actualizando datos en segundo plano. Puedes seguir operando con normalidad.',
+      dotClass: 'bg-blue-500 animate-pulse',
+    };
+  }
+
+  return {
+    variant: 'ONLINE',
+    label: 'En línea',
+    title: 'Conectado y operando con normalidad.',
+    dotClass: 'bg-emerald-500',
+  };
+}
+
 export type PosSyncBadgeVariant =
   | 'SYNCING'
   | 'QUARANTINE'

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Cpu, Network, Plus, RefreshCw, RotateCcw, Settings, Store, Unlink, X } from 'lucide-react';
+import { Check, Copy, Cpu, Network, Plus, RefreshCw, RotateCcw, Settings, ShieldCheck, Store, Unlink, X } from 'lucide-react';
 import {
   getPresetForGiro,
   normalizePoliticaAnulacion,
@@ -32,14 +32,22 @@ interface PosTerminalSettingsModalProps {
   config: ElianaPosConfig;
   onSave: (next: ElianaPosConfig) => void;
   onClose: () => void;
+  canAccessSupportDiagnostics?: boolean;
+  onOpenSyncInspector?: () => void;
+  pendingSyncCount?: number;
+  quarantinedCount?: number;
 }
 
 export default function PosTerminalSettingsModal({
   config,
   onSave,
   onClose,
+  canAccessSupportDiagnostics = false,
+  onOpenSyncInspector,
+  pendingSyncCount = 0,
+  quarantinedCount = 0,
 }: PosTerminalSettingsModalProps) {
-  const [tab, setTab] = useState<'NEGOCIO' | 'RED_LAN' | 'HARDWARE'>(() =>
+  const [tab, setTab] = useState<'NEGOCIO' | 'RED_LAN' | 'HARDWARE' | 'SOPORTE'>(() =>
     config.rolTerminal === 'COMANDERO' ? 'RED_LAN' : 'NEGOCIO'
   );
   const [draft, setDraft] = useState<ElianaPosConfig>(() => {
@@ -245,13 +253,16 @@ export default function PosTerminalSettingsModal({
 
         {/* Pestañas internas */}
         <div className="px-6 py-2.5 bg-zinc-50 border-b border-zinc-200 shrink-0">
-          <div className="flex gap-2 max-w-4xl">
+          <div className="flex gap-2 max-w-5xl flex-wrap">
             {[
               ...(draft.rolTerminal === 'COMANDERO'
                 ? []
                 : [{ id: 'NEGOCIO' as const, label: '1. Giro e Identidad', icon: Store }]),
               { id: 'RED_LAN' as const, label: '2. Esta Terminal y Red', icon: Network },
               { id: 'HARDWARE' as const, label: '3. Impresoras, Cajones y Gramera', icon: Cpu },
+              ...(canAccessSupportDiagnostics
+                ? [{ id: 'SOPORTE' as const, label: '4. Soporte y Diagnóstico', icon: ShieldCheck }]
+                : []),
             ].map((t) => {
               const Icon = t.icon;
               const active = tab === t.id;
@@ -638,62 +649,6 @@ export default function PosTerminalSettingsModal({
 
               {lanTestStatus && <div className="text-xs font-semibold text-blue-700">{lanTestStatus}</div>}
 
-              {isTauriDesktop() && (
-                <div className="p-3.5 border border-zinc-200 bg-zinc-50 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div>
-                      <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                        BASE DE DATOS LOCAL SQLITE (WAL) Y RESPALDOS SIN INTERNET
-                      </div>
-                      <div className="text-[11px] text-zinc-700 mt-0.5">
-                        {localDbInfo
-                          ? `${localDbInfo.totalOrdenesLocales} órdenes guardadas en equipo · Cola Outbox: ${localDbInfo.pendingOutboxCount} · ${(localDbInfo.sizeBytes / 1024).toFixed(0)} KB`
-                          : 'Motor local SQLite activo para operación 100% autónoma sin internet.'}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={exportingBackup}
-                        onClick={async () => {
-                          setExportingBackup(true);
-                          setBackupStatusMsg('');
-                          const res = await exportLocalBackupNow();
-                          setExportingBackup(false);
-                          if (res.ok) {
-                            setBackupStatusMsg(
-                              `Copia local exportada (${res.data.ordenesExportadas} órdenes) en ${res.data.backupDir}`
-                            );
-                          } else {
-                            setBackupStatusMsg(res.error);
-                          }
-                        }}
-                        className="px-3 py-1.5 bg-zinc-900 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                      >
-                        {exportingBackup ? 'Exportando...' : 'Exportar Copia Local (.DB + Excel CSV)'}
-                      </button>
-                      {backupStatusMsg && backupStatusMsg.includes('en ') && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const dir = backupStatusMsg.split('en ').pop() || '';
-                            if (dir) void openLocalFolder(dir);
-                          }}
-                          className="px-2.5 py-1.5 border border-zinc-300 bg-white text-[11px] font-semibold text-zinc-800 cursor-pointer"
-                        >
-                          Abrir Carpeta
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  {backupStatusMsg && (
-                    <div className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5">
-                      {backupStatusMsg}
-                    </div>
-                  )}
-                </div>
-              )}
-
               <div className="pt-2 border-t border-zinc-200 flex items-center justify-between">
                 <span className="text-[11px] text-zinc-500">
                   ¿Necesitas cambiar este computador a otro rol o caja?
@@ -804,6 +759,108 @@ export default function PosTerminalSettingsModal({
                     </div>
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {canAccessSupportDiagnostics && tab === 'SOPORTE' && (
+            <div className="space-y-4">
+              <div className="p-4 border border-zinc-200 bg-zinc-50 space-y-3">
+                <div className="flex items-start justify-between gap-3 flex-wrap">
+                  <div>
+                    <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                      ESTADO DE BASE LOCAL Y COLA DE SINCRONIZACIÓN
+                    </div>
+                    <div className="text-sm font-bold text-zinc-950 mt-0.5">
+                      eliana_pos_local.db (SQLite WAL)
+                    </div>
+                    <div className="text-[11px] text-zinc-700 mt-1">
+                      {localDbInfo
+                        ? `${localDbInfo.totalOrdenesLocales} órdenes guardadas en equipo · Cola Outbox: ${localDbInfo.pendingOutboxCount} · ${(localDbInfo.sizeBytes / 1024).toFixed(0)} KB`
+                        : isTauriDesktop()
+                          ? 'Motor local SQLite activo para operación 100% autónoma.'
+                          : 'Modo navegador web (sin archivo SQLite nativo en este entorno).'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 text-[11px] font-mono">
+                    <span className="px-2.5 py-1 border border-zinc-300 bg-white text-zinc-800 font-semibold">
+                      Pendientes: {pendingSyncCount}
+                    </span>
+                    <span
+                      className={`px-2.5 py-1 border font-semibold ${
+                        quarantinedCount > 0
+                          ? 'border-amber-300 bg-amber-50 text-amber-900'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      }`}
+                    >
+                      En revisión: {quarantinedCount}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-zinc-200">
+                  {isTauriDesktop() && (
+                    <button
+                      type="button"
+                      disabled={exportingBackup}
+                      onClick={async () => {
+                        setExportingBackup(true);
+                        setBackupStatusMsg('');
+                        const res = await exportLocalBackupNow();
+                        setExportingBackup(false);
+                        if (res.ok) {
+                          setBackupStatusMsg(
+                            `Copia local exportada (${res.data.ordenesExportadas} órdenes) en ${res.data.backupDir}`
+                          );
+                        } else {
+                          setBackupStatusMsg(res.error);
+                        }
+                      }}
+                      className="px-3.5 py-2 bg-zinc-900 hover:bg-zinc-800 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {exportingBackup ? 'Exportando...' : 'Exportar Respaldo Local (.DB / .CSV)'}
+                    </button>
+                  )}
+                  {backupStatusMsg && backupStatusMsg.includes('en ') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const dir = backupStatusMsg.split('en ').pop() || '';
+                        if (dir) void openLocalFolder(dir);
+                      }}
+                      className="px-3 py-2 border border-zinc-300 bg-white text-[11px] font-semibold text-zinc-800 cursor-pointer"
+                    >
+                      Abrir Carpeta
+                    </button>
+                  )}
+                </div>
+
+                {backupStatusMsg && (
+                  <div className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5">
+                    {backupStatusMsg}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 border border-zinc-200 bg-white flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <div className="font-bold text-xs text-zinc-950">
+                    Inspector Avanzado de Sincronización
+                  </div>
+                  <p className="text-[11px] text-zinc-600 mt-0.5">
+                    Herramienta exclusiva de soporte para auditar el circuito cloud, cola local, reintentos y registros en revisión. Atajo rápido: <span className="font-mono font-semibold">Ctrl + Shift + Alt + D</span>.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenSyncInspector?.();
+                  }}
+                  className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                >
+                  Abrir Inspector Avanzado de Sincronización
+                </button>
               </div>
             </div>
           )}

@@ -203,14 +203,14 @@ describe('WP-SYNC-02 — Contratos estáticos de UI y ausencia de imports next/*
     expect(src).not.toMatch(/from\s+['"]next\//);
   });
 
-  it('PosAppShell integra badge de 5 estados y abre PosSyncInspectorDrawer al hacer clic', () => {
+  it('PosAppShell usa indicador sereno de 3 estados y restringe PosSyncInspectorDrawer a Admin / atajo Ctrl+Shift+Alt+D', () => {
     const src = readFileSync(resolve(ROOT, 'components/pos/PosAppShell.tsx'), 'utf8');
-    expect(src).toContain('resolvePosSyncBadgeState');
-    expect(src).toContain('setShowSyncInspector(true)');
+    expect(src).toContain('resolveCashierSyncIndicatorState');
     expect(src).toContain('<PosSyncInspectorDrawer');
-    expect(src).toContain("badge.variant === 'SYNCING'");
-    expect(src).toContain("badge.variant === 'QUARANTINE'");
-    expect(src).toContain("badge.variant === 'ERROR_SYNC'");
-    expect(src).toContain("badge.variant === 'OFFLINE_LAN'");
+    expect(src).toContain('canAccessSupportDiagnostics');
+    expect(src).toContain("e.code === 'KeyD'");
+    expect(src).toContain('e.ctrlKey && e.shiftKey && e.altKey');
+    expect(src).toContain("indicator.variant === 'SYNCING'");
+    expect(src).toContain("indicator.variant === 'LOCAL'");
   });
 });

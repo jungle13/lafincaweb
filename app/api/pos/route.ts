@@ -974,6 +974,19 @@ function isFinalizedOrderState(estado: unknown): boolean {
   return st === 'FACTURADA' || st === 'ANULADA' || st === 'DEVUELTA' || st === 'CERRADA';
 }
 
+function isEmptyActiveItemsError(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    msg.includes('no tiene artículos activos para facturar') ||
+    msg.includes('no tiene articulos activos para facturar')
+  );
+}
+
+function isPostgresBusinessValidationError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').trim().toUpperCase();
+  return code === 'P0001' || isEmptyActiveItemsError(err);
+}
+
 async function resolveOrCreateContingencyCreditClient(
   sb: typeof supabase,
   input: {
@@ -2636,7 +2649,7 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_facturar_orden', {
+      const rpcFacturarArgs = {
         p_payload: {
           ...body,
           cliente_id: canonicalClienteId,
@@ -2652,8 +2665,193 @@ export async function POST(request: NextRequest) {
           cajero_nombre: cajeroNombre,
         },
         p_cliente_id: canonicalClienteId,
-      });
-      if (rpcErr) throw rpcErr;
+      };
+      let { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_facturar_orden', rpcFacturarArgs);
+      if (rpcErr) {
+        const emptyOrderErr = isEmptyActiveItemsError(rpcErr);
+        if (fromOutboxBatchGlobal && emptyOrderErr) {
+          // 1. Re-consultar pos_ordenes por orden_id, idempotency_key o consecutivo_offline
+          const targetOrdenId = typeof body.orden_id === 'string' && body.orden_id.trim() ? body.orden_id.trim() : null;
+          const idempKey = typeof body.idempotency_key === 'string' && body.idempotency_key.trim() ? body.idempotency_key.trim() : null;
+          const consecOffline =
+            typeof body.consecutivo_offline === 'string' && body.consecutivo_offline.trim()
+              ? body.consecutivo_offline.trim()
+              : null;
+
+          let ordRow: any = null;
+          if (targetOrdenId) {
+            const { data } = await supabase
+              .from('pos_ordenes')
+              .select('*')
+              .eq('id', targetOrdenId)
+              .maybeSingle();
+            ordRow = data || null;
+          }
+          if (!ordRow && idempKey) {
+            const { data } = await supabase
+              .from('pos_ordenes')
+              .select('*')
+              .eq('idempotency_key', idempKey)
+              .maybeSingle();
+            ordRow = data || null;
+          }
+          if (!ordRow && consecOffline) {
+            const { data } = await supabase
+              .from('pos_ordenes')
+              .select('*')
+              .ilike('observaciones', `%[REF-OFFLINE: ${consecOffline}]%`)
+              .limit(1)
+              .maybeSingle();
+            ordRow = data || null;
+          }
+
+          if (ordRow && isFinalizedOrderState(ordRow.estado)) {
+            return NextResponse.json({
+              success: true,
+              idempotent: true,
+              alreadySynced: true,
+              alreadyInvoiced: true,
+              orden: ordRow,
+            });
+          }
+
+          // 2. Si la orden existe abierta y tiene 0 ítems activos, intentar reconstruir desde pagos_detalle[].items_pagados o body.items
+          if (ordRow?.id) {
+            const { data: activeItemsRows } = await supabase
+              .from('pos_orden_items')
+              .select('id')
+              .eq('orden_id', ordRow.id)
+              .neq('estado_comanda', 'ANULADO');
+            const activeCount = Array.isArray(activeItemsRows) ? activeItemsRows.length : 0;
+
+            if (activeCount === 0) {
+              const rawPaidItems: any[] = [];
+              if (Array.isArray(body.pagos_detalle)) {
+                for (const pago of body.pagos_detalle) {
+                  if (Array.isArray(pago?.items_pagados)) {
+                    rawPaidItems.push(...pago.items_pagados);
+                  }
+                }
+              }
+              if (rawPaidItems.length === 0 && Array.isArray(body.items)) {
+                rawPaidItems.push(...body.items);
+              }
+
+              const validPaidItems = rawPaidItems.filter((it) => {
+                const qty = Number(it?.cantidad ?? it?.qty ?? 0);
+                const sub = Number(it?.subtotal ?? it?.total ?? NaN);
+                return Number.isFinite(qty) && qty > 0 && Number.isFinite(sub) && sub >= 0;
+              });
+
+              if (validPaidItems.length > 0) {
+                const nombresToLookup = Array.from(
+                  new Set(
+                    validPaidItems
+                      .filter((it) => !it?.producto_id || !isValidUuidV4(String(it.producto_id)))
+                      .map((it) => String(it?.nombre_producto || it?.nombre || '').trim())
+                      .filter(Boolean)
+                  )
+                );
+                const prodByName = new Map<string, any>();
+                if (nombresToLookup.length > 0) {
+                  const { data: prodRows } = await supabase
+                    .from('productos_venta')
+                    .select('id, codigo, nombre, categoria, tarifa_impoconsumo')
+                    .in('nombre', nombresToLookup);
+                  for (const pr of prodRows || []) {
+                    prodByName.set(String(pr.nombre || '').trim().toLowerCase(), pr);
+                  }
+                }
+
+                const itemsToInsert: Record<string, unknown>[] = [];
+                for (const it of validPaidItems) {
+                  const cantidad = Math.max(0.01, Number(it?.cantidad ?? it?.qty ?? 1));
+                  const subtotal = Math.max(0, Math.round(Number(it?.subtotal ?? it?.total ?? 0)));
+                  const precioUnitario = Math.round(subtotal / cantidad);
+                  const nombreProd = String(it?.nombre_producto || it?.nombre || 'Producto').trim();
+                  const matchedProd = prodByName.get(nombreProd.toLowerCase()) || null;
+                  const rawProdId = typeof it?.producto_id === 'string' ? it.producto_id.trim() : '';
+                  const resolvedProdId = isValidUuidV4(rawProdId)
+                    ? rawProdId
+                    : matchedProd?.id || null;
+                  const rawItemId = typeof (it?.item_id || it?.id) === 'string' ? String(it.item_id || it.id).trim() : '';
+                  let itemIdToUse: string | null = null;
+                  if (rawItemId && isValidUuidV4(rawItemId)) {
+                    const { data: existingIt } = await supabase
+                      .from('pos_orden_items')
+                      .select('id')
+                      .eq('id', rawItemId)
+                      .maybeSingle();
+                    if (!existingIt) itemIdToUse = rawItemId;
+                  }
+                  const categoria = String(it?.categoria || matchedProd?.categoria || 'PLATOS').trim();
+                  const tarifa = Number(it?.tarifa_impuesto ?? matchedProd?.tarifa_impoconsumo ?? 8);
+                  const impuestoValor =
+                    tarifa > 0 ? Math.max(0, subtotal - Math.round(subtotal / (1 + tarifa / 100))) : 0;
+
+                  const row: Record<string, unknown> = {
+                    orden_id: ordRow.id,
+                    producto_id: resolvedProdId,
+                    codigo_producto: String(it?.codigo_producto || matchedProd?.codigo || '000'),
+                    nombre_producto: nombreProd,
+                    categoria,
+                    estacion_comanda: inferEstacionComanda(categoria, nombreProd),
+                    cantidad,
+                    unidad: String(it?.unidad || 'Und'),
+                    precio_unitario: precioUnitario,
+                    subtotal,
+                    tarifa_impuesto: tarifa,
+                    impuesto_valor: impuestoValor,
+                    notas_comanda: it?.notas_comanda ? String(it.notas_comanda) : null,
+                    estado_comanda: 'COMANDADO',
+                  };
+                  if (itemIdToUse) row.id = itemIdToUse;
+                  itemsToInsert.push(row);
+                }
+
+                if (itemsToInsert.length > 0) {
+                  const { error: insErr } = await supabase
+                    .from('pos_orden_items')
+                    .insert(itemsToInsert);
+                  if (!insErr) {
+                    await recalcularTotalesOrden(String(ordRow.id));
+                    const retryRes = await supabase.rpc('rpc_facturar_orden', rpcFacturarArgs);
+                    if (!retryRes.error) {
+                      rpcRes = retryRes.data;
+                      rpcErr = null;
+                    } else {
+                      rpcErr = retryRes.error;
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // 3. Si no hay ítems ni en BD ni en el payload, o el reintento volvió a fallar
+          if (rpcErr) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'ORDER_EMPTY_NO_ACTIVE_ITEMS',
+                error: rpcErr?.message || 'La orden no tiene artículos activos para facturar.',
+              },
+              { status: 422 }
+            );
+          }
+        } else if (isPostgresBusinessValidationError(rpcErr)) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: emptyOrderErr ? 'ORDER_EMPTY_NO_ACTIVE_ITEMS' : 'BUSINESS_VALIDATION_ERROR',
+              error: rpcErr?.message || 'Validación de negocio rechazada.',
+            },
+            { status: 422 }
+          );
+        } else {
+          throw rpcErr;
+        }
+      }
 
       if (body.orden_id) {
         const consecutivoOffline =
@@ -5857,6 +6055,18 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ success: false, error: 'Acción POS no reconocida' }, { status: 400 });
   } catch (err: any) {
+    if (isPostgresBusinessValidationError(err)) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: isEmptyActiveItemsError(err)
+            ? 'ORDER_EMPTY_NO_ACTIVE_ITEMS'
+            : 'BUSINESS_VALIDATION_ERROR',
+          error: err?.message || 'Validación de negocio rechazada.',
+        },
+        { status: 422 }
+      );
+    }
     logger.error('post_pos_failed', err);
     return NextResponse.json(
       { success: false, error: err?.message || 'Error procesando operación POS' },
