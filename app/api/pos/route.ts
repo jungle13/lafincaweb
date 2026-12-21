@@ -34,6 +34,11 @@ import {
   registrarMermaPorCancelacionComandada,
 } from '@/services/kardexService';
 import { buildPosReturnRpcPayload } from '@/lib/posReturnsEngine';
+import {
+  isValidUuidV4,
+  normalizePhoneDigits,
+  validatePosClienteInput,
+} from '@/lib/posClientesUtils';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -407,7 +412,10 @@ export async function GET(request: Request) {
         supabase.from('pos_cargos').select('*').order('orden', { ascending: true }).order('nombre', { ascending: true }),
         supabase.from('pos_categorias').select('id, nombre, es_inventariable, requiere_comanda, orden').eq('activa', true).order('orden', { ascending: true }),
         supabase.from('pos_zonas').select('id, nombre, orden').eq('activa', true).order('orden', { ascending: true }),
-        supabase.from('pos_clientes').select('id, nombre, telefono, direccion, barrio').eq('activo', true).order('nombre', { ascending: true }),
+        supabase
+          .from('pos_clientes')
+          .select('id, nombre, telefono, telefono_normalizado, direccion, barrio, notas, activo, etiqueta, total_pedidos, total_comprado, ultima_compra_at, updated_at')
+          .order('nombre', { ascending: true }),
         supabase.from('pos_producto_grupos').select('*').order('orden', { ascending: true }),
         supabase.from('pos_producto_grupo_opciones').select('*').order('orden', { ascending: true }),
       ]);
@@ -4752,6 +4760,10 @@ export async function POST(request: NextRequest) {
           const val = typeof opObj[f] === 'string' ? opObj[f].trim() : '';
           if (val) keys.push(`sesion:${val}`);
         }
+        for (const f of ['cliente_id', 'temp_cliente_id']) {
+          const val = typeof opObj[f] === 'string' ? opObj[f].trim() : '';
+          if (val) keys.push(`cliente:${val}`);
+        }
         return keys;
       };
 
@@ -4763,7 +4775,7 @@ export async function POST(request: NextRequest) {
           __from_outbox_batch: true,
         };
 
-        // Remapear IDs de órdenes y sesiones usando idMap acumulado en el lote
+        // Remapear IDs de órdenes, sesiones y clientes usando idMap acumulado en el lote
         for (const field of [
           'orden_id',
           'temp_orden_id',
@@ -4771,6 +4783,8 @@ export async function POST(request: NextRequest) {
           'orden_destino_id',
           'sesion_caja_id',
           'sesion_id',
+          'cliente_id',
+          'temp_cliente_id',
         ]) {
           const val = resolvedOp[field];
           if (typeof val === 'string' && idMap[val]) {
@@ -4783,6 +4797,9 @@ export async function POST(request: NextRequest) {
         if (typeof rawOp.temp_sesion_id === 'string' && idMap[rawOp.temp_sesion_id]) {
           resolvedOp.sesion_id = idMap[rawOp.temp_sesion_id];
           resolvedOp.sesion_caja_id = idMap[rawOp.temp_sesion_id];
+        }
+        if (typeof rawOp.temp_cliente_id === 'string' && idMap[rawOp.temp_cliente_id]) {
+          resolvedOp.cliente_id = idMap[rawOp.temp_cliente_id];
         }
 
         // Freno de dependencia por entidad: omitir si una operación previa de la misma orden/sesión falló en este lote
@@ -4828,6 +4845,18 @@ export async function POST(request: NextRequest) {
                 idMap[rawOp.sesion_id] = newSesId;
               }
             }
+            if (subData?.cliente?.id) {
+              const newCliId = String(subData.cliente.id);
+              if (typeof rawOp.temp_cliente_id === 'string' && rawOp.temp_cliente_id) {
+                idMap[rawOp.temp_cliente_id] = newCliId;
+              }
+              if (typeof rawOp.id === 'string' && rawOp.id) {
+                idMap[rawOp.id] = newCliId;
+              }
+              if (typeof rawOp.cliente_id === 'string' && rawOp.cliente_id) {
+                idMap[rawOp.cliente_id] = newCliId;
+              }
+            }
           } else {
             for (const k of entityKeys) blockedEntities.add(k);
             failedOps.push({
@@ -4849,6 +4878,336 @@ export async function POST(request: NextRequest) {
         skippedOps,
         idMap,
       });
+    }
+
+    // 23. Gestión de Clientes POS (CREAR_CLIENTE_POS / ACTUALIZAR_CLIENTE_POS / ELIMINAR_CLIENTE_POS)
+    if (
+      action === 'CREAR_CLIENTE_POS' ||
+      action === 'ACTUALIZAR_CLIENTE_POS' ||
+      action === 'ELIMINAR_CLIENTE_POS'
+    ) {
+      const fromOutboxBatch = Boolean(body.__from_outbox_batch);
+      const calcClientePortfolio = async (target: {
+        id: string;
+        nombre?: string | null;
+        telefono?: string | null;
+        telefono_normalizado?: string | null;
+      }): Promise<{ saldo: number; movCount: number; ordCount: number }> => {
+        const targetTelNorm = normalizePhoneDigits(
+          target.telefono_normalizado || target.telefono
+        );
+        const targetNameNorm = String(target.nombre || '').trim().toLowerCase();
+
+        const [{ data: movsById }, { data: allMovsFallback }, { count: ordCount }] =
+          await Promise.all([
+            supabase
+              .from('pos_creditos_movimientos')
+              .select('id, tipo, monto, cliente_id, cliente_nombre, cliente_telefono')
+              .eq('cliente_id', target.id),
+            supabase
+              .from('pos_creditos_movimientos')
+              .select('id, tipo, monto, cliente_id, cliente_nombre, cliente_telefono')
+              .is('cliente_id', null),
+            supabase
+              .from('pos_ordenes')
+              .select('id', { count: 'exact', head: true })
+              .eq('cliente_id', target.id),
+          ]);
+
+        const matchedMovs: any[] = [...(movsById || [])];
+        for (const m of allMovsFallback || []) {
+          const mTel = normalizePhoneDigits(m.cliente_telefono);
+          const mNom = String(m.cliente_nombre || '').trim().toLowerCase();
+          if (
+            (targetTelNorm.length >= 7 && mTel === targetTelNorm) ||
+            (targetNameNorm.length >= 2 && mNom === targetNameNorm)
+          ) {
+            matchedMovs.push(m);
+          }
+        }
+
+        let saldo = 0;
+        for (const m of matchedMovs) {
+          const absMonto = Math.abs(Number(m.monto || 0));
+          if (m.tipo === 'CARGO_CREDITO' || m.tipo === 'REVERSO_ABONO') saldo += absMonto;
+          else if (m.tipo === 'ABONO') saldo -= absMonto;
+        }
+        return {
+          saldo: Math.max(0, Math.round(saldo)),
+          movCount: matchedMovs.length,
+          ordCount: Number(ordCount || 0),
+        };
+      };
+
+      const CLIENTE_SELECT_COLS =
+        'id, nombre, telefono, telefono_normalizado, direccion, barrio, notas, activo, etiqueta, total_pedidos, total_comprado, ultima_compra_at, updated_at';
+
+      if (action === 'CREAR_CLIENTE_POS') {
+        const val = validatePosClienteInput({
+          nombre: body.nombre,
+          telefono: body.telefono,
+          direccion: body.direccion,
+          notas: body.notas,
+        });
+        if (!val.valid) {
+          return NextResponse.json(
+            { success: false, code: 'VALIDATION_ERROR', error: val.error },
+            { status: 400 }
+          );
+        }
+
+        const requestedIdRaw = String(body.id || body.cliente_id || body.temp_cliente_id || '').trim();
+        const canonicalId = isValidUuidV4(requestedIdRaw) ? requestedIdRaw.toLowerCase() : null;
+
+        // 1) Idempotencia por UUID v4 offline
+        if (canonicalId) {
+          const { data: existingById } = await supabase
+            .from('pos_clientes')
+            .select(CLIENTE_SELECT_COLS)
+            .eq('id', canonicalId)
+            .maybeSingle();
+          if (existingById) {
+            return NextResponse.json({
+              success: true,
+              idempotent: true,
+              cliente: existingById,
+            });
+          }
+        }
+
+        // 2) Unicidad por telefono_normalizado
+        const { data: existingByPhone } = await supabase
+          .from('pos_clientes')
+          .select(CLIENTE_SELECT_COLS)
+          .eq('telefono_normalizado', val.telefono_normalizado)
+          .maybeSingle();
+        if (existingByPhone) {
+          if (fromOutboxBatch) {
+            return NextResponse.json({
+              success: true,
+              reconciled: true,
+              code: 'DUPLICATE_PHONE',
+              cliente: existingByPhone,
+            });
+          }
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'DUPLICATE_PHONE',
+              existingClienteNombre: existingByPhone.nombre,
+              existingClienteId: existingByPhone.id,
+              error: `El teléfono ${val.telefono} ya está registrado para "${existingByPhone.nombre}".`,
+            },
+            { status: 409 }
+          );
+        }
+
+        const insertPayload: Record<string, unknown> = {
+          ...(canonicalId ? { id: canonicalId } : {}),
+          nombre: val.nombre,
+          telefono: val.telefono,
+          telefono_normalizado: val.telefono_normalizado,
+          direccion: val.direccion,
+          barrio: String(body.barrio || '').trim(),
+          notas: val.notas,
+          etiqueta: String(body.etiqueta || 'POS').trim() || 'POS',
+          activo: true,
+        };
+
+        const { data: created, error: insErr } = await supabase
+          .from('pos_clientes')
+          .insert(insertPayload)
+          .select(CLIENTE_SELECT_COLS)
+          .single();
+
+        if (insErr) {
+          // Carrera concurrente por constraint 23505 en telefono_normalizado
+          if ((insErr as any)?.code === '23505') {
+            const { data: dupRow } = await supabase
+              .from('pos_clientes')
+              .select(CLIENTE_SELECT_COLS)
+              .eq('telefono_normalizado', val.telefono_normalizado)
+              .maybeSingle();
+            if (fromOutboxBatch && dupRow) {
+              return NextResponse.json({
+                success: true,
+                reconciled: true,
+                code: 'DUPLICATE_PHONE',
+                cliente: dupRow,
+              });
+            }
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'DUPLICATE_PHONE',
+                existingClienteNombre: dupRow?.nombre || null,
+                error: dupRow?.nombre
+                  ? `El teléfono ${val.telefono} ya está registrado para "${dupRow.nombre}".`
+                  : 'Ya existe un cliente registrado con ese teléfono.',
+              },
+              { status: 409 }
+            );
+          }
+          throw insErr;
+        }
+
+        return NextResponse.json({ success: true, cliente: created });
+      }
+
+      if (action === 'ACTUALIZAR_CLIENTE_POS') {
+        const targetId = String(body.id || body.cliente_id || '').trim();
+        if (!targetId) {
+          return NextResponse.json(
+            { success: false, error: 'Falta id del cliente.' },
+            { status: 400 }
+          );
+        }
+
+        const { data: currentCli } = await supabase
+          .from('pos_clientes')
+          .select(CLIENTE_SELECT_COLS)
+          .eq('id', targetId)
+          .maybeSingle();
+        if (!currentCli) {
+          return NextResponse.json(
+            { success: false, error: 'Cliente no encontrado.' },
+            { status: 404 }
+          );
+        }
+
+        const val = validatePosClienteInput({
+          nombre: body.nombre ?? currentCli.nombre,
+          telefono: body.telefono ?? currentCli.telefono,
+          direccion: body.direccion ?? currentCli.direccion,
+          notas: body.notas ?? currentCli.notas,
+        });
+        if (!val.valid) {
+          return NextResponse.json(
+            { success: false, code: 'VALIDATION_ERROR', error: val.error },
+            { status: 400 }
+          );
+        }
+
+        // Verificar duplicado de teléfono contra otro cliente
+        const { data: dupOther } = await supabase
+          .from('pos_clientes')
+          .select('id, nombre')
+          .eq('telefono_normalizado', val.telefono_normalizado)
+          .neq('id', targetId)
+          .maybeSingle();
+        if (dupOther) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'DUPLICATE_PHONE',
+              existingClienteNombre: dupOther.nombre,
+              existingClienteId: dupOther.id,
+              error: `El teléfono ${val.telefono} ya está registrado para "${dupOther.nombre}".`,
+            },
+            { status: 409 }
+          );
+        }
+
+        const nextActivo = body.activo !== undefined ? Boolean(body.activo) : currentCli.activo !== false;
+        if (!nextActivo && currentCli.activo !== false) {
+          const portfolio = await calcClientePortfolio(currentCli);
+          if (portfolio.saldo > 0) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'PENDING_CREDIT_BALANCE',
+                saldo: portfolio.saldo,
+                error: 'No se puede eliminar ni desactivar un cliente con saldo pendiente en cartera',
+              },
+              { status: 409 }
+            );
+          }
+        }
+
+        const { data: updated, error: updErr } = await supabase
+          .from('pos_clientes')
+          .update({
+            nombre: val.nombre,
+            telefono: val.telefono,
+            telefono_normalizado: val.telefono_normalizado,
+            direccion: val.direccion,
+            barrio: body.barrio !== undefined ? String(body.barrio || '').trim() : currentCli.barrio,
+            notas: val.notas,
+            activo: nextActivo,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', targetId)
+          .select(CLIENTE_SELECT_COLS)
+          .single();
+        if (updErr) throw updErr;
+
+        return NextResponse.json({ success: true, cliente: updated });
+      }
+
+      if (action === 'ELIMINAR_CLIENTE_POS') {
+        const targetId = String(body.id || body.cliente_id || '').trim();
+        if (!targetId) {
+          return NextResponse.json(
+            { success: false, error: 'Falta id del cliente.' },
+            { status: 400 }
+          );
+        }
+
+        const { data: currentCli } = await supabase
+          .from('pos_clientes')
+          .select(CLIENTE_SELECT_COLS)
+          .eq('id', targetId)
+          .maybeSingle();
+        if (!currentCli) {
+          return NextResponse.json({
+            success: true,
+            deleted: false,
+            softDeleted: false,
+            idempotent: true,
+          });
+        }
+
+        const portfolio = await calcClientePortfolio(currentCli);
+        if (portfolio.saldo > 0) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'PENDING_CREDIT_BALANCE',
+              saldo: portfolio.saldo,
+              error: 'No se puede eliminar ni desactivar un cliente con saldo pendiente en cartera',
+            },
+            { status: 409 }
+          );
+        }
+
+        if (portfolio.movCount > 0 || portfolio.ordCount > 0) {
+          const { data: softDel, error: sdErr } = await supabase
+            .from('pos_clientes')
+            .update({ activo: false, updated_at: new Date().toISOString() })
+            .eq('id', targetId)
+            .select(CLIENTE_SELECT_COLS)
+            .single();
+          if (sdErr) throw sdErr;
+          return NextResponse.json({
+            success: true,
+            deleted: false,
+            softDeleted: true,
+            cliente: softDel,
+          });
+        }
+
+        const { error: delErr } = await supabase
+          .from('pos_clientes')
+          .delete()
+          .eq('id', targetId);
+        if (delErr) throw delErr;
+        return NextResponse.json({
+          success: true,
+          deleted: true,
+          softDeleted: false,
+          clienteId: targetId,
+        });
+      }
     }
 
     return NextResponse.json({ success: false, error: 'Acción POS no reconocida' }, { status: 400 });

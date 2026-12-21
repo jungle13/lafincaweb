@@ -118,6 +118,23 @@ impl LocalPosDb {
                 key TEXT PRIMARY KEY,
                 last_val INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS local_clientes (
+                id TEXT PRIMARY KEY,
+                nombre TEXT NOT NULL,
+                telefono TEXT DEFAULT '',
+                telefono_normalizado TEXT,
+                direccion TEXT DEFAULT '',
+                barrio TEXT DEFAULT '',
+                notas TEXT DEFAULT '',
+                activo INTEGER DEFAULT 1,
+                total_pedidos INTEGER DEFAULT 0,
+                total_comprado REAL DEFAULT 0,
+                ultima_compra_at TEXT,
+                payload_json TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_local_clientes_tel_norm ON local_clientes (telefono_normalizado);
             "#,
         )
         .map_err(|e| format!("Error inicializando esquema SQLite local: {}", e))?;
@@ -230,9 +247,104 @@ impl LocalPosDb {
                     }
                 }
             }
+
+            if let Some(clientes) = root.get("clientes").and_then(|v| v.as_array()) {
+                let mut seen_ids: Vec<String> = Vec::with_capacity(clientes.len());
+                if let Ok(mut stmt) = tx.prepare(
+                    "INSERT INTO local_clientes (
+                        id, nombre, telefono, telefono_normalizado, direccion, barrio,
+                        notas, activo, total_pedidos, total_comprado, ultima_compra_at,
+                        payload_json, updated_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                     ON CONFLICT(id) DO UPDATE SET
+                        nombre = excluded.nombre,
+                        telefono = excluded.telefono,
+                        telefono_normalizado = excluded.telefono_normalizado,
+                        direccion = excluded.direccion,
+                        barrio = excluded.barrio,
+                        notas = excluded.notas,
+                        activo = excluded.activo,
+                        total_pedidos = excluded.total_pedidos,
+                        total_comprado = excluded.total_comprado,
+                        ultima_compra_at = excluded.ultima_compra_at,
+                        payload_json = excluded.payload_json,
+                        updated_at_ms = excluded.updated_at_ms",
+                ) {
+                    for c in clientes {
+                        let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        if id.is_empty() {
+                            continue;
+                        }
+                        seen_ids.push(id.to_string());
+                        let nombre = c.get("nombre").and_then(|v| v.as_str()).unwrap_or("");
+                        let telefono = c.get("telefono").and_then(|v| v.as_str()).unwrap_or("");
+                        let tel_norm: String = telefono.chars().filter(|ch| ch.is_ascii_digit()).collect();
+                        let tel_norm_opt = c
+                            .get("telefono_normalizado")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| if !tel_norm.is_empty() { Some(tel_norm) } else { None });
+                        let direccion = c.get("direccion").and_then(|v| v.as_str()).unwrap_or("");
+                        let barrio = c.get("barrio").and_then(|v| v.as_str()).unwrap_or("");
+                        let notas = c.get("notas").and_then(|v| v.as_str()).unwrap_or("");
+                        let activo: i64 = if c.get("activo").and_then(|v| v.as_bool()).unwrap_or(true) {
+                            1
+                        } else {
+                            0
+                        };
+                        let total_pedidos = c.get("total_pedidos").and_then(|v| v.as_i64()).unwrap_or(0);
+                        let total_comprado = c.get("total_comprado").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let ultima_compra_at = c.get("ultima_compra_at").and_then(|v| v.as_str());
+                        let _ = stmt.execute(params![
+                            id,
+                            nombre,
+                            telefono,
+                            tel_norm_opt,
+                            direccion,
+                            barrio,
+                            notas,
+                            activo,
+                            total_pedidos,
+                            total_comprado,
+                            ultima_compra_at,
+                            c.to_string(),
+                            ts
+                        ]);
+                    }
+                }
+                if !seen_ids.is_empty() {
+                    let placeholders: Vec<String> = (1..=seen_ids.len()).map(|i| format!("?{}", i)).collect();
+                    let sql = format!("DELETE FROM local_clientes WHERE id NOT IN ({})", placeholders.join(","));
+                    let param_refs: Vec<&dyn rusqlite::ToSql> = seen_ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+                    let _ = tx.execute(&sql, param_refs.as_slice());
+                } else {
+                    let _ = tx.execute("DELETE FROM local_clientes", []);
+                }
+            }
         }
 
         let _ = tx.commit();
+    }
+
+    #[allow(dead_code)]
+    pub fn list_local_clientes(&self) -> Vec<serde_json::Value> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT payload_json FROM local_clientes ORDER BY LOWER(nombre) ASC",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0));
+        match rows {
+            Ok(iter) => iter
+                .flatten()
+                .filter_map(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     pub fn next_persistent_seq(&self, counter_key: &str) -> u64 {

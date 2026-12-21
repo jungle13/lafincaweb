@@ -163,6 +163,7 @@ export interface PosOrden {
   canal_venta: 'SALON_MESA' | 'DOMICILIO' | 'MOSTRADOR_LLEVAR';
   mesa_numero: number | null;
   mesas_unidas?: number[] | null;
+  cliente_id?: string | null;
   cliente_nombre: string | null;
   cliente_telefono: string | null;
   cliente_direccion: string | null;
@@ -268,15 +269,17 @@ export interface PosZona {
 export interface PosCliente {
   id: string;
   nombre: string;
-  telefono?: string;
+  telefono: string;
   telefono_normalizado?: string | null;
   direccion?: string;
   barrio?: string;
   notas?: string;
+  activo?: boolean;
   etiqueta?: string;
   total_pedidos?: number;
   total_comprado?: number;
   ultima_compra_at?: string | null;
+  updated_at?: string | null;
 }
 
 export interface InventarioMovimiento {
@@ -338,6 +341,7 @@ export interface AbonoCreditoPago {
 export interface CreditoMovimiento {
   id: string;
   fecha: string;
+  cliente_id?: string | null;
   cliente_nombre: string;
   cliente_telefono: string | null;
   tipo: 'CARGO_CREDITO' | 'ABONO' | 'REVERSO_ABONO';
@@ -354,6 +358,7 @@ export interface CreditoMovimiento {
 }
 
 export interface ClienteCreditoResumen {
+  cliente_id?: string | null;
   cliente_nombre: string;
   cliente_telefono: string;
   total_cargos: number;

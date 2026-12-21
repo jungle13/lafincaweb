@@ -184,7 +184,7 @@ struct LanStore {
     local_db: Option<local_db::LocalPosDb>,
 }
 
-const DEFAULT_EMPTY_LAN_STATE: &str = r#"{"success":true,"mesas":[],"ordenes":[],"productos":[],"sesiones":[],"sesionesPorCaja":{},"salidasDiaCaja":0,"salidasPorCaja":{},"jornadaCerradaPorCaja":{},"eventosTurno":[],"creditosClientes":[],"devolucionesDia":[],"pendingOps":[],"idMap":{},"lanVersion":1}"#;
+const DEFAULT_EMPTY_LAN_STATE: &str = r#"{"success":true,"mesas":[],"ordenes":[],"productos":[],"clientes":[],"sesiones":[],"sesionesPorCaja":{},"salidasDiaCaja":0,"salidasPorCaja":{},"jornadaCerradaPorCaja":{},"eventosTurno":[],"creditosClientes":[],"devolucionesDia":[],"pendingOps":[],"idMap":{},"lanVersion":1}"#;
 
 static LAN_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -1181,6 +1181,453 @@ impl LanStore {
         None
     }
 
+    fn normalize_phone_digits(raw: &str) -> String {
+        raw.chars().filter(|c| c.is_ascii_digit()).collect()
+    }
+
+    fn cliente_saldo_on_root(
+        root: &serde_json::Value,
+        cliente_id: &str,
+        nombre: &str,
+        tel_norm: &str,
+    ) -> f64 {
+        let id_clean = cliente_id.trim();
+        let nom_clean = nombre.trim().to_lowercase();
+        let mut saldo = 0.0_f64;
+
+        if let Some(arr) = root.get("creditosClientes").and_then(|v| v.as_array()) {
+            for c in arr {
+                let c_id = c
+                    .get("cliente_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let c_nom = c
+                    .get("cliente_nombre")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                let c_tel = Self::normalize_phone_digits(
+                    c.get("cliente_telefono").and_then(|v| v.as_str()).unwrap_or(""),
+                );
+                let matched = (!id_clean.is_empty() && !c_id.is_empty() && c_id == id_clean)
+                    || (tel_norm.len() >= 7 && c_tel == tel_norm)
+                    || (!nom_clean.is_empty() && c_nom == nom_clean);
+                if matched {
+                    let s = c.get("saldo").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    if s > 0.0 {
+                        saldo += s;
+                    }
+                }
+            }
+        }
+        saldo
+    }
+
+    fn cliente_has_history_on_root(
+        root: &serde_json::Value,
+        cliente_id: &str,
+        nombre: &str,
+        tel_norm: &str,
+    ) -> bool {
+        let id_clean = cliente_id.trim();
+        let nom_clean = nombre.trim().to_lowercase();
+        if let Some(arr) = root.get("creditosClientes").and_then(|v| v.as_array()) {
+            for c in arr {
+                let c_id = c
+                    .get("cliente_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let c_nom = c
+                    .get("cliente_nombre")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                let c_tel = Self::normalize_phone_digits(
+                    c.get("cliente_telefono").and_then(|v| v.as_str()).unwrap_or(""),
+                );
+                if (!id_clean.is_empty() && !c_id.is_empty() && c_id == id_clean)
+                    || (tel_norm.len() >= 7 && c_tel == tel_norm)
+                    || (!nom_clean.is_empty() && c_nom == nom_clean)
+                {
+                    return true;
+                }
+            }
+        }
+        if let Some(ords) = root.get("ordenes").and_then(|v| v.as_array()) {
+            for o in ords {
+                let o_id = o
+                    .get("cliente_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !id_clean.is_empty() && !o_id.is_empty() && o_id == id_clean {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn apply_cliente_action_on_root(
+        root: &mut serde_json::Value,
+        action: &str,
+        op: &serde_json::Value,
+        ts_ms: u128,
+        strict_validate: bool,
+    ) -> Result<Option<serde_json::Value>, (String, String)> {
+        let iso_now = iso_utc_from_ms(ts_ms);
+        if action == "CREAR_CLIENTE_POS" {
+            let nombre = op
+                .get("nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let telefono = op
+                .get("telefono")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let tel_norm = Self::normalize_phone_digits(&telefono);
+            if nombre.chars().count() < 2 {
+                return Err((
+                    "VALIDATION_ERROR".to_string(),
+                    "El nombre del cliente es obligatorio (mínimo 2 caracteres).".to_string(),
+                ));
+            }
+            if tel_norm.len() < 7 {
+                return Err((
+                    "VALIDATION_ERROR".to_string(),
+                    "El teléfono del cliente es obligatorio (mínimo 7 dígitos).".to_string(),
+                ));
+            }
+
+            let req_id = op
+                .get("id")
+                .or_else(|| op.get("cliente_id"))
+                .or_else(|| op.get("temp_cliente_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let cli_id = if is_valid_uuid_v4(req_id) {
+                req_id.to_lowercase()
+            } else if !req_id.is_empty() && !strict_validate {
+                req_id.to_string()
+            } else {
+                generate_uuid_v4()
+            };
+
+            let direccion = op
+                .get("direccion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let barrio = op
+                .get("barrio")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let notas = op
+                .get("notas")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let etiqueta = op
+                .get("etiqueta")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("POS")
+                .to_string();
+
+            if let Some(arr) = root.get("clientes").and_then(|v| v.as_array()) {
+                // Idempotencia por ID
+                if let Some(existing_by_id) = arr
+                    .iter()
+                    .find(|c| c.get("id").and_then(|v| v.as_str()).unwrap_or("").trim() == cli_id)
+                {
+                    return Ok(Some(existing_by_id.clone()));
+                }
+                // Duplicado por teléfono normalizado
+                if let Some(dup) = arr.iter().find(|c| {
+                    let cand = c
+                        .get("telefono_normalizado")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            c.get("telefono").and_then(|v| v.as_str()).unwrap_or("")
+                        });
+                    let cand_digits = Self::normalize_phone_digits(cand);
+                    cand_digits.len() >= 7 && cand_digits == tel_norm
+                }) {
+                    let dup_name = dup
+                        .get("nombre")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("otro cliente");
+                    if strict_validate {
+                        return Err((
+                            "DUPLICATE_PHONE".to_string(),
+                            format!(
+                                "El teléfono {} ya está registrado para \"{}\".",
+                                telefono, dup_name
+                            ),
+                        ));
+                    }
+                    return Ok(Some(dup.clone()));
+                }
+            }
+
+            let new_cli = serde_json::json!({
+                "id": cli_id,
+                "nombre": nombre,
+                "telefono": telefono,
+                "telefono_normalizado": tel_norm,
+                "direccion": direccion,
+                "barrio": barrio,
+                "notas": notas,
+                "etiqueta": etiqueta,
+                "activo": true,
+                "total_pedidos": 0,
+                "total_comprado": 0,
+                "ultima_compra_at": serde_json::Value::Null,
+                "updated_at": iso_now,
+            });
+            if let Some(obj) = root.as_object_mut() {
+                let arr = obj
+                    .entry("clientes".to_string())
+                    .or_insert_with(|| serde_json::json!([]))
+                    .as_array_mut();
+                if let Some(list) = arr {
+                    list.push(new_cli.clone());
+                }
+            }
+            return Ok(Some(new_cli));
+        }
+
+        if action == "ACTUALIZAR_CLIENTE_POS" {
+            let target_id = op
+                .get("id")
+                .or_else(|| op.get("cliente_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if target_id.is_empty() {
+                return Err((
+                    "VALIDATION_ERROR".to_string(),
+                    "Falta id del cliente.".to_string(),
+                ));
+            }
+            let current_opt = root
+                .get("clientes")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    arr.iter().find(|c| {
+                        c.get("id").and_then(|v| v.as_str()).unwrap_or("").trim() == target_id
+                    })
+                })
+                .cloned();
+            let Some(current) = current_opt else {
+                if strict_validate {
+                    return Err((
+                        "NOT_FOUND".to_string(),
+                        "Cliente no encontrado.".to_string(),
+                    ));
+                }
+                return Ok(None);
+            };
+
+            let cur_nombre = current.get("nombre").and_then(|v| v.as_str()).unwrap_or("");
+            let cur_tel = current.get("telefono").and_then(|v| v.as_str()).unwrap_or("");
+            let cur_dir = current.get("direccion").and_then(|v| v.as_str()).unwrap_or("");
+            let cur_barrio = current.get("barrio").and_then(|v| v.as_str()).unwrap_or("");
+            let cur_notas = current.get("notas").and_then(|v| v.as_str()).unwrap_or("");
+            let cur_activo = current.get("activo").and_then(|v| v.as_bool()).unwrap_or(true);
+
+            let nombre = op
+                .get("nombre")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| cur_nombre.to_string());
+            let telefono = op
+                .get("telefono")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| cur_tel.to_string());
+            let tel_norm = Self::normalize_phone_digits(&telefono);
+            if nombre.chars().count() < 2 {
+                return Err((
+                    "VALIDATION_ERROR".to_string(),
+                    "El nombre del cliente es obligatorio (mínimo 2 caracteres).".to_string(),
+                ));
+            }
+            if tel_norm.len() < 7 {
+                return Err((
+                    "VALIDATION_ERROR".to_string(),
+                    "El teléfono del cliente es obligatorio (mínimo 7 dígitos).".to_string(),
+                ));
+            }
+
+            if let Some(arr) = root.get("clientes").and_then(|v| v.as_array()) {
+                if let Some(dup) = arr.iter().find(|c| {
+                    let cid = c.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if cid == target_id {
+                        return false;
+                    }
+                    let cand = c
+                        .get("telefono_normalizado")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            c.get("telefono").and_then(|v| v.as_str()).unwrap_or("")
+                        });
+                    let cand_digits = Self::normalize_phone_digits(cand);
+                    cand_digits.len() >= 7 && cand_digits == tel_norm
+                }) {
+                    let dup_name = dup
+                        .get("nombre")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("otro cliente");
+                    if strict_validate {
+                        return Err((
+                            "DUPLICATE_PHONE".to_string(),
+                            format!(
+                                "El teléfono {} ya está registrado para \"{}\".",
+                                telefono, dup_name
+                            ),
+                        ));
+                    }
+                }
+            }
+
+            let next_activo = op.get("activo").and_then(|v| v.as_bool()).unwrap_or(cur_activo);
+            if !next_activo && cur_activo && strict_validate {
+                let saldo = Self::cliente_saldo_on_root(
+                    root,
+                    target_id,
+                    cur_nombre,
+                    &Self::normalize_phone_digits(cur_tel),
+                );
+                if saldo > 0.0 {
+                    return Err((
+                        "PENDING_CREDIT_BALANCE".to_string(),
+                        "No se puede eliminar ni desactivar un cliente con saldo pendiente en cartera".to_string(),
+                    ));
+                }
+            }
+
+            let direccion = op
+                .get("direccion")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| cur_dir.to_string());
+            let barrio = op
+                .get("barrio")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| cur_barrio.to_string());
+            let notas = op
+                .get("notas")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| cur_notas.to_string());
+
+            let mut updated_val = None;
+            if let Some(arr) = root.get_mut("clientes").and_then(|v| v.as_array_mut()) {
+                if let Some(c_obj) = arr
+                    .iter_mut()
+                    .find(|c| c.get("id").and_then(|v| v.as_str()).unwrap_or("").trim() == target_id)
+                    .and_then(|v| v.as_object_mut())
+                {
+                    c_obj.insert("nombre".to_string(), serde_json::json!(nombre));
+                    c_obj.insert("telefono".to_string(), serde_json::json!(telefono));
+                    c_obj.insert("telefono_normalizado".to_string(), serde_json::json!(tel_norm));
+                    c_obj.insert("direccion".to_string(), serde_json::json!(direccion));
+                    c_obj.insert("barrio".to_string(), serde_json::json!(barrio));
+                    c_obj.insert("notas".to_string(), serde_json::json!(notas));
+                    c_obj.insert("activo".to_string(), serde_json::json!(next_activo));
+                    c_obj.insert("updated_at".to_string(), serde_json::json!(iso_now));
+                    updated_val = Some(serde_json::Value::Object(c_obj.clone()));
+                }
+            }
+            return Ok(updated_val);
+        }
+
+        if action == "ELIMINAR_CLIENTE_POS" {
+            let target_id = op
+                .get("id")
+                .or_else(|| op.get("cliente_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if target_id.is_empty() {
+                return Err((
+                    "VALIDATION_ERROR".to_string(),
+                    "Falta id del cliente.".to_string(),
+                ));
+            }
+            let current_opt = root
+                .get("clientes")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    arr.iter().find(|c| {
+                        c.get("id").and_then(|v| v.as_str()).unwrap_or("").trim() == target_id
+                    })
+                })
+                .cloned();
+            let Some(current) = current_opt else {
+                return Ok(None);
+            };
+
+            let cur_nombre = current.get("nombre").and_then(|v| v.as_str()).unwrap_or("");
+            let cur_tel = current.get("telefono").and_then(|v| v.as_str()).unwrap_or("");
+            let cur_tel_norm = Self::normalize_phone_digits(
+                current
+                    .get("telefono_normalizado")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(cur_tel),
+            );
+            let saldo = Self::cliente_saldo_on_root(root, target_id, cur_nombre, &cur_tel_norm);
+            if saldo > 0.0 && strict_validate {
+                return Err((
+                    "PENDING_CREDIT_BALANCE".to_string(),
+                    "No se puede eliminar ni desactivar un cliente con saldo pendiente en cartera".to_string(),
+                ));
+            }
+
+            let has_history = Self::cliente_has_history_on_root(root, target_id, cur_nombre, &cur_tel_norm);
+            if has_history {
+                let mut soft_val = None;
+                if let Some(arr) = root.get_mut("clientes").and_then(|v| v.as_array_mut()) {
+                    if let Some(c_obj) = arr
+                        .iter_mut()
+                        .find(|c| c.get("id").and_then(|v| v.as_str()).unwrap_or("").trim() == target_id)
+                        .and_then(|v| v.as_object_mut())
+                    {
+                        c_obj.insert("activo".to_string(), serde_json::json!(false));
+                        c_obj.insert("updated_at".to_string(), serde_json::json!(iso_now));
+                        soft_val = Some(serde_json::Value::Object(c_obj.clone()));
+                    }
+                }
+                return Ok(soft_val);
+            }
+
+            if let Some(arr) = root.get_mut("clientes").and_then(|v| v.as_array_mut()) {
+                arr.retain(|c| c.get("id").and_then(|v| v.as_str()).unwrap_or("").trim() != target_id);
+            }
+            return Ok(None);
+        }
+
+        Ok(None)
+    }
+
     fn apply_pending_overlay(
         root: &mut serde_json::Value,
         raw_op: &serde_json::Value,
@@ -1215,6 +1662,19 @@ impl LanStore {
                     }
                 }
             }
+            return;
+        }
+
+        if matches!(
+            action,
+            "CREAR_CLIENTE_POS" | "ACTUALIZAR_CLIENTE_POS" | "ELIMINAR_CLIENTE_POS"
+        ) {
+            let ts_op = raw_op
+                .get("queuedAt")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u128)
+                .unwrap_or_else(now_millis);
+            let _ = Self::apply_cliente_action_on_root(root, action, raw_op, ts_op, false);
             return;
         }
 
@@ -5695,6 +6155,9 @@ impl LanStore {
                     | "CAMBIAR_CANAL_ORDEN"
                     | "UNIR_MESAS"
                     | "UNIR_MESA_CONTIGUA"
+                    | "CREAR_CLIENTE_POS"
+                    | "ACTUALIZAR_CLIENTE_POS"
+                    | "ELIMINAR_CLIENTE_POS"
             )
         {
             return serde_json::json!({
@@ -5858,7 +6321,33 @@ impl LanStore {
 
         let mut extra_resp = serde_json::Map::new();
 
-        if action == "ABRIR_TURNO_CAJA" {
+        if matches!(
+            action.as_str(),
+            "CREAR_CLIENTE_POS" | "ACTUALIZAR_CLIENTE_POS" | "ELIMINAR_CLIENTE_POS"
+        ) {
+            match Self::apply_cliente_action_on_root(&mut root, &action, &op_json, ts, true) {
+                Ok(cli_opt) => {
+                    if let Some(cli) = cli_opt {
+                        if let Some(cid) = cli.get("id").and_then(|v| v.as_str()) {
+                            if let Some(op_obj) = op_json.as_object_mut() {
+                                if action == "CREAR_CLIENTE_POS" {
+                                    op_obj.insert("id".to_string(), serde_json::json!(cid));
+                                    op_obj.insert("cliente_id".to_string(), serde_json::json!(cid));
+                                }
+                            }
+                        }
+                        extra_resp.insert("cliente".to_string(), cli);
+                    }
+                }
+                Err((code, msg)) => {
+                    return serde_json::json!({
+                        "success": false,
+                        "code": code,
+                        "error": msg
+                    });
+                }
+            }
+        } else if action == "ABRIR_TURNO_CAJA" {
             let incoming_sid = op_json
                 .get("sesion_id")
                 .and_then(|v| v.as_str())
@@ -11680,5 +12169,130 @@ mod tests {
                 std::path::PathBuf::from(format!("Impresiones_POS/2026-12-20/{}", cat))
             );
         }
+    }
+
+    #[test]
+    fn wp_f4_04_clientes_crud_uuid_duplicate_and_saldo_guard() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_wp_f4_04_clientes_{}_{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let db = local_db::LocalPosDb::open(base_dir.join("eliana_pos_local.db")).expect("open sqlite");
+        let store = LanStore::new(base_dir.join("lan_state.json"), Some(db.clone()));
+
+        let initial_snap = serde_json::json!({
+            "mesas": [],
+            "ordenes": [],
+            "productos": [],
+            "clientes": [{
+                "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "nombre": "Arturo Histórico",
+                "telefono": "3001112233",
+                "telefono_normalizado": "3001112233",
+                "direccion": "Calle 1",
+                "notas": "",
+                "activo": true
+            }],
+            "creditosClientes": [{
+                "cliente_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "cliente_nombre": "Arturo Histórico",
+                "cliente_telefono": "3001112233",
+                "saldo": 59500.0,
+                "total_cargos": 59500.0,
+                "total_abonos": 0.0,
+                "movimientos": []
+            }],
+            "pendingOps": [],
+            "idMap": {},
+            "lanVersion": 1
+        });
+        store.write_state(&initial_snap.to_string());
+
+        // 1. CREAR_CLIENTE_POS offline con UUID v4 actualiza root["clientes"] y SQLite local_clientes
+        let new_uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let res_create = store.apply_and_queue_action(serde_json::json!({
+            "action": "CREAR_CLIENTE_POS",
+            "id": new_uuid,
+            "nombre": "María Offline",
+            "telefono": "(310) 555-7788",
+            "direccion": "Cra 15 #20-30",
+            "notas": "Portería azul"
+        }));
+        assert_eq!(res_create["success"], true);
+        assert_eq!(res_create["cliente"]["id"].as_str(), Some(new_uuid));
+        assert_eq!(res_create["cliente"]["telefono_normalizado"].as_str(), Some("3105557788"));
+
+        let local_rows = db.list_local_clientes();
+        assert!(local_rows.iter().any(|c| c["id"].as_str() == Some(new_uuid)));
+
+        // Intentar crear otro con el mismo teléfono normalizado falla con DUPLICATE_PHONE
+        let res_dup = store.apply_and_queue_action(serde_json::json!({
+            "action": "CREAR_CLIENTE_POS",
+            "nombre": "Otra María",
+            "telefono": "3105557788"
+        }));
+        assert_eq!(res_dup["success"], false);
+        assert_eq!(res_dup["code"].as_str(), Some("DUPLICATE_PHONE"));
+
+        // Bloqueo COMANDERO_FORBIDDEN
+        let res_cmd = store.apply_and_queue_action(serde_json::json!({
+            "action": "CREAR_CLIENTE_POS",
+            "rol_terminal": "COMANDERO",
+            "nombre": "No Permitido",
+            "telefono": "3209998877"
+        }));
+        assert_eq!(res_cmd["success"], false);
+        assert_eq!(res_cmd["code"].as_str(), Some("COMANDERO_FORBIDDEN"));
+
+        // 2. ACTUALIZAR_CLIENTE_POS offline y sobrevive a write_state + apply_pending_overlay
+        let res_upd = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_CLIENTE_POS",
+            "id": new_uuid,
+            "nombre": "María Editada",
+            "telefono": "310 555 7788",
+            "direccion": "Nueva Dirección 99",
+            "notas": "Casa esquina"
+        }));
+        assert_eq!(res_upd["success"], true);
+        assert_eq!(res_upd["cliente"]["nombre"].as_str(), Some("María Editada"));
+
+        // Simular snapshot nube viejo que aún no incluye a María Offline
+        store.write_state(&initial_snap.to_string());
+        let after_overlay: serde_json::Value =
+            serde_json::from_str(&store.read_state()).expect("parse state");
+        let maria_after = after_overlay["clientes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"].as_str() == Some(new_uuid))
+            .expect("maria debe sobrevivir overlay");
+        assert_eq!(maria_after["nombre"].as_str(), Some("María Editada"));
+        assert_eq!(maria_after["direccion"].as_str(), Some("Nueva Dirección 99"));
+
+        // 3. ELIMINAR_CLIENTE_POS rechazado si saldo > 0 y permitido cuando saldo == 0
+        let res_del_blocked = store.apply_and_queue_action(serde_json::json!({
+            "action": "ELIMINAR_CLIENTE_POS",
+            "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        }));
+        assert_eq!(res_del_blocked["success"], false);
+        assert_eq!(res_del_blocked["code"].as_str(), Some("PENDING_CREDIT_BALANCE"));
+
+        let res_del_ok = store.apply_and_queue_action(serde_json::json!({
+            "action": "ELIMINAR_CLIENTE_POS",
+            "id": new_uuid
+        }));
+        assert_eq!(res_del_ok["success"], true);
+
+        let final_state: serde_json::Value =
+            serde_json::from_str(&store.read_state()).expect("parse final state");
+        assert!(final_state["clientes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["id"].as_str() != Some(new_uuid)));
+
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 }
