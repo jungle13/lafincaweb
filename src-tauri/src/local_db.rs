@@ -743,6 +743,23 @@ impl LocalPosDb {
             .collect()
     }
 
+    pub fn discard_quarantined_op(&self, op_id: &str) -> bool {
+        let clean_id = op_id.trim();
+        if clean_id.is_empty() {
+            return false;
+        }
+        let Ok(guard) = self.conn.lock() else {
+            return false;
+        };
+        guard
+            .execute(
+                "DELETE FROM sync_outbox WHERE status = 'QUARANTINE' AND op_id = ?1",
+                params![clean_id],
+            )
+            .map(|rows| rows > 0)
+            .unwrap_or(false)
+    }
+
     pub fn get_status(&self) -> LocalDbStatus {
         let size_bytes = fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
         let (total_ordenes_locales, pending_outbox_count) = match self.conn.lock() {

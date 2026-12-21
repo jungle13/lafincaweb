@@ -1540,6 +1540,29 @@ export async function lanRetryQuarantinedOps(
   }
 }
 
+export async function lanDiscardQuarantinedOp(
+  ipCajaPrincipal: string,
+  opId: string
+): Promise<{ success: boolean; quarantinedCount?: number }> {
+  const cleanId = opId.trim();
+  if (!cleanId) return { success: false };
+  try {
+    const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/pending/discard-quarantine`, {
+      method: 'POST',
+      headers: getLanHeaders(),
+      body: JSON.stringify({ op_id: cleanId }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return { success: false };
+    return (await res.json()) as {
+      success: boolean;
+      quarantinedCount?: number;
+    };
+  } catch {
+    return { success: false };
+  }
+}
+
 export async function lanGetIdMap(ipCajaPrincipal: string): Promise<Record<string, string>> {
   try {
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/id-map`, {

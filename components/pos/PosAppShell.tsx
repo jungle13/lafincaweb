@@ -104,7 +104,14 @@ import {
 import {
   prepareDeterministicOutboxChunk,
   remapOutboxOperationPayload,
+  type OutboxBlockedDetail,
 } from '@/lib/posOutboxSyncEngine';
+import {
+  DEFAULT_POS_SYNC_TELEMETRY,
+  resolvePosSyncBadgeState,
+  type PosSyncTelemetryState,
+} from '@/lib/posSyncDiagnostics';
+import PosSyncInspectorDrawer from '@/components/pos/PosSyncInspectorDrawer';
 import ElianaModalScope from '@/components/ui/ElianaModalScope';
 import { usePosKeyboardNavigation } from '@/hooks/pos/usePosKeyboardNavigation';
 import {
@@ -333,35 +340,10 @@ export default function PosAppShell({
   const lastCloudOkAtRef = useRef<number>(0);
   const initialFetchCajaRef = useRef<string | null>(null);
   const pendingForceSyncRef = useRef(false);
-  const syncDiagnosticsRef = useRef<{
-    phase:
-      | 'IDLE'
-      | 'PROBING_HEALTH'
-      | 'DRAINING_LAN'
-      | 'DRAINING_LOCAL'
-      | 'PULLING_STATE'
-      | 'WAITING_BACKOFF'
-      | 'ERROR';
-    lastHealthCheck: {
-      ok: boolean;
-      status: number | null;
-      latencyMs: number | null;
-      checkedAtIso: string;
-      error?: string | null;
-    } | null;
-    lastSyncError: {
-      endpoint: string;
-      httpStatus?: number | null;
-      message: string;
-      timestampIso: string;
-      opId?: string | null;
-    } | null;
-    lastSuccessAtIso: string | null;
-  }>({
-    phase: 'IDLE',
-    lastHealthCheck: null,
-    lastSyncError: null,
-    lastSuccessAtIso: null,
+  const syncBlockedDetailsRef = useRef<Record<string, OutboxBlockedDetail>>({});
+  const [showSyncInspector, setShowSyncInspector] = useState(false);
+  const syncDiagnosticsRef = useRef<PosSyncTelemetryState>({
+    ...DEFAULT_POS_SYNC_TELEMETRY,
   });
   const inFlightPosMutationsRef = useRef(0);
   const debouncedPosSyncRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1646,15 +1628,20 @@ export default function PosAppShell({
             let networkBreak = false;
 
             while (pendingLanSlice.length > 0 && !networkBreak) {
-              const { readyOps, preparedOps, blockedEntities } = prepareDeterministicOutboxChunk(
-                pendingLanSlice,
-                failedLanOpRetriesRef.current,
-                tempIdMap,
-                Date.now(),
-                chunkSize,
-                carriedBlockedEntities,
-                { ignoreBackoff: Boolean(opts?.forceNow) }
-              );
+              const { readyOps, preparedOps, blockedEntities, blockedDetails } =
+                prepareDeterministicOutboxChunk(
+                  pendingLanSlice,
+                  failedLanOpRetriesRef.current,
+                  tempIdMap,
+                  Date.now(),
+                  chunkSize,
+                  carriedBlockedEntities,
+                  { ignoreBackoff: Boolean(opts?.forceNow) }
+                );
+              syncBlockedDetailsRef.current = {
+                ...syncBlockedDetailsRef.current,
+                ...blockedDetails,
+              };
               carriedBlockedEntities = new Set(blockedEntities);
 
               if (preparedOps.length === 0) {
@@ -1855,10 +1842,12 @@ export default function PosAppShell({
 
           // Paso 2 (PULL): Desbloquear lanConnected y reconciliar estado full SOLO si ambas colas quedaron limpias
           if (afterAckOpsLength === 0 && remainingLocalLength === 0) {
+            syncBlockedDetailsRef.current = {};
             setIsOnline(true);
             setLanConnected(false);
             syncDiagnosticsRef.current.phase = 'PULLING_STATE';
             syncDiagnosticsRef.current.lastSuccessAtIso = new Date().toISOString();
+            syncDiagnosticsRef.current.lastSyncError = null;
             await fetchPosStateRef.current?.('full', { force: true });
             setIsOnline(true);
             setLanConnected(false);
@@ -3890,7 +3879,36 @@ export default function PosAppShell({
             focusCapture();
           }}
         />
-        {supervisorPrompt && (
+        <PosSyncInspectorDrawer
+        open={showSyncInspector}
+        onClose={() => setShowSyncInspector(false)}
+        themeMode={themeMode}
+        cajaNombre={cajaNombre}
+        cajeroNombre={cajeroNombre}
+        rolTerminal={posConfig.rolTerminal}
+        effectiveLanHost={effectiveLanHost}
+        isOnline={isOnline}
+        lanConnected={lanConnected}
+        syncingProgress={syncingProgress}
+        offlineQueue={offlineQueue}
+        getTelemetrySnapshot={() => ({ ...syncDiagnosticsRef.current })}
+        getRetryMapSnapshot={() => new Map(failedLanOpRetriesRef.current)}
+        getBlockedDetailsSnapshot={() => ({ ...syncBlockedDetailsRef.current })}
+        onForceSyncNow={() => void syncBidirectionalWithCloud({ forceNow: true })}
+        onClearRetryMap={() => failedLanOpRetriesRef.current.clear()}
+        onCountsChanged={({ pendingLanCount: pCount, quarantinedOpsCount: qCount }) => {
+          if (typeof pCount === 'number') {
+            pendingLanCountRef.current = pCount;
+            setPendingLanCount(pCount);
+          }
+          if (typeof qCount === 'number') {
+            setQuarantinedOpsCount(qCount);
+          }
+        }}
+        onNotify={notify}
+      />
+
+      {supervisorPrompt && (
           <PosSupervisorPinModal
             actionLabel={supervisorPrompt.actionLabel}
             onConfirm={(pin) => {
@@ -4199,29 +4217,48 @@ export default function PosAppShell({
 
           {/* Controles rápidos visibles siempre en fila superior en móvil/tablet */}
           <div className="flex items-center gap-1.5 text-xs lg:hidden shrink-0">
-            <button
-              type="button"
-              onClick={() => void syncBidirectionalWithCloud()}
-              title={isOnline ? 'En línea' : 'LAN / Offline'}
-              className={`inline-flex items-center gap-1.5 px-2 h-8 border text-[10px] font-mono font-bold cursor-pointer ${
-                syncingProgress
+            {(() => {
+              const badge = resolvePosSyncBadgeState({
+                syncingProgress,
+                quarantinedOpsCount,
+                pendingTotal: pendingLanCount + offlineQueue.length,
+                isOnline,
+                circuitOpen: getPosCloudCircuitState().isOpen,
+                lastSyncError: syncDiagnosticsRef.current.lastSyncError,
+                phase: syncDiagnosticsRef.current.phase,
+                cajaNombre,
+                cajeroNombre,
+              });
+              const badgeCls =
+                badge.variant === 'SYNCING'
                   ? 'bg-blue-50 text-blue-800 border-blue-200'
-                  : isOnline && pendingLanCount === 0 && offlineQueue.length === 0
-                    ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
-                    : 'bg-amber-50 text-amber-900 border-amber-200'
-              }`}
-            >
-              <span
-                className={`eliana-status-dot w-2 h-2 shrink-0 ${
-                  syncingProgress
-                    ? 'bg-blue-500 animate-pulse'
-                    : isOnline && pendingLanCount === 0 && offlineQueue.length === 0
-                      ? 'bg-emerald-500'
-                      : 'bg-amber-500'
-                }`}
-              />
-              <span className="max-w-[88px] truncate">{cajeroNombre}</span>
-            </button>
+                  : badge.variant === 'QUARANTINE'
+                    ? 'bg-red-50 text-red-800 border-red-300'
+                    : badge.variant === 'ERROR_SYNC'
+                      ? 'bg-amber-50 text-amber-900 border-amber-300'
+                      : badge.variant === 'OFFLINE_LAN'
+                        ? 'bg-amber-50 text-amber-900 border-amber-200'
+                        : 'bg-emerald-50 text-emerald-900 border-emerald-200';
+              const dotCls =
+                badge.variant === 'SYNCING'
+                  ? 'bg-blue-500 animate-pulse'
+                  : badge.variant === 'QUARANTINE'
+                    ? 'bg-red-500'
+                    : badge.variant === 'ERROR_SYNC' || badge.variant === 'OFFLINE_LAN'
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500';
+              return (
+                <button
+                  type="button"
+                  onClick={() => setShowSyncInspector(true)}
+                  title={badge.title}
+                  className={`inline-flex items-center gap-1.5 px-2 h-8 border text-[10px] font-mono font-bold cursor-pointer ${badgeCls}`}
+                >
+                  <span className={`eliana-status-dot w-2 h-2 shrink-0 ${dotCls}`} />
+                  <span className="max-w-[110px] truncate">{badge.label}</span>
+                </button>
+              );
+            })()}
 
             {isComanderoMode ? (
               <button
@@ -4341,46 +4378,61 @@ export default function PosAppShell({
         </nav>
 
         <div className="hidden lg:flex items-center gap-1.5 text-xs relative lg:order-2 ml-auto shrink-0">
-          <button
-            type="button"
-            onClick={() => void syncBidirectionalWithCloud()}
-            title={
-              syncingProgress
-                ? `Sincronizando (${syncingProgress.current}/${syncingProgress.total})...`
-                : isOnline && pendingLanCount === 0 && offlineQueue.length === 0
-                  ? `En línea (Nube ↔ LAN) · ${cajaNombre} · ${cajeroNombre} (clic para sincronizar)`
-                  : `Modo Offline LAN (${pendingLanCount + offlineQueue.length} pend.) · ${cajaNombre} · ${cajeroNombre}`
-            }
-            className={`hidden md:inline-flex items-center gap-2 px-2.5 h-8 rounded-lg border text-[11px] font-bold cursor-pointer transition whitespace-nowrap ${
-              syncingProgress
+          {(() => {
+            const badge = resolvePosSyncBadgeState({
+              syncingProgress,
+              quarantinedOpsCount,
+              pendingTotal: pendingLanCount + offlineQueue.length,
+              isOnline,
+              circuitOpen: getPosCloudCircuitState().isOpen,
+              lastSyncError: syncDiagnosticsRef.current.lastSyncError,
+              phase: syncDiagnosticsRef.current.phase,
+              cajaNombre,
+              cajeroNombre,
+            });
+            const badgeCls =
+              badge.variant === 'SYNCING'
                 ? 'bg-blue-50 text-blue-800 border-blue-200'
-                : isOnline && pendingLanCount === 0 && offlineQueue.length === 0
-                  ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
-                  : 'bg-amber-50 text-amber-900 border-amber-200'
-            }`}
-          >
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                syncingProgress
-                  ? 'bg-blue-500 animate-pulse'
-                  : isOnline && pendingLanCount === 0 && offlineQueue.length === 0
-                    ? 'bg-emerald-500'
-                    : 'bg-amber-500'
-              }`}
-            />
-            <span className="truncate max-w-[140px]">
-              {cajaNombre.replace(/^CAJA\s+/i, '')} · {cajeroNombre}
-            </span>
-            {!isComanderoMode && (
-              <>
+                : badge.variant === 'QUARANTINE'
+                  ? 'bg-red-50 text-red-800 border-red-300'
+                  : badge.variant === 'ERROR_SYNC'
+                    ? 'bg-amber-50 text-amber-900 border-amber-300'
+                    : badge.variant === 'OFFLINE_LAN'
+                      ? 'bg-amber-50 text-amber-900 border-amber-200'
+                      : 'bg-emerald-50 text-emerald-900 border-emerald-200';
+            const dotCls =
+              badge.variant === 'SYNCING'
+                ? 'bg-blue-500 animate-pulse'
+                : badge.variant === 'QUARANTINE'
+                  ? 'bg-red-500'
+                  : badge.variant === 'ERROR_SYNC' || badge.variant === 'OFFLINE_LAN'
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500';
+            return (
+              <button
+                type="button"
+                onClick={() => setShowSyncInspector(true)}
+                title={badge.title}
+                className={`hidden md:inline-flex items-center gap-2 px-2.5 h-8 rounded-lg border text-[11px] font-bold cursor-pointer transition whitespace-nowrap ${badgeCls}`}
+              >
+                <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
+                <span className="truncate max-w-[160px]">{badge.label}</span>
                 <span className="text-zinc-400">|</span>
-                <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                  <Clock className="w-3 h-3 shrink-0" />
-                  <PosLiveDuration sinceIso={sesionActiva?.hora_apertura} />
+                <span className="truncate max-w-[140px]">
+                  {cajaNombre.replace(/^CAJA\s+/i, '')} · {cajeroNombre}
                 </span>
-              </>
-            )}
-          </button>
+                {!isComanderoMode && (
+                  <>
+                    <span className="text-zinc-400">|</span>
+                    <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                      <Clock className="w-3 h-3 shrink-0" />
+                      <PosLiveDuration sinceIso={sesionActiva?.hora_apertura} />
+                    </span>
+                  </>
+                )}
+              </button>
+            );
+          })()}
 
           {isComanderoMode ? (
             <button
@@ -8159,6 +8211,35 @@ export default function PosAppShell({
           </div>
         </div>
       )}
+
+      <PosSyncInspectorDrawer
+        open={showSyncInspector}
+        onClose={() => setShowSyncInspector(false)}
+        themeMode={themeMode}
+        cajaNombre={cajaNombre}
+        cajeroNombre={cajeroNombre}
+        rolTerminal={posConfig.rolTerminal}
+        effectiveLanHost={effectiveLanHost}
+        isOnline={isOnline}
+        lanConnected={lanConnected}
+        syncingProgress={syncingProgress}
+        offlineQueue={offlineQueue}
+        getTelemetrySnapshot={() => ({ ...syncDiagnosticsRef.current })}
+        getRetryMapSnapshot={() => new Map(failedLanOpRetriesRef.current)}
+        getBlockedDetailsSnapshot={() => ({ ...syncBlockedDetailsRef.current })}
+        onForceSyncNow={() => void syncBidirectionalWithCloud({ forceNow: true })}
+        onClearRetryMap={() => failedLanOpRetriesRef.current.clear()}
+        onCountsChanged={({ pendingLanCount: pCount, quarantinedOpsCount: qCount }) => {
+          if (typeof pCount === 'number') {
+            pendingLanCountRef.current = pCount;
+            setPendingLanCount(pCount);
+          }
+          if (typeof qCount === 'number') {
+            setQuarantinedOpsCount(qCount);
+          }
+        }}
+        onNotify={notify}
+      />
 
       {supervisorPrompt && (
         <PosSupervisorPinModal

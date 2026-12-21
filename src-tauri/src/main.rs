@@ -6508,6 +6508,56 @@ impl LanStore {
         })
     }
 
+    fn discard_quarantined_op(&self, op_id: &str) -> serde_json::Value {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let clean_id = op_id.trim();
+        let raw = self.read_raw_cached();
+        let mut root: serde_json::Value =
+            serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
+
+        let deleted_ok = if clean_id.is_empty() {
+            false
+        } else if let Some(ref db) = self.local_db {
+            let db_deleted = db.discard_quarantined_op(clean_id);
+            if db_deleted {
+                if let Some(arr) = root.get_mut("quarantinedOps").and_then(|v| v.as_array_mut()) {
+                    arr.retain(|entry| {
+                        entry.get("op_id").and_then(|v| v.as_str()).unwrap_or("") != clean_id
+                    });
+                }
+            }
+            db_deleted
+        } else if let Some(arr) = root.get_mut("quarantinedOps").and_then(|v| v.as_array_mut()) {
+            let before = arr.len();
+            arr.retain(|entry| {
+                entry.get("op_id").and_then(|v| v.as_str()).unwrap_or("") != clean_id
+            });
+            arr.len() < before
+        } else {
+            false
+        };
+
+        if deleted_ok {
+            if let Ok(serialized) = serde_json::to_string(&root) {
+                self.write_atomic(&serialized);
+            }
+        }
+
+        let q_count = if let Some(ref db) = self.local_db {
+            db.get_quarantined_ops().len()
+        } else {
+            root.get("quarantinedOps")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0)
+        };
+
+        serde_json::json!({
+            "success": deleted_ok,
+            "quarantinedCount": q_count
+        })
+    }
+
     fn apply_and_queue_action(&self, mut op_json: serde_json::Value) -> serde_json::Value {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let raw = self.read_raw_cached();
@@ -8847,6 +8897,23 @@ fn handle_lan_connection(
             });
         let res = store.retry_quarantined_ops(op_id_owned.as_deref());
         ("200 OK", res.to_string())
+    } else if method == "POST" && path == "/lan/pending/discard-quarantine" {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+            let op_id = val
+                .get("op_id")
+                .or_else(|| val.get("opId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if op_id.is_empty() {
+                ("400 Bad Request", r#"{"success":false,"error":"op_id requerido"}"#.to_string())
+            } else {
+                let res = store.discard_quarantined_op(op_id);
+                ("200 OK", res.to_string())
+            }
+        } else {
+            ("400 Bad Request", r#"{"success":false,"error":"JSON invalido"}"#.to_string())
+        }
     } else if method == "GET" && path == "/lan/id-map" {
         ("200 OK", store.read_id_map())
     } else if method == "POST" && path == "/lan/id-map" {
@@ -11981,6 +12048,83 @@ mod tests {
                 serde_json::from_str(&store2.read_pending_ops()).unwrap();
             assert_eq!(pending_restored["pendingOps"][0]["fecha"], "2026-12-18");
         }
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_wp_sync_02_discard_quarantined_op_only_deletes_quarantine() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_wp_sync_02_discard_{}_{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        std::fs::create_dir_all(&base_dir).expect("mkdir");
+        let db_path = base_dir.join("eliana_pos_local.db");
+        let snap_path = base_dir.join("lan_state.json");
+
+        let db = crate::local_db::LocalPosDb::open(db_path).expect("open db");
+        let store = LanStore::new(snap_path, Some(db));
+
+        // Enqueue 2 ops: op1 stays PENDING, op2 moves to QUARANTINE
+        store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_TURNO_CAJA",
+            "sesion_id": "aaaa1111-1111-4111-8111-111111111111",
+            "fecha": "2026-12-21",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "ELIANA",
+            "efectivo_inicial": 50000,
+            "idempotency_key": "wp-sync-02-pending"
+        }));
+        store.apply_and_queue_action(serde_json::json!({
+            "action": "MOVIMIENTO_EFECTIVO_CAJA",
+            "tipo": "SALIDA",
+            "valor": 12000,
+            "concepto": "Cilantro",
+            "fecha": "2026-12-21",
+            "idempotency_key": "wp-sync-02-quarantine"
+        }));
+
+        let pending_val: serde_json::Value = serde_json::from_str(&store.read_pending_ops()).unwrap();
+        let pending_arr = pending_val["pendingOps"].as_array().unwrap();
+        assert_eq!(pending_arr.len(), 2);
+        let pending_op_id = pending_arr[0]["op_id"].as_str().unwrap().to_string();
+        let quarantine_op_id = pending_arr[1]["op_id"].as_str().unwrap().to_string();
+
+        // Quarantine only the second op
+        let q_res = store.quarantine_pending_op(
+            &quarantine_op_id,
+            "HTTP 422: Insumo invalido",
+            Some(422),
+            "2026-12-21T11:00:00Z",
+        );
+        assert_eq!(q_res["success"], true);
+        assert_eq!(q_res["quarantinedCount"], 1);
+
+        // Attempting to discard a PENDING op must return false and keep it intact
+        let discard_pending_res = store.discard_quarantined_op(&pending_op_id);
+        assert_eq!(discard_pending_res["success"], false);
+        assert_eq!(discard_pending_res["quarantinedCount"], 1);
+
+        let pending_after_attempt: serde_json::Value =
+            serde_json::from_str(&store.read_pending_ops()).unwrap();
+        assert_eq!(pending_after_attempt["pendingOps"].as_array().unwrap().len(), 1);
+        assert_eq!(pending_after_attempt["pendingOps"][0]["op_id"], pending_op_id);
+
+        // Discarding the QUARANTINE op must succeed and remove only that op
+        let discard_q_res = store.discard_quarantined_op(&quarantine_op_id);
+        assert_eq!(discard_q_res["success"], true);
+        assert_eq!(discard_q_res["quarantinedCount"], 0);
+
+        let q_after: serde_json::Value =
+            serde_json::from_str(&store.read_quarantined_ops()).unwrap();
+        assert_eq!(q_after["count"], 0);
+
+        let pending_final: serde_json::Value =
+            serde_json::from_str(&store.read_pending_ops()).unwrap();
+        assert_eq!(pending_final["pendingOps"].as_array().unwrap().len(), 1);
+        assert_eq!(pending_final["pendingOps"][0]["op_id"], pending_op_id);
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }
