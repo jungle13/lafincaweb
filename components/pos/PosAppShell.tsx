@@ -147,7 +147,7 @@ import {
 } from '@/lib/terminalIdentity';
 import { usePosShiftAndHardware } from '@/hooks/pos/usePosShiftAndHardware';
 import PosCashCutView from '@/components/pos/PosCashCutView';
-import PosCreditsPortfolioView, { buildAbonoCarteraThermalPayload } from '@/components/pos/PosCreditsPortfolioView';
+import PosCreditsPortfolioView, { buildAbonoCarteraThermalPayload, mergeOptimisticCreditCargo } from '@/components/pos/PosCreditsPortfolioView';
 import PosSalesHistoryView, { getBilledTicketItems } from '@/components/pos/PosSalesHistoryView';
 import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
 import PosProductsModule from '@/components/pos/PosProductsModule';
@@ -929,6 +929,15 @@ export default function PosAppShell({
   useEffect(() => {
     void fetchPosState('full');
   }, [fetchPosState]);
+
+  useEffect(() => {
+    if (activeTab !== 'CARTERA') return;
+    if (isOnline && !lanConnected && !isLanHostedWeb) {
+      void fetchPosState('full');
+    } else {
+      void fetchPosState('live');
+    }
+  }, [activeTab, isOnline, lanConnected, isLanHostedWeb, fetchPosState]);
 
   // Suscripción Long-Poll instantánea en LAN (<25ms) + respaldo periódico desacoplado
   useEffect(() => {
@@ -1780,6 +1789,31 @@ export default function PosAppShell({
     optimisticItemIdMapRef,
     setLastPayment,
     lastPaymentStorageKey: LAST_PAYMENT_KEY,
+    onCreditOrderInvoiced: (entry) => {
+      const cleanName = entry.cliente_nombre.trim();
+      const monto = Math.max(0, Math.round(Number(entry.monto_credito || 0)));
+      if (!cleanName || monto <= 0) return;
+      const fechaMov = entry.fecha || getColombiaDateStr();
+      const nowIso = new Date().toISOString();
+      setCreditosClientes((prev) =>
+        mergeOptimisticCreditCargo(prev, {
+          orden_id: entry.orden_id,
+          orden_consecutivo: entry.orden_consecutivo,
+          cliente_nombre: cleanName,
+          cliente_telefono: entry.cliente_telefono,
+          monto,
+          fecha: fechaMov,
+          caja_nombre: entry.caja_nombre,
+          cajero_nombre: entry.cajero_nombre,
+          created_at: nowIso,
+        })
+      );
+      if (!entry.is_offline_or_lan && isOnline && !lanConnected && !isLanHostedWeb) {
+        setTimeout(() => {
+          void fetchPosStateRef.current?.('full');
+        }, 250);
+      }
+    },
     showCobroModal,
     setShowCobroModal,
     setManualStateMesaTarget,

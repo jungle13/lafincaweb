@@ -166,6 +166,17 @@ export interface UsePosOrderMutationsParams {
   onOpenCompoundGroup?: (prod: ProductoVenta) => void;
   onSetReenviarComandaFocusBtn?: (btn: 'CONFIRM' | 'CANCEL') => void;
   onSetFocusedAsignarMesaIdx?: (idx: number) => void;
+  onCreditOrderInvoiced?: (entry: {
+    orden_id: string;
+    orden_consecutivo: string;
+    cliente_nombre: string;
+    cliente_telefono: string;
+    monto_credito: number;
+    fecha?: string;
+    caja_nombre: string;
+    cajero_nombre: string;
+    is_offline_or_lan?: boolean;
+  }) => void;
 }
 
 export function getOrdenTabLabel(orden: PosOrden): string {
@@ -260,6 +271,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     onOpenCompoundGroup,
     onSetReenviarComandaFocusBtn,
     onSetFocusedAsignarMesaIdx,
+    onCreditOrderInvoiced,
   } = params;
 
   const orderMutationChainRef = useRef<Promise<void>>(Promise.resolve());
@@ -2235,11 +2247,31 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
                   estado_domicilio:
                     o.canal_venta === 'DOMICILIO' ? 'ENTREGADO' : o.estado_domicilio,
                   metodo_pago: payload.metodo_pago,
+                  pago_efectivo: isConsumo ? 0 : payload.pago_efectivo,
+                  pago_datafono: isConsumo ? 0 : payload.pago_datafono,
+                  pago_transferencia: isConsumo ? 0 : payload.pago_transferencia,
+                  pago_credito: isConsumo ? 0 : payload.pago_credito,
+                  cliente_nombre: payload.cliente_nombre || o.cliente_nombre,
+                  cliente_telefono: payload.cliente_telefono || o.cliente_telefono,
+                  pagos_detalle: isConsumo ? [] : payload.pagos_detalle,
                   gran_total: totalFinal,
                 }
               : o
           )
         );
+        if (!isConsumo && Number(payload.pago_credito || 0) > 0) {
+          onCreditOrderInvoiced?.({
+            orden_id: String(returnedOrden?.id || resolvedOrdenId || closedOrderId),
+            orden_consecutivo: closedConsecutivo,
+            cliente_nombre: (payload.cliente_nombre || ordenActiva.cliente_nombre || '').trim(),
+            cliente_telefono: (payload.cliente_telefono || ordenActiva.cliente_telefono || '').trim(),
+            monto_credito: Math.max(0, Math.round(Number(payload.pago_credito || 0))),
+            fecha: returnedOrden?.fecha || ordenActiva.fecha,
+            caja_nombre: cajaNombre,
+            cajero_nombre: cajeroNombre,
+            is_offline_or_lan: Boolean(res?.lan || res?.offline),
+          });
+        }
         setMesas((prev) => {
           const boundTableNums = new Set(getOrdenMesaNumeros(snapshotOrdenForTables, prev));
           return prev.map((m) =>
@@ -2301,6 +2333,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       lastPaymentStorageKey,
       notify,
       optimisticOrderIdMapRef,
+      onCreditOrderInvoiced,
       ordenActiva,
       prodTarifaMap,
       safePrintTicket,

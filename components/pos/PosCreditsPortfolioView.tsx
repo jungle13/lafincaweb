@@ -232,6 +232,84 @@ export function buildClientCreditTickets(
   return ordered;
 }
 
+/**
+ * Inserta o acumula optimistamente un CARGO_CREDITO en la lista local de clientes de cartera
+ * de forma idempotente por orden_id.
+ */
+export function mergeOptimisticCreditCargo(
+  prev: ReadonlyArray<ClienteCreditoResumen>,
+  cargo: {
+    orden_id: string;
+    orden_consecutivo: string;
+    cliente_nombre: string;
+    cliente_telefono?: string;
+    monto: number;
+    fecha: string;
+    caja_nombre?: string;
+    cajero_nombre?: string;
+    created_at?: string;
+  }
+): ClienteCreditoResumen[] {
+  const cleanName = String(cargo.cliente_nombre || '').trim();
+  const cleanTel = String(cargo.cliente_telefono || '').trim();
+  const monto = Math.max(0, Math.round(Number(cargo.monto || 0)));
+  if (!cleanName || monto <= 0) return [...prev];
+
+  const key = cleanName.toLowerCase();
+  const newMov: CreditoMovimiento = {
+    id: `opt-cargo-${cargo.orden_id}`,
+    fecha: cargo.fecha,
+    cliente_nombre: cleanName,
+    cliente_telefono: cleanTel || null,
+    tipo: 'CARGO_CREDITO',
+    orden_id: cargo.orden_id,
+    orden_consecutivo: cargo.orden_consecutivo,
+    monto,
+    metodo_pago: 'CREDITO',
+    caja_nombre: cargo.caja_nombre,
+    cajero_nombre: cargo.cajero_nombre,
+    observaciones: `Venta a crédito ${cargo.orden_consecutivo}`,
+    created_at: cargo.created_at || new Date().toISOString(),
+  };
+
+  const idx = prev.findIndex((c) => c.cliente_nombre.trim().toLowerCase() === key);
+  if (idx < 0) {
+    return [
+      {
+        cliente_nombre: cleanName,
+        cliente_telefono: cleanTel,
+        total_cargos: monto,
+        total_abonos: 0,
+        saldo: monto,
+        movimientos: [newMov],
+      },
+      ...prev,
+    ];
+  }
+
+  const existing = prev[idx];
+  const prevMovs = existing.movimientos || [];
+  if (
+    cargo.orden_id &&
+    prevMovs.some((m) => m.tipo === 'CARGO_CREDITO' && m.orden_id === cargo.orden_id)
+  ) {
+    return [...prev];
+  }
+
+  const updated: ClienteCreditoResumen = {
+    ...existing,
+    cliente_telefono: existing.cliente_telefono || cleanTel,
+    total_cargos: Number(existing.total_cargos || 0) + monto,
+    saldo: Number(existing.saldo || 0) + monto,
+    movimientos: [newMov, ...prevMovs],
+  };
+
+  const next = [...prev];
+  next[idx] = updated;
+  next.sort((a, b) => Number(b.saldo || 0) - Number(a.saldo || 0));
+  return next;
+}
+
 interface PosCreditsPortfolioViewProps {
   config: ElianaPosConfig;
   cajaNombre: string;

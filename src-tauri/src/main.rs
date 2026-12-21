@@ -1237,6 +1237,7 @@ impl LanStore {
             let mut mesa_free: Option<i64> = None;
             let mut mesas_unidas_free: Vec<i64> = Vec::new();
             let mut consumo_interno_entry: Option<serde_json::Value> = None;
+            let mut credito_cargo_entry: Option<serde_json::Value> = None;
             let mut anulacion_ord_evt: Option<(String, Option<i64>, String, f64)> = None;
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
                 if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
@@ -1350,12 +1351,17 @@ impl LanStore {
                         Self::recalculate_order_totals_with_tax(ord);
                         if ord.get("metodo_pago").and_then(|v| v.as_str()) == Some("CONSUMO_INTERNO") {
                             consumo_interno_entry = Some(ord.clone());
+                        } else if ord.get("pago_credito").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0 {
+                            credito_cargo_entry = Some(ord.clone());
                         }
                     }
                 }
             }
             if let Some(ci) = consumo_interno_entry {
                 Self::upsert_consumo_interno_hoy(root, ci);
+            }
+            if let Some(cred_ord) = credito_cargo_entry {
+                Self::apply_cargo_credito_on_root(root, &cred_ord);
             }
             if let Some((cons, mesa_num, items_str, valor)) = anulacion_ord_evt {
                 let ts_evt = raw_op.get("client_created_at").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -2245,6 +2251,158 @@ impl LanStore {
                         }
                     }
                     a.push(ses_obj.clone());
+                }
+            }
+        }
+    }
+
+    /// Inserta o acumula de forma idempotente un movimiento CARGO_CREDITO en `root["creditosClientes"]`
+    /// al facturar una orden con `pago_credito > 0` en modo Offline / LAN.
+    fn apply_cargo_credito_on_root(root: &mut serde_json::Value, ord: &serde_json::Value) {
+        let pago_credito = ord
+            .get("pago_credito")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        if pago_credito <= 0.0 {
+            return;
+        }
+        let ord_id = ord
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let consecutivo = ord
+            .get("consecutivo")
+            .and_then(|v| v.as_str())
+            .unwrap_or("CREDITO")
+            .trim()
+            .to_string();
+        let cliente = ord
+            .get("cliente_nombre")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if cliente.is_empty() {
+            return;
+        }
+        let telefono = ord
+            .get("cliente_telefono")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let fecha = ord
+            .get("fecha")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                root.get("fecha")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            });
+        let caja_nombre = ord
+            .get("caja_nombre")
+            .and_then(|v| v.as_str())
+            .unwrap_or("CAJA PRINCIPAL")
+            .trim()
+            .to_string();
+        let cajero_nombre = ord
+            .get("cajero_nombre")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Cajero")
+            .trim()
+            .to_string();
+        let ses_id = ord
+            .get("sesion_caja_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let created_at = ord
+            .get("pagado_at")
+            .or_else(|| ord.get("closed_at"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let mov_id = if ord_id.is_empty() {
+            format!("cargo-off-{}", consecutivo)
+        } else {
+            format!("cargo-off-{}", ord_id)
+        };
+        let new_mov = serde_json::json!({
+            "id": mov_id,
+            "fecha": fecha,
+            "cliente_nombre": cliente,
+            "cliente_telefono": telefono,
+            "tipo": "CARGO_CREDITO",
+            "orden_id": if ord_id.is_empty() { serde_json::Value::Null } else { serde_json::json!(ord_id) },
+            "orden_consecutivo": consecutivo,
+            "monto": pago_credito,
+            "metodo_pago": "CREDITO",
+            "caja_nombre": caja_nombre,
+            "sesion_caja_id": if ses_id.is_empty() { serde_json::Value::Null } else { serde_json::json!(ses_id) },
+            "cajero_nombre": cajero_nombre,
+            "observaciones": format!("Venta a crédito {}", consecutivo),
+            "created_at": created_at
+        });
+
+        if let Some(obj) = root.as_object_mut() {
+            let clientes_entry = obj
+                .entry("creditosClientes".to_string())
+                .or_insert_with(|| serde_json::json!([]));
+            if let Some(clientes) = clientes_entry.as_array_mut() {
+                if let Some(cli) = clientes.iter_mut().find(|c| {
+                    c.get("cliente_nombre")
+                        .and_then(|v| v.as_str())
+                        .map(|n| n.trim().eq_ignore_ascii_case(&cliente))
+                        .unwrap_or(false)
+                }) {
+                    if let Some(c_obj) = cli.as_object_mut() {
+                        let already_present = !ord_id.is_empty()
+                            && c_obj
+                                .get("movimientos")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter().any(|m| {
+                                        m.get("tipo").and_then(|v| v.as_str()) == Some("CARGO_CREDITO")
+                                            && m.get("orden_id").and_then(|v| v.as_str()) == Some(ord_id.as_str())
+                                    })
+                                })
+                                .unwrap_or(false);
+                        if !already_present {
+                            let prev_cargos = c_obj.get("total_cargos").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            let prev_saldo = c_obj.get("saldo").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                            c_obj.insert("total_cargos".to_string(), serde_json::json!(prev_cargos + pago_credito));
+                            c_obj.insert("saldo".to_string(), serde_json::json!(prev_saldo + pago_credito));
+                            if c_obj.get("cliente_telefono").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
+                                if let Some(ref tel) = telefono {
+                                    c_obj.insert("cliente_telefono".to_string(), serde_json::json!(tel));
+                                }
+                            }
+                            let movs_entry = c_obj
+                                .entry("movimientos".to_string())
+                                .or_insert_with(|| serde_json::json!([]));
+                            if let Some(m_arr) = movs_entry.as_array_mut() {
+                                m_arr.insert(0, new_mov);
+                            }
+                        }
+                    }
+                } else {
+                    clientes.insert(
+                        0,
+                        serde_json::json!({
+                            "cliente_nombre": cliente,
+                            "cliente_telefono": telefono.unwrap_or_default(),
+                            "total_cargos": pago_credito,
+                            "total_abonos": 0.0,
+                            "saldo": pago_credito,
+                            "movimientos": [new_mov]
+                        }),
+                    );
                 }
             }
         }
@@ -5244,6 +5402,7 @@ impl LanStore {
             let mut mesas_unidas_to_free: Vec<i64> = Vec::new();
             let mut facturada_orden_json: Option<serde_json::Value> = None;
             let mut consumo_interno_entry: Option<serde_json::Value> = None;
+            let mut credito_cargo_entry: Option<serde_json::Value> = None;
             let mut assigned_offline_cons: Option<String> = None;
             let mut anul_ord_evt_live: Option<(String, Option<i64>, String, f64)> = None;
             let fecha_op = op_json
@@ -5293,6 +5452,41 @@ impl LanStore {
                                 "success": false,
                                 "code": "ORDER_LOCKED_BY_OTHER_CAJA",
                                 "error": format!("Esta cuenta está siendo cobrada en {}.", locked_by)
+                            });
+                        }
+                        let req_pago_cred = op_json
+                            .get("pago_credito")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        let req_metodo_up = op_json
+                            .get("metodo_pago")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_uppercase();
+                        let req_cliente_nom = op_json
+                            .get("cliente_nombre")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        let ord_cliente_nom = ord
+                            .get("cliente_nombre")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        let eff_cliente_nom = if !req_cliente_nom.is_empty() {
+                            req_cliente_nom
+                        } else {
+                            ord_cliente_nom
+                        };
+                        if (req_pago_cred > 0.0 || req_metodo_up == "CREDITO")
+                            && req_metodo_up != "CONSUMO_INTERNO"
+                            && eff_cliente_nom.is_empty()
+                        {
+                            return serde_json::json!({
+                                "success": false,
+                                "code": "CREDIT_CLIENT_REQUIRED",
+                                "error": "Debes indicar el nombre del cliente para registrar el cargo a crédito."
                             });
                         }
                         // Transicionar ítems aún en PENDIENTE a ENTREGADO sin encolar comandas
@@ -5395,6 +5589,8 @@ impl LanStore {
                         let cloned = ord.clone();
                         if cloned.get("metodo_pago").and_then(|v| v.as_str()) == Some("CONSUMO_INTERNO") {
                             consumo_interno_entry = Some(cloned.clone());
+                        } else if cloned.get("pago_credito").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0 {
+                            credito_cargo_entry = Some(cloned.clone());
                         }
                         facturada_orden_json = Some(cloned);
                     } else if action == "ANULAR_ORDEN_COMPLETA" {
@@ -5442,6 +5638,9 @@ impl LanStore {
             }
             if let Some(ci) = consumo_interno_entry {
                 Self::upsert_consumo_interno_hoy(&mut root, ci);
+            }
+            if let Some(cred_ord) = credito_cargo_entry {
+                Self::apply_cargo_credito_on_root(&mut root, &cred_ord);
             }
             if let Some((cons, mesa_num, items_str, valor)) = anul_ord_evt_live {
                 let hora = colombia_hhmm_from_ms(ts);
@@ -9535,6 +9734,145 @@ mod tests {
         assert_eq!(cierre_res["totalAbonosTransferencia"], 25000.0);
         assert_eq!(cierre_res["datafonoEsperado"], 55000.0); // 40k venta + 15k abono
         assert_eq!(cierre_res["transferenciaEsperada"], 35000.0); // 10k venta + 25k abono
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_offline_facturar_orden_credito_y_mixto_actualiza_cartera_sin_duplicar() {
+        let base_dir = std::env::temp_dir().join(format!("la_finca_cargo_cred_test_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&base_dir);
+        let store = LanStore::new(base_dir.join("lan_state.json"), None);
+
+        let initial_state = serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-20",
+            "mesas": [],
+            "sesiones": [{
+                "id": "ses-cred-1",
+                "caja_nombre": "Caja 1",
+                "estado": "ABIERTA",
+                "efectivo_inicial": 50000.0
+            }],
+            "sesionActiva": {
+                "id": "ses-cred-1",
+                "caja_nombre": "Caja 1",
+                "estado": "ABIERTA",
+                "efectivo_inicial": 50000.0
+            },
+            "ordenes": [
+                {
+                    "id": "ord-cred-a",
+                    "consecutivo": "OFF-C1-261220-0001",
+                    "fecha": "2026-12-20",
+                    "caja_nombre": "Caja 1",
+                    "canal_venta": "MOSTRADOR_LLEVAR",
+                    "estado": "ABIERTA",
+                    "subtotal_bruto": 40000.0,
+                    "gran_total": 40000.0,
+                    "items": [{ "id": "i1", "nombre_producto": "Almuerzo", "cantidad": 2.0, "precio_unitario": 20000.0, "subtotal": 40000.0, "estado_comanda": "PENDIENTE" }]
+                },
+                {
+                    "id": "ord-cred-b",
+                    "consecutivo": "OFF-C1-261220-0002",
+                    "fecha": "2026-12-20",
+                    "caja_nombre": "Caja 1",
+                    "canal_venta": "MOSTRADOR_LLEVAR",
+                    "estado": "ABIERTA",
+                    "subtotal_bruto": 50000.0,
+                    "gran_total": 50000.0,
+                    "items": [{ "id": "i2", "nombre_producto": "Parrillada", "cantidad": 1.0, "precio_unitario": 50000.0, "subtotal": 50000.0, "estado_comanda": "PENDIENTE" }]
+                },
+                {
+                    "id": "ord-cred-empty",
+                    "consecutivo": "OFF-C1-261220-0003",
+                    "fecha": "2026-12-20",
+                    "caja_nombre": "Caja 1",
+                    "canal_venta": "MOSTRADOR_LLEVAR",
+                    "estado": "ABIERTA",
+                    "subtotal_bruto": 10000.0,
+                    "gran_total": 10000.0,
+                    "items": [{ "id": "i3", "nombre_producto": "Bebida", "cantidad": 1.0, "precio_unitario": 10000.0, "subtotal": 10000.0, "estado_comanda": "PENDIENTE" }]
+                }
+            ],
+            "creditosClientes": []
+        });
+        store.write_state(&initial_state.to_string());
+
+        // Rechaza crédito sin cliente_nombre (no encola op inválida)
+        let bad_res = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "ord-cred-empty",
+            "metodo_pago": "CREDITO",
+            "pago_credito": 10000.0,
+            "cliente_nombre": "",
+            "caja_nombre": "Caja 1"
+        }));
+        assert_eq!(bad_res["success"], false);
+        assert_eq!(bad_res["code"], "CREDIT_CLIENT_REQUIRED");
+
+        // Crédito 1 puro
+        let r1 = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "ord-cred-a",
+            "metodo_pago": "CREDITO",
+            "pago_efectivo": 0.0,
+            "pago_datafono": 0.0,
+            "pago_transferencia": 0.0,
+            "pago_credito": 40000.0,
+            "cliente_nombre": "Marta Silva",
+            "cliente_telefono": "3110009988",
+            "caja_nombre": "Caja 1",
+            "sesion_caja_id": "ses-cred-1",
+            "cajero_nombre": "ELIANA"
+        }));
+        assert_eq!(r1["success"], true);
+
+        // Crédito 2 (pata crédito de MIXTO)
+        let r2 = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "ord-cred-b",
+            "metodo_pago": "MIXTO",
+            "pago_efectivo": 20000.0,
+            "pago_datafono": 0.0,
+            "pago_transferencia": 0.0,
+            "pago_credito": 30000.0,
+            "cliente_nombre": "Marta Silva",
+            "caja_nombre": "Caja 1",
+            "sesion_caja_id": "ses-cred-1",
+            "cajero_nombre": "ELIANA"
+        }));
+        assert_eq!(r2["success"], true);
+
+        let st: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st["creditosClientes"].as_array().unwrap().len(), 1);
+        assert_eq!(st["creditosClientes"][0]["saldo"], 70000.0);
+        assert_eq!(st["creditosClientes"][0]["total_cargos"], 70000.0);
+        assert_eq!(st["creditosClientes"][0]["movimientos"].as_array().unwrap().len(), 2);
+
+        // Re-aplicar write_state + overlay no debe duplicar saldo ni movimientos
+        store.write_state(&st.to_string());
+        let st_after: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_after["creditosClientes"][0]["saldo"], 70000.0);
+        assert_eq!(st_after["creditosClientes"][0]["movimientos"].as_array().unwrap().len(), 2);
+
+        // Abono posterior cuadra saldo exacto
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "REGISTRAR_ABONO_CREDITO",
+            "cliente_nombre": "Marta Silva",
+            "orden_id": "ord-cred-a",
+            "orden_consecutivo": "OFF-C1-261220-0001",
+            "fecha": "2026-12-20",
+            "idempotency_key": "ab-marta-1",
+            "monto": 25000.0,
+            "metodo_pago": "EFECTIVO",
+            "caja_nombre": "Caja 1",
+            "sesion_caja_id": "ses-cred-1",
+            "cajero_nombre": "ELIANA"
+        }));
+        let st_final: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st_final["creditosClientes"][0]["saldo"], 45000.0);
+        assert_eq!(st_final["creditosClientes"][0]["total_abonos"], 25000.0);
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

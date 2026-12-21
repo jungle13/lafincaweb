@@ -392,7 +392,7 @@ export async function GET(request: Request) {
           .from('pos_creditos_movimientos')
           .select('*')
           .order('created_at', { ascending: false })
-          .limit(150),
+          .limit(1000),
         supabase.rpc('rpc_saldos_creditos_clientes'),
         supabase
           .from('pos_inventario_movimientos')
@@ -556,13 +556,21 @@ export async function GET(request: Request) {
       scope === 'full'
         ? saldosCreditosRpc.map((row: any) => {
             const key = String(row.cliente_nombre || '').trim().toLowerCase();
+            const clientMovs = movsByCliente.get(key) || [];
+            const totalCargosMovs = clientMovs
+              .filter((m) => String(m.tipo || '') === 'CARGO_CREDITO')
+              .reduce((acc, m) => acc + Math.max(0, Number(m.monto || 0)), 0);
+            const totalAbonosMovs = clientMovs
+              .filter((m) => String(m.tipo || '') === 'ABONO')
+              .reduce((acc, m) => acc + Math.max(0, Number(m.monto || 0)), 0);
+            const rpcSaldo = Math.max(0, Number(row.saldo || 0));
             return {
               cliente_nombre: row.cliente_nombre,
               cliente_telefono: row.cliente_telefono || '',
-              total_cargos: Number(row.saldo || 0),
-              total_abonos: 0,
-              saldo: Number(row.saldo || 0),
-              movimientos: movsByCliente.get(key) || [],
+              total_cargos: clientMovs.length > 0 ? totalCargosMovs : rpcSaldo,
+              total_abonos: clientMovs.length > 0 ? totalAbonosMovs : 0,
+              saldo: rpcSaldo,
+              movimientos: clientMovs,
             };
           })
         : null;

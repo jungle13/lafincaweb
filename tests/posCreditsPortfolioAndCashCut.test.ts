@@ -4,10 +4,12 @@ import { resolve } from 'node:path';
 import {
   getAllowedCheckoutMethods,
   validateAbonoMixto,
+  validateCreditCheckoutClient,
 } from '@/components/pos/PosCheckoutModal';
 import {
   buildAbonoCarteraThermalPayload,
   buildClientCreditTickets,
+  mergeOptimisticCreditCargo,
 } from '@/components/pos/PosCreditsPortfolioView';
 import { formatThermalTicket } from '@/lib/posHardwareBridge';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
@@ -263,5 +265,63 @@ describe('WP-F3-07 — Cartera, Abonos con PosCheckoutModal y Cuadre X/Z', () =>
     expect(rendered).toContain('COMPROBANTE DE ABONO CARTERA');
     expect(rendered).toContain('POS-261220-0010');
     expect(rendered).toContain('Saldo restante');
+  });
+
+  it('5. Validación obligatoria de cliente en cobro CREDITO/MIXTO y merge optimista idempotente de 2 créditos nuevos', () => {
+    expect(validateCreditCheckoutClient(50000, '').ok).toBe(false);
+    expect(validateCreditCheckoutClient(50000, '   ').ok).toBe(false);
+    expect(validateCreditCheckoutClient(50000, 'Arturo').ok).toBe(true);
+    expect(validateCreditCheckoutClient(0, '').ok).toBe(true);
+
+    let list: ClienteCreditoResumen[] = [];
+    // Crédito 1: cliente nuevo
+    list = mergeOptimisticCreditCargo(list, {
+      orden_id: 'ord-c1',
+      orden_consecutivo: 'POS-261220-0101',
+      cliente_nombre: 'Juan Pérez',
+      cliente_telefono: '3001112233',
+      monto: 45000,
+      fecha: '2026-12-20',
+      caja_nombre: 'CAJA PRINCIPAL',
+      cajero_nombre: 'ELIANA',
+    });
+    // Crédito 1 repetido (idempotente por orden_id)
+    list = mergeOptimisticCreditCargo(list, {
+      orden_id: 'ord-c1',
+      orden_consecutivo: 'POS-261220-0101',
+      cliente_nombre: 'Juan Pérez',
+      cliente_telefono: '3001112233',
+      monto: 45000,
+      fecha: '2026-12-20',
+    });
+    // Crédito 2: segundo ticket para el mismo cliente (pata crédito de MIXTO)
+    list = mergeOptimisticCreditCargo(list, {
+      orden_id: 'ord-c2',
+      orden_consecutivo: 'POS-261220-0102',
+      cliente_nombre: 'juan pérez',
+      monto: 30000,
+      fecha: '2026-12-20',
+    });
+    // Crédito 3: otro cliente nuevo
+    list = mergeOptimisticCreditCargo(list, {
+      orden_id: 'ord-c3',
+      orden_consecutivo: 'POS-261220-0103',
+      cliente_nombre: 'Laura Ríos',
+      monto: 25000,
+      fecha: '2026-12-20',
+    });
+
+    expect(list).toHaveLength(2);
+    const juan = list.find((c) => c.cliente_nombre.toLowerCase() === 'juan pérez')!;
+    expect(juan.saldo).toBe(75000);
+    expect(juan.total_cargos).toBe(75000);
+    expect(juan.movimientos).toHaveLength(2);
+
+    const tickets = buildClientCreditTickets(juan, []);
+    expect(tickets).toHaveLength(2);
+    expect(tickets.map((t) => t.consecutivo).sort()).toEqual([
+      'POS-261220-0101',
+      'POS-261220-0102',
+    ]);
   });
 });

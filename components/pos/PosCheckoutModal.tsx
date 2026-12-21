@@ -84,6 +84,24 @@ export function validateAbonoMixto(
   return { ok: true, legs, totalLegs };
 }
 
+/**
+ * Valida que toda factura con cargo a crédito (> $0) tenga un nombre de cliente no vacío.
+ */
+export function validateCreditCheckoutClient(
+  pagoCredito: number,
+  clienteNombre: string
+): { ok: boolean; error?: string; cleanName: string } {
+  const cleanName = String(clienteNombre || '').trim();
+  if (Number(pagoCredito || 0) > 0 && cleanName === '') {
+    return {
+      ok: false,
+      error: 'Debes indicar el nombre del cliente para registrar el cargo a crédito.',
+      cleanName: '',
+    };
+  }
+  return { ok: true, cleanName };
+}
+
 interface PosCheckoutModalProps {
   checkoutMode?: CheckoutMode;
   abonoSaldoRestante?: number;
@@ -562,6 +580,7 @@ function PosVentaCheckoutInner({
   // Estado de Consumo Interno / Crédito
   const [clienteCreditoNombre, setClienteCreditoNombre] = useState(ordenActiva.cliente_nombre || '');
   const [clienteCreditoTel, setClienteCreditoTel] = useState(ordenActiva.cliente_telefono || '');
+  const [creditClientError, setCreditClientError] = useState<string>('');
   const [areaConsumo, setAreaConsumo] = useState<string>('Todos');
   const [consumoNota, setConsumoNota] = useState('');
 
@@ -596,6 +615,7 @@ function PosVentaCheckoutInner({
   const rightEfInputRef = useRef<HTMLInputElement | null>(null);
   const rightNotaRef = useRef<HTMLInputElement | null>(null);
   const consumoNoteRef = useRef<HTMLTextAreaElement | null>(null);
+  const clienteCreditoInputRef = useRef<HTMLInputElement | null>(null);
   const finalConfirmRef = useRef<HTMLButtonElement | null>(null);
   const submittingRef = useRef(false);
   const checkoutRootRef = useRef<HTMLDivElement | null>(null);
@@ -821,8 +841,36 @@ function PosVentaCheckoutInner({
         ? Math.max(0, faltaMixEfectivo - (pagoConEfectivo || 0))
         : 0;
 
+  const hasCreditInRegistered = useMemo(
+    () => pagosRegistrados.some((p) => p.metodo_pago === 'CREDITO' && Number(p.monto_aplicado || 0) > 0),
+    [pagosRegistrados]
+  );
+  const requiresCreditClient =
+    metodoPago === 'CREDITO' || (metodoPago === 'MIXTO' && mixCred > 0) || hasCreditInRegistered;
+  const effectiveCreditClientName = (clienteCreditoNombre.trim() || ordenActiva.cliente_nombre || '').trim();
+  const creditClientMissing = requiresCreditClient && effectiveCreditClientName === '';
+
+  useEffect(() => {
+    if (!creditClientMissing && creditClientError) {
+      setCreditClientError('');
+    }
+  }, [creditClientMissing, creditClientError]);
+
   const handleCobroParcialSeleccion = useCallback(async () => {
     if (busyAction || submittingRef.current || !esSeleccionParcial || rightEfInsuficiente || montoACobrarAhora <= 0) return;
+    const partialUsesCredit =
+      metodoPago === 'CREDITO' || (metodoPago === 'MIXTO' && mixCred > 0);
+    if (partialUsesCredit) {
+      const check = validateCreditCheckoutClient(
+        metodoPago === 'CREDITO' ? montoACobrarAhora : mixCred,
+        clienteCreditoNombre.trim() || ordenActiva.cliente_nombre || ''
+      );
+      if (!check.ok) {
+        setCreditClientError(check.error || 'Indica el nombre del cliente para crédito.');
+        clienteCreditoInputRef.current?.focus();
+        return;
+      }
+    }
     submittingRef.current = true;
     try {
 
@@ -941,6 +989,8 @@ function PosVentaCheckoutInner({
     mixDat,
     mixTrf,
     mixCred,
+    clienteCreditoNombre,
+    ordenActiva.cliente_nombre,
     onRegistrarPagoParcial,
   ]);
 
@@ -1091,6 +1141,16 @@ function PosVentaCheckoutInner({
     const sumCred = todosPagos
       .filter((p) => p.metodo_pago === 'CREDITO')
       .reduce((a, b) => a + Number(b.monto_aplicado || 0), 0);
+
+    const effectiveNombreCredito = clienteCreditoNombre.trim() || ordenActiva.cliente_nombre || '';
+    if (sumCred > 0) {
+      const creditCheck = validateCreditCheckoutClient(sumCred, effectiveNombreCredito);
+      if (!creditCheck.ok) {
+        setCreditClientError(creditCheck.error || 'Indica el nombre del cliente para crédito.');
+        clienteCreditoInputRef.current?.focus();
+        return;
+      }
+    }
     const sumEfRec = todosPagos
       .filter((p) => p.metodo_pago === 'EFECTIVO')
       .reduce((a, b) => a + Number(b.monto_recibido || b.monto_aplicado || 0), 0);
@@ -1151,6 +1211,11 @@ function PosVentaCheckoutInner({
 
   const handlePrimaryRightAction = useCallback(async () => {
     if (busyAction || submittingRef.current || rightEfInsuficiente || ningunSeleccionado) return;
+    if (creditClientMissing) {
+      setCreditClientError('Debes indicar el nombre del cliente para registrar el cargo a crédito.');
+      clienteCreditoInputRef.current?.focus();
+      return;
+    }
     if (esSeleccionParcial) {
       await handleCobroParcialSeleccion();
       return;
@@ -1182,6 +1247,7 @@ function PosVentaCheckoutInner({
     rightEfInsuficiente,
     ningunSeleccionado,
     esSeleccionParcial,
+    creditClientMissing,
     handleCobroParcialSeleccion,
     metodoPago,
     pagosRegistrados.length,
@@ -2216,17 +2282,40 @@ function PosVentaCheckoutInner({
                   </div>
                 )}
 
-                {(metodoPago === 'CREDITO' || (metodoPago === 'MIXTO' && mixCred > 0)) && (
-                  <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 space-y-2 text-xs">
-                    <div className="font-bold text-zinc-800">Cliente para Cargo a Crédito</div>
+                {requiresCreditClient && (
+                  <div
+                    className={`rounded-xl p-3 space-y-2 text-xs border ${
+                      creditClientError
+                        ? 'bg-rose-50 border-rose-300'
+                        : 'bg-zinc-50 border-zinc-200'
+                    }`}
+                  >
+                    <div className="font-bold text-zinc-800">
+                      Cliente para Cargo a Crédito <span className="text-rose-600">*</span>
+                    </div>
                     <div className="grid grid-cols-2 gap-2">
                       <input
+                        ref={clienteCreditoInputRef}
                         type="text"
                         value={clienteCreditoNombre}
-                        onChange={(e) => setClienteCreditoNombre(e.target.value)}
-                        placeholder="Nombre del cliente"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setClienteCreditoNombre(val);
+                          if (creditClientError && val.trim()) setCreditClientError('');
+                          const matched = creditosClientes.find(
+                            (c) => c.cliente_nombre.trim().toLowerCase() === val.trim().toLowerCase()
+                          );
+                          if (matched?.cliente_telefono && !clienteCreditoTel.trim()) {
+                            setClienteCreditoTel(matched.cliente_telefono);
+                          }
+                        }}
+                        placeholder="Nombre del cliente (obligatorio)"
                         list="clientes-credito-list-modal"
-                        className="px-3 py-2 bg-white border border-zinc-300 rounded-lg font-semibold"
+                        className={`px-3 py-2 bg-white border rounded-lg font-semibold outline-none ${
+                          creditClientError
+                            ? 'border-rose-500 ring-1 ring-rose-400'
+                            : 'border-zinc-300 focus:border-blue-600'
+                        }`}
                       />
                       <datalist id="clientes-credito-list-modal">
                         {creditosClientes.map((c) => (
@@ -2241,6 +2330,9 @@ function PosVentaCheckoutInner({
                         className="px-3 py-2 bg-white border border-zinc-300 rounded-lg"
                       />
                     </div>
+                    {creditClientError && (
+                      <div className="text-[11px] font-bold text-rose-700">{creditClientError}</div>
+                    )}
                   </div>
                 )}
 
