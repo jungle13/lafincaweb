@@ -6478,11 +6478,7 @@ impl LanStore {
                         requeued += 1;
                     }
                 }
-                arr.sort_by(|a, b| {
-                    let qa = a.get("queuedAt").and_then(|v| v.as_str()).unwrap_or("");
-                    let qb = b.get("queuedAt").and_then(|v| v.as_str()).unwrap_or("");
-                    qa.cmp(qb)
-                });
+                sort_pending_ops_by_seq_and_queued_at(arr);
                 pending_count = arr.len();
             }
         }
@@ -9860,6 +9856,31 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("Error iniciando ELIANA POS");
+}
+
+fn sort_pending_ops_by_seq_and_queued_at(arr: &mut [serde_json::Value]) {
+    arr.sort_by(|a, b| {
+        let seq_a = a
+            .get("seq")
+            .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)));
+        let seq_b = b
+            .get("seq")
+            .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)));
+        match (seq_a, seq_b) {
+            (Some(sa), Some(sb)) if sa != sb => sa.cmp(&sb),
+            _ => {
+                let qa = a
+                    .get("queuedAt")
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok())))
+                    .unwrap_or(0);
+                let qb = b
+                    .get("queuedAt")
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok())))
+                    .unwrap_or(0);
+                qa.cmp(&qb)
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -13678,5 +13699,33 @@ mod tests {
             "https://lafincaweb.vercel.app/admin-pos?tab=1"
         );
         assert!(sanitize_outbound_desktop_url("not-a-valid-url").is_err());
+    }
+
+    #[test]
+    fn wp_auto_01_sort_pending_ops_numeric_seq_and_queued_at() {
+        let mut ops = vec![
+            serde_json::json!({ "op_id": "op-166", "seq": 166, "queuedAt": 1700000166u64 }),
+            serde_json::json!({ "op_id": "op-2", "seq": 2, "queuedAt": 1700000002u64 }),
+            serde_json::json!({ "op_id": "op-10", "seq": 10, "queuedAt": 1700000010u64 }),
+        ];
+        sort_pending_ops_by_seq_and_queued_at(&mut ops);
+        let ids: Vec<&str> = ops
+            .iter()
+            .filter_map(|o| o.get("op_id").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(ids, vec!["op-2", "op-10", "op-166"]);
+
+        // Fallback numérico por queuedAt: u64 (nunca lexicográfico / nulo por as_str())
+        let mut no_seq_ops = vec![
+            serde_json::json!({ "op_id": "q-1000", "queuedAt": 1000u64 }),
+            serde_json::json!({ "op_id": "q-99", "queuedAt": 99u64 }),
+            serde_json::json!({ "op_id": "q-500", "queuedAt": 500u64 }),
+        ];
+        sort_pending_ops_by_seq_and_queued_at(&mut no_seq_ops);
+        let q_ids: Vec<&str> = no_seq_ops
+            .iter()
+            .filter_map(|o| o.get("op_id").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(q_ids, vec!["q-99", "q-500", "q-1000"]);
     }
 }

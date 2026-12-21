@@ -732,7 +732,7 @@ function resolveDefaultPosFetchTimeoutMs(
   if (path.includes('scope=live')) return 4000;
   if (method === 'POST') {
     if (typeof body === 'string') {
-      if (body.includes('"SYNC_OUTBOX_BATCH"')) return 12000;
+      if (body.includes('"SYNC_OUTBOX_BATCH"')) return 25000;
       if (body.includes('"CIERRE_PARCIAL_TURNO"') || body.includes('"CIERRE_TOTAL_CAJA"')) {
         return 5000;
       }

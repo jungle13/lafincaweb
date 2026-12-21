@@ -298,6 +298,258 @@ function sortOpsFifo(ops: OutboxOperation[]): OutboxOperation[] {
     .map((entry) => entry.op);
 }
 
+export interface CompactedOutboxResult {
+  compactedOps: OutboxOperation[];
+  autoAckOpIds: string[];
+}
+
+const GROUP_UPDATE_BARRIER_ACTIONS = new Set([
+  'ENVIAR_COMANDA',
+  'IMPRIMIR_PRECUENTA',
+  'REGISTRAR_PAGO_PARCIAL',
+  'FACTURAR_ORDEN',
+  'ANULAR_ITEM_ORDEN',
+  'ANULAR_ORDEN_COMPLETA',
+  'CONVERTIR_O_REVERTIR_GRUPO',
+]);
+
+function getOpString(op: OutboxOperation, field: string): string {
+  const val = op?.[field];
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function getOpActionUpper(op: OutboxOperation): string {
+  return getOpString(op, 'action').toUpperCase();
+}
+
+function getOpOrderKey(op: OutboxOperation): string {
+  return getOpString(op, 'orden_id') || getOpString(op, 'temp_orden_id');
+}
+
+function getOpSessionKeys(op: OutboxOperation): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (const field of ['sesion_id', 'sesion_caja_id', 'temp_sesion_id', 'id']) {
+    const val = getOpString(op, field);
+    if (val) pushUnique(keys, seen, `sesion:${val}`);
+  }
+  return keys;
+}
+
+function getOpCreatorTargetKeys(op: OutboxOperation): string[] {
+  const action = getOpActionUpper(op);
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  if (action === 'CREAR_CLIENTE_POS') {
+    for (const field of ['cliente_id', 'temp_cliente_id', 'id']) {
+      const val = getOpString(op, field);
+      if (val) pushUnique(keys, seen, `cliente:${val}`);
+    }
+  } else if (action === 'CREAR_INSUMO_RAPIDO_POS') {
+    for (const field of ['insumo_id', 'temp_insumo_id', 'id']) {
+      const val = getOpString(op, field);
+      if (val) pushUnique(keys, seen, `insumo:${val}`);
+    }
+  }
+  return keys;
+}
+
+/**
+ * Compacta de forma segura la cola outbox (coalescencia de actualizaciones de grupo
+ * sin barreras de estado y colapso de mutaciones redundantes en órdenes nacidas y
+ * anuladas localmente sin efectos externos) y aplica priorización causal segura
+ * para maestros (clientes/insumos) y apertura de turno sin violar cierres previos.
+ */
+export function compactAndPrioritizeOutboxOps(
+  ops: OutboxOperation[]
+): CompactedOutboxResult {
+  const ordered = sortOpsFifo(Array.isArray(ops) ? ops.slice() : []);
+  const autoAckOpIds: string[] = [];
+  const autoAckSeen = new Set<string>();
+  const addAutoAck = (op: OutboxOperation) => {
+    const opId = getOpString(op, 'op_id');
+    if (opId && !autoAckSeen.has(opId)) {
+      autoAckSeen.add(opId);
+      autoAckOpIds.push(opId);
+    }
+  };
+
+  // Regla A: Coalescencia de ACTUALIZAR_ITEM_GRUPO_ORDEN sin barrera de estado
+  const dropIndicesA = new Set<number>();
+  const lastGroupUpdateByKey = new Map<string, number>();
+
+  for (let i = 0; i < ordered.length; i += 1) {
+    const op = ordered[i];
+    if (!op || typeof op !== 'object') continue;
+    const action = getOpActionUpper(op);
+    const ordenKey = getOpOrderKey(op);
+
+    if (action === 'ACTUALIZAR_ITEM_GRUPO_ORDEN' && ordenKey) {
+      const itemKey = getOpString(op, 'group_instance_id') || getOpString(op, 'item_id');
+      if (itemKey) {
+        const key = `${ordenKey}::${itemKey}`;
+        const prevIdx = lastGroupUpdateByKey.get(key);
+        if (prevIdx !== undefined) {
+          dropIndicesA.add(prevIdx);
+          addAutoAck(ordered[prevIdx]);
+        }
+        lastGroupUpdateByKey.set(key, i);
+      }
+      continue;
+    }
+
+    if (GROUP_UPDATE_BARRIER_ACTIONS.has(action)) {
+      const affectedOrders = new Set<string>();
+      if (ordenKey) affectedOrders.add(ordenKey);
+      const origOrd = getOpString(op, 'orden_origen_id');
+      const destOrd = getOpString(op, 'orden_destino_id');
+      if (origOrd) affectedOrders.add(origOrd);
+      if (destOrd) affectedOrders.add(destOrd);
+      for (const mapKey of Array.from(lastGroupUpdateByKey.keys())) {
+        const ordPrefix = mapKey.split('::')[0];
+        if (affectedOrders.has(ordPrefix)) {
+          lastGroupUpdateByKey.delete(mapKey);
+        }
+      }
+    }
+  }
+
+  const afterRuleA = ordered.filter((_, idx) => !dropIndicesA.has(idx));
+
+  // Regla B: Colapso de mutaciones intermedias redundantes en orden nacida y anulada
+  // 100% en cola local sin comanda ni auditoría antifraude.
+  const orderEntriesMap = new Map<string, Array<{ idx: number; op: OutboxOperation }>>();
+  for (let i = 0; i < afterRuleA.length; i += 1) {
+    const op = afterRuleA[i];
+    if (!op || typeof op !== 'object') continue;
+    const ordenKey = getOpOrderKey(op);
+    if (!ordenKey) continue;
+    const list = orderEntriesMap.get(ordenKey) || [];
+    list.push({ idx: i, op });
+    orderEntriesMap.set(ordenKey, list);
+  }
+
+  const dropIndicesB = new Set<number>();
+  for (const [, entries] of Array.from(orderEntriesMap.entries())) {
+    const firstOpenPos = entries.findIndex(
+      (e) => getOpActionUpper(e.op) === 'ABRIR_O_AGREGAR_ORDEN'
+    );
+    if (firstOpenPos === -1) continue;
+
+    let cancelPos = -1;
+    for (let k = entries.length - 1; k > firstOpenPos; k -= 1) {
+      if (getOpActionUpper(entries[k].op) === 'ANULAR_ORDEN_COMPLETA') {
+        cancelPos = k;
+        break;
+      }
+    }
+    if (cancelPos === -1) continue;
+
+    const hasExternalEffectOrAudit = entries.some((e) => {
+      const action = getOpActionUpper(e.op);
+      if (
+        action === 'ENVIAR_COMANDA' ||
+        action === 'FACTURAR_ORDEN' ||
+        action === 'REGISTRAR_PAGO_PARCIAL' ||
+        action.startsWith('DEVOLVER_')
+      ) {
+        return true;
+      }
+      if (getOpString(e.op, 'modo_autorizacion').toUpperCase() === 'CAJA_CON_AUDITORIA') {
+        return true;
+      }
+      if (getOpString(e.op, 'estado_comanda').toUpperCase() === 'COMANDADO') {
+        return true;
+      }
+      return false;
+    });
+
+    if (hasExternalEffectOrAudit) continue;
+
+    for (let k = firstOpenPos + 1; k < cancelPos; k += 1) {
+      const action = getOpActionUpper(entries[k].op);
+      if (
+        action === 'ACTUALIZAR_ITEM_GRUPO_ORDEN' ||
+        action.startsWith('ACTUALIZAR_NOTA_') ||
+        action === 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD'
+      ) {
+        dropIndicesB.add(entries[k].idx);
+        addAutoAck(entries[k].op);
+      }
+    }
+  }
+
+  const result = afterRuleA.filter((_, idx) => !dropIndicesB.has(idx));
+
+  // Priorización causal 1: CREAR_CLIENTE_POS y CREAR_INSUMO_RAPIDO_POS delante de su primer dependiente
+  const masterCreators = result.filter((op) => {
+    const action = getOpActionUpper(op);
+    return action === 'CREAR_CLIENTE_POS' || action === 'CREAR_INSUMO_RAPIDO_POS';
+  });
+  for (const creator of masterCreators) {
+    const creatorKeys = new Set(getOpCreatorTargetKeys(creator));
+    if (creatorKeys.size === 0) continue;
+    const creatorIdx = result.indexOf(creator);
+    if (creatorIdx <= 0) continue;
+    const firstDepIdx = result.findIndex(
+      (candidate, idx) =>
+        idx < creatorIdx &&
+        candidate !== creator &&
+        extractOutboxDependencyKeys(candidate).some((k) => creatorKeys.has(k))
+    );
+    if (firstDepIdx !== -1 && firstDepIdx < creatorIdx) {
+      result.splice(creatorIdx, 1);
+      result.splice(firstDepIdx, 0, creator);
+    }
+  }
+
+  // Priorización causal 2: ABRIR_TURNO_CAJA(S) delante de la primera operación que referencia sesion:<S>,
+  // sin cruzar nunca por encima de CIERRE_PARCIAL_TURNO / CIERRE_TOTAL_CAJA de una sesión anterior S_prev.
+  const openShiftOps = result.filter((op) => getOpActionUpper(op) === 'ABRIR_TURNO_CAJA');
+  for (const openOp of openShiftOps) {
+    const sessionKeys = new Set(getOpSessionKeys(openOp));
+    if (sessionKeys.size === 0) continue;
+    const openIdx = result.indexOf(openOp);
+    if (openIdx <= 0) continue;
+
+    const firstDepIdx = result.findIndex(
+      (candidate, idx) =>
+        idx < openIdx &&
+        candidate !== openOp &&
+        extractOutboxDependencyKeys(candidate).some((k) => sessionKeys.has(k))
+    );
+    if (firstDepIdx === -1) continue;
+
+    let lastPrevCloseIdx = -1;
+    for (let i = openIdx - 1; i >= 0; i -= 1) {
+      const candidate = result[i];
+      const action = getOpActionUpper(candidate);
+      if (action === 'CIERRE_PARCIAL_TURNO' || action === 'CIERRE_TOTAL_CAJA') {
+        const closeSessionKeys = extractOutboxDependencyKeys(candidate).filter((k) =>
+          k.startsWith('sesion:')
+        );
+        const isDifferentSession =
+          closeSessionKeys.length === 0 || closeSessionKeys.some((k) => !sessionKeys.has(k));
+        if (isDifferentSession) {
+          lastPrevCloseIdx = i;
+          break;
+        }
+      }
+    }
+
+    const insertIdx = Math.max(firstDepIdx, lastPrevCloseIdx + 1);
+    if (insertIdx < openIdx) {
+      result.splice(openIdx, 1);
+      result.splice(insertIdx, 0, openOp);
+    }
+  }
+
+  return {
+    compactedOps: result,
+    autoAckOpIds,
+  };
+}
+
 /**
  * Prepara un lote determinístico FIFO de operaciones del outbox aplicando
  * bloqueo transitivo anti-cuarentena sobre dependencias en backoff y remapeo idMap.
@@ -307,7 +559,7 @@ export function prepareDeterministicOutboxChunk(
   retryMap: Map<string, OutboxRetryMeta>,
   idMap: Record<string, string>,
   nowMs: number,
-  chunkSize = 25,
+  chunkSize = 6,
   initialBlockedEntities?: Iterable<string>,
   options?: { ignoreBackoff?: boolean }
 ): PreparedOutboxChunkResult {

@@ -280,8 +280,8 @@ describe('WP-RES-04: Contratos de route.ts, PosAppShell.tsx y shouldBlockCloudPa
     expect(src).toContain('remapOutboxOperationPayload');
     expect(src).toContain('bypassCircuit: true');
     expect(src).toContain('recordPosCloudSuccess()');
-    expect(src).toContain(
-      'setOrdenActivaId((prev) => (prev && newMappings[prev] ? newMappings[prev] : prev));'
+    expect(src).toMatch(
+      /setOrdenActivaId\(\(prev\) =>\s*\(?prev && (batchNewMappings|newMappings)\[prev\] \? \1\[prev\] : prev\)?\s*\);/
     );
     expect(src).toContain('if (afterAckOpsLength === 0 && remainingLocalLength === 0)');
     // WP-SYNC-01 estabilizó syncBidirectionalWithCloud usando posRuntimeRef (deps: [notify])

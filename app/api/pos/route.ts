@@ -5121,6 +5121,14 @@ export async function POST(request: NextRequest) {
       const idMap: Record<string, string> = {};
       const blockedEntities = new Set<string>();
 
+      const batchStartedAtMs = Date.now();
+      const BATCH_TIME_BUDGET_MS = Math.min(
+        6000,
+        Math.max(2500, Number(body.time_budget_ms) || 4500)
+      );
+      let processedCount = 0;
+      let budgetStopped = false;
+
       const internalUrl = request.url;
       const forwardHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authHdr) forwardHeaders['Authorization'] = authHdr;
@@ -5128,6 +5136,11 @@ export async function POST(request: NextRequest) {
       if (cookieHdr) forwardHeaders['cookie'] = cookieHdr;
 
       for (const rawOp of ops) {
+        if (processedCount > 0 && Date.now() - batchStartedAtMs >= BATCH_TIME_BUDGET_MS) {
+          budgetStopped = true;
+          break;
+        }
+        processedCount += 1;
         if (!rawOp || typeof rawOp !== 'object' || !rawOp.action) continue;
         const opId = String(rawOp.op_id || '');
         const resolvedOp: Record<string, unknown> = {
@@ -5276,6 +5289,8 @@ export async function POST(request: NextRequest) {
         failedOps,
         skippedOps,
         idMap,
+        partialBatch: budgetStopped,
+        deferredCount: Math.max(0, ops.length - processedCount),
       });
     }
 

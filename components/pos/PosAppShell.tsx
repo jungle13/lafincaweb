@@ -102,6 +102,7 @@ import {
   type DeletedItemTombstone,
 } from '@/lib/posOptimisticEngine';
 import {
+  compactAndPrioritizeOutboxOps,
   prepareDeterministicOutboxChunk,
   remapOutboxOperationPayload,
   type OutboxBlockedDetail,
@@ -1193,6 +1194,7 @@ export default function PosAppShell({
         ? 3500
         : 6000;
     const timer = setInterval(() => {
+      if (syncBidirectionalInFlightRef.current || Boolean(syncPromiseRef.current)) return;
       if (lanConnected || isLanHostedWeb) {
         if (isOnline && !isLanHostedWeb) {
           void fetchPosState('live');
@@ -1207,6 +1209,7 @@ export default function PosAppShell({
   // Sincronización periódica multi-caja al recuperar foco
   useEffect(() => {
     const onVisible = () => {
+      if (syncBidirectionalInFlightRef.current || Boolean(syncPromiseRef.current)) return;
       if (document.visibilityState === 'visible') {
         void fetchPosState('live');
       }
@@ -1620,10 +1623,27 @@ export default function PosAppShell({
             const ackedIds: string[] = [];
             let processed = 0;
 
-            // Paso 1A: Drenar FIFO por lotes (SYNC_OUTBOX_BATCH) de la cola LAN local
+            // Paso 1A: Compactación segura + priorización causal + drenaje FIFO por sub-lotes
             syncDiagnosticsRef.current.phase = 'DRAINING_LAN';
-            const chunkSize = 25;
-            let pendingLanSlice = lanOps.slice();
+            const { compactedOps, autoAckOpIds } = compactAndPrioritizeOutboxOps(lanOps);
+            const lanOpIdSet = new Set(
+              lanOps
+                .map((op) => (typeof op?.op_id === 'string' ? op.op_id.trim() : ''))
+                .filter(Boolean)
+            );
+            const validAutoAckIds = autoAckOpIds.filter((id) => lanOpIdSet.has(id));
+            if (shouldReadLocalLan && validAutoAckIds.length > 0) {
+              await lanAckPendingOps(cur.effectiveLanHost, validAutoAckIds);
+              for (const aid of validAutoAckIds) {
+                ackedIds.push(aid);
+                failedLanOpRetriesRef.current.delete(aid);
+              }
+              processed += validAutoAckIds.length;
+              setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
+            }
+
+            const chunkSize = 6;
+            let pendingLanSlice = compactedOps.slice();
             let carriedBlockedEntities = new Set<string>();
             let networkBreak = false;
 
@@ -1652,7 +1672,6 @@ export default function PosAppShell({
               }
 
               const readyRefSet = new Set(readyOps);
-              pendingLanSlice = pendingLanSlice.filter((op) => !readyRefSet.has(op));
 
               try {
                 const batchRes = await posFetch('/api/pos', {
@@ -1664,7 +1683,7 @@ export default function PosAppShell({
                     cajero_nombre: cur.cajeroNombre,
                     ops: preparedOps,
                   }),
-                  timeoutMs: 12000,
+                  timeoutMs: 25000,
                   bypassCircuit: true,
                 });
                 const batchData = await batchRes.json().catch(() => ({}));
@@ -1674,9 +1693,11 @@ export default function PosAppShell({
                   const batchAcked = Array.isArray(batchData.ackedOpIds)
                     ? (batchData.ackedOpIds as string[])
                     : [];
+                  const processedOpIds = new Set<string>();
                   for (const aid of batchAcked) {
                     if (aid) {
                       ackedIds.push(aid);
+                      processedOpIds.add(aid);
                       failedLanOpRetriesRef.current.delete(aid);
                     }
                   }
@@ -1687,6 +1708,9 @@ export default function PosAppShell({
                           .filter(Boolean)
                       : []
                   );
+                  for (const sid of Array.from(skippedSet)) {
+                    processedOpIds.add(sid);
+                  }
                   if (Array.isArray(batchData.failedOps)) {
                     for (const fop of batchData.failedOps as Array<{
                       op_id?: string;
@@ -1696,6 +1720,7 @@ export default function PosAppShell({
                     }>) {
                       const opId = typeof fop?.op_id === 'string' ? fop.op_id : '';
                       const status = typeof fop?.status === 'number' ? fop.status : 0;
+                      if (opId) processedOpIds.add(opId);
                       if (!opId || fop?.skipped || skippedSet.has(opId)) continue;
                       syncDiagnosticsRef.current.lastSyncError = {
                         endpoint: 'POST /api/pos (SYNC_OUTBOX_BATCH)',
@@ -1736,6 +1761,7 @@ export default function PosAppShell({
                       }
                     }
                   }
+                  const batchNewMappings: Record<string, string> = {};
                   if (batchData.idMap && typeof batchData.idMap === 'object') {
                     for (const [k, v] of Object.entries(
                       batchData.idMap as Record<string, string>
@@ -1743,10 +1769,47 @@ export default function PosAppShell({
                       if (k && v) {
                         tempIdMap[k] = v;
                         newMappings[k] = v;
+                        batchNewMappings[k] = v;
                       }
                     }
                   }
-                  processed += readyOps.length;
+                  // Persistencia incremental inmediata por sub-lote (avance irreversible)
+                  if (shouldReadLocalLan && Object.keys(batchNewMappings).length > 0) {
+                    await lanMergeIdMap(cur.effectiveLanHost, batchNewMappings);
+                  }
+                  if (Object.keys(batchNewMappings).length > 0) {
+                    setOrdenActivaId((prev) =>
+                      prev && batchNewMappings[prev] ? batchNewMappings[prev] : prev
+                    );
+                  }
+                  if (shouldReadLocalLan && batchAcked.length > 0) {
+                    await lanAckPendingOps(cur.effectiveLanHost, batchAcked);
+                  }
+
+                  const isPartialBudgetBatch =
+                    Boolean(batchData.partialBatch) && Number(batchData.deferredCount || 0) > 0;
+                  if (isPartialBudgetBatch) {
+                    let removedCount = 0;
+                    pendingLanSlice = pendingLanSlice.filter((op) => {
+                      if (!readyRefSet.has(op)) return true;
+                      const oid = typeof op?.op_id === 'string' ? op.op_id : '';
+                      if (oid && processedOpIds.has(oid)) {
+                        removedCount += 1;
+                        return false;
+                      }
+                      return true;
+                    });
+                    if (removedCount === 0) {
+                      // Guarda anti-bucle infinito si el servidor no devolvió IDs procesados
+                      pendingLanSlice = pendingLanSlice.filter((op) => !readyRefSet.has(op));
+                      processed += readyOps.length;
+                    } else {
+                      processed += removedCount;
+                    }
+                  } else {
+                    pendingLanSlice = pendingLanSlice.filter((op) => !readyRefSet.has(op));
+                    processed += readyOps.length;
+                  }
                   setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
                   continue;
                 }
@@ -1769,15 +1832,6 @@ export default function PosAppShell({
               }
             }
 
-            if (shouldReadLocalLan && Object.keys(newMappings).length > 0) {
-              await lanMergeIdMap(cur.effectiveLanHost, newMappings);
-            }
-            if (Object.keys(newMappings).length > 0) {
-              setOrdenActivaId((prev) => (prev && newMappings[prev] ? newMappings[prev] : prev));
-            }
-            if (ackedIds.length > 0) {
-              await lanAckPendingOps(cur.effectiveLanHost, ackedIds);
-            }
             if (shouldReadLocalLan) {
               const afterAckRes = await lanGetPendingOpsDetailed(cur.effectiveLanHost);
               if (afterAckRes.ok) {
@@ -1802,7 +1856,7 @@ export default function PosAppShell({
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify(payload),
-                  timeoutMs: 12000,
+                  timeoutMs: 25000,
                   bypassCircuit: true,
                 });
                 const data = await res.json().catch(() => ({}));
@@ -1927,6 +1981,7 @@ export default function PosAppShell({
     if (isLanHostedWeb || posConfig.rolTerminal !== 'PRINCIPAL' || !deviceId) return;
     const sendBeat = () => {
       if (!isOnline) return;
+      if (syncBidirectionalInFlightRef.current || Boolean(syncPromiseRef.current)) return;
       void getLocalIpAddress().then((curIp) => {
         const effectiveIp = curIp && curIp !== '127.0.0.1' ? curIp : ipLocal || '';
         if (effectiveIp && effectiveIp !== ipLocal) setIpLocal(effectiveIp);
@@ -2221,6 +2276,7 @@ export default function PosAppShell({
   const scheduleDebouncedLiveSync = useCallback(() => {
     if (debouncedPosSyncRef.current) clearTimeout(debouncedPosSyncRef.current);
     debouncedPosSyncRef.current = setTimeout(() => {
+      if (syncBidirectionalInFlightRef.current || Boolean(syncPromiseRef.current)) return;
       if (inFlightPosMutationsRef.current === 0) {
         void fetchPosState('live');
       }
