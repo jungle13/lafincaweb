@@ -8278,6 +8278,15 @@ async fn install_and_restart_update(
     app.restart();
 }
 
+fn resolve_printable_pdf_subdir(categoria_carpeta: &str) -> String {
+    let cat_clean = sanitize_fs_segment(categoria_carpeta);
+    if cat_clean.is_empty() {
+        "Cierres_y_Tickets".to_string()
+    } else {
+        cat_clean
+    }
+}
+
 #[tauri::command]
 fn save_printable_pdf(
     app: tauri::AppHandle,
@@ -8300,7 +8309,7 @@ fn save_printable_pdf(
     };
 
     let fecha_clean = sanitize_fs_segment(&fecha_carpeta);
-    let cat_clean = sanitize_fs_segment(&categoria_carpeta);
+    let cat_clean = resolve_printable_pdf_subdir(&categoria_carpeta);
     let file_clean = sanitize_fs_segment(&nombre_archivo);
     let final_name = if file_clean.to_lowercase().ends_with(".pdf") {
         file_clean
@@ -8310,7 +8319,7 @@ fn save_printable_pdf(
 
     let target_dir = root_dir
         .join(if fecha_clean.is_empty() { "Sin_Fecha" } else { &fecha_clean })
-        .join(if cat_clean.is_empty() { "Otros" } else { &cat_clean });
+        .join(&cat_clean);
 
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("No se pudo crear carpeta {:?}: {}", target_dir, e))?;
@@ -11638,5 +11647,38 @@ mod tests {
         assert_eq!(r_most["orden"]["propina"].as_f64(), Some(0.0));
 
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn wp_f4_03_printable_pdf_categories_and_sanitize() {
+        let expected_categories = [
+            "Comprobantes_de_Pago",
+            "Abonos",
+            "Cierres_y_Tickets",
+            "Comandas",
+            "Precuentas",
+        ];
+
+        for cat in expected_categories {
+            assert_eq!(sanitize_fs_segment(cat), cat);
+            assert_eq!(resolve_printable_pdf_subdir(cat), cat);
+        }
+
+        assert_eq!(resolve_printable_pdf_subdir(""), "Cierres_y_Tickets");
+        assert_eq!(resolve_printable_pdf_subdir("   "), "Cierres_y_Tickets");
+        assert_eq!(
+            sanitize_fs_segment("Comprobantes/de:Pago*"),
+            "Comprobantes_de_Pago_"
+        );
+
+        let root = std::path::PathBuf::from("Impresiones_POS");
+        let fecha = sanitize_fs_segment("2026-12-20");
+        for cat in expected_categories {
+            let resolved = root.join(&fecha).join(resolve_printable_pdf_subdir(cat));
+            assert_eq!(
+                resolved,
+                std::path::PathBuf::from(format!("Impresiones_POS/2026-12-20/{}", cat))
+            );
+        }
     }
 }

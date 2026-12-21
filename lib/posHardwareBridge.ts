@@ -598,26 +598,86 @@ export function formatSalidaEfectivoThermalTicket(
 }
 
 export type PrintablePdfCategory =
+  | 'Comprobantes_de_Pago'
+  | 'Abonos'
+  | 'Cierres_y_Tickets'
   | 'Comandas'
-  | 'Prefacturas'
-  | 'Facturas'
-  | 'Recibos_Caja'
-  | 'Cierres_y_Tickets';
+  | 'Precuentas';
 
-function inferPdfCategoryFromTitle(title: string): PrintablePdfCategory {
-  const up = (title || '').toUpperCase();
-  if (up.includes('COMANDA') || up.includes('COCINA') || up.includes('BAR') || up.includes('PARRILLA')) {
+export function inferPdfCategoryFromTitle(title: string): PrintablePdfCategory {
+  const up = (title || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+
+  // 1. Abonos (precedencia máxima para evitar colisión con "COMPROBANTE")
+  if (
+    up.includes('COMPROBANTE DE ABONO CARTERA') ||
+    up.includes('ABONO CARTERA') ||
+    up.includes('RECIBO DE ABONO') ||
+    up.includes('ABONO')
+  ) {
+    return 'Abonos';
+  }
+
+  // 2. Comandas (cocina, barra, remota y anulaciones de comanda)
+  if (
+    up.includes('ANULACION DE COMANDA') ||
+    up.includes('COMANDA REMOTA') ||
+    up.includes('COMANDA COCINA') ||
+    up.includes('COMANDA BARRA') ||
+    up.includes('COMANDA') ||
+    up.includes('COCINA') ||
+    up.includes('PARRILLA') ||
+    /\bBAR\b/.test(up)
+  ) {
     return 'Comandas';
   }
-  if (up.includes('PRECUENTA') || up.includes('PREFACTURA') || up.includes('PRE-CUENTA')) {
-    return 'Prefacturas';
+
+  // 3. Precuentas y órdenes de despacho contraentrega
+  if (
+    up.includes('PRECUENTA') ||
+    up.includes('PRE-CUENTA') ||
+    up.includes('PREFACTURA') ||
+    up.includes('ORDEN DE DESPACHO')
+  ) {
+    return 'Precuentas';
   }
-  if (up.includes('RECIBO DE CAJA') || up.startsWith('RECIBO RC-') || up.includes('APERTURA')) {
-    return 'Recibos_Caja';
+
+  // 4. Comprobantes de pago, documento equivalente, consumo interno y tickets cancelados
+  if (
+    up.includes('COMPROBANTE DE PAGO') ||
+    up.includes('DOCUMENTO EQUIVALENTE') ||
+    up.includes('FACTURA') ||
+    up.includes('VALE DE CONSUMO INTERNO') ||
+    up.includes('CONSUMO INTERNO') ||
+    up.includes('TICKET CANCELADO')
+  ) {
+    return 'Comprobantes_de_Pago';
   }
-  if (up.includes('FACTURA') || up.includes('VENTA') || up.includes('TICKET DE VENTA')) {
-    return 'Facturas';
+
+  // 5. Cierres X/Z, reportes/tiras de ventas, recibos de caja, salidas, apertura cajón, prueba y fallback
+  if (
+    up.includes('CORTE X') ||
+    up.includes('CORTE Z') ||
+    up.includes('CORTE DE CAJERO') ||
+    up.includes('CORTE DEL DIA') ||
+    up.includes('CIERRE') ||
+    up.includes('INFORME DE VENTAS') ||
+    up.includes('TIRA DE VENTAS') ||
+    up.includes('TIRA DETALLADA') ||
+    up.includes('REPORTE DE VENTAS') ||
+    up.includes('REPORTE RESUMIDO') ||
+    up.includes('SALIDA DE EFECTIVO') ||
+    up.includes('RECIBO DE CAJA') ||
+    up.startsWith('RECIBO RC-') ||
+    up.includes('APERTURA MANUAL DE CAJON') ||
+    up.includes('PRUEBA DE IMPRESION')
+  ) {
+    return 'Cierres_y_Tickets';
   }
+
   return 'Cierres_y_Tickets';
 }
 
@@ -990,7 +1050,7 @@ export async function printReciboCaja(
   const cfg = loadElianaPosConfig();
   const rawText = formatReciboCajaTicket(recibo, cfg);
   return sendRawTicketOutput(`Recibo ${recibo.consecutivo}`, rawText, cfg, printerIpOverride, {
-    categoria: 'Recibos_Caja',
+    categoria: 'Cierres_y_Tickets',
     consecutivo: recibo.consecutivo,
     prefix: 'RECIBO_CAJA',
   });
@@ -1007,7 +1067,7 @@ export async function printSalidaEfectivoTicket(
   const cfg = loadElianaPosConfig();
   const reciboRaw = formatReciboCajaTicket(recibo, cfg);
   await archivePrintableAsPdf({
-    categoria: 'Recibos_Caja',
+    categoria: 'Cierres_y_Tickets',
     consecutivo: recibo.consecutivo,
     prefix: 'RECIBO_CAJA',
     rawText: reciboRaw,

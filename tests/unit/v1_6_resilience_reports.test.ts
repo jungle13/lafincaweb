@@ -48,7 +48,7 @@ describe('ELIANA POS v1.6.0 — Moneda COP, Personal Real, PrintGuard y Tira F5'
       'CONTENIDO TEST PRINTGUARD',
       cfg,
       undefined,
-      { categoria: 'Facturas', consecutivo: 'POS-999' }
+      { categoria: 'Comprobantes_de_Pago', consecutivo: 'POS-999' }
     );
     expect(first.ok).toBe(true);
     expect(first.deduplicated).toBeUndefined();
@@ -58,7 +58,7 @@ describe('ELIANA POS v1.6.0 — Moneda COP, Personal Real, PrintGuard y Tira F5'
       'CONTENIDO TEST PRINTGUARD',
       cfg,
       undefined,
-      { categoria: 'Facturas', consecutivo: 'POS-999' }
+      { categoria: 'Comprobantes_de_Pago', consecutivo: 'POS-999' }
     );
     expect(second.ok).toBe(true);
     expect(second.deduplicated).toBe(true);
@@ -68,7 +68,7 @@ describe('ELIANA POS v1.6.0 — Moneda COP, Personal Real, PrintGuard y Tira F5'
       'CONTENIDO TEST PRINTGUARD',
       cfg,
       undefined,
-      { categoria: 'Facturas', consecutivo: 'POS-999' },
+      { categoria: 'Comprobantes_de_Pago', consecutivo: 'POS-999' },
       { allowDuplicate: true }
     );
     expect(forced.ok).toBe(true);
