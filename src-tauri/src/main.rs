@@ -213,6 +213,140 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y_adj = y - if m <= 2 { 1 } else { 0 };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = (y_adj - era * 400) as u64;
+    let m_u = m as u64;
+    let doy = (153 * (if m_u > 2 { m_u - 3 } else { m_u + 9 }) + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + (doe as i64) - 719468
+}
+
+fn parse_ymd_date(fecha: &str) -> Option<(i64, u32, u32)> {
+    let clean = fecha.trim();
+    let parts: Vec<&str> = clean.split('-').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let y = parts[0].parse::<i64>().ok()?;
+    let m = parts[1].parse::<u32>().ok()?;
+    let d = parts[2].parse::<u32>().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some((y, m, d))
+}
+
+fn parse_timestamp_to_ms(raw: &str, default_fecha: &str) -> Option<u128> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Legacy "HH:MM" o "HH:MM:SS" en hora Colombia (UTC-5)
+    if !trimmed.contains('T') && !trimmed.contains('-') && trimmed.contains(':') {
+        let tparts: Vec<&str> = trimmed.split(':').collect();
+        if tparts.len() == 2 || tparts.len() == 3 {
+            let hh = tparts[0].parse::<i64>().ok()?;
+            let mm = tparts[1].parse::<i64>().ok()?;
+            let ss = if tparts.len() == 3 {
+                tparts[2].parse::<i64>().ok()?
+            } else {
+                0
+            };
+            if (0..24).contains(&hh) && (0..60).contains(&mm) && (0..60).contains(&ss) {
+                let (y, mo, da) = parse_ymd_date(default_fecha).unwrap_or((2026, 1, 1));
+                let days = days_from_civil(y, mo, da);
+                let utc_secs = days * 86_400 + hh * 3600 + mm * 60 + ss + 5 * 3600;
+                return Some((utc_secs.max(0) as u128) * 1000);
+            }
+        }
+    }
+
+    // ISO-8601 "YYYY-MM-DDTHH:MM:SS[.sss][Z|±HH:MM]"
+    let (date_part, rest_raw) = if let Some(idx) = trimmed.find('T') {
+        (&trimmed[..idx], &trimmed[idx + 1..])
+    } else if let Some(idx) = trimmed.find(' ') {
+        (&trimmed[..idx], &trimmed[idx + 1..])
+    } else {
+        return None;
+    };
+
+    let (y, mo, da) = parse_ymd_date(date_part)?;
+    let days = days_from_civil(y, mo, da);
+
+    let rest = rest_raw.trim();
+    let (time_and_frac, offset_secs): (&str, i64) = if let Some(stripped) = rest.strip_suffix(['Z', 'z']) {
+        (stripped, 0)
+    } else if let Some(pos) = rest.rfind(['+', '-']) {
+        if pos >= 4 {
+            let sign = if &rest[pos..pos + 1] == "-" { -1i64 } else { 1i64 };
+            let tz_str = &rest[pos + 1..];
+            let tz_parts: Vec<&str> = tz_str.split(':').collect();
+            let oh = tz_parts.first().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            let om = tz_parts.get(1).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            (&rest[..pos], sign * (oh * 3600 + om * 60))
+        } else {
+            (rest, 0)
+        }
+    } else {
+        (rest, 0)
+    };
+
+    let (hms_part, frac_ms) = if let Some(dot_idx) = time_and_frac.find('.') {
+        let frac_str = &time_and_frac[dot_idx + 1..];
+        let mut digits = String::new();
+        for ch in frac_str.chars().take(3) {
+            if ch.is_ascii_digit() {
+                digits.push(ch);
+            } else {
+                break;
+            }
+        }
+        while digits.len() < 3 {
+            digits.push('0');
+        }
+        let ms = digits.parse::<u128>().unwrap_or(0);
+        (&time_and_frac[..dot_idx], ms)
+    } else {
+        (time_and_frac, 0u128)
+    };
+
+    let hms: Vec<&str> = hms_part.split(':').collect();
+    if hms.len() < 2 {
+        return None;
+    }
+    let hh = hms[0].parse::<i64>().ok()?;
+    let mm = hms[1].parse::<i64>().ok()?;
+    let ss = hms.get(2).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+    if !(0..24).contains(&hh) || !(0..60).contains(&mm) || !(0..60).contains(&ss) {
+        return None;
+    }
+
+    let utc_secs = days * 86_400 + hh * 3600 + mm * 60 + ss - offset_secs;
+    Some((utc_secs.max(0) as u128) * 1000 + frac_ms)
+}
+
+fn ensure_iso_timestamp(raw: &str, default_fecha: &str, fallback_iso: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.is_empty() {
+        if let Some(ms) = parse_timestamp_to_ms(trimmed, default_fecha) {
+            if trimmed.contains('T') {
+                return trimmed.to_string();
+            }
+            return iso_utc_from_ms(ms);
+        }
+    }
+    let fb = fallback_iso.trim();
+    if !fb.is_empty() && fb.contains('T') {
+        if parse_timestamp_to_ms(fb, default_fecha).is_some() {
+            return fb.to_string();
+        }
+    }
+    iso_utc_from_ms(now_millis())
+}
+
 fn colombia_date_str_from_ms(ms: u128) -> String {
     let total_secs = (ms / 1000) as i64 - (5 * 3600);
     let days = total_secs.div_euclid(86_400);
@@ -776,6 +910,57 @@ impl LanStore {
                     }
                 }
 
+                    // Sembrar movimientosEfectivoTurno confirmados desde nube para el turno activo antes del overlay
+                    if let Some(active_ses_id) = obj
+                        .get("sesionActiva")
+                        .and_then(|s| s.get("id"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                    {
+                        let active_caja_seed = obj
+                            .get("sesionActiva")
+                            .and_then(|s| s.get("caja_nombre"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("CAJA PRINCIPAL")
+                            .to_string();
+                        if let Some(cloud_flujo) = obj.get("flujoEfectivoDetallado").and_then(|v| v.as_array()).cloned() {
+                            let mut seeded_movs: Vec<serde_json::Value> = Vec::new();
+                            for (idx, row) in cloud_flujo.iter().enumerate() {
+                                let mov_txt = row.get("movimiento").and_then(|v| v.as_str()).unwrap_or("").trim();
+                                let monto_val = row.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                let is_base = mov_txt.to_lowercase().starts_with("base inicial");
+                                let is_venta = mov_txt.to_lowercase().starts_with("venta ");
+                                let is_abono = mov_txt.to_lowercase().starts_with("abono ");
+                                let is_dev = mov_txt.to_lowercase().starts_with("devoluci");
+                                if !is_base && !is_venta && !is_abono && !is_dev && monto_val.abs() > 0.0 {
+                                    let row_sid = row
+                                        .get("sesion_caja_id")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.trim())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(&active_ses_id);
+                                    if row_sid == active_ses_id {
+                                        seeded_movs.push(serde_json::json!({
+                                            "id": format!("cloud-flujo-{}-{}", active_ses_id, idx),
+                                            "sesion_caja_id": active_ses_id,
+                                            "caja_nombre": active_caja_seed,
+                                            "tipo": if monto_val >= 0.0 { "ENTRADA" } else { "SALIDA" },
+                                            "monto": monto_val,
+                                            "movimiento": mov_txt,
+                                            "hora": row.get("hora").and_then(|v| v.as_str()).unwrap_or(""),
+                                            "ts": row.get("ts").and_then(|v| v.as_str()).unwrap_or(""),
+                                            "flujo_seq": (idx as u64) + 1
+                                        }));
+                                    }
+                                }
+                            }
+                            if !seeded_movs.is_empty() {
+                                obj.insert("movimientosEfectivoTurno".to_string(), serde_json::Value::Array(seeded_movs));
+                            }
+                        }
+                    }
+
                 // Poblar sesionesPorCaja desde sesiones abiertas si no viene explícito
                 let mut by_caja = obj
                     .get("sesionesPorCaja")
@@ -1228,11 +1413,28 @@ impl LanStore {
             return;
         }
 
-        if action == "FACTURAR_ORDEN" || action == "ANULAR_ORDEN_COMPLETA" {
+        if action == "FACTURAR_ORDEN"
+            || action == "ANULAR_ORDEN_COMPLETA"
+            || action == "ANULAR_ORDEN"
+            || action == "ANULAR_TICKET_FACTURADO"
+        {
             let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
             if ord_id.is_empty() {
                 return;
             }
+            let overlay_caja_for_ord = raw_op
+                .get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CAJA PRINCIPAL")
+                .trim()
+                .to_string();
+            let resolved_ses_for_ord =
+                Self::resolve_active_session_id_for_caja(root, &overlay_caja_for_ord, raw_op);
+            let alias_map_snap = root
+                .get("localSessionAliasMap")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
             let next_estado = if action == "FACTURAR_ORDEN" { "FACTURADA" } else { "ANULADA" };
             let mut mesa_free: Option<i64> = None;
             let mut mesas_unidas_free: Vec<i64> = Vec::new();
@@ -1332,6 +1534,28 @@ impl LanStore {
                                 if let Some(val) = raw_op.get(field).cloned() {
                                     o_obj.insert(field.to_string(), val);
                                 }
+                            }
+                            let cur_ord_ses = o_obj
+                                .get("sesion_caja_id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            let canonical_ses = if !cur_ord_ses.is_empty() {
+                                alias_map_snap
+                                    .get(&cur_ord_ses)
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(cur_ord_ses)
+                            } else {
+                                resolved_ses_for_ord.clone()
+                            };
+                            if !canonical_ses.is_empty() {
+                                o_obj.insert("sesion_caja_id".to_string(), serde_json::json!(canonical_ses));
+                            }
+                            if !o_obj.contains_key("flujo_seq") {
+                                o_obj.insert("flujo_seq".to_string(), serde_json::json!(next_off_seq()));
                             }
                             let ts_iso = raw_op
                                 .get("pagado_at")
@@ -1967,18 +2191,17 @@ impl LanStore {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| colombia_date_str_from_ms(ts_ms));
-                let hora_ap = raw_op
-                    .get("hora_apertura")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| colombia_hhmm_from_ms(ts_ms));
                 let iso_now = raw_op
                     .get("client_created_at")
                     .and_then(|v| v.as_str())
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| iso_utc_from_ms(ts_ms));
+                let hora_ap = raw_op
+                    .get("hora_apertura")
+                    .and_then(|v| v.as_str())
+                    .map(|s| ensure_iso_timestamp(s, &fecha_op, &iso_now))
+                    .unwrap_or_else(|| iso_now.clone());
                 let _ = Self::apply_abrir_turno_on_root(
                     root,
                     raw_op,
@@ -2120,12 +2343,13 @@ impl LanStore {
                 .and_then(|v| v.as_u64())
                 .map(|u| u as u128)
                 .unwrap_or_else(now_millis);
+            let iso_cierre_default = iso_utc_from_ms(ts_ms);
             let hora_cierre = raw_op
                 .get("hora_cierre")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| colombia_hhmm_from_ms(ts_ms));
+                .unwrap_or(iso_cierre_default);
             let _ = Self::apply_cierre_turno_on_root(
                 root,
                 raw_op,
@@ -2134,6 +2358,40 @@ impl LanStore {
                 &hora_cierre,
             );
         }
+
+        let overlay_active_caja = raw_op
+            .get("caja_nombre")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                root.get("sesionActiva")
+                    .and_then(|s| s.get("caja_nombre"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| "CAJA PRINCIPAL".to_string());
+        Self::recompute_consolidado_and_flujo_on_root(root, &overlay_active_caja);
+    }
+
+    fn resolve_session_alias(root: &serde_json::Value, sid: &str) -> String {
+        let clean = sid.trim();
+        if clean.is_empty() {
+            return String::new();
+        }
+        if let Some(mapped) = root
+            .get("localSessionAliasMap")
+            .and_then(|v| v.as_object())
+            .and_then(|m| m.get(clean))
+            .and_then(|v| v.as_str())
+        {
+            let mc = mapped.trim();
+            if !mc.is_empty() {
+                return mc.to_string();
+            }
+        }
+        clean.to_string()
     }
 
     fn is_jornada_cerrada_for_caja(
@@ -2164,7 +2422,7 @@ impl LanStore {
             if let Some(s) = op_json.get(key).and_then(|v| v.as_str()) {
                 let clean = s.trim();
                 if !clean.is_empty() {
-                    return clean.to_string();
+                    return Self::resolve_session_alias(root, clean);
                 }
             }
         }
@@ -2431,28 +2689,6 @@ impl LanStore {
         delta
     }
 
-    fn push_flujo_efectivo_row(
-        root: &mut serde_json::Value,
-        hora: &str,
-        movimiento: &str,
-        monto: f64,
-        efectivo_en_caja: f64,
-    ) {
-        if let Some(obj) = root.as_object_mut() {
-            let arr = obj
-                .entry("flujoEfectivoDetallado".to_string())
-                .or_insert_with(|| serde_json::json!([]));
-            if let Some(a) = arr.as_array_mut() {
-                a.push(serde_json::json!({
-                    "hora": hora,
-                    "movimiento": movimiento,
-                    "monto": monto,
-                    "efectivo_en_caja": efectivo_en_caja
-                }));
-            }
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn push_evento_turno(
         root: &mut serde_json::Value,
@@ -2561,6 +2797,134 @@ impl LanStore {
                 req_caja_nombre
             ));
         }
+
+        let hora_apertura_iso = ensure_iso_timestamp(hora_apertura, fecha, iso_now);
+
+        let matches_same_caja = |s: &serde_json::Value| -> bool {
+            let s_cid = s
+                .get("caja_id")
+                .and_then(|v| v.as_str())
+                .map(|x| x.trim())
+                .filter(|x| !x.is_empty());
+            if let (Some(req_cid), Some(cur_cid)) = (caja_id_opt, s_cid) {
+                return req_cid.eq_ignore_ascii_case(cur_cid);
+            }
+            s.get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .map(|c| c.trim().eq_ignore_ascii_case(req_caja_nombre.trim()))
+                .unwrap_or(false)
+        };
+
+        // 1. Validar primero si ya existe en root["sesiones"] (o sesionesHoy) una sesión ABIERTA para esta caja hoy
+        let mut existing_open_today: Option<serde_json::Value> = None;
+        for arr_key in ["sesiones", "sesionesHoy"] {
+            if existing_open_today.is_some() {
+                break;
+            }
+            if let Some(arr) = root.get(arr_key).and_then(|v| v.as_array()) {
+                for s in arr {
+                    if s.get("estado").and_then(|v| v.as_str()) != Some("ABIERTA") {
+                        continue;
+                    }
+                    if !matches_same_caja(s) {
+                        continue;
+                    }
+                    let s_fecha = s.get("fecha").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if s_fecha.is_empty() || s_fecha == fecha {
+                        existing_open_today = Some(s.clone());
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(mut reused) = existing_open_today {
+            let reused_id = reused
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(ses_id)
+                .trim()
+                .to_string();
+            if let Some(r_obj) = reused.as_object_mut() {
+                let cur_ha = r_obj
+                    .get("hora_apertura")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let fixed_ha = ensure_iso_timestamp(cur_ha, fecha, &hora_apertura_iso);
+                r_obj.insert("hora_apertura".to_string(), serde_json::json!(fixed_ha));
+                let cur_fecha = r_obj
+                    .get("fecha")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if cur_fecha.is_empty() {
+                    r_obj.insert("fecha".to_string(), serde_json::json!(fecha));
+                }
+                if r_obj.get("caja_id").map(|v| v.is_null()).unwrap_or(true) {
+                    if let Some(cid) = caja_id_opt {
+                        r_obj.insert("caja_id".to_string(), serde_json::json!(cid));
+                    }
+                }
+            }
+            if let Some(obj) = root.as_object_mut() {
+                if !ses_id.is_empty() && ses_id != reused_id {
+                    let alias_map = obj
+                        .entry("localSessionAliasMap".to_string())
+                        .or_insert_with(|| serde_json::json!({}));
+                    if let Some(am) = alias_map.as_object_mut() {
+                        am.insert(ses_id.to_string(), serde_json::json!(reused_id));
+                    }
+                }
+                if !obj.contains_key("fecha")
+                    || obj
+                        .get("fecha")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .is_empty()
+                {
+                    obj.insert("fecha".to_string(), serde_json::json!(fecha));
+                }
+                obj.insert("sesionActiva".to_string(), reused.clone());
+                let by_caja = obj
+                    .entry("sesionesPorCaja".to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(map) = by_caja.as_object_mut() {
+                    let stale_keys: Vec<String> = map
+                        .keys()
+                        .filter(|k| k.eq_ignore_ascii_case(req_caja_nombre))
+                        .cloned()
+                        .collect();
+                    for k in stale_keys {
+                        map.remove(&k);
+                    }
+                    map.insert(req_caja_nombre.to_string(), reused.clone());
+                }
+            }
+            Self::upsert_session_in_arrays(root, reused.clone());
+            Self::recompute_consolidado_and_flujo_on_root(root, req_caja_nombre);
+            return Ok(reused);
+        }
+
+        // Cerrar cualquier turno ABIERTA huérfano de fechas anteriores para esta misma caja en estado local
+        if let Some(obj) = root.as_object_mut() {
+            for arr_key in ["sesiones", "sesionesHoy"] {
+                if let Some(arr) = obj.get_mut(arr_key).and_then(|v| v.as_array_mut()) {
+                    for s in arr.iter_mut() {
+                        if s.get("estado").and_then(|v| v.as_str()) == Some("ABIERTA") && matches_same_caja(s) {
+                            let s_fecha = s.get("fecha").and_then(|v| v.as_str()).unwrap_or("").trim();
+                            if !s_fecha.is_empty() && s_fecha != fecha {
+                                if let Some(s_obj) = s.as_object_mut() {
+                                    s_obj.insert("estado".to_string(), serde_json::json!("CERRADA"));
+                                    s_obj.insert("hora_cierre".to_string(), serde_json::json!(iso_now));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let numero_turno = Self::compute_next_turno_numero(root, fecha, req_caja_nombre, caja_id_opt);
         let cajero = op_json
             .get("cajero_nombre")
@@ -2573,12 +2937,13 @@ impl LanStore {
             .unwrap_or("");
         let base = op_json
             .get("efectivo_inicial")
+            .or_else(|| op_json.get("base_inicial"))
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0);
         let ses_obj = serde_json::json!({
             "id": ses_id,
             "fecha": fecha,
-            "hora_apertura": hora_apertura,
+            "hora_apertura": hora_apertura_iso,
             "created_at": iso_now,
             "caja_id": caja_id_opt,
             "caja_nombre": req_caja_nombre,
@@ -2589,15 +2954,39 @@ impl LanStore {
             "estado": "ABIERTA",
             "numero_turno": numero_turno
         });
+        let open_ms = parse_timestamp_to_ms(&hora_apertura_iso, fecha).unwrap_or_else(now_millis);
+        let open_hhmm = colombia_hhmm_from_ms(open_ms);
         if let Some(obj) = root.as_object_mut() {
+            if !obj.contains_key("fecha")
+                || obj
+                    .get("fecha")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+            {
+                obj.insert("fecha".to_string(), serde_json::json!(fecha));
+            }
             obj.insert("sesionActiva".to_string(), ses_obj.clone());
-            // Al abrir un nuevo turno, limpiar acumuladores activos para que arranque estrictamente en $0
+            // Al abrir un nuevo turno, limpiar acumuladores activos y bitácora del turno anterior
             obj.insert("salidasDiaCaja".to_string(), serde_json::json!(0.0));
             obj.insert("entradasEfectivoHoy".to_string(), serde_json::json!(0.0));
             obj.insert("abonosEfectivoHoy".to_string(), serde_json::json!(0.0));
             obj.insert("abonosDatafonoHoy".to_string(), serde_json::json!(0.0));
             obj.insert("abonosTransferenciaHoy".to_string(), serde_json::json!(0.0));
             obj.insert("devolucionesEfectivoHoy".to_string(), serde_json::json!(0.0));
+            obj.insert(
+                "flujoEfectivoDetallado".to_string(),
+                serde_json::json!([{
+                    "sesion_caja_id": ses_id,
+                    "tipo": "APERTURA",
+                    "ts": hora_apertura_iso,
+                    "hora": open_hhmm,
+                    "movimiento": format!("Base Inicial ({})", req_caja_nombre),
+                    "monto": base,
+                    "efectivo_en_caja": base
+                }]),
+            );
             let sal_map = obj
                 .entry("salidasPorCaja".to_string())
                 .or_insert_with(|| serde_json::json!({}));
@@ -2631,6 +3020,8 @@ impl LanStore {
                 "salidasPorSesion",
                 "entradasPorSesion",
                 "abonosPorSesion",
+                "abonosDatafonoPorSesion",
+                "abonosTransferenciaPorSesion",
                 "devolucionesPorSesion",
             ] {
                 let m_val = obj
@@ -2642,7 +3033,13 @@ impl LanStore {
             }
         }
         Self::upsert_session_in_arrays(root, ses_obj.clone());
-        Ok(ses_obj)
+        Self::recompute_consolidado_and_flujo_on_root(root, req_caja_nombre);
+        let refreshed_ses = root
+            .get("sesionActiva")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .unwrap_or(ses_obj);
+        Ok(refreshed_ses)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2672,61 +3069,78 @@ impl LanStore {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let ses_id = Self::resolve_active_session_id_for_caja(root, req_caja_nombre, op_json);
+        let idem_key = op_json
+            .get("idempotency_key")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        let mov_uid = idem_key
+            .map(|k| format!("idem:{}", k))
+            .unwrap_or_else(|| {
+                if !op_id.is_empty() && op_id != "off-mov" {
+                    format!("op:{}", op_id)
+                } else {
+                    format!("mov:{}:{}:{}:{}", ses_id, tipo, iso_now, monto)
+                }
+            });
 
-        let base_inicial = root
-            .get("sesionActiva")
-            .and_then(|s| s.get("efectivo_inicial").or_else(|| s.get("base_inicial")))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
+        let already_recorded = root
+            .get("movimientosEfectivoTurno")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .any(|m| m.get("id").and_then(|v| v.as_str()) == Some(mov_uid.as_str()))
+            })
+            .unwrap_or(false);
 
         if tipo == "ENTRADA" {
-            let next_ses_ent = Self::bump_session_map_value(root, "entradasPorSesion", &ses_id, monto);
-            if let Some(obj) = root.as_object_mut() {
-                obj.insert("entradasEfectivoHoy".to_string(), serde_json::json!(next_ses_ent));
-            }
-            let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
-            let ef_en_caja = totals
-                .get("efectivoEsperado")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
             let mov_label = if concepto.trim().is_empty() {
                 "Entrada de efectivo (F7)".to_string()
             } else {
                 format!("Entrada (F7): {}", concepto.trim())
             };
-            Self::push_flujo_efectivo_row(root, hora_op, &mov_label, monto, ef_en_caja);
-            Self::push_evento_turno(
-                root,
-                op_id,
-                "ENTRADA_EFECTIVO_CAJA",
-                "BAJO",
-                req_caja_nombre,
-                cajero,
-                None,
-                None,
-                monto,
-                &mov_label,
-                iso_now,
-            );
+            if !already_recorded {
+                let next_ses_ent =
+                    Self::bump_session_map_value(root, "entradasPorSesion", &ses_id, monto);
+                if let Some(obj) = root.as_object_mut() {
+                    obj.insert("entradasEfectivoHoy".to_string(), serde_json::json!(next_ses_ent));
+                    let arr = obj
+                        .entry("movimientosEfectivoTurno".to_string())
+                        .or_insert_with(|| serde_json::json!([]));
+                    if let Some(a) = arr.as_array_mut() {
+                        a.push(serde_json::json!({
+                            "id": mov_uid,
+                            "sesion_caja_id": ses_id,
+                            "caja_nombre": req_caja_nombre,
+                            "fecha": fecha_op,
+                            "tipo": "ENTRADA",
+                            "monto": monto,
+                            "movimiento": mov_label,
+                            "hora": hora_op,
+                            "ts": iso_now,
+                            "flujo_seq": next_off_seq()
+                        }));
+                    }
+                }
+                Self::push_evento_turno(
+                    root,
+                    op_id,
+                    "ENTRADA_EFECTIVO_CAJA",
+                    "BAJO",
+                    req_caja_nombre,
+                    cajero,
+                    None,
+                    None,
+                    monto,
+                    &mov_label,
+                    iso_now,
+                );
+            }
+            Self::recompute_consolidado_and_flujo_on_root(root, req_caja_nombre);
             return None;
         }
 
         // SALIDA (F8) — estrictamente aislada por sesion_caja_id
-        let next_ses_sal = Self::bump_session_map_value(root, "salidasPorSesion", &ses_id, monto);
-        if let Some(obj) = root.as_object_mut() {
-            obj.insert("salidasDiaCaja".to_string(), serde_json::json!(next_ses_sal));
-            let sal_map = obj
-                .entry("salidasPorCaja".to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(sm) = sal_map.as_object_mut() {
-                sm.insert(req_caja_nombre.to_string(), serde_json::json!(next_ses_sal));
-            }
-        }
-        let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
-        let ef_en_caja = totals
-            .get("efectivoEsperado")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
         let rc_off = recibo_consecutivo
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("RC-OFF-{}-0000", yymmdd_from_fecha(fecha_op)));
@@ -2735,7 +3149,37 @@ impl LanStore {
         } else {
             format!("Salida {} (F8): {}", rc_off, concepto.trim())
         };
-        Self::push_flujo_efectivo_row(root, hora_op, &mov_label, -monto, ef_en_caja);
+        if !already_recorded {
+            let next_ses_sal =
+                Self::bump_session_map_value(root, "salidasPorSesion", &ses_id, monto);
+            if let Some(obj) = root.as_object_mut() {
+                obj.insert("salidasDiaCaja".to_string(), serde_json::json!(next_ses_sal));
+                let sal_map = obj
+                    .entry("salidasPorCaja".to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(sm) = sal_map.as_object_mut() {
+                    sm.insert(req_caja_nombre.to_string(), serde_json::json!(next_ses_sal));
+                }
+                let arr = obj
+                    .entry("movimientosEfectivoTurno".to_string())
+                    .or_insert_with(|| serde_json::json!([]));
+                if let Some(a) = arr.as_array_mut() {
+                    a.push(serde_json::json!({
+                        "id": mov_uid,
+                        "sesion_caja_id": ses_id,
+                        "caja_nombre": req_caja_nombre,
+                        "fecha": fecha_op,
+                        "tipo": "SALIDA",
+                        "monto": -monto,
+                        "movimiento": mov_label,
+                        "hora": hora_op,
+                        "ts": iso_now,
+                        "flujo_seq": next_off_seq()
+                    }));
+                }
+            }
+        }
+        Self::recompute_consolidado_and_flujo_on_root(root, req_caja_nombre);
         Some(serde_json::json!({
             "consecutivo": rc_off,
             "fecha": fecha_op,
@@ -2790,6 +3234,7 @@ impl LanStore {
     ) {
         let base_idem_key = op_json
             .get("idempotency_key")
+            .or_else(|| op_json.get("op_id"))
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -2925,6 +3370,12 @@ impl LanStore {
             } else {
                 format!("Abono en {}", metodo)
             };
+            let raw_created = op_json
+                .get("client_created_at")
+                .or_else(|| op_json.get("created_at"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(hora_op);
+            let abono_iso = ensure_iso_timestamp(raw_created, &fecha_op, &iso_utc_from_ms(now_millis()));
             new_movs.push(serde_json::json!({
                 "id": mov_id,
                 "fecha": fecha_op,
@@ -2940,7 +3391,9 @@ impl LanStore {
                 "sesion_caja_id": ses_id,
                 "cajero_nombre": cajero,
                 "observaciones": obs,
-                "created_at": hora_op
+                "hora": hora_op,
+                "created_at": abono_iso,
+                "flujo_seq": next_off_seq()
             }));
         }
 
@@ -2984,25 +3437,8 @@ impl LanStore {
             }
         }
 
-        if ef_delta > 0.0 {
-            let base_inicial = root
-                .get("sesionActiva")
-                .and_then(|s| s.get("efectivo_inicial").or_else(|| s.get("base_inicial")))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
-            let ef_en_caja = totals
-                .get("efectivoEsperado")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            Self::push_flujo_efectivo_row(
-                root,
-                hora_op,
-                &format!("Abono crédito (Efectivo): {}", cliente),
-                ef_delta,
-                ef_en_caja,
-            );
-        }
+        let _ = ef_delta;
+        Self::recompute_consolidado_and_flujo_on_root(root, req_caja_nombre);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3100,28 +3536,26 @@ impl LanStore {
             .unwrap_or(derived_val)
             .max(0.0);
 
+        let already_dev = !op_id.is_empty()
+            && root
+                .get("devolucionesDia")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .any(|d| d.get("id").and_then(|v| v.as_str()) == Some(op_id))
+                })
+                .unwrap_or(false);
+        if already_dev {
+            Self::recompute_consolidado_and_flujo_on_root(root, req_caja_nombre);
+            return;
+        }
+
         if metodo == "EFECTIVO" && valor_dev > 0.0 {
-            let next_dev = Self::bump_session_map_value(root, "devolucionesPorSesion", &ses_id, valor_dev);
+            let next_dev =
+                Self::bump_session_map_value(root, "devolucionesPorSesion", &ses_id, valor_dev);
             if let Some(obj) = root.as_object_mut() {
                 obj.insert("devolucionesEfectivoHoy".to_string(), serde_json::json!(next_dev));
             }
-            let base_inicial = root
-                .get("sesionActiva")
-                .and_then(|s| s.get("efectivo_inicial").or_else(|| s.get("base_inicial")))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
-            let ef_en_caja = totals
-                .get("efectivoEsperado")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            Self::push_flujo_efectivo_row(
-                root,
-                hora_op,
-                &format!("Devolución {} ({})", ord_cons, prod_name),
-                -valor_dev,
-                ef_en_caja,
-            );
         }
 
         if let Some(obj) = root.as_object_mut() {
@@ -3129,9 +3563,6 @@ impl LanStore {
                 .entry("devolucionesDia".to_string())
                 .or_insert_with(|| serde_json::json!([]));
             if let Some(a) = arr.as_array_mut() {
-                if !op_id.is_empty() && a.iter().any(|d| d.get("id").and_then(|v| v.as_str()) == Some(op_id)) {
-                    return;
-                }
                 a.push(serde_json::json!({
                     "id": op_id,
                     "fecha": fecha_op,
@@ -3146,10 +3577,13 @@ impl LanStore {
                     "metodo_reembolso": metodo,
                     "motivo": motivo,
                     "afecta_costo": afecta_costo,
-                    "created_at": iso_now
+                    "hora": hora_op,
+                    "created_at": iso_now,
+                    "flujo_seq": next_off_seq()
                 }));
             }
         }
+        Self::recompute_consolidado_and_flujo_on_root(root, req_caja_nombre);
     }
 
     fn compute_shift_totals_on_root(
@@ -3431,6 +3865,8 @@ impl LanStore {
             }
         }
 
+        Self::recompute_consolidado_and_flujo_on_root(root, req_caja_nombre);
+
         Ok(serde_json::json!({
             "tipoCierre": tipo_cierre,
             "baseInicial": base_inicial,
@@ -3452,6 +3888,914 @@ impl LanStore {
             "efectivoContado": ef_contado,
             "diferenciaEfectivo": diferencia
         }))
+    }
+
+    fn recompute_consolidado_and_flujo_on_root(
+        root: &mut serde_json::Value,
+        active_caja_nombre: &str,
+    ) {
+        let active_fecha = root
+            .get("fecha")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                root.get("sesionActiva")
+                    .and_then(|s| s.get("fecha"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| colombia_date_str_from_ms(now_millis()));
+
+        let ordenes_snap = root
+            .get("ordenes")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let abonos_snap = root
+            .get("abonosCreditoHoy")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let movs_ef_snap = root
+            .get("movimientosEfectivoTurno")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let devs_snap = root
+            .get("devolucionesDia")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        // 1. Consolidar lista de sesiones del día actual (sesionesHoy + sesiones)
+        let mut sessions_today: Vec<serde_json::Value> = Vec::new();
+        for arr_key in ["sesionesHoy", "sesiones"] {
+            if let Some(arr) = root.get(arr_key).and_then(|v| v.as_array()) {
+                for s in arr {
+                    let s_fecha = s.get("fecha").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if !s_fecha.is_empty() && s_fecha != active_fecha {
+                        continue;
+                    }
+                    let sid = s.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if !sid.is_empty()
+                        && sessions_today
+                            .iter()
+                            .any(|x| x.get("id").and_then(|v| v.as_str()) == Some(sid))
+                    {
+                        continue;
+                    }
+                    sessions_today.push(s.clone());
+                }
+            }
+        }
+
+        let mut sessions_count_by_caja: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for s in &sessions_today {
+            let cn = s
+                .get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            if !cn.is_empty() {
+                *sessions_count_by_caja.entry(cn).or_insert(0) += 1;
+            }
+        }
+
+        let read_map_f64 = |map_key: &str, sid: &str| -> Option<f64> {
+            if sid.is_empty() {
+                return None;
+            }
+            root.get(map_key)
+                .and_then(|v| v.as_object())
+                .and_then(|m| m.get(sid))
+                .and_then(|v| v.as_f64())
+        };
+
+        // 2. Actualizar totales vivos en cada turno de sesionesHoy
+        for s in sessions_today.iter_mut() {
+            let sid = s
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let s_caja = s
+                .get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CAJA PRINCIPAL")
+                .trim()
+                .to_string();
+            let s_estado = s
+                .get("estado")
+                .and_then(|v| v.as_str())
+                .unwrap_or("ABIERTA")
+                .to_string();
+            let base_ini = s
+                .get("efectivo_inicial")
+                .or_else(|| s.get("base_inicial"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+
+            let mut v_ef = 0.0;
+            let mut v_dat = 0.0;
+            let mut v_trf = 0.0;
+            let mut v_cred = 0.0;
+            let mut v_prop = 0.0;
+            let mut matched_orders = 0usize;
+
+            for ord in &ordenes_snap {
+                if ord.get("estado").and_then(|v| v.as_str()) != Some("FACTURADA") {
+                    continue;
+                }
+                if ord.get("metodo_pago").and_then(|v| v.as_str()) == Some("CONSUMO_INTERNO") {
+                    continue;
+                }
+                let ord_fecha = ord.get("fecha").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if !ord_fecha.is_empty() && ord_fecha != active_fecha {
+                    continue;
+                }
+                let raw_ord_ses = ord
+                    .get("sesion_caja_id")
+                    .or_else(|| ord.get("sesion_id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let ord_ses = Self::resolve_session_alias(root, raw_ord_ses);
+                let is_match = if !ord_ses.is_empty() {
+                    !sid.is_empty() && ord_ses == sid
+                } else {
+                    sessions_count_by_caja
+                        .get(&s_caja.to_lowercase())
+                        .copied()
+                        .unwrap_or(0)
+                        == 1
+                        && ord
+                            .get("caja_nombre")
+                            .and_then(|v| v.as_str())
+                            .map(|c| c.trim().eq_ignore_ascii_case(&s_caja))
+                            .unwrap_or(false)
+                };
+                if !is_match {
+                    continue;
+                }
+                matched_orders += 1;
+                v_ef += ord.get("pago_efectivo").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                v_dat += ord.get("pago_datafono").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                v_trf += ord.get("pago_transferencia").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                v_cred += ord.get("pago_credito").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                v_prop += ord.get("propina").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            }
+
+            if matched_orders == 0 && s_estado != "ABIERTA" {
+                let prev_vend = s
+                    .get("total_vendido")
+                    .or_else(|| s.get("venta_pos"))
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                if prev_vend > 0.0 {
+                    v_ef = s
+                        .get("ventas_efectivo")
+                        .or_else(|| s.get("total_efectivo"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    v_dat = s
+                        .get("ventas_datafono")
+                        .or_else(|| s.get("total_datafono"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    v_trf = s
+                        .get("ventas_transferencia")
+                        .or_else(|| s.get("total_transferencia"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    v_cred = s
+                        .get("ventas_credito")
+                        .or_else(|| s.get("total_credito"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    v_prop = s
+                        .get("total_propinas")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                }
+            }
+
+            let ab_ef_list: f64 = abonos_snap
+                .iter()
+                .filter(|m| {
+                    let ms = Self::resolve_session_alias(
+                        root,
+                        m.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                    !sid.is_empty()
+                        && ms == sid
+                        && m.get("metodo_pago")
+                            .and_then(|v| v.as_str())
+                            .map(|x| x.eq_ignore_ascii_case("EFECTIVO"))
+                            .unwrap_or(false)
+                })
+                .map(|m| m.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0))
+                .sum();
+            let ab_dat_list: f64 = abonos_snap
+                .iter()
+                .filter(|m| {
+                    let ms = Self::resolve_session_alias(
+                        root,
+                        m.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                    !sid.is_empty()
+                        && ms == sid
+                        && m.get("metodo_pago")
+                            .and_then(|v| v.as_str())
+                            .map(|x| x.eq_ignore_ascii_case("DATAFONO"))
+                            .unwrap_or(false)
+                })
+                .map(|m| m.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0))
+                .sum();
+            let ab_trf_list: f64 = abonos_snap
+                .iter()
+                .filter(|m| {
+                    let ms = Self::resolve_session_alias(
+                        root,
+                        m.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                    !sid.is_empty()
+                        && ms == sid
+                        && m.get("metodo_pago")
+                            .and_then(|v| v.as_str())
+                            .map(|x| x.eq_ignore_ascii_case("TRANSFERENCIA"))
+                            .unwrap_or(false)
+                })
+                .map(|m| m.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0))
+                .sum();
+
+            let ab_ef = ab_ef_list.max(read_map_f64("abonosPorSesion", &sid).unwrap_or(0.0));
+            let ab_dat = ab_dat_list.max(read_map_f64("abonosDatafonoPorSesion", &sid).unwrap_or(0.0));
+            let ab_trf =
+                ab_trf_list.max(read_map_f64("abonosTransferenciaPorSesion", &sid).unwrap_or(0.0));
+
+            let ent_from_movs: f64 = movs_ef_snap
+                .iter()
+                .filter(|m| {
+                    let ms = Self::resolve_session_alias(
+                        root,
+                        m.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                    !sid.is_empty() && ms == sid && m.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0
+                })
+                .map(|m| m.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0))
+                .sum();
+            let sal_from_movs: f64 = movs_ef_snap
+                .iter()
+                .filter(|m| {
+                    let ms = Self::resolve_session_alias(
+                        root,
+                        m.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                    !sid.is_empty() && ms == sid && m.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0) < 0.0
+                })
+                .map(|m| m.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0).abs())
+                .sum();
+
+            let ent_ef = ent_from_movs.max(
+                read_map_f64("entradasPorSesion", &sid).unwrap_or_else(|| {
+                    s.get("entradas_efectivo").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                }),
+            );
+            let sal_ses = sal_from_movs.max(
+                read_map_f64("salidasPorSesion", &sid).unwrap_or_else(|| {
+                    s.get("total_salidas_calc")
+                        .or_else(|| s.get("total_salidas"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0)
+                }),
+            );
+            let dev_from_list: f64 = devs_snap
+                .iter()
+                .filter(|d| {
+                    let ds = Self::resolve_session_alias(
+                        root,
+                        d.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                    !sid.is_empty()
+                        && ds == sid
+                        && d.get("metodo_reembolso")
+                            .and_then(|v| v.as_str())
+                            .map(|x| x.eq_ignore_ascii_case("EFECTIVO"))
+                            .unwrap_or(false)
+                })
+                .map(|d| d.get("valor_devuelto").and_then(|v| v.as_f64()).unwrap_or(0.0))
+                .sum();
+            let dev_ef = dev_from_list.max(
+                read_map_f64("devolucionesPorSesion", &sid).unwrap_or_else(|| {
+                    s.get("devoluciones_efectivo").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                }),
+            );
+
+            let total_vend = v_ef + v_dat + v_trf + v_cred;
+            let ef_esp = round_cop_50((base_ini + v_ef + ab_ef + ent_ef - sal_ses - dev_ef).max(0.0));
+
+            if let Some(s_obj) = s.as_object_mut() {
+                s_obj.insert("ventas_efectivo".to_string(), serde_json::json!(v_ef));
+                s_obj.insert("total_efectivo".to_string(), serde_json::json!(v_ef));
+                s_obj.insert("ventas_datafono".to_string(), serde_json::json!(v_dat));
+                s_obj.insert("total_datafono".to_string(), serde_json::json!(v_dat));
+                s_obj.insert("ventas_transferencia".to_string(), serde_json::json!(v_trf));
+                s_obj.insert("total_transferencia".to_string(), serde_json::json!(v_trf));
+                s_obj.insert("ventas_credito".to_string(), serde_json::json!(v_cred));
+                s_obj.insert("total_credito".to_string(), serde_json::json!(v_cred));
+                s_obj.insert("total_propinas".to_string(), serde_json::json!(v_prop));
+                s_obj.insert("total_vendido".to_string(), serde_json::json!(total_vend));
+                s_obj.insert("abonos_efectivo".to_string(), serde_json::json!(ab_ef));
+                s_obj.insert("abonos_datafono".to_string(), serde_json::json!(ab_dat));
+                s_obj.insert("abonos_transferencia".to_string(), serde_json::json!(ab_trf));
+                s_obj.insert("entradas_efectivo".to_string(), serde_json::json!(ent_ef));
+                s_obj.insert("devoluciones_efectivo".to_string(), serde_json::json!(dev_ef));
+                s_obj.insert("total_salidas_calc".to_string(), serde_json::json!(sal_ses));
+                s_obj.insert("efectivo_esperado".to_string(), serde_json::json!(ef_esp));
+            }
+        }
+
+        // 3. Resolver turno activo de la caja solicitada
+        let active_ses_opt: Option<serde_json::Value> = root
+            .get("sesionesPorCaja")
+            .and_then(|v| v.as_object())
+            .and_then(|m| {
+                m.iter()
+                    .find(|(k, v)| {
+                        v.get("estado").and_then(|e| e.as_str()) == Some("ABIERTA")
+                            && (k.eq_ignore_ascii_case(active_caja_nombre)
+                                || v.get("caja_nombre")
+                                    .and_then(|c| c.as_str())
+                                    .map(|c| c.trim().eq_ignore_ascii_case(active_caja_nombre.trim()))
+                                    .unwrap_or(false))
+                    })
+                    .map(|(_, v)| v.clone())
+            })
+            .or_else(|| {
+                root.get("sesionActiva")
+                    .filter(|s| {
+                        !s.is_null()
+                            && s.get("estado").and_then(|e| e.as_str()) == Some("ABIERTA")
+                            && (active_caja_nombre.trim().is_empty()
+                                || s.get("caja_nombre")
+                                    .and_then(|c| c.as_str())
+                                    .map(|c| c.trim().eq_ignore_ascii_case(active_caja_nombre.trim()))
+                                    .unwrap_or(true))
+                    })
+                    .cloned()
+            })
+            .or_else(|| {
+                sessions_today
+                    .iter()
+                    .find(|s| {
+                        s.get("estado").and_then(|e| e.as_str()) == Some("ABIERTA")
+                            && s.get("caja_nombre")
+                                .and_then(|c| c.as_str())
+                                .map(|c| c.trim().eq_ignore_ascii_case(active_caja_nombre.trim()))
+                                .unwrap_or(false)
+                    })
+                    .cloned()
+            });
+
+        // 4. Recalcular consolidadoDia (todas las cajas del día operativo) + resumenTurnoCaja
+        let mut c_ef = 0.0;
+        let mut c_dat = 0.0;
+        let mut c_trf = 0.0;
+        let mut c_cred = 0.0;
+        let mut c_prop = 0.0;
+        let mut c_vendido = 0.0;
+        let mut c_facturas = 0usize;
+        let mut seen_order_ses_ids: HashSet<String> = HashSet::new();
+        let mut depto_map: std::collections::BTreeMap<String, (f64, f64)> =
+            std::collections::BTreeMap::new();
+
+        let active_sid = active_ses_opt
+            .as_ref()
+            .and_then(|s| s.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        let mut r_ef = 0.0;
+        let mut r_dat = 0.0;
+        let mut r_trf = 0.0;
+        let mut r_cred = 0.0;
+        let mut r_prop = 0.0;
+        let mut r_punto = 0.0;
+        let mut r_dom = 0.0;
+        let mut r_facturas = 0usize;
+
+        for ord in &ordenes_snap {
+            if ord.get("estado").and_then(|v| v.as_str()) != Some("FACTURADA") {
+                continue;
+            }
+            if ord.get("metodo_pago").and_then(|v| v.as_str()) == Some("CONSUMO_INTERNO") {
+                continue;
+            }
+            let ord_fecha = ord.get("fecha").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if !ord_fecha.is_empty() && ord_fecha != active_fecha {
+                continue;
+            }
+            let p_ef = ord.get("pago_efectivo").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let p_dat = ord.get("pago_datafono").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let p_trf = ord.get("pago_transferencia").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let p_cred = ord.get("pago_credito").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let p_prop = ord.get("propina").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let sum_pagos = p_ef + p_dat + p_trf + p_cred;
+            let g_tot = ord
+                .get("gran_total")
+                .and_then(|v| v.as_f64())
+                .filter(|&g| g > 0.0)
+                .unwrap_or(sum_pagos);
+
+            c_ef += p_ef;
+            c_dat += p_dat;
+            c_trf += p_trf;
+            c_cred += p_cred;
+            c_prop += p_prop;
+            c_vendido += g_tot;
+            c_facturas += 1;
+
+            let raw_oses = ord
+                .get("sesion_caja_id")
+                .or_else(|| ord.get("sesion_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let oses = Self::resolve_session_alias(root, raw_oses);
+            if !oses.is_empty() {
+                seen_order_ses_ids.insert(oses.clone());
+            }
+
+            if !active_sid.is_empty() && oses == active_sid {
+                r_ef += p_ef;
+                r_dat += p_dat;
+                r_trf += p_trf;
+                r_cred += p_cred;
+                r_prop += p_prop;
+                if ord.get("canal_venta").and_then(|v| v.as_str()) == Some("DOMICILIO") {
+                    r_dom += g_tot;
+                } else {
+                    r_punto += g_tot;
+                }
+                r_facturas += 1;
+            }
+
+            if let Some(items) = ord.get("items").and_then(|v| v.as_array()) {
+                for it in items {
+                    if it.get("estado_comanda").and_then(|v| v.as_str()) == Some("ANULADO") {
+                        continue;
+                    }
+                    let cat = it
+                        .get("categoria")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("General")
+                        .to_string();
+                    let cant = it.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let sub = it.get("subtotal").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let entry = depto_map.entry(cat).or_insert((0.0, 0.0));
+                    entry.0 += cant;
+                    entry.1 += sub;
+                }
+            }
+        }
+
+        for s in &sessions_today {
+            let sid = s.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let is_closed = s.get("estado").and_then(|v| v.as_str()) != Some("ABIERTA");
+            if is_closed && !sid.is_empty() && !seen_order_ses_ids.contains(sid) {
+                let sv = s.get("total_vendido").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if sv > 0.0 {
+                    c_ef += s.get("ventas_efectivo").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    c_dat += s.get("ventas_datafono").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    c_trf += s.get("ventas_transferencia").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    c_cred += s.get("ventas_credito").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    c_prop += s.get("total_propinas").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    c_vendido += sv;
+                }
+            }
+        }
+
+        let mut ab_global_ef = 0.0;
+        let mut ab_global_dat = 0.0;
+        let mut ab_global_trf = 0.0;
+        for m in &abonos_snap {
+            let mf = m.get("fecha").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if !mf.is_empty() && mf != active_fecha {
+                continue;
+            }
+            let monto = m.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let met = m
+                .get("metodo_pago")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_uppercase();
+            if met == "EFECTIVO" {
+                ab_global_ef += monto;
+            } else if met == "DATAFONO" {
+                ab_global_dat += monto;
+            } else if met == "TRANSFERENCIA" {
+                ab_global_trf += monto;
+            }
+        }
+
+        let total_salidas_global: f64 = if !sessions_today.is_empty() {
+            sessions_today
+                .iter()
+                .map(|s| {
+                    s.get("total_salidas_calc")
+                        .or_else(|| s.get("total_salidas"))
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0)
+                })
+                .sum()
+        } else {
+            root.get("salidasDiaCaja").and_then(|v| v.as_f64()).unwrap_or(0.0)
+        };
+
+        let tot_depto_sum: f64 = depto_map.values().map(|(_, t)| *t).sum();
+        let mut deptos_vec: Vec<(String, f64, f64)> = depto_map
+            .into_iter()
+            .map(|(cat, (cant, tot))| (cat, cant, tot))
+            .collect();
+        deptos_vec.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+        let deptos_json: Vec<serde_json::Value> = deptos_vec
+            .into_iter()
+            .map(|(cat, cant, tot)| {
+                let pct = if tot_depto_sum > 0.0 {
+                    ((tot / tot_depto_sum) * 1000.0).round() / 10.0
+                } else {
+                    0.0
+                };
+                serde_json::json!({
+                    "categoria": cat,
+                    "cantidad": cant,
+                    "total": tot,
+                    "porcentaje": pct
+                })
+            })
+            .collect();
+
+        // 5. Reconstruir flujoEfectivoDetallado exclusivamente del turno activo en orden cronológico
+        struct FlujoItem {
+            rank: u8,
+            sort_ms: u128,
+            seq: u64,
+            tipo: String,
+            ts: String,
+            hora: String,
+            movimiento: String,
+            monto: f64,
+        }
+
+        let flujo_json: Vec<serde_json::Value> = if let Some(ref act_ses) = active_ses_opt {
+            let act_id = act_ses
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let act_caja = act_ses
+                .get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or(active_caja_nombre)
+                .trim()
+                .to_string();
+            let base_ini = act_ses
+                .get("efectivo_inicial")
+                .or_else(|| act_ses.get("base_inicial"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let fallback_created = act_ses
+                .get("created_at")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let open_iso = ensure_iso_timestamp(
+                act_ses
+                    .get("hora_apertura")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+                &active_fecha,
+                fallback_created,
+            );
+            let open_ms = parse_timestamp_to_ms(&open_iso, &active_fecha).unwrap_or(0);
+            let open_hora = colombia_hhmm_from_ms(open_ms);
+
+            let mut items: Vec<FlujoItem> = Vec::new();
+            items.push(FlujoItem {
+                rank: 0,
+                sort_ms: open_ms,
+                seq: 0,
+                tipo: "APERTURA".to_string(),
+                ts: open_iso,
+                hora: open_hora,
+                movimiento: format!("Base Inicial ({})", act_caja),
+                monto: base_ini,
+            });
+
+            if !act_id.is_empty() {
+                for (idx, ord) in ordenes_snap.iter().enumerate() {
+                    if ord.get("estado").and_then(|v| v.as_str()) != Some("FACTURADA") {
+                        continue;
+                    }
+                    if ord.get("metodo_pago").and_then(|v| v.as_str()) == Some("CONSUMO_INTERNO") {
+                        continue;
+                    }
+                    let oses = Self::resolve_session_alias(
+                        root,
+                        ord.get("sesion_caja_id")
+                            .or_else(|| ord.get("sesion_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(""),
+                    );
+                    if oses != act_id {
+                        continue;
+                    }
+                    let p_ef = ord.get("pago_efectivo").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    if p_ef <= 0.0 {
+                        continue;
+                    }
+                    let raw_ts = ord
+                        .get("pagado_at")
+                        .or_else(|| ord.get("closed_at"))
+                        .or_else(|| ord.get("created_at"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let ms = parse_timestamp_to_ms(raw_ts, &active_fecha)
+                        .unwrap_or(open_ms.saturating_add(1));
+                    let iso_ev = ensure_iso_timestamp(raw_ts, &active_fecha, &iso_utc_from_ms(ms));
+                    let cons = ord
+                        .get("consecutivo")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("TICKET");
+                    let seq = ord
+                        .get("flujo_seq")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or((idx as u64) + 1);
+                    items.push(FlujoItem {
+                        rank: 1,
+                        sort_ms: ms,
+                        seq,
+                        tipo: "VENTA_EFECTIVO".to_string(),
+                        ts: iso_ev,
+                        hora: colombia_hhmm_from_ms(ms),
+                        movimiento: format!("Venta {}", cons),
+                        monto: p_ef,
+                    });
+                }
+
+                for (idx, m) in movs_ef_snap.iter().enumerate() {
+                    let mses = Self::resolve_session_alias(
+                        root,
+                        m.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                    if mses != act_id {
+                        continue;
+                    }
+                    let monto = m.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    if monto.abs() <= 0.0 {
+                        continue;
+                    }
+                    let raw_ts = m.get("ts").and_then(|v| v.as_str()).unwrap_or("");
+                    let raw_hora = m.get("hora").and_then(|v| v.as_str()).unwrap_or("");
+                    let ms = parse_timestamp_to_ms(
+                        if !raw_ts.is_empty() { raw_ts } else { raw_hora },
+                        &active_fecha,
+                    )
+                    .unwrap_or(open_ms.saturating_add(1));
+                    let iso_ev = ensure_iso_timestamp(raw_ts, &active_fecha, &iso_utc_from_ms(ms));
+                    let hora_str = if !raw_hora.trim().is_empty() {
+                        raw_hora.trim().to_string()
+                    } else {
+                        colombia_hhmm_from_ms(ms)
+                    };
+                    let tipo_str = m
+                        .get("tipo")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(if monto >= 0.0 { "ENTRADA" } else { "SALIDA" })
+                        .to_string();
+                    let mov_txt = m
+                        .get("movimiento")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(if monto >= 0.0 {
+                            "Entrada de efectivo (F7)"
+                        } else {
+                            "Salida de efectivo (F8)"
+                        })
+                        .to_string();
+                    let seq = m
+                        .get("flujo_seq")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or((idx as u64) + 1000);
+                    items.push(FlujoItem {
+                        rank: 1,
+                        sort_ms: ms,
+                        seq,
+                        tipo: tipo_str,
+                        ts: iso_ev,
+                        hora: hora_str,
+                        movimiento: mov_txt,
+                        monto,
+                    });
+                }
+
+                for (idx, ab) in abonos_snap.iter().enumerate() {
+                    let ab_ses = Self::resolve_session_alias(
+                        root,
+                        ab.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                    if ab_ses != act_id {
+                        continue;
+                    }
+                    let is_ef = ab
+                        .get("metodo_pago")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.eq_ignore_ascii_case("EFECTIVO"))
+                        .unwrap_or(false);
+                    let monto = ab.get("monto").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    if !is_ef || monto <= 0.0 {
+                        continue;
+                    }
+                    let raw_ts = ab.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+                    let raw_hora = ab.get("hora").and_then(|v| v.as_str()).unwrap_or("");
+                    let ms = parse_timestamp_to_ms(
+                        if !raw_ts.is_empty() { raw_ts } else { raw_hora },
+                        &active_fecha,
+                    )
+                    .unwrap_or(open_ms.saturating_add(1));
+                    let iso_ev = ensure_iso_timestamp(raw_ts, &active_fecha, &iso_utc_from_ms(ms));
+                    let hora_str = if !raw_hora.trim().is_empty() {
+                        raw_hora.trim().to_string()
+                    } else {
+                        colombia_hhmm_from_ms(ms)
+                    };
+                    let cli = ab
+                        .get("cliente_nombre")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Cliente");
+                    let seq = ab
+                        .get("flujo_seq")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or((idx as u64) + 2000);
+                    items.push(FlujoItem {
+                        rank: 1,
+                        sort_ms: ms,
+                        seq,
+                        tipo: "ABONO_EFECTIVO".to_string(),
+                        ts: iso_ev,
+                        hora: hora_str,
+                        movimiento: format!("Abono crédito (Efectivo): {}", cli),
+                        monto,
+                    });
+                }
+
+                for (idx, d) in devs_snap.iter().enumerate() {
+                    let d_ses = Self::resolve_session_alias(
+                        root,
+                        d.get("sesion_caja_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                    if d_ses != act_id {
+                        continue;
+                    }
+                    let is_ef = d
+                        .get("metodo_reembolso")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.eq_ignore_ascii_case("EFECTIVO"))
+                        .unwrap_or(false);
+                    let val = d.get("valor_devuelto").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    if !is_ef || val <= 0.0 {
+                        continue;
+                    }
+                    let raw_ts = d.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+                    let raw_hora = d.get("hora").and_then(|v| v.as_str()).unwrap_or("");
+                    let ms = parse_timestamp_to_ms(
+                        if !raw_ts.is_empty() { raw_ts } else { raw_hora },
+                        &active_fecha,
+                    )
+                    .unwrap_or(open_ms.saturating_add(1));
+                    let iso_ev = ensure_iso_timestamp(raw_ts, &active_fecha, &iso_utc_from_ms(ms));
+                    let hora_str = if !raw_hora.trim().is_empty() {
+                        raw_hora.trim().to_string()
+                    } else {
+                        colombia_hhmm_from_ms(ms)
+                    };
+                    let cons = d
+                        .get("orden_consecutivo")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let prod = d
+                        .get("nombre_producto")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Ítem devuelto");
+                    let mov_txt = if cons.trim().is_empty() {
+                        format!("Devolución ({})", prod)
+                    } else {
+                        format!("Devolución {} ({})", cons, prod)
+                    };
+                    let seq = d
+                        .get("flujo_seq")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or((idx as u64) + 3000);
+                    items.push(FlujoItem {
+                        rank: 1,
+                        sort_ms: ms,
+                        seq,
+                        tipo: "DEVOLUCION_EFECTIVO".to_string(),
+                        ts: iso_ev,
+                        hora: hora_str,
+                        movimiento: mov_txt,
+                        monto: -val,
+                    });
+                }
+            }
+
+            items.sort_by_key(|it| (it.rank, it.sort_ms, it.seq));
+            let mut running = 0.0;
+            items
+                .into_iter()
+                .map(|it| {
+                    running += it.monto;
+                    serde_json::json!({
+                        "sesion_caja_id": act_id,
+                        "tipo": it.tipo,
+                        "ts": it.ts,
+                        "hora": it.hora,
+                        "movimiento": it.movimiento,
+                        "monto": it.monto,
+                        "efectivo_en_caja": running
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        if let Some(obj) = root.as_object_mut() {
+            // Sincronizar sesiones enriquecidas también en root["sesiones"] por id
+            if let Some(ses_arr) = obj.get_mut("sesiones").and_then(|v| v.as_array_mut()) {
+                for s_upd in &sessions_today {
+                    if let Some(uid) = s_upd.get("id").and_then(|v| v.as_str()) {
+                        if let Some(target) = ses_arr
+                            .iter_mut()
+                            .find(|x| x.get("id").and_then(|v| v.as_str()) == Some(uid))
+                        {
+                            *target = s_upd.clone();
+                        }
+                    }
+                }
+            }
+            obj.insert(
+                "sesionesHoy".to_string(),
+                serde_json::Value::Array(sessions_today),
+            );
+            obj.insert(
+                "consolidadoDia".to_string(),
+                serde_json::json!({
+                    "totalEfectivo": c_ef,
+                    "totalDatafono": c_dat,
+                    "totalTransferencia": c_trf,
+                    "totalCredito": c_cred,
+                    "totalPropinas": c_prop,
+                    "totalVendido": c_vendido,
+                    "totalSalidas": total_salidas_global,
+                    "cantidadFacturas": c_facturas,
+                    "totalAbonosEfectivo": ab_global_ef,
+                    "totalAbonosDatafono": ab_global_dat,
+                    "totalAbonosTransferencia": ab_global_trf,
+                    "totalAbonos": ab_global_ef + ab_global_dat + ab_global_trf,
+                    "efectivoRecaudadoGlobal": c_ef + ab_global_ef,
+                    "datafonoRecaudadoGlobal": c_dat + ab_global_dat,
+                    "transferenciaRecaudadaGlobal": c_trf + ab_global_trf,
+                    "totalRecaudadoGlobal": c_ef + c_dat + c_trf + ab_global_ef + ab_global_dat + ab_global_trf,
+                    "corteDepartamentosDia": deptos_json
+                }),
+            );
+            if !active_sid.is_empty() {
+                obj.insert(
+                    "resumenTurnoCaja".to_string(),
+                    serde_json::json!({
+                        "totalEfectivo": r_ef,
+                        "totalDatafono": r_dat,
+                        "totalTransferencia": r_trf,
+                        "totalCredito": r_cred,
+                        "totalPropinas": r_prop,
+                        "totalPunto": r_punto,
+                        "totalDomicilios": r_dom,
+                        "cantidadFacturas": r_facturas
+                    }),
+                );
+            }
+            obj.insert(
+                "flujoEfectivoDetallado".to_string(),
+                serde_json::Value::Array(flujo_json),
+            );
+        }
     }
 
     fn compute_included_tax(subtotal: f64, tarifa: f64) -> f64 {
@@ -4531,18 +5875,17 @@ impl LanStore {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| colombia_date_str_from_ms(ts));
-            let hora_ap = op_json
-                .get("hora_apertura")
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| colombia_hhmm_from_ms(ts));
             let iso_now = op_json
                 .get("client_created_at")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| iso_utc_from_ms(ts));
+            let hora_ap = op_json
+                .get("hora_apertura")
+                .and_then(|v| v.as_str())
+                .map(|s| ensure_iso_timestamp(s, &fecha_op, &iso_now))
+                .unwrap_or_else(|| iso_now.clone());
             let caja_nombre = req_caja_nombre.as_str();
             let ses_obj = match Self::apply_abrir_turno_on_root(
                 &mut root,
@@ -4562,11 +5905,21 @@ impl LanStore {
                     });
                 }
             };
+            let effective_sid = ses_obj
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&ses_id)
+                .to_string();
+            let effective_hora_ap = ses_obj
+                .get("hora_apertura")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&hora_ap)
+                .to_string();
             if let Some(op_obj) = op_json.as_object_mut() {
-                op_obj.insert("sesion_id".to_string(), serde_json::json!(ses_id));
-                op_obj.insert("temp_sesion_id".to_string(), serde_json::json!(ses_id));
+                op_obj.insert("sesion_id".to_string(), serde_json::json!(effective_sid));
+                op_obj.insert("temp_sesion_id".to_string(), serde_json::json!(effective_sid));
                 op_obj.insert("fecha".to_string(), serde_json::json!(fecha_op));
-                op_obj.insert("hora_apertura".to_string(), serde_json::json!(hora_ap));
+                op_obj.insert("hora_apertura".to_string(), serde_json::json!(effective_hora_ap));
             }
             extra_resp.insert("sesion".to_string(), ses_obj);
         } else if action == "ABRIR_O_AGREGAR_ORDEN" {
@@ -5386,7 +6739,13 @@ impl LanStore {
                     }
                 }
             }
-        } else if action == "FACTURAR_ORDEN" || action == "ANULAR_ORDEN_COMPLETA" {
+        } else if action == "FACTURAR_ORDEN"
+            || action == "ANULAR_ORDEN_COMPLETA"
+            || action == "ANULAR_ORDEN"
+            || action == "ANULAR_TICKET_FACTURADO"
+        {
+            let active_ses_for_factura =
+                Self::resolve_active_session_id_for_caja(&root, &req_caja_nombre, &op_json);
             let ord_id = op_json
                 .get("orden_id")
                 .and_then(|v| v.as_str())
@@ -5420,6 +6779,11 @@ impl LanStore {
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| iso_utc_from_ms(ts));
+            let alias_map_live = root
+                .get("localSessionAliasMap")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
                 if let Some(ord) = ordenes
                     .iter_mut()
@@ -5574,6 +6938,26 @@ impl LanStore {
                                     o_obj.insert(field.to_string(), val);
                                 }
                             }
+                            let cur_ord_ses = o_obj
+                                .get("sesion_caja_id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            let canonical_ses = if !cur_ord_ses.is_empty() {
+                                alias_map_live
+                                    .get(&cur_ord_ses)
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(cur_ord_ses)
+                            } else {
+                                active_ses_for_factura.clone()
+                            };
+                            if !canonical_ses.is_empty() {
+                                o_obj.insert("sesion_caja_id".to_string(), serde_json::json!(canonical_ses));
+                            }
+                            o_obj.insert("flujo_seq".to_string(), serde_json::json!(next_off_seq()));
                             let is_consumo_int = o_obj
                                 .get("metodo_pago")
                                 .and_then(|v| v.as_str())
@@ -5711,6 +7095,23 @@ impl LanStore {
                     }
                 }
             }
+            if !active_ses_for_factura.is_empty() {
+                if let Some(op_obj) = op_json.as_object_mut() {
+                    if op_obj
+                        .get("sesion_caja_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .is_empty()
+                    {
+                        op_obj.insert(
+                            "sesion_caja_id".to_string(),
+                            serde_json::json!(active_ses_for_factura),
+                        );
+                    }
+                }
+            }
+            Self::recompute_consolidado_and_flujo_on_root(&mut root, &req_caja_nombre);
         } else if action == "CAMBIAR_ESTADO_MANUAL_MESA" {
             let target_id = op_json.get("mesa_id").and_then(|v| v.as_str()).unwrap_or("").trim();
             let target_num = op_json.get("mesa_numero").and_then(|v| v.as_i64());
@@ -5777,7 +7178,7 @@ impl LanStore {
             extra_resp.insert("mesa".to_string(), updated_mesa);
         } else if action == "CIERRE_PARCIAL_TURNO" || action == "CIERRE_TOTAL_CAJA" {
             let is_total = action == "CIERRE_TOTAL_CAJA";
-            let hora_cierre = colombia_hhmm_from_ms(ts);
+            let hora_cierre = iso_utc_from_ms(ts);
             let resumen = match Self::apply_cierre_turno_on_root(
                 &mut root,
                 &op_json,
@@ -9873,6 +11274,310 @@ mod tests {
         let st_final: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
         assert_eq!(st_final["creditosClientes"][0]["saldo"], 45000.0);
         assert_eq!(st_final["creditosClientes"][0]["total_abonos"], 25000.0);
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_wp_f4_01_single_open_shift_per_caja_and_iso_hora_apertura() {
+        let base_dir = std::env::temp_dir().join(format!("la_finca_f4_shift_unique_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&base_dir);
+        let store = LanStore::new(base_dir.join("lan_state.json"), None);
+
+        let initial_state = serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-20",
+            "mesas": [],
+            "sesiones": [],
+            "sesionesHoy": [],
+            "sesionesPorCaja": {},
+            "ordenes": [],
+            "flujoEfectivoDetallado": []
+        });
+        store.write_state(&initial_state.to_string());
+
+        let sid1 = "11111111-1111-4111-8111-111111111111";
+        let sid2 = "22222222-2222-4222-8222-222222222222";
+
+        // 1er ABRIR_TURNO_CAJA (incluso recibiendo string legado "14:35")
+        let r1 = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_TURNO_CAJA",
+            "sesion_id": sid1,
+            "caja_id": "caja-principal-uuid",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "ELIANA",
+            "efectivo_inicial": 200000.0,
+            "fecha": "2026-12-20",
+            "hora_apertura": "14:35"
+        }));
+        assert_eq!(r1["success"], true);
+
+        // 2do ABRIR_TURNO_CAJA sobre la misma caja en el mismo día con otro UUID y otra base
+        let r2 = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_TURNO_CAJA",
+            "sesion_id": sid2,
+            "caja_id": "caja-principal-uuid",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "ELIANA",
+            "efectivo_inicial": 600000.0,
+            "fecha": "2026-12-20"
+        }));
+        assert_eq!(r2["success"], true);
+        assert_eq!(r2["sesion"]["id"], sid1);
+
+        let st: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let abiertas_sesiones: Vec<&serde_json::Value> = st["sesiones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["estado"] == "ABIERTA")
+            .collect();
+        let abiertas_hoy: Vec<&serde_json::Value> = st["sesionesHoy"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["estado"] == "ABIERTA")
+            .collect();
+
+        assert_eq!(abiertas_sesiones.len(), 1);
+        assert_eq!(abiertas_hoy.len(), 1);
+        assert_eq!(abiertas_sesiones[0]["id"], sid1);
+        assert_eq!(abiertas_sesiones[0]["efectivo_inicial"], 200000.0);
+
+        let hora_ap = abiertas_sesiones[0]["hora_apertura"].as_str().unwrap_or("");
+        assert!(hora_ap.contains('T'), "hora_apertura debe ser ISO-8601, recibido: {}", hora_ap);
+        assert_ne!(hora_ap, "14:35");
+
+        // Incluso tras rehidratación de nube + replay de pendingOps (write_state), mantiene 1 solo turno ABIERTA
+        let cloud_with_open = serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-20",
+            "mesas": [],
+            "sesiones": [{
+                "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "fecha": "2026-12-20",
+                "caja_id": "caja-principal-uuid",
+                "caja_nombre": "CAJA PRINCIPAL",
+                "cajero_nombre": "ELIANA",
+                "efectivo_inicial": 600000.0,
+                "hora_apertura": "2026-12-20T13:00:00.000Z",
+                "estado": "ABIERTA",
+                "numero_turno": 1
+            }],
+            "sesionesHoy": [{
+                "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "fecha": "2026-12-20",
+                "caja_id": "caja-principal-uuid",
+                "caja_nombre": "CAJA PRINCIPAL",
+                "cajero_nombre": "ELIANA",
+                "efectivo_inicial": 600000.0,
+                "hora_apertura": "2026-12-20T13:00:00.000Z",
+                "estado": "ABIERTA",
+                "numero_turno": 1
+            }],
+            "ordenes": []
+        });
+        store.write_state(&cloud_with_open.to_string());
+        let st_replayed: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let abiertas_post_replay = st_replayed["sesionesHoy"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["estado"] == "ABIERTA")
+            .count();
+        assert_eq!(abiertas_post_replay, 1);
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_wp_f4_01_recompute_consolidado_sesiones_and_monotonic_flujo() {
+        let base_dir = std::env::temp_dir().join(format!("la_finca_f4_flujo_mono_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&base_dir);
+        let store = LanStore::new(base_dir.join("lan_state.json"), None);
+
+        let ses_t1 = "11111111-1111-4111-8111-000000000001";
+        let ses_t2 = "22222222-2222-4222-8222-000000000002";
+
+        // Snapshot inicial con Turno #1 ya CERRADA_PARCIAL ($190.800) y consolidadoDia viejo congelado en $21.000
+        let initial_state = serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-20",
+            "mesas": [],
+            "consolidadoDia": {
+                "totalEfectivo": 21000.0,
+                "totalDatafono": 0.0,
+                "totalTransferencia": 0.0,
+                "totalCredito": 0.0,
+                "totalPropinas": 0.0,
+                "totalVendido": 21000.0,
+                "totalSalidas": 0.0,
+                "cantidadFacturas": 1,
+                "corteDepartamentosDia": []
+            },
+            "sesiones": [{
+                "id": ses_t1,
+                "fecha": "2026-12-20",
+                "caja_nombre": "CAJA PRINCIPAL",
+                "cajero_nombre": "TURNO MAÑANA",
+                "efectivo_inicial": 600000.0,
+                "estado": "CERRADA_PARCIAL",
+                "numero_turno": 1
+            }],
+            "sesionesHoy": [{
+                "id": ses_t1,
+                "fecha": "2026-12-20",
+                "caja_nombre": "CAJA PRINCIPAL",
+                "cajero_nombre": "TURNO MAÑANA",
+                "efectivo_inicial": 600000.0,
+                "estado": "CERRADA_PARCIAL",
+                "numero_turno": 1
+            }],
+            "flujoEfectivoDetallado": [
+                { "hora": "08:00", "movimiento": "Base Inicial Turno 1", "monto": 600000.0, "efectivo_en_caja": 600000.0 },
+                { "hora": "09:10", "movimiento": "Venta POS-001", "monto": 190800.0, "efectivo_en_caja": 790800.0 }
+            ],
+            "ordenes": [
+                {
+                    "id": "ord-t1-closed",
+                    "consecutivo": "POS-261220-0001",
+                    "fecha": "2026-12-20",
+                    "caja_nombre": "CAJA PRINCIPAL",
+                    "sesion_caja_id": ses_t1,
+                    "canal_venta": "SALON_MESA",
+                    "estado": "FACTURADA",
+                    "metodo_pago": "EFECTIVO",
+                    "pago_efectivo": 190800.0,
+                    "pago_datafono": 0.0,
+                    "pago_transferencia": 0.0,
+                    "pago_credito": 0.0,
+                    "gran_total": 190800.0,
+                    "items": [{ "id": "it-t1", "nombre_producto": "Bandeja", "categoria": "Platos", "cantidad": 1.0, "precio_unitario": 190800.0, "subtotal": 190800.0, "estado_comanda": "ENTREGADO" }]
+                },
+                {
+                    "id": "ord-t2-open",
+                    "consecutivo": "OFF-CP-261220-0002",
+                    "fecha": "2026-12-20",
+                    "caja_nombre": "CAJA PRINCIPAL",
+                    "canal_venta": "SALON_MESA",
+                    "estado": "ABIERTA",
+                    "subtotal_bruto": 104000.0,
+                    "gran_total": 104000.0,
+                    "items": [{ "id": "it-t2", "nombre_producto": "Churrasco", "categoria": "Carnes", "cantidad": 2.0, "precio_unitario": 52000.0, "subtotal": 104000.0, "estado_comanda": "COMANDADO" }]
+                }
+            ],
+            "creditosClientes": [{
+                "cliente_nombre": "Arturo",
+                "cliente_telefono": "3000000000",
+                "total_cargos": 59500.0,
+                "total_abonos": 0.0,
+                "saldo": 59500.0,
+                "movimientos": []
+            }],
+            "abonosCreditoHoy": []
+        });
+        store.write_state(&initial_state.to_string());
+
+        // 1. Abrir Turno #2 con base $200.000
+        let r_open = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_TURNO_CAJA",
+            "sesion_id": ses_t2,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "ELIANA",
+            "efectivo_inicial": 200000.0,
+            "fecha": "2026-12-20",
+            "hora_apertura": "2026-12-20T14:00:00-05:00"
+        }));
+        assert_eq!(r_open["success"], true);
+
+        // 2. Facturar orden en Turno #2 (Mixto: $60.000 efectivo + $44.000 datáfono = $104.000)
+        let r_fac = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "ord-t2-open",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": ses_t2,
+            "fecha": "2026-12-20",
+            "metodo_pago": "MIXTO",
+            "pago_efectivo": 60000.0,
+            "pago_datafono": 44000.0,
+            "pago_transferencia": 0.0,
+            "pago_credito": 0.0,
+            "pagado_at": "2026-12-20T14:10:00-05:00"
+        }));
+        assert_eq!(r_fac["success"], true);
+
+        // 3. Movimiento efectivo: ENTRADA $30.000 y SALIDA $15.000
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "MOVIMIENTO_EFECTIVO_CAJA",
+            "tipo": "ENTRADA",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": ses_t2,
+            "fecha": "2026-12-20",
+            "monto": 30000.0,
+            "concepto": "Cambio monedas",
+            "client_created_at": "2026-12-20T14:20:00-05:00"
+        }));
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "MOVIMIENTO_EFECTIVO_CAJA",
+            "tipo": "SALIDA",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": ses_t2,
+            "fecha": "2026-12-20",
+            "monto": 15000.0,
+            "concepto": "Hielo urgente",
+            "client_created_at": "2026-12-20T14:30:00-05:00"
+        }));
+
+        // 4. Registrar Abono de cartera en EFECTIVO $25.000
+        let _ = store.apply_and_queue_action(serde_json::json!({
+            "action": "REGISTRAR_ABONO_CREDITO",
+            "cliente_nombre": "Arturo",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": ses_t2,
+            "fecha": "2026-12-20",
+            "idempotency_key": "ab-f4-arturo-1",
+            "metodo_pago": "EFECTIVO",
+            "monto": 25000.0,
+            "client_created_at": "2026-12-20T14:40:00-05:00"
+        }));
+
+        let st: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+
+        // Verificar consolidadoDia vivo ($190.800 Turno #1 + $104.000 Turno #2 = $294.800, no $21.000)
+        assert_eq!(st["consolidadoDia"]["totalVendido"], 294800.0);
+        assert_eq!(st["consolidadoDia"]["totalEfectivo"], 250800.0); // 190.800 + 60.000
+        assert_eq!(st["consolidadoDia"]["totalDatafono"], 44000.0);
+        assert_eq!(st["consolidadoDia"]["totalAbonosEfectivo"], 25000.0);
+        assert_eq!(st["consolidadoDia"]["totalSalidas"], 15000.0);
+        assert_eq!(st["consolidadoDia"]["cantidadFacturas"], 2);
+
+        // Verificar sesionesHoy enriquecido por turno
+        let sesiones_hoy = st["sesionesHoy"].as_array().unwrap();
+        assert_eq!(sesiones_hoy.len(), 2);
+        let s1 = sesiones_hoy.iter().find(|s| s["id"] == ses_t1).unwrap();
+        let s2 = sesiones_hoy.iter().find(|s| s["id"] == ses_t2).unwrap();
+        assert_eq!(s1["total_vendido"], 190800.0);
+        assert_eq!(s2["total_vendido"], 104000.0);
+        assert_eq!(s2["total_efectivo"], 60000.0);
+        assert_eq!(s2["total_datafono"], 44000.0);
+        assert_eq!(s2["efectivo_esperado"], 300000.0); // 200k + 60k + 30k - 15k + 25k
+
+        // Verificar flujoEfectivoDetallado exclusivo de Turno #2 y estrictamente monotónico desde base_inicial
+        let flujo = st["flujoEfectivoDetallado"].as_array().unwrap();
+        assert_eq!(flujo.len(), 5);
+        for row in flujo {
+            assert_eq!(row["sesion_caja_id"], ses_t2);
+        }
+        assert_eq!(flujo[0]["monto"], 200000.0);
+        assert_eq!(flujo[0]["efectivo_en_caja"], 200000.0);
+        assert_eq!(flujo[1]["monto"], 60000.0);
+        assert_eq!(flujo[1]["efectivo_en_caja"], 260000.0);
+        assert_eq!(flujo[2]["monto"], 30000.0);
+        assert_eq!(flujo[2]["efectivo_en_caja"], 290000.0);
+        assert_eq!(flujo[3]["monto"], -15000.0);
+        assert_eq!(flujo[3]["efectivo_en_caja"], 275000.0);
+        assert_eq!(flujo[4]["monto"], 25000.0);
+        assert_eq!(flujo[4]["efectivo_en_caja"], 300000.0);
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

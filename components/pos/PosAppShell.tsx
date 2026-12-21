@@ -1656,6 +1656,103 @@ export default function PosAppShell({
     };
   }, [resumenTurnoCaja, isOnline, lanConnected, ordenesFacturadasHoy, sesionActiva?.id, cajaNombre]);
 
+  const consolidadoDiaVivo = useMemo<ConsolidadoDiaPos>(() => {
+    if (isOnline && !lanConnected) {
+      return consolidadoDia;
+    }
+
+    const facturadasGlobal = ordenesFacturadasHoy.filter(
+      (o) => o.metodo_pago !== 'CONSUMO_INTERNO'
+    );
+
+    let totalEfectivo = facturadasGlobal.reduce((acc, o) => acc + Number(o.pago_efectivo || 0), 0);
+    let totalDatafono = facturadasGlobal.reduce((acc, o) => acc + Number(o.pago_datafono || 0), 0);
+    let totalTransferencia = facturadasGlobal.reduce(
+      (acc, o) => acc + Number(o.pago_transferencia || 0),
+      0
+    );
+    let totalCredito = facturadasGlobal.reduce((acc, o) => acc + Number(o.pago_credito || 0), 0);
+    let totalPropinas = facturadasGlobal.reduce((acc, o) => acc + Number(o.propina || 0), 0);
+    let totalVendido = facturadasGlobal.reduce((acc, o) => acc + Number(o.gran_total || 0), 0);
+    let cantidadFacturas = facturadasGlobal.length;
+
+    const sesionesConOrdenesIds = new Set(
+      facturadasGlobal
+        .map((o) => String((o as unknown as { sesion_caja_id?: string | null }).sesion_caja_id || '').trim())
+        .filter(Boolean)
+    );
+
+    let totalSalidasSesiones = 0;
+    for (const s of sesionesHoy) {
+      const sid = String(s.id || '').trim();
+      const isClosed = s.estado !== 'ABIERTA';
+      if (sid && sesionActiva?.id && sid === sesionActiva.id) {
+        totalSalidasSesiones += Number(salidasDiaCaja || s.total_salidas_calc || s.total_salidas || 0);
+      } else {
+        totalSalidasSesiones += Number(s.total_salidas_calc ?? s.total_salidas ?? 0);
+      }
+
+      // Preservar totales de turnos cerrados previos si sus órdenes individuales no están en caché local
+      if (isClosed && sid && !sesionesConOrdenesIds.has(sid) && Number(s.total_vendido || 0) > 0) {
+        totalEfectivo += Number(s.ventas_efectivo || 0);
+        totalDatafono += Number(s.ventas_datafono || 0);
+        totalTransferencia += Number(s.ventas_transferencia || 0);
+        totalCredito += Number(s.ventas_credito || 0);
+        totalPropinas += Number(s.total_propinas || 0);
+        totalVendido += Number(s.total_vendido || 0);
+      }
+    }
+
+    if (sesionesHoy.length === 0) {
+      totalSalidasSesiones = Number(salidasDiaCaja || consolidadoDia.totalSalidas || 0);
+    }
+
+    const deptoMap = new Map<string, { categoria: string; cantidad: number; total: number }>();
+    for (const o of facturadasGlobal) {
+      for (const it of o.items || []) {
+        if (it.estado_comanda === 'ANULADO') continue;
+        const cat = it.categoria || 'General';
+        const prev = deptoMap.get(cat) || { categoria: cat, cantidad: 0, total: 0 };
+        prev.cantidad += Number(it.cantidad || 0);
+        prev.total += Number(it.subtotal || 0);
+        deptoMap.set(cat, prev);
+      }
+    }
+    const totDeptos = Array.from(deptoMap.values()).reduce((a, b) => a + b.total, 0);
+    const corteDepartamentosDia =
+      deptoMap.size > 0
+        ? Array.from(deptoMap.values())
+            .map((d) => ({
+              ...d,
+              porcentaje: totDeptos > 0 ? Math.round((d.total / totDeptos) * 1000) / 10 : 0,
+            }))
+            .sort((a, b) => b.total - a.total)
+        : consolidadoDia.corteDepartamentosDia;
+
+    return {
+      totalEfectivo,
+      totalDatafono,
+      totalTransferencia,
+      totalCredito,
+      totalPropinas,
+      totalVendido: Math.max(totalVendido, facturadasGlobal.length === 0 ? consolidadoDia.totalVendido : 0),
+      totalSalidas: Math.max(totalSalidasSesiones, salidasDiaCaja),
+      cantidadFacturas: Math.max(
+        cantidadFacturas,
+        facturadasGlobal.length === 0 ? consolidadoDia.cantidadFacturas : 0
+      ),
+      corteDepartamentosDia,
+    };
+  }, [
+    consolidadoDia,
+    isOnline,
+    lanConnected,
+    ordenesFacturadasHoy,
+    sesionesHoy,
+    sesionActiva?.id,
+    salidasDiaCaja,
+  ]);
+
   const scheduleDebouncedLiveSync = useCallback(() => {
     if (debouncedPosSyncRef.current) clearTimeout(debouncedPosSyncRef.current);
     debouncedPosSyncRef.current = setTimeout(() => {
@@ -5644,7 +5741,7 @@ export default function PosAppShell({
           mesasAbiertasCount={mesas.filter((m) => m.estado !== 'LIBRE').length}
           sesionActiva={sesionActiva}
           resumenDia={resumenDia}
-          consolidadoDia={consolidadoDia}
+          consolidadoDia={consolidadoDiaVivo}
           sesionesHoy={sesionesHoy}
           salidasDiaCaja={salidasDiaCaja}
           abonosEfectivoHoy={abonosEfectivoHoy}

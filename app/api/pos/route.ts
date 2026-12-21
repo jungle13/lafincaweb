@@ -11,7 +11,7 @@ import { invalidateVentasCache } from '@/lib/ventasCache';
 import { recalcularHojaDiaria } from '@/services/libroCajaService';
 import { AUTH_COOKIE_NAME, getAuthEnforcementMode, normalizeSystemRole, signAuthToken, validateAdminCredentials, verifyAuthToken } from '@/lib/authServer';
 import { verifyStrictAnnulmentAuthorizerPin, verifySupervisorPin } from '@/lib/supervisorAuth';
-import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
+import { formatColombiaTime, getColombiaDateStr, sanitizeColombiaTimeToIso } from '@/lib/dateUtils';
 import { createLogger } from '@/lib/logger';
 import { getContiguousTableAnalysis, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
 import {
@@ -532,10 +532,10 @@ export async function GET(request: Request) {
         (s: any) => s.estado === 'ABIERTA' && (s.caja_nombre || 'Caja 1').toLowerCase() === cajaNombre.toLowerCase()
       ) || null;
 
+    const activeSesionId = sesionActiva?.id ? String(sesionActiva.id).trim() : '';
     const matchesActiveScope = (row: { sesion_caja_id?: string | null; sesion_id?: string | null; caja_nombre?: string | null }) => {
-      if (sesionActiva?.id) {
-        const sid = row.sesion_caja_id || row.sesion_id;
-        if (sid) return sid === sesionActiva.id;
+      if (activeSesionId) {
+        return row.sesion_caja_id === activeSesionId || row.sesion_id === activeSesionId;
       }
       return String(row.caja_nombre || '').toLowerCase() === cajaNombre.toLowerCase();
     };
@@ -778,6 +778,8 @@ export async function GET(request: Request) {
     const flujoEfectivoDetallado = flujoRaw.map((f) => {
       saldoCorrido += f.monto;
       return {
+        sesion_caja_id: activeSesionId || null,
+        ts: f.ts,
         hora: f.hora,
         movimiento: f.movimiento,
         monto: f.monto,
@@ -1189,22 +1191,109 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      // Verificar si la jornada de hoy ya tuvo Cierre Total (Corte Z) para esta caja
-      const [{ data: prevSesiones }] = await Promise.all([
+      const targetFecha = String(body.fecha || todayStr).trim() || todayStr;
+      const isOutboxReplay = Boolean(
+        body.__from_outbox_batch || body.op_id || body.temp_sesion_id
+      );
+      const forzarCierrePrevio = Boolean(body.forzar_cierre_previo);
+
+      const matchesTargetCaja = (s: any) => {
+        if (targetCajaRow?.id && s?.caja_id) {
+          return String(s.caja_id).trim().toLowerCase() === String(targetCajaRow.id).trim().toLowerCase();
+        }
+        return (
+          String(s?.caja_nombre || 'Caja 1').trim().toLowerCase() ===
+          effectiveCajaNombre.trim().toLowerCase()
+        );
+      };
+
+      // Consultar sesiones ABIERTA de cualquier fecha + sesiones del día objetivo para esta caja
+      const [{ data: openSesionesAll }, { data: prevSesiones }] = await Promise.all([
         supabase
           .from('libro_caja_sesiones')
           .select('*')
-          .eq('fecha', todayStr)
+          .eq('estado', 'ABIERTA'),
+        supabase
+          .from('libro_caja_sesiones')
+          .select('*')
+          .eq('fecha', targetFecha)
           .order('numero_turno', { ascending: false }),
       ]);
 
-      const sesionesCaja = (prevSesiones || []).filter(
-        (s: any) => (s.caja_nombre || 'Caja 1').toLowerCase() === effectiveCajaNombre.toLowerCase()
-      );
-      const abiertaActual = sesionesCaja.find((s: any) => s.estado === 'ABIERTA');
-      if (abiertaActual) {
-        return NextResponse.json({ success: true, sesion: abiertaActual, caja: targetCajaRow });
+      const abiertasCaja = (openSesionesAll || [])
+        .filter(matchesTargetCaja)
+        .sort((a: any, b: any) => {
+          const fa = String(a.fecha || '');
+          const fb = String(b.fecha || '');
+          if (fa !== fb) return fb.localeCompare(fa);
+          return Number(b.numero_turno || 0) - Number(a.numero_turno || 0);
+        });
+
+      const sesionesCaja = (prevSesiones || []).filter(matchesTargetCaja);
+
+      // Si ya existe sesión ABIERTA del mismo día para esta caja, retornarla idempotentemente
+      const abiertaMismoDia =
+        abiertasCaja.find((s: any) => String(s.fecha || '') === targetFecha) ||
+        sesionesCaja.find((s: any) => s.estado === 'ABIERTA');
+      if (abiertaMismoDia) {
+        return NextResponse.json({
+          success: true,
+          deduplicated: true,
+          sesion: abiertaMismoDia,
+          caja: targetCajaRow,
+        });
       }
+
+      // Manejo de sesiones huérfanas ABIERTA de fechas diferentes
+      const huerfanasOtraFecha = abiertasCaja.filter(
+        (s: any) => String(s.fecha || '') !== targetFecha
+      );
+      if (huerfanasOtraFecha.length > 0) {
+        const newestOpen = huerfanasOtraFecha[0];
+        const isOlderOrphan = String(newestOpen.fecha || '') < targetFecha;
+
+        if (forzarCierrePrevio || (isOutboxReplay && isOlderOrphan)) {
+          const tag = '[AUTO-CIERRE AUDITORIA F4: TURNO HUERFANO]';
+          for (const h of huerfanasOtraFecha) {
+            const prevObs = String(h.observaciones || '').trim();
+            const nextObs = prevObs.includes(tag)
+              ? prevObs
+              : `${prevObs}${prevObs ? ' ' : ''}${tag}`;
+            const patch: Record<string, unknown> = {
+              estado: 'CERRADA',
+              hora_cierre: h.hora_cierre || new Date().toISOString(),
+              observaciones: nextObs,
+            };
+            if ('observaciones_cierre' in h) {
+              const prevObsCierre = String(h.observaciones_cierre || '');
+              patch.observaciones_cierre = prevObsCierre.includes(tag)
+                ? prevObsCierre
+                : `${prevObsCierre} ${tag}`;
+            }
+            await supabase.from('libro_caja_sesiones').update(patch).eq('id', h.id);
+          }
+        } else if (isOutboxReplay && !isOlderOrphan) {
+          // Si llega un replay antiguo cuando ya existe un turno posterior abierto, reconciliar sin atascar outbox
+          return NextResponse.json({
+            success: true,
+            deduplicated: true,
+            reconciledToCurrentOpen: true,
+            sesion: newestOpen,
+            caja: targetCajaRow,
+          });
+        } else {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'ORPHAN_OPEN_SHIFT_PREVIOUS_DATE',
+              orphan_sesion: newestOpen,
+              error: `La caja "${effectiveCajaNombre}" tiene un turno abierto sin cerrar de la fecha ${newestOpen.fecha} (Turno #${newestOpen.numero_turno || 1}). Ciérralo primero o autoriza forzar_cierre_previo.`,
+            },
+            { status: 409 }
+          );
+        }
+      }
+
       const ultimaCaja = sesionesCaja[0];
       if (ultimaCaja?.estado === 'CERRADA_TOTAL') {
         return NextResponse.json(
@@ -1378,30 +1467,56 @@ export async function POST(request: NextRequest) {
           .eq('id', targetCajaRow.id);
       }
 
-      const nextTurno = Number(prevSesiones?.[0]?.numero_turno || 0) + 1;
+      const nextTurno =
+        sesionesCaja.reduce(
+          (maxTurno: number, s: any) => Math.max(maxTurno, Number(s?.numero_turno || 0)),
+          0
+        ) + 1;
+      const sanitizedHoraApertura = sanitizeColombiaTimeToIso(body.hora_apertura, targetFecha);
 
       const insertSesionPayload: Record<string, unknown> = {
-        fecha: body.fecha || todayStr,
+        fecha: targetFecha,
+        caja_id: targetCajaRow?.id || null,
         caja_nombre: effectiveCajaNombre,
         cajero_nombre: resolvedCajeroNombre.toUpperCase(),
         usuario_username: resolvedUsername,
         efectivo_inicial: efectivoInicial,
         estado: 'ABIERTA',
         numero_turno: nextTurno,
-        hora_apertura: body.hora_apertura || new Date().toISOString(),
+        hora_apertura: sanitizedHoraApertura,
       };
       if (isValidUuidV4) {
         insertSesionPayload.id = rawSesionId;
       }
 
-      const { data: sesion, error } = await supabase
+      let { data: sesion, error } = await supabase
         .from('libro_caja_sesiones')
         .insert(insertSesionPayload)
         .select('*')
         .single();
 
+      if (error) {
+        const errCode = String((error as any)?.code || '');
+        const errMsg = String((error as any)?.message || '');
+        if (
+          errCode === '23505' ||
+          errMsg.includes('idx_libro_caja_sesiones_unica_abierta') ||
+          errMsg.toLowerCase().includes('duplicate key')
+        ) {
+          const { data: openAfterConflict } = await supabase
+            .from('libro_caja_sesiones')
+            .select('*')
+            .eq('estado', 'ABIERTA');
+          const reconciledSesion = (openAfterConflict || []).find(matchesTargetCaja) || null;
+          if (reconciledSesion) {
+            sesion = reconciledSesion;
+            error = null;
+          }
+        }
+      }
+
       if (error) throw error;
-      await recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
+      await recalcularHojaDiaria(targetFecha, 'CAJA_MENOR').catch(() => {});
 
       const resp = NextResponse.json({
         success: true,
@@ -4643,7 +4758,10 @@ export async function POST(request: NextRequest) {
       for (const rawOp of ops) {
         if (!rawOp || typeof rawOp !== 'object' || !rawOp.action) continue;
         const opId = String(rawOp.op_id || '');
-        const resolvedOp: Record<string, unknown> = { ...rawOp };
+        const resolvedOp: Record<string, unknown> = {
+          ...rawOp,
+          __from_outbox_batch: true,
+        };
 
         // Remapear IDs de órdenes y sesiones usando idMap acumulado en el lote
         for (const field of [

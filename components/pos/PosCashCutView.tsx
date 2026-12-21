@@ -57,6 +57,101 @@ interface PosCashCutViewProps {
   ) => Promise<CierreResumen | null>;
 }
 
+export type ScopedFlujoEfectivoRow = FlujoEfectivoRow & {
+  sesion_caja_id?: string | null;
+  sesion_id?: string | null;
+  tipo?: string;
+  ts?: string;
+};
+
+export function sanitizeFlujoEfectivoTurno(params: {
+  rows: ReadonlyArray<ScopedFlujoEfectivoRow>;
+  activeSesionId?: string | null;
+  baseInicial?: number;
+  cajaNombre?: string;
+  horaApertura?: string | null;
+}): FlujoEfectivoRow[] {
+  const sid = String(params.activeSesionId || '').trim();
+  if (params.activeSesionId === null && !sid) {
+    return [];
+  }
+
+  let filtered: ScopedFlujoEfectivoRow[] = [...(params.rows || [])];
+  if (sid) {
+    const anyRowHasSessionTag = filtered.some(
+      (r) => 'sesion_caja_id' in r || 'sesion_id' in r
+    );
+    if (anyRowHasSessionTag) {
+      filtered = filtered.filter((r) => {
+        const rowSid = String(r.sesion_caja_id || r.sesion_id || '').trim();
+        return rowSid === sid;
+      });
+    } else {
+      // Caché offline legado sin sesion_caja_id: aislar desde la última fila de Base Inicial
+      let lastAperturaIdx = -1;
+      for (let i = 0; i < filtered.length; i++) {
+        const mov = String(filtered[i]?.movimiento || '').trim();
+        if (filtered[i]?.tipo === 'APERTURA' || /^base\s+inicial/i.test(mov)) {
+          lastAperturaIdx = i;
+        }
+      }
+      if (lastAperturaIdx > 0) {
+        filtered = filtered.slice(lastAperturaIdx);
+      }
+    }
+  }
+
+  if (filtered.length === 0) {
+    if (sid && typeof params.baseInicial === 'number' && Number.isFinite(params.baseInicial)) {
+      return [
+        {
+          hora: formatColombiaTime(params.horaApertura) || '',
+          movimiento: `Base Inicial (${params.cajaNombre || 'Caja'})`,
+          monto: params.baseInicial,
+          efectivo_en_caja: params.baseInicial,
+        },
+      ];
+    }
+    return [];
+  }
+
+  const normalized: ScopedFlujoEfectivoRow[] = [...filtered];
+  const firstIsApertura =
+    normalized[0]?.tipo === 'APERTURA' ||
+    /^base\s+inicial/i.test(String(normalized[0]?.movimiento || '').trim());
+
+  if (typeof params.baseInicial === 'number' && Number.isFinite(params.baseInicial)) {
+    if (!firstIsApertura && sid) {
+      normalized.unshift({
+        sesion_caja_id: sid,
+        tipo: 'APERTURA',
+        hora: formatColombiaTime(params.horaApertura) || '',
+        movimiento: `Base Inicial (${params.cajaNombre || 'Caja'})`,
+        monto: params.baseInicial,
+        efectivo_en_caja: params.baseInicial,
+      });
+    } else if (firstIsApertura) {
+      normalized[0] = {
+        ...normalized[0],
+        hora: normalized[0].hora || formatColombiaTime(params.horaApertura) || '',
+        monto: params.baseInicial,
+      };
+    }
+  }
+
+  let running = 0;
+  return normalized.map((r) => {
+    const monto = Number(r.monto || 0);
+    running += monto;
+    return {
+      hora: r.hora,
+      movimiento: r.movimiento,
+      monto,
+      efectivo_en_caja: running,
+    };
+  });
+}
+
 export function getDomiciliosPorCobrar(ordenes: ReadonlyArray<PosOrden>): PosOrden[] {
   const seen = new Set<string>();
   return ordenes.filter((o) => {
@@ -501,6 +596,20 @@ export default function PosCashCutView({
     const res = await onExecuteCierre(tipo, Number(efectivoContado || 0), obsCierre, datVal, trfVal);
     if (res) setUltimoCierreResumen(res);
   };
+
+  const flujoTurnoSaneado = useMemo(
+    () =>
+      sanitizeFlujoEfectivoTurno({
+        rows: flujoEfectivoDetallado as ScopedFlujoEfectivoRow[],
+        activeSesionId: sesionActiva ? sesionActiva.id : null,
+        baseInicial: sesionActiva
+          ? Number(sesionActiva.base_inicial ?? sesionActiva.efectivo_inicial ?? 0)
+          : undefined,
+        cajaNombre,
+        horaApertura: sesionActiva?.hora_apertura ?? null,
+      }),
+    [flujoEfectivoDetallado, sesionActiva, cajaNombre]
+  );
 
   return (
     <div className="flex-1 p-2.5 sm:p-4 overflow-y-auto bg-zinc-100 space-y-4 safe-area-pb">
@@ -1036,13 +1145,13 @@ export default function PosCashCutView({
             {/* COLUMNA 3: Bitácora Cronológica del Turno + Eventos Operativos */}
             <div className="bg-white rounded-lg border border-zinc-200 p-4 flex flex-col max-h-[640px] space-y-3">
               <h3 className="text-sm font-bold text-zinc-900">
-                3. Bitácora Cronológica del Turno ({flujoEfectivoDetallado.length})
+                3. Bitácora Cronológica del Turno ({flujoTurnoSaneado.length})
               </h3>
               <div className="flex-1 overflow-y-auto border border-zinc-200 rounded-md divide-y divide-zinc-100 text-xs tabular-nums">
-                {flujoEfectivoDetallado.length === 0 ? (
+                {flujoTurnoSaneado.length === 0 ? (
                   <div className="py-8 text-center text-zinc-400">Sin movimientos de efectivo en este turno.</div>
                 ) : (
-                  flujoEfectivoDetallado.map((row, idx) => (
+                  flujoTurnoSaneado.map((row, idx) => (
                     <div key={idx} className="px-2.5 py-2 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-medium text-zinc-900 truncate">{row.movimiento}</div>
