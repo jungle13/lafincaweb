@@ -402,6 +402,7 @@ async function invokeDesktopHttpProxy(
 }
 
 export const POS_CLOUD_CIRCUIT_COOLDOWN_MS = 15_000;
+export const POS_CLOUD_FORCE_SYNC_EVENT = 'eliana-pos-force-cloud-sync';
 
 export type PosCloudCircuitStatus = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 
@@ -653,6 +654,88 @@ function resolveDefaultPosFetchTimeoutMs(
   return 8000;
 }
 
+async function closeCircuitIfValidCloudJson(pathOrUrl: string, res: Response): Promise<void> {
+  if (!res.ok) return;
+  const isHealthOrPos =
+    pathOrUrl.includes('/api/health') || pathOrUrl.includes('/api/pos');
+  if (!isHealthOrPos) return;
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (!ct.includes('json')) return;
+  try {
+    const clone = res.clone();
+    const raw = await clone.text();
+    if (!raw || !raw.trim()) return;
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('<')) return;
+    JSON.parse(trimmed);
+    recordPosCloudSuccess();
+  } catch {
+    // Respuesta no-JSON o portal cautivo: no cerrar circuito
+  }
+}
+
+export async function probePosCloudHealthAndResetCircuit(
+  serverUrlOverride?: string
+): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  status?: number;
+  baseUrl: string;
+  error?: string;
+}> {
+  if (typeof serverUrlOverride === 'string') {
+    const clean = serverUrlOverride.trim().replace(/\/+$/, '');
+    if (clean && typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(DESKTOP_SERVER_URL_KEY, clean);
+      } catch {
+        // ignore storage error
+      }
+    }
+  }
+  const baseUrl =
+    getApiBaseUrl() || (typeof window !== 'undefined' ? window.location?.origin || '' : '');
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const elapsed = () =>
+    Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
+
+  try {
+    const res = await posFetch('/api/health', {
+      cache: 'no-store',
+      timeoutMs: 5000,
+      bypassCircuit: true,
+    });
+    const parsed = await parseJsonSafe<{ ok?: boolean; error?: string }>(res);
+    const latencyMs = elapsed();
+    if (res.ok && parsed.ok && Boolean(parsed.data?.ok)) {
+      resetPosCloudCircuit();
+      recordPosCloudSuccess();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent(POS_CLOUD_FORCE_SYNC_EVENT, { detail: { forceNow: true } })
+        );
+      }
+      return { ok: true, latencyMs, status: res.status, baseUrl };
+    }
+    return {
+      ok: false,
+      latencyMs,
+      status: res.status,
+      baseUrl,
+      error: parsed.ok
+        ? parsed.data?.error || `Respuesta HTTP ${res.status}`
+        : `HTTP ${res.status}: respuesta no JSON`,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      latencyMs: elapsed(),
+      baseUrl,
+      error: err instanceof Error ? err.message : 'No se pudo conectar al servidor',
+    };
+  }
+}
+
 export async function posFetch(
   path: string,
   init: RequestInit & { timeoutMs?: number; bypassCircuit?: boolean } = {}
@@ -693,11 +776,13 @@ export async function posFetch(
 
   const startedAt = Date.now();
   try {
-    return await fetch(fullUrl, {
+    const res = await fetch(fullUrl, {
       ...rest,
       headers: mergedHeaders,
       signal: rest.signal || AbortSignal.timeout(effectiveTimeoutMs),
     });
+    await closeCircuitIfValidCloudJson(path, res);
+    return res;
   } catch (err) {
     const errName = (err as { name?: string } | null)?.name || '';
     const isAbortOrTimeout = errName === 'TimeoutError' || errName === 'AbortError';
@@ -718,7 +803,10 @@ export async function posFetch(
         rest.body,
         Math.min(effectiveTimeoutMs, 3000)
       );
-      if (proxyRes) return proxyRes;
+      if (proxyRes) {
+        await closeCircuitIfValidCloudJson(path, proxyRes);
+        return proxyRes;
+      }
     }
     throw err;
   }

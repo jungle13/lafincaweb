@@ -12,7 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { type ElianaPosConfig } from '@/lib/posConfig';
-import { DESKTOP_SERVER_URL_KEY, getApiBaseUrl, posFetch } from '@/lib/posApiClient';
+import {
+  DESKTOP_SERVER_URL_KEY,
+  POS_CLOUD_FORCE_SYNC_EVENT,
+  getApiBaseUrl,
+  probePosCloudHealthAndResetCircuit,
+  resetPosCloudCircuit,
+} from '@/lib/posApiClient';
 import { getDefaultPrintablesDir, openLocalFolder } from '@/lib/posHardwareBridge';
 import ElianaModalScope from '@/components/ui/ElianaModalScope';
 
@@ -68,17 +74,18 @@ export default function ElianaLauncherSettingsModal({
   const handleTestServer = async () => {
     setTestingServer(true);
     setServerTestMsg(null);
-    const t0 = performance.now();
     try {
-      const clean = serverUrl.trim().replace(/\/+$/, '');
-      localStorage.setItem(DESKTOP_SERVER_URL_KEY, clean);
-      const res = await posFetch('/api/health', { cache: 'no-store', timeoutMs: 5000 });
-      const data = await res.json().catch(() => null);
-      const ms = Math.round(performance.now() - t0);
-      if (res.ok && data?.ok) {
-        setServerTestMsg({ ok: true, text: `Conectado correctamente (${ms} ms)` });
+      const result = await probePosCloudHealthAndResetCircuit(serverUrl);
+      if (result.ok) {
+        setServerTestMsg({
+          ok: true,
+          text: `Conectado correctamente (${result.latencyMs} ms)${result.baseUrl ? ` — ${result.baseUrl}` : ''}`,
+        });
       } else {
-        setServerTestMsg({ ok: false, text: `Respuesta HTTP ${res.status}` });
+        setServerTestMsg({
+          ok: false,
+          text: result.error || `Respuesta HTTP ${result.status ?? 'desconocida'}`,
+        });
       }
     } catch (e: unknown) {
       setServerTestMsg({
@@ -95,6 +102,12 @@ export default function ElianaLauncherSettingsModal({
     const cleanUrl = serverUrl.trim().replace(/\/+$/, '');
     if (cleanUrl) {
       localStorage.setItem(DESKTOP_SERVER_URL_KEY, cleanUrl);
+    }
+    resetPosCloudCircuit();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(POS_CLOUD_FORCE_SYNC_EVENT, { detail: { forceNow: true } })
+      );
     }
     onSaveConfig({
       ...draft,

@@ -24,7 +24,9 @@ import {
   getApiBaseUrl,
   getCachedOfflineSession,
   getStoredDesktopToken,
+  POS_CLOUD_FORCE_SYNC_EVENT,
   posFetch,
+  resetPosCloudCircuit,
   saveDesktopAuthSession,
   type CachedSessionUser,
   type OfflineUserRecord,
@@ -698,7 +700,13 @@ function DesktopAuthGate() {
               <button
                 type="button"
                 onClick={() => {
-                  localStorage.setItem(DESKTOP_SERVER_URL_KEY, serverUrl.trim());
+                  localStorage.setItem(DESKTOP_SERVER_URL_KEY, serverUrl.trim().replace(/\/+$/, ''));
+                  resetPosCloudCircuit();
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(
+                      new CustomEvent(POS_CLOUD_FORCE_SYNC_EVENT, { detail: { forceNow: true } })
+                    );
+                  }
                   setShowServerCfg(false);
                 }}
                 className="px-3 py-1.5 bg-[#1D4ED8] text-white font-mono text-[10px] font-bold uppercase cursor-pointer"

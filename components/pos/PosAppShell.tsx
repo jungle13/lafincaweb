@@ -64,6 +64,7 @@ import {
   lanAckPendingOps,
   lanGetIdMap,
   lanGetPendingOps,
+  lanGetPendingOpsDetailed,
   lanGetQuarantinedOps,
   lanGetState,
   lanMergeIdMap,
@@ -100,6 +101,10 @@ import {
   updateOptimisticOrderNote,
   type DeletedItemTombstone,
 } from '@/lib/posOptimisticEngine';
+import {
+  prepareDeterministicOutboxChunk,
+  remapOutboxOperationPayload,
+} from '@/lib/posOutboxSyncEngine';
 import ElianaModalScope from '@/components/ui/ElianaModalScope';
 import { usePosKeyboardNavigation } from '@/hooks/pos/usePosKeyboardNavigation';
 import {
@@ -112,10 +117,12 @@ import {
   getPosCloudCircuitState,
   isRetriableCloudOutageError,
   parseJsonSafe,
+  POS_CLOUD_FORCE_SYNC_EVENT,
   PosCloudUnavailableError,
   posFetch,
   recordPosCloudFailure,
   recordPosCloudSuccess,
+  resetPosCloudCircuit,
   requiresSupervisorPinOffline,
   verifySupervisorPinOffline,
 } from '@/lib/posApiClient';
@@ -320,6 +327,42 @@ export default function PosAppShell({
 
   const failedLanOpRetriesRef = useRef<Map<string, { count: number; nextRetryAt: number }>>(new Map());
   const fetchPosInFlightRef = useRef(false);
+  const fetchFullPromiseRef = useRef<Promise<void> | null>(null);
+  const fetchLiveInFlightRef = useRef(false);
+  const lastFetchFullAtRef = useRef<number>(0);
+  const lastCloudOkAtRef = useRef<number>(0);
+  const initialFetchCajaRef = useRef<string | null>(null);
+  const pendingForceSyncRef = useRef(false);
+  const syncDiagnosticsRef = useRef<{
+    phase:
+      | 'IDLE'
+      | 'PROBING_HEALTH'
+      | 'DRAINING_LAN'
+      | 'DRAINING_LOCAL'
+      | 'PULLING_STATE'
+      | 'WAITING_BACKOFF'
+      | 'ERROR';
+    lastHealthCheck: {
+      ok: boolean;
+      status: number | null;
+      latencyMs: number | null;
+      checkedAtIso: string;
+      error?: string | null;
+    } | null;
+    lastSyncError: {
+      endpoint: string;
+      httpStatus?: number | null;
+      message: string;
+      timestampIso: string;
+      opId?: string | null;
+    } | null;
+    lastSuccessAtIso: string | null;
+  }>({
+    phase: 'IDLE',
+    lastHealthCheck: null,
+    lastSyncError: null,
+    lastSuccessAtIso: null,
+  });
   const inFlightPosMutationsRef = useRef(0);
   const debouncedPosSyncRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeOrdenIdSyncRef = useRef<string | null>(null);
@@ -399,10 +442,13 @@ export default function PosAppShell({
   const fetchSeqRef = useRef<number>(0);
   const latestAppliedFetchSeqRef = useRef<number>(0);
   const syncBidirectionalInFlightRef = useRef(false);
-  const syncBidirectionalFnRef = useRef<(() => Promise<void>) | null>(null);
+  const syncPromiseRef = useRef<Promise<void> | null>(null);
+  const syncBidirectionalFnRef = useRef<((opts?: { forceNow?: boolean }) => Promise<void>) | null>(null);
+  const isOnlineRef = useRef<boolean>(true);
   const offlineQueueRef = useRef<OfflineOp[]>([]);
   const pendingLanCountRef = useRef<number>(0);
   const latestOrdenesRef = useRef<PosOrden[]>([]);
+  isOnlineRef.current = isOnline;
   offlineQueueRef.current = offlineQueue;
   pendingLanCountRef.current = pendingLanCount;
   latestOrdenesRef.current = ordenes;
@@ -575,7 +621,9 @@ export default function PosAppShell({
     toastTimerRef.current = setTimeout(() => setToast(null), 3500);
   }, []);
 
-  const fetchPosStateRef = useRef<((scope?: 'live' | 'full') => Promise<void>) | null>(null);
+  const fetchPosStateRef = useRef<
+    ((scope?: 'live' | 'full', opts?: { force?: boolean }) => Promise<void>) | null
+  >(null);
   const handlePeripheralsFound = useCallback(() => {
     void fetchPosStateRef.current?.('live');
   }, []);
@@ -640,6 +688,25 @@ export default function PosAppShell({
     empresaConfigRef.current = loadCachedEmpresaConfig();
   }
 
+  const posRuntimeRef = useRef({
+    posConfig,
+    ipLocal,
+    deviceId,
+    cajaNombre,
+    effectiveLanHost,
+    isLanHostedWeb,
+    cajeroNombre,
+  });
+  posRuntimeRef.current = {
+    posConfig,
+    ipLocal,
+    deviceId,
+    cajaNombre,
+    effectiveLanHost,
+    isLanHostedWeb,
+    cajeroNombre,
+  };
+
   useEffect(() => {
     let active = true;
     posFetch('/api/empresa', { cache: 'no-store', timeoutMs: 4500 })
@@ -649,7 +716,9 @@ export default function PosAppShell({
         const emp = saveCachedEmpresaConfig(d.empresa);
         empresaConfigRef.current = emp;
         const synced = syncEmpresaToPosConfig(emp);
-        setPosConfig(synced);
+        setPosConfig((prev) =>
+          JSON.stringify(prev) === JSON.stringify(synced) ? prev : synced
+        );
       })
       .catch(() => {});
 
@@ -837,206 +906,263 @@ export default function PosAppShell({
     setJornadaCerradaTotal(Boolean(data.jornadaCerradaTotal));
   }, [syncCatalogoAndBoundCaja, persistSnapshotPreservingCatalogs]);
 
-  const fetchPosState = useCallback(async (scope: 'live' | 'full' = 'live') => {
-    if (isLanHostedWeb) {
-      const fetchStartedAtMs = Date.now();
-      const myFetchSeq = ++fetchSeqRef.current;
-      try {
-        const lanData = await lanGetState(posConfig.ipCajaPrincipal, cajaNombre);
-        if (lanData) {
-          applyPosPayload(lanData, fetchStartedAtMs, { scope: 'lan', fetchSeq: myFetchSeq });
-          setIsOnline(false);
-          setLanConnected(true);
-        }
-      } finally {
-        setLoading(false);
-      }
-      return;
-    }
-
-    if (scope === 'live' && fetchPosInFlightRef.current) {
-      return;
-    }
-    fetchPosInFlightRef.current = true;
-
-    const myFetchSeq = ++fetchSeqRef.current;
-    const fetchStartedAtMs = Date.now();
-    const fechaHoy = getColombiaDateStr();
-    try {
-      const res = await posFetch(
-        `/api/pos?fecha=${fechaHoy}&caja=${encodeURIComponent(cajaNombre)}&scope=${scope}${
-          deviceId ? `&device_id=${encodeURIComponent(deviceId)}` : ''
-        }${posConfig.rolTerminal === 'PRINCIPAL' ? '&claim_print=1' : ''}`,
-        {
-          timeoutMs: scope === 'full' ? 5000 : 4000,
-        }
-      );
-      const parsed = await parseJsonSafe<Record<string, unknown>>(res);
-      if (!res.ok || !parsed.ok) {
-        const statusErr = new Error(
-          parsed.ok
-            ? String(parsed.data?.error || `HTTP ${res.status}`)
-            : `HTTP ${res.status}: ${parsed.error.message}`
-        ) as Error & { status?: number; body?: unknown };
-        statusErr.status = res.status;
-        statusErr.body = parsed.ok ? parsed.data : parsed.rawText;
-        throw statusErr;
-      }
-      const data = parsed.data;
-      if (data.success) {
-        cloudFailureStreakRef.current = 0;
-        recordPosCloudSuccess();
-        if (posConfig.rolTerminal === 'PRINCIPAL') {
-          const ops = await lanGetPendingOps(effectiveLanHost);
-          pendingLanCountRef.current = ops.length;
-          setPendingLanCount(ops.length);
-          const mustBlockCloud = shouldBlockCloudPayloadForPendingOutbox({
-            rolTerminal: posConfig.rolTerminal,
-            pendingLanCount: pendingLanCountRef.current,
-            offlineQueueLength: offlineQueueRef.current.length,
-            lanPendingOpsLength: ops.length,
-          });
-          if (mustBlockCloud) {
-            if (!syncBidirectionalInFlightRef.current) {
-              void syncBidirectionalFnRef.current?.();
-            }
-            const lanPendingView = await lanGetState(effectiveLanHost, cajaNombre);
-            if (lanPendingView) {
-              applyPosPayload(lanPendingView, fetchStartedAtMs, {
-                persistSnapshot: true,
-                scope: 'lan',
-                fetchSeq: myFetchSeq,
-              });
-              setLanConnected(true);
-            }
-            return;
+  const fetchPosState = useCallback(
+    async (scope: 'live' | 'full' = 'live', opts?: { force?: boolean }) => {
+      const rt = posRuntimeRef.current;
+      if (rt.isLanHostedWeb) {
+        const fetchStartedAtMs = Date.now();
+        const myFetchSeq = ++fetchSeqRef.current;
+        try {
+          const lanData = await lanGetState(rt.posConfig.ipCajaPrincipal, rt.cajaNombre);
+          if (lanData) {
+            applyPosPayload(lanData, fetchStartedAtMs, { scope: 'lan', fetchSeq: myFetchSeq });
+            setIsOnline(false);
+            setLanConnected(true);
           }
+        } finally {
+          setLoading(false);
         }
-        applyPosPayload(data, fetchStartedAtMs, { scope, fetchSeq: myFetchSeq });
-        setIsOnline(true);
-        setLanConnected(false);
-        const shouldMirrorToLocalLan =
-          posConfig.rolTerminal === 'PRINCIPAL' ||
-          (isTauriDesktop() && effectiveLanHost === '127.0.0.1:4545');
-        if (shouldMirrorToLocalLan) {
-          // Rust LanStore::write_state fusiona el snapshot preservando catálogos y re-aplicando pendingOps
-          const empresaSnap =
-            (data.empresaConfig && typeof data.empresaConfig === 'object'
-              ? data.empresaConfig
-              : empresaConfigRef.current || loadCachedEmpresaConfig());
-          const snapshotWithEmpresa = { ...data, empresaConfig: empresaSnap };
-          void lanSyncSnapshot(effectiveLanHost, snapshotWithEmpresa);
-        }
-        if (posConfig.rolTerminal === 'PRINCIPAL') {
+        return;
+      }
 
-          if (Array.isArray(data.impresionesRemotasPendientes) && data.impresionesRemotasPendientes.length > 0) {
-            const printedIds: string[] = [];
-            for (const job of data.impresionesRemotasPendientes) {
-              if (!job?.id || printedRemoteIdsRef.current.has(job.id)) continue;
-              printedRemoteIdsRef.current.add(job.id);
-              const prnRes = await printRawEscPosRemote(
-                String(job.contenido_escpos || ''),
-                job.printer_ip || undefined
-              );
-              if (prnRes.ok) {
-                printedIds.push(job.id);
+      if (scope === 'full') {
+        if (fetchFullPromiseRef.current) {
+          return fetchFullPromiseRef.current;
+        }
+        if (!opts?.force && Date.now() - lastFetchFullAtRef.current < 1500) {
+          return;
+        }
+      } else if (fetchLiveInFlightRef.current) {
+        return;
+      }
+
+      if (scope === 'full') {
+        lastFetchFullAtRef.current = Date.now();
+      } else {
+        fetchLiveInFlightRef.current = true;
+      }
+      fetchPosInFlightRef.current = true;
+
+      const executeFetch = async () => {
+        const cur = posRuntimeRef.current;
+        const myFetchSeq = ++fetchSeqRef.current;
+        const fetchStartedAtMs = Date.now();
+        const fechaHoy = getColombiaDateStr();
+        const shouldReadLocalLan =
+          cur.posConfig.rolTerminal === 'PRINCIPAL' ||
+          (isTauriDesktop() && cur.effectiveLanHost === '127.0.0.1:4545');
+        try {
+          const res = await posFetch(
+            `/api/pos?fecha=${fechaHoy}&caja=${encodeURIComponent(cur.cajaNombre)}&scope=${scope}${
+              cur.deviceId ? `&device_id=${encodeURIComponent(cur.deviceId)}` : ''
+            }${cur.posConfig.rolTerminal === 'PRINCIPAL' ? '&claim_print=1' : ''}`,
+            {
+              timeoutMs: scope === 'full' ? 5000 : 4000,
+            }
+          );
+          const parsed = await parseJsonSafe<Record<string, unknown>>(res);
+          if (!res.ok || !parsed.ok) {
+            const statusErr = new Error(
+              parsed.ok
+                ? String(parsed.data?.error || `HTTP ${res.status}`)
+                : `HTTP ${res.status}: ${parsed.error.message}`
+            ) as Error & { status?: number; body?: unknown };
+            statusErr.status = res.status;
+            statusErr.body = parsed.ok ? parsed.data : parsed.rawText;
+            throw statusErr;
+          }
+          const data = parsed.data;
+          if (data.success) {
+            cloudFailureStreakRef.current = 0;
+            lastCloudOkAtRef.current = Date.now();
+            recordPosCloudSuccess();
+            let lanOpsLen = 0;
+            if (shouldReadLocalLan) {
+              const lanRes = await lanGetPendingOpsDetailed(cur.effectiveLanHost);
+              if (lanRes.ok) {
+                lanOpsLen = lanRes.pendingOps.length;
+                pendingLanCountRef.current = lanOpsLen;
+                setPendingLanCount(lanOpsLen);
+              } else {
+                syncDiagnosticsRef.current.lastSyncError = {
+                  endpoint: `GET ${cur.effectiveLanHost}/lan/pending`,
+                  httpStatus: lanRes.status ?? null,
+                  message: lanRes.error || 'Error leyendo outbox LAN local',
+                  timestampIso: new Date().toISOString(),
+                };
               }
             }
-            if (printedIds.length > 0) {
-              void posFetch('/api/pos', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'CONFIRMAR_IMPRESION_REMOTA', ids: printedIds }),
-              }).catch(() => {});
+            const mustBlockCloud = shouldBlockCloudPayloadForPendingOutbox({
+              rolTerminal: cur.posConfig.rolTerminal,
+              pendingLanCount: pendingLanCountRef.current,
+              offlineQueueLength: offlineQueueRef.current.length,
+              lanPendingOpsLength: lanOpsLen,
+            });
+            if (mustBlockCloud) {
+              if (!syncPromiseRef.current && !syncBidirectionalInFlightRef.current) {
+                void syncBidirectionalFnRef.current?.();
+              }
+              if (shouldReadLocalLan) {
+                const lanPendingView = await lanGetState(cur.effectiveLanHost, cur.cajaNombre);
+                if (lanPendingView) {
+                  applyPosPayload(lanPendingView, fetchStartedAtMs, {
+                    persistSnapshot: true,
+                    scope: 'lan',
+                    fetchSeq: myFetchSeq,
+                  });
+                  setLanConnected(true);
+                }
+              }
+              return;
+            }
+            applyPosPayload(data, fetchStartedAtMs, { scope, fetchSeq: myFetchSeq });
+            setIsOnline(true);
+            setLanConnected(false);
+            if (shouldReadLocalLan) {
+              const empresaSnap =
+                data.empresaConfig && typeof data.empresaConfig === 'object'
+                  ? data.empresaConfig
+                  : empresaConfigRef.current || loadCachedEmpresaConfig();
+              const snapshotWithEmpresa = { ...data, empresaConfig: empresaSnap };
+              void lanSyncSnapshot(cur.effectiveLanHost, snapshotWithEmpresa);
+            }
+            if (cur.posConfig.rolTerminal === 'PRINCIPAL') {
+              if (
+                Array.isArray(data.impresionesRemotasPendientes) &&
+                data.impresionesRemotasPendientes.length > 0
+              ) {
+                const printedIds: string[] = [];
+                for (const job of data.impresionesRemotasPendientes) {
+                  if (!job?.id || printedRemoteIdsRef.current.has(job.id)) continue;
+                  printedRemoteIdsRef.current.add(job.id);
+                  const prnRes = await printRawEscPosRemote(
+                    String(job.contenido_escpos || ''),
+                    job.printer_ip || undefined
+                  );
+                  if (prnRes.ok) {
+                    printedIds.push(job.id);
+                  }
+                }
+                if (printedIds.length > 0) {
+                  void posFetch('/api/pos', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'CONFIRMAR_IMPRESION_REMOTA', ids: printedIds }),
+                  }).catch(() => {});
+                }
+              }
+            }
+            setTimeout(() => {
+              persistSnapshotPreservingCatalogs(data);
+            }, 0);
+            return;
+          }
+        } catch (err: unknown) {
+          cloudFailureStreakRef.current += 1;
+          const errWithMeta = err as { status?: number; body?: unknown; message?: string } | null;
+          const isOutage =
+            err instanceof PosCloudUnavailableError ||
+            isRetriableCloudOutageError(err, errWithMeta?.status, errWithMeta?.body);
+          if (isOutage) {
+            recordPosCloudFailure(errWithMeta?.message || 'polling_outage', { kind: 'polling' });
+          }
+          if (
+            cloudFailureStreakRef.current < 2 &&
+            navigator.onLine &&
+            !getPosCloudCircuitState().isOpen
+          ) {
+            return;
+          }
+          setIsOnline(false);
+          let lanData = await lanGetState(cur.effectiveLanHost, cur.cajaNombre);
+          if (
+            !lanData &&
+            cur.posConfig.rolTerminal !== 'PRINCIPAL' &&
+            Date.now() - lastLanHealAtRef.current > 15000
+          ) {
+            lastLanHealAtRef.current = Date.now();
+            try {
+              const subnetPrefix =
+                extractIpv4Subnet24Prefix(cur.ipLocal) ||
+                extractIpv4Subnet24Prefix(cur.effectiveLanHost);
+              const discovered = subnetPrefix
+                ? await discoverPrimaryServerOnSubnet(subnetPrefix, 4545)
+                : null;
+              if (discovered?.hostIp) {
+                const newHost = `${discovered.hostIp}:4545`;
+                const nextCfg = { ...cur.posConfig, ipCajaPrincipal: newHost };
+                saveElianaPosConfig(nextCfg);
+                setPosConfig(nextCfg);
+                lanData = await lanGetState(newHost, cur.cajaNombre);
+              }
+            } catch {
+              // ignore subnet scan errors
             }
           }
-        }
-        setTimeout(() => {
-          persistSnapshotPreservingCatalogs(data);
-        }, 0);
-        return;
-      }
-    } catch (err: unknown) {
-      cloudFailureStreakRef.current += 1;
-      const errWithMeta = err as { status?: number; body?: unknown; message?: string } | null;
-      const isOutage =
-        err instanceof PosCloudUnavailableError ||
-        isRetriableCloudOutageError(err, errWithMeta?.status, errWithMeta?.body);
-      if (isOutage) {
-        recordPosCloudFailure(errWithMeta?.message || 'polling_outage', { kind: 'polling' });
-      }
-      if (
-        cloudFailureStreakRef.current < 2 &&
-        navigator.onLine &&
-        !getPosCloudCircuitState().isOpen
-      ) {
-        return;
-      }
-      setIsOnline(false);
-      let lanData = await lanGetState(effectiveLanHost, cajaNombre);
-      if (!lanData && posConfig.rolTerminal !== 'PRINCIPAL' && Date.now() - lastLanHealAtRef.current > 15000) {
-        lastLanHealAtRef.current = Date.now();
-        try {
-          const subnetPrefix =
-            extractIpv4Subnet24Prefix(ipLocal) || extractIpv4Subnet24Prefix(effectiveLanHost);
-          const discovered = subnetPrefix
-            ? await discoverPrimaryServerOnSubnet(subnetPrefix, 4545)
-            : null;
-          if (discovered?.hostIp) {
-            const newHost = `${discovered.hostIp}:4545`;
-            const nextCfg = { ...posConfig, ipCajaPrincipal: newHost };
-            saveElianaPosConfig(nextCfg);
-            setPosConfig(nextCfg);
-            lanData = await lanGetState(newHost, cajaNombre);
-          }
-        } catch {
-          // ignore subnet scan errors
-        }
-      }
-      if (lanData) {
-        applyPosPayload(lanData, fetchStartedAtMs, {
-          persistSnapshot: true,
-          scope: 'lan',
-          fetchSeq: myFetchSeq,
-        });
-        setLanConnected(true);
-        const ops = await lanGetPendingOps(effectiveLanHost);
-        pendingLanCountRef.current = ops.length;
-        setPendingLanCount(ops.length);
-      } else {
-        let restoredLocal = false;
-        try {
-          const rawSnap = localStorage.getItem('eliana_pos_snapshot_v1');
-          if (rawSnap) {
-            const parsedSnap = JSON.parse(rawSnap) as Record<string, unknown>;
-            const preserveLocalOrders = shouldPreserveLocalOrdersOverStaleSnapshot({
-              offlineQueueLength: offlineQueueRef.current.length,
-              localOrdersCount: latestOrdenesRef.current.length,
+          if (lanData) {
+            applyPosPayload(lanData, fetchStartedAtMs, {
+              persistSnapshot: true,
+              scope: 'lan',
+              fetchSeq: myFetchSeq,
             });
-            const safeSnap = preserveLocalOrders
-              ? { ...parsedSnap, ordenes: undefined }
-              : parsedSnap;
-            applyPosPayload(safeSnap, fetchStartedAtMs, { scope: 'lan', fetchSeq: myFetchSeq });
-            restoredLocal = true;
+            setLanConnected(true);
+            const lanRes = await lanGetPendingOpsDetailed(cur.effectiveLanHost);
+            if (lanRes.ok) {
+              pendingLanCountRef.current = lanRes.pendingOps.length;
+              setPendingLanCount(lanRes.pendingOps.length);
+            }
+          } else {
+            let restoredLocal = false;
+            try {
+              const rawSnap = localStorage.getItem('eliana_pos_snapshot_v1');
+              if (rawSnap) {
+                const parsedSnap = JSON.parse(rawSnap) as Record<string, unknown>;
+                const preserveLocalOrders = shouldPreserveLocalOrdersOverStaleSnapshot({
+                  offlineQueueLength: offlineQueueRef.current.length,
+                  localOrdersCount: latestOrdenesRef.current.length,
+                });
+                const safeSnap = preserveLocalOrders
+                  ? { ...parsedSnap, ordenes: undefined }
+                  : parsedSnap;
+                applyPosPayload(safeSnap, fetchStartedAtMs, { scope: 'lan', fetchSeq: myFetchSeq });
+                restoredLocal = true;
+              }
+            } catch {
+              // ignore parse error
+            }
+            if (!restoredLocal) {
+              notify('err', 'Sin conexión al servidor ni a Caja Principal LAN.');
+            }
           }
-        } catch {
-          // ignore parse error
+        } finally {
+          if (scope === 'full') {
+            fetchFullPromiseRef.current = null;
+          } else {
+            fetchLiveInFlightRef.current = false;
+          }
+          fetchPosInFlightRef.current = Boolean(
+            fetchFullPromiseRef.current || fetchLiveInFlightRef.current
+          );
+          setLoading(false);
         }
-        if (!restoredLocal) {
-          notify('err', 'Sin conexión al servidor ni a Caja Principal LAN.');
-        }
+      };
+
+      const p = executeFetch();
+      if (scope === 'full') {
+        fetchFullPromiseRef.current = p;
       }
-    } finally {
-      fetchPosInFlightRef.current = false;
-      setLoading(false);
-    }
-  }, [isLanHostedWeb, cajaNombre, deviceId, ipLocal, posConfig, effectiveLanHost, applyPosPayload, persistSnapshotPreservingCatalogs, notify]);
+      return p;
+    },
+    [applyPosPayload, persistSnapshotPreservingCatalogs, notify]
+  );
 
   fetchPosStateRef.current = fetchPosState;
 
   useEffect(() => {
-    void fetchPosState('full');
-  }, [fetchPosState]);
+    if (initialFetchCajaRef.current === cajaNombre) return;
+    initialFetchCajaRef.current = cajaNombre;
+    void fetchPosState('full', { force: true });
+  }, [cajaNombre, fetchPosState]);
 
   useEffect(() => {
     if (activeTab !== 'CARTERA') return;
@@ -1372,220 +1498,391 @@ export default function PosAppShell({
     ]
   );
 
-  const syncBidirectionalWithCloud = useCallback(async () => {
-    if (syncBidirectionalInFlightRef.current || syncingProgress || isLanHostedWeb) return;
-    syncBidirectionalInFlightRef.current = true;
-    try {
-      try {
-        const healthRes = await posFetch('/api/health', { timeoutMs: 3500 });
-        if (!healthRes.ok) return;
-      } catch {
-        return;
+  const syncBidirectionalWithCloud = useCallback(
+    async (opts?: { forceNow?: boolean }) => {
+      const rt = posRuntimeRef.current;
+      if (rt.isLanHostedWeb) return;
+
+      if (opts?.forceNow) {
+        resetPosCloudCircuit();
+        failedLanOpRetriesRef.current.clear();
+        if (syncPromiseRef.current) {
+          pendingForceSyncRef.current = true;
+          return syncPromiseRef.current;
+        }
       }
 
-      setIsOnline(true);
-
-    // Solo la Caja Principal drena la cola LAN hacia Supabase para evitar duplicados multi-caja
-    const isPrincipal = posConfig.rolTerminal === 'PRINCIPAL';
-    const lanOps = isPrincipal ? await lanGetPendingOps(effectiveLanHost) : [];
-    if (isPrincipal) {
-      const qInfo = await lanGetQuarantinedOps(effectiveLanHost);
-      setQuarantinedOpsCount(qInfo.count);
-    }
-    const nowMs = Date.now();
-    let maxAgeHrs = 0;
-    for (const op of lanOps) {
-      const rawTs = (op.queuedAt as string) || (op.client_created_at as string) || '';
-      const parsedTs = rawTs ? Date.parse(rawTs) : NaN;
-      if (Number.isFinite(parsedTs)) {
-        maxAgeHrs = Math.max(maxAgeHrs, (nowMs - parsedTs) / (1000 * 60 * 60));
+      if (syncPromiseRef.current) {
+        return syncPromiseRef.current;
       }
-    }
-    for (const op of offlineQueue) {
-      const rawTs =
-        (op as { queuedAt?: string; createdAt?: string }).queuedAt ||
-        (op as { createdAt?: string }).createdAt ||
-        (typeof op.payload?.client_created_at === 'string' ? op.payload.client_created_at : '');
-      const parsedTs = rawTs ? Date.parse(rawTs) : NaN;
-      if (Number.isFinite(parsedTs)) {
-        maxAgeHrs = Math.max(maxAgeHrs, (nowMs - parsedTs) / (1000 * 60 * 60));
-      }
-    }
-    setOldestPendingAgeHours(maxAgeHrs);
-    const totalOps = lanOps.length + offlineQueue.length;
 
-    if (totalOps > 0) {
-      setSyncingProgress({ current: 0, total: totalOps });
-      const persistedMap = isPrincipal ? await lanGetIdMap(effectiveLanHost) : {};
-      const tempIdMap: Record<string, string> = { ...persistedMap };
-      const newMappings: Record<string, string> = {};
-      const ackedIds: string[] = [];
-      let processed = 0;
+      const runSync = async () => {
+        syncBidirectionalInFlightRef.current = true;
+        const cur = posRuntimeRef.current;
+        try {
+          const recentlyHealthy =
+            !opts?.forceNow && Date.now() - lastCloudOkAtRef.current < 5000;
+          if (!recentlyHealthy) {
+            syncDiagnosticsRef.current.phase = 'PROBING_HEALTH';
+            const healthT0 = Date.now();
+            try {
+              const healthRes = await posFetch('/api/health', {
+                cache: 'no-store',
+                timeoutMs: 4500,
+                bypassCircuit: true,
+              });
+              const latencyMs = Date.now() - healthT0;
+              if (!healthRes.ok) {
+                syncDiagnosticsRef.current.lastHealthCheck = {
+                  ok: false,
+                  status: healthRes.status,
+                  latencyMs,
+                  checkedAtIso: new Date().toISOString(),
+                  error: `HTTP ${healthRes.status}`,
+                };
+                syncDiagnosticsRef.current.lastSyncError = {
+                  endpoint: 'GET /api/health',
+                  httpStatus: healthRes.status,
+                  message: `Health check respondió HTTP ${healthRes.status}`,
+                  timestampIso: new Date().toISOString(),
+                };
+                syncDiagnosticsRef.current.phase = 'ERROR';
+                return;
+              }
+              lastCloudOkAtRef.current = Date.now();
+              recordPosCloudSuccess();
+              syncDiagnosticsRef.current.lastHealthCheck = {
+                ok: true,
+                status: healthRes.status,
+                latencyMs,
+                checkedAtIso: new Date().toISOString(),
+              };
+            } catch (healthErr: unknown) {
+              const msg =
+                healthErr instanceof Error ? healthErr.message : 'Fallo sonda /api/health';
+              syncDiagnosticsRef.current.lastHealthCheck = {
+                ok: false,
+                status: null,
+                latencyMs: Date.now() - healthT0,
+                checkedAtIso: new Date().toISOString(),
+                error: msg,
+              };
+              syncDiagnosticsRef.current.lastSyncError = {
+                endpoint: 'GET /api/health',
+                httpStatus: null,
+                message: msg,
+                timestampIso: new Date().toISOString(),
+              };
+              syncDiagnosticsRef.current.phase = 'ERROR';
+              return;
+            }
+          }
 
-      const remapPayload = (p: Record<string, unknown>) => {
-        for (const field of ['orden_id', 'orden_origen_id', 'orden_destino_id', 'item_id', 'sesion_caja_id', 'sesion_id']) {
-          const val = p[field];
-          if (typeof val === 'string' && tempIdMap[val]) {
-            p[field] = tempIdMap[val];
+          setIsOnline(true);
+
+          const isPrincipal = cur.posConfig.rolTerminal === 'PRINCIPAL';
+          const shouldReadLocalLan =
+            isPrincipal || (isTauriDesktop() && cur.effectiveLanHost === '127.0.0.1:4545');
+          let lanOps: Array<Record<string, unknown>> = [];
+          if (shouldReadLocalLan) {
+            const lanRes = await lanGetPendingOpsDetailed(cur.effectiveLanHost);
+            if (lanRes.ok) {
+              lanOps = lanRes.pendingOps;
+              pendingLanCountRef.current = lanOps.length;
+              setPendingLanCount(lanOps.length);
+            } else {
+              syncDiagnosticsRef.current.lastSyncError = {
+                endpoint: `GET ${cur.effectiveLanHost}/lan/pending`,
+                httpStatus: lanRes.status ?? null,
+                message: lanRes.error || 'Error leyendo cola pendiente LAN',
+                timestampIso: new Date().toISOString(),
+              };
+            }
+            const qInfo = await lanGetQuarantinedOps(cur.effectiveLanHost);
+            setQuarantinedOpsCount(qInfo.count);
+          }
+
+          const currentOfflineQueue = offlineQueueRef.current;
+          const nowMs = Date.now();
+          let maxAgeHrs = 0;
+          for (const op of lanOps) {
+            const rawTs = (op.queuedAt as string | number) || (op.client_created_at as string) || '';
+            const parsedTs =
+              typeof rawTs === 'number' ? rawTs : rawTs ? Date.parse(rawTs) : NaN;
+            if (Number.isFinite(parsedTs)) {
+              maxAgeHrs = Math.max(maxAgeHrs, (nowMs - parsedTs) / (1000 * 60 * 60));
+            }
+          }
+          for (const op of currentOfflineQueue) {
+            const rawTs =
+              (op as { queuedAt?: string; createdAt?: string }).queuedAt ||
+              (op as { createdAt?: string }).createdAt ||
+              (typeof op.payload?.client_created_at === 'string'
+                ? op.payload.client_created_at
+                : '');
+            const parsedTs = rawTs ? Date.parse(rawTs) : NaN;
+            if (Number.isFinite(parsedTs)) {
+              maxAgeHrs = Math.max(maxAgeHrs, (nowMs - parsedTs) / (1000 * 60 * 60));
+            }
+          }
+          setOldestPendingAgeHours(maxAgeHrs);
+          const totalOps = lanOps.length + currentOfflineQueue.length;
+          let afterAckOpsLength = lanOps.length;
+          let remainingLocalLength = currentOfflineQueue.length;
+
+          if (totalOps > 0) {
+            setSyncingProgress({ current: 0, total: totalOps });
+            const persistedMap = shouldReadLocalLan ? await lanGetIdMap(cur.effectiveLanHost) : {};
+            const tempIdMap: Record<string, string> = { ...persistedMap };
+            const newMappings: Record<string, string> = {};
+            const ackedIds: string[] = [];
+            let processed = 0;
+
+            // Paso 1A: Drenar FIFO por lotes (SYNC_OUTBOX_BATCH) de la cola LAN local
+            syncDiagnosticsRef.current.phase = 'DRAINING_LAN';
+            const chunkSize = 25;
+            let pendingLanSlice = lanOps.slice();
+            let carriedBlockedEntities = new Set<string>();
+            let networkBreak = false;
+
+            while (pendingLanSlice.length > 0 && !networkBreak) {
+              const { readyOps, preparedOps, blockedEntities } = prepareDeterministicOutboxChunk(
+                pendingLanSlice,
+                failedLanOpRetriesRef.current,
+                tempIdMap,
+                Date.now(),
+                chunkSize,
+                carriedBlockedEntities,
+                { ignoreBackoff: Boolean(opts?.forceNow) }
+              );
+              carriedBlockedEntities = new Set(blockedEntities);
+
+              if (preparedOps.length === 0) {
+                processed += pendingLanSlice.length;
+                setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
+                syncDiagnosticsRef.current.phase = 'WAITING_BACKOFF';
+                break;
+              }
+
+              const readyRefSet = new Set(readyOps);
+              pendingLanSlice = pendingLanSlice.filter((op) => !readyRefSet.has(op));
+
+              try {
+                const batchRes = await posFetch('/api/pos', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    action: 'SYNC_OUTBOX_BATCH',
+                    caja_nombre: cur.cajaNombre,
+                    cajero_nombre: cur.cajeroNombre,
+                    ops: preparedOps,
+                  }),
+                  timeoutMs: 12000,
+                  bypassCircuit: true,
+                });
+                const batchData = await batchRes.json().catch(() => ({}));
+                if (batchRes.ok && batchData?.success) {
+                  lastCloudOkAtRef.current = Date.now();
+                  recordPosCloudSuccess();
+                  const batchAcked = Array.isArray(batchData.ackedOpIds)
+                    ? (batchData.ackedOpIds as string[])
+                    : [];
+                  for (const aid of batchAcked) {
+                    if (aid) {
+                      ackedIds.push(aid);
+                      failedLanOpRetriesRef.current.delete(aid);
+                    }
+                  }
+                  const skippedSet = new Set<string>(
+                    Array.isArray(batchData.skippedOps)
+                      ? (batchData.skippedOps as Array<{ op_id?: string }>)
+                          .map((s) => (typeof s?.op_id === 'string' ? s.op_id : ''))
+                          .filter(Boolean)
+                      : []
+                  );
+                  if (Array.isArray(batchData.failedOps)) {
+                    for (const fop of batchData.failedOps as Array<{
+                      op_id?: string;
+                      status?: number;
+                      error?: string;
+                      skipped?: boolean;
+                    }>) {
+                      const opId = typeof fop?.op_id === 'string' ? fop.op_id : '';
+                      const status = typeof fop?.status === 'number' ? fop.status : 0;
+                      if (!opId || fop?.skipped || skippedSet.has(opId)) continue;
+                      syncDiagnosticsRef.current.lastSyncError = {
+                        endpoint: 'POST /api/pos (SYNC_OUTBOX_BATCH)',
+                        httpStatus: status || null,
+                        message: fop?.error || `HTTP ${status || 'desconocido'}`,
+                        timestampIso: new Date().toISOString(),
+                        opId,
+                      };
+                      if (status >= 400 && status < 500) {
+                        const prev = failedLanOpRetriesRef.current.get(opId);
+                        const nextTries = (prev?.count ?? 0) + 1;
+                        if (nextTries >= 5) {
+                          const qRes = await lanQuarantinePendingOp(cur.effectiveLanHost, {
+                            op_id: opId,
+                            reason: fop?.error || `HTTP ${status}`,
+                            http_status: status,
+                          });
+                          if (qRes.success) {
+                            failedLanOpRetriesRef.current.delete(opId);
+                            if (typeof qRes.quarantinedCount === 'number') {
+                              setQuarantinedOpsCount(qRes.quarantinedCount);
+                            } else {
+                              setQuarantinedOpsCount((c) => c + 1);
+                            }
+                            notify(
+                              'err',
+                              `Operación ${opId} enviada a cuarentena SQLite tras 5 intentos (sin pérdida de datos).`
+                            );
+                          }
+                        } else {
+                          const backoffMs = Math.min(60000, 4000 * Math.pow(2, nextTries - 1));
+                          failedLanOpRetriesRef.current.set(opId, {
+                            count: nextTries,
+                            nextRetryAt: Date.now() + backoffMs,
+                          });
+                        }
+                      }
+                    }
+                  }
+                  if (batchData.idMap && typeof batchData.idMap === 'object') {
+                    for (const [k, v] of Object.entries(
+                      batchData.idMap as Record<string, string>
+                    )) {
+                      if (k && v) {
+                        tempIdMap[k] = v;
+                        newMappings[k] = v;
+                      }
+                    }
+                  }
+                  processed += readyOps.length;
+                  setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
+                  continue;
+                }
+                syncDiagnosticsRef.current.lastSyncError = {
+                  endpoint: 'POST /api/pos (SYNC_OUTBOX_BATCH)',
+                  httpStatus: batchRes.status,
+                  message: String(batchData?.error || `HTTP ${batchRes.status}`),
+                  timestampIso: new Date().toISOString(),
+                };
+                networkBreak = true;
+              } catch (batchErr: unknown) {
+                syncDiagnosticsRef.current.lastSyncError = {
+                  endpoint: 'POST /api/pos (SYNC_OUTBOX_BATCH)',
+                  httpStatus: null,
+                  message:
+                    batchErr instanceof Error ? batchErr.message : 'Error de red enviando lote',
+                  timestampIso: new Date().toISOString(),
+                };
+                networkBreak = true;
+              }
+            }
+
+            if (shouldReadLocalLan && Object.keys(newMappings).length > 0) {
+              await lanMergeIdMap(cur.effectiveLanHost, newMappings);
+            }
+            if (Object.keys(newMappings).length > 0) {
+              setOrdenActivaId((prev) => (prev && newMappings[prev] ? newMappings[prev] : prev));
+            }
+            if (ackedIds.length > 0) {
+              await lanAckPendingOps(cur.effectiveLanHost, ackedIds);
+            }
+            if (shouldReadLocalLan) {
+              const afterAckRes = await lanGetPendingOpsDetailed(cur.effectiveLanHost);
+              if (afterAckRes.ok) {
+                afterAckOpsLength = afterAckRes.pendingOps.length;
+                pendingLanCountRef.current = afterAckOpsLength;
+                setPendingLanCount(afterAckOpsLength);
+              }
+            } else {
+              afterAckOpsLength = 0;
+            }
+
+            // Paso 1B: Drenar cola residual en localStorage
+            syncDiagnosticsRef.current.phase = 'DRAINING_LOCAL';
+            const localToDrain = offlineQueueRef.current;
+            const remainingLocal: OfflineOp[] = [];
+            for (const op of localToDrain) {
+              processed += 1;
+              setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
+              const payload = remapOutboxOperationPayload(op.payload, tempIdMap);
+              try {
+                const res = await posFetch('/api/pos', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload),
+                  timeoutMs: 12000,
+                  bypassCircuit: true,
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data?.success) {
+                  syncDiagnosticsRef.current.lastSyncError = {
+                    endpoint: 'POST /api/pos (localQueue)',
+                    httpStatus: res.status,
+                    message: String(data?.error || `HTTP ${res.status}`),
+                    timestampIso: new Date().toISOString(),
+                    opId: op.id,
+                  };
+                  remainingLocal.push(op);
+                }
+              } catch (localErr: unknown) {
+                syncDiagnosticsRef.current.lastSyncError = {
+                  endpoint: 'POST /api/pos (localQueue)',
+                  httpStatus: null,
+                  message:
+                    localErr instanceof Error ? localErr.message : 'Error de red en cola local',
+                  timestampIso: new Date().toISOString(),
+                  opId: op.id,
+                };
+                remainingLocal.push(op);
+              }
+            }
+            remainingLocalLength = remainingLocal.length;
+            offlineQueueRef.current = remainingLocal;
+            setOfflineQueue(remainingLocal);
+            localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingLocal));
+
+            if (ackedIds.length > 0 || remainingLocalLength < localToDrain.length) {
+              notify(
+                'ok',
+                `Sincronización completada (${ackedIds.length} operaciones LAN subidas al servidor).`
+              );
+            }
+          }
+
+          // Paso 2 (PULL): Desbloquear lanConnected y reconciliar estado full SOLO si ambas colas quedaron limpias
+          if (afterAckOpsLength === 0 && remainingLocalLength === 0) {
+            setIsOnline(true);
+            setLanConnected(false);
+            syncDiagnosticsRef.current.phase = 'PULLING_STATE';
+            syncDiagnosticsRef.current.lastSuccessAtIso = new Date().toISOString();
+            await fetchPosStateRef.current?.('full', { force: true });
+            setIsOnline(true);
+            setLanConnected(false);
+          }
+        } finally {
+          setSyncingProgress(null);
+          syncBidirectionalInFlightRef.current = false;
+          syncPromiseRef.current = null;
+          if (syncDiagnosticsRef.current.phase !== 'ERROR' && syncDiagnosticsRef.current.phase !== 'WAITING_BACKOFF') {
+            syncDiagnosticsRef.current.phase = 'IDLE';
+          }
+          if (pendingForceSyncRef.current) {
+            pendingForceSyncRef.current = false;
+            void syncBidirectionalFnRef.current?.({ forceNow: true });
           }
         }
       };
 
-      // Paso 1A: Drenar FIFO por lotes (SYNC_OUTBOX_BATCH) de la Caja Principal LAN
-      const chunkSize = 25;
-      for (let offset = 0; offset < lanOps.length; offset += chunkSize) {
-        const chunk = lanOps.slice(offset, offset + chunkSize);
-        const readyChunk = chunk.filter((rawOp) => {
-          const opId = typeof rawOp.op_id === 'string' ? rawOp.op_id : '';
-          if (!opId) return true;
-          const retryMeta = failedLanOpRetriesRef.current.get(opId);
-          return !retryMeta || Date.now() >= retryMeta.nextRetryAt;
-        });
-        if (readyChunk.length === 0) {
-          processed += chunk.length;
-          setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
-          continue;
-        }
-        const preparedChunk = readyChunk.map((rawOp) => {
-          const payload = { ...rawOp };
-          const tempOrdenId = typeof payload.temp_orden_id === 'string' ? payload.temp_orden_id : '';
-          const tempSesionId = typeof payload.temp_sesion_id === 'string' ? payload.temp_sesion_id : '';
-          delete payload.queuedAt;
-          delete payload.temp_orden_id;
-          delete payload.temp_sesion_id;
-          remapPayload(payload);
-          return { ...payload, ...(tempOrdenId ? { temp_orden_id: tempOrdenId } : {}), ...(tempSesionId ? { temp_sesion_id: tempSesionId } : {}) };
-        });
-
-        try {
-          const batchRes = await posFetch('/api/pos', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: 'SYNC_OUTBOX_BATCH',
-              caja_nombre: cajaNombre,
-              cajero_nombre: cajeroNombre,
-              ops: preparedChunk,
-            }),
-            timeoutMs: 15000,
-          });
-          const batchData = await batchRes.json().catch(() => ({}));
-          if (batchRes.ok && batchData?.success) {
-            const batchAcked = Array.isArray(batchData.ackedOpIds) ? (batchData.ackedOpIds as string[]) : [];
-            for (const aid of batchAcked) {
-              if (aid) {
-                ackedIds.push(aid);
-                failedLanOpRetriesRef.current.delete(aid);
-              }
-            }
-            const skippedSet = new Set<string>(
-              Array.isArray(batchData.skippedOps)
-                ? (batchData.skippedOps as Array<{ op_id?: string }>)
-                    .map((s) => (typeof s?.op_id === 'string' ? s.op_id : ''))
-                    .filter(Boolean)
-                : []
-            );
-            if (Array.isArray(batchData.failedOps)) {
-              for (const fop of batchData.failedOps as Array<{ op_id?: string; status?: number; error?: string; skipped?: boolean }>) {
-                const opId = typeof fop?.op_id === 'string' ? fop.op_id : '';
-                const status = typeof fop?.status === 'number' ? fop.status : 0;
-                // Nunca contar como fallo ni cuarentenar ops omitidas por freno de dependencia o errores de red/5xx
-                if (!opId || fop?.skipped || skippedSet.has(opId)) continue;
-                if (status >= 400 && status < 500) {
-                  const prev = failedLanOpRetriesRef.current.get(opId);
-                  const nextTries = (prev?.count ?? 0) + 1;
-                  if (nextTries >= 5) {
-                    const qRes = await lanQuarantinePendingOp(effectiveLanHost, {
-                      op_id: opId,
-                      reason: fop?.error || `HTTP ${status}`,
-                      http_status: status,
-                    });
-                    if (qRes.success) {
-                      failedLanOpRetriesRef.current.delete(opId);
-                      if (typeof qRes.quarantinedCount === 'number') {
-                        setQuarantinedOpsCount(qRes.quarantinedCount);
-                      } else {
-                        setQuarantinedOpsCount((c) => c + 1);
-                      }
-                      notify(
-                        'err',
-                        `Operación ${opId} enviada a cuarentena SQLite tras 5 intentos (sin pérdida de datos).`
-                      );
-                    }
-                  } else {
-                    const backoffMs = Math.min(60000, 4000 * Math.pow(2, nextTries - 1));
-                    failedLanOpRetriesRef.current.set(opId, {
-                      count: nextTries,
-                      nextRetryAt: Date.now() + backoffMs,
-                    });
-                  }
-                }
-              }
-            }
-            if (batchData.idMap && typeof batchData.idMap === 'object') {
-              for (const [k, v] of Object.entries(batchData.idMap as Record<string, string>)) {
-                if (k && v) {
-                  tempIdMap[k] = v;
-                  newMappings[k] = v;
-                }
-              }
-            }
-            processed += chunk.length;
-            setSyncingProgress({ current: Math.min(totalOps, processed), total: totalOps });
-            continue;
-          }
-          break;
-        } catch {
-          break;
-        }
-      }
-
-      if (isPrincipal && Object.keys(newMappings).length > 0) {
-        await lanMergeIdMap(effectiveLanHost, newMappings);
-      }
-      if (ackedIds.length > 0) {
-        await lanAckPendingOps(effectiveLanHost, ackedIds);
-      }
-      const afterAckOps = isPrincipal ? await lanGetPendingOps(effectiveLanHost) : [];
-      pendingLanCountRef.current = afterAckOps.length;
-      setPendingLanCount(afterAckOps.length);
-
-      // Paso 1B: Drenar cola residual en localStorage
-      const remainingLocal: OfflineOp[] = [];
-      for (const op of offlineQueue) {
-        processed += 1;
-        setSyncingProgress({ current: processed, total: totalOps });
-        const payload = { ...op.payload };
-        remapPayload(payload);
-        try {
-          const res = await posFetch('/api/pos', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-            timeoutMs: 12000,
-          });
-          const data = await res.json();
-          if (!data?.success) remainingLocal.push(op);
-        } catch {
-          remainingLocal.push(op);
-        }
-      }
-      offlineQueueRef.current = remainingLocal;
-      setOfflineQueue(remainingLocal);
-      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingLocal));
-      setSyncingProgress(null);
-
-      if (ackedIds.length > 0 || remainingLocal.length < offlineQueue.length) {
-        notify('ok', `Sincronización completada (${ackedIds.length} operaciones LAN subidas al servidor).`);
-      }
-    }
-
-    // Paso 2 (PULL): Descargar estado actualizado desde el servidor solo si la cola quedó limpia
-    await fetchPosState('full');
-    } finally {
-      syncBidirectionalInFlightRef.current = false;
-    }
-  }, [syncingProgress, isLanHostedWeb, posConfig.rolTerminal, effectiveLanHost, offlineQueue, notify, fetchPosState]);
+      const p = runSync();
+      syncPromiseRef.current = p;
+      return p;
+    },
+    [notify]
+  );
 
   syncBidirectionalFnRef.current = syncBidirectionalWithCloud;
 
@@ -1598,21 +1895,28 @@ export default function PosAppShell({
       void syncBidirectionalWithCloud();
     };
     const goOffline = () => setIsOnline(false);
+    const onForceCloudSync = () => {
+      void syncBidirectionalWithCloud({ forceNow: true });
+    };
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
-    // Monitor cada 4s cuando está offline o hay ops pendientes para reconectar/drenar tablets automáticamente
+    window.addEventListener(POS_CLOUD_FORCE_SYNC_EVENT, onForceCloudSync);
     const reconnectTimer = setInterval(() => {
-      if (!isOnline || pendingLanCount > 0 || offlineQueue.length > 0) {
+      if (
+        !isOnlineRef.current ||
+        pendingLanCountRef.current > 0 ||
+        offlineQueueRef.current.length > 0
+      ) {
         void syncBidirectionalWithCloud();
       }
     }, 4000);
-    // Monitor rápido cada 1.5s en Caja Principal: detecta pedidos nuevos de Comanderos/Auxiliares en :4545 y los sube al instante
     const lanDrainTimer =
       posConfig.rolTerminal === 'PRINCIPAL'
         ? setInterval(() => {
-            if (!isOnline || syncingProgress) return;
-            void lanGetPendingOps(effectiveLanHost).then((ops) => {
+            if (!isOnlineRef.current || syncPromiseRef.current) return;
+            void lanGetPendingOps(posRuntimeRef.current.effectiveLanHost).then((ops) => {
               if (ops.length > 0) {
+                pendingLanCountRef.current = ops.length;
                 setPendingLanCount(ops.length);
                 void syncBidirectionalWithCloud();
               }
@@ -1622,10 +1926,11 @@ export default function PosAppShell({
     return () => {
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
+      window.removeEventListener(POS_CLOUD_FORCE_SYNC_EVENT, onForceCloudSync);
       clearInterval(reconnectTimer);
       if (lanDrainTimer) clearInterval(lanDrainTimer);
     };
-  }, [isLanHostedWeb, isOnline, pendingLanCount, offlineQueue.length, posConfig.rolTerminal, effectiveLanHost, syncingProgress, syncBidirectionalWithCloud]);
+  }, [isLanHostedWeb, posConfig.rolTerminal, syncBidirectionalWithCloud]);
 
   // Heartbeat permanente cada 20s en Caja Principal: mantiene vivo el puente móvil y refresca IP DHCP
   useEffect(() => {

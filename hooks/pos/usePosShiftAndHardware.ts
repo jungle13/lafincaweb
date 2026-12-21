@@ -220,6 +220,24 @@ export function syncShiftStateWithTauri(params: {
   return { emittedIsOpen: isOpen, invokedAllowClose };
 }
 
+function computeCajasCatalogoFingerprint(cat: PosCaja[]): string {
+  return cat
+    .map((c) =>
+      [
+        c.id ?? '',
+        c.nombre ?? '',
+        c.es_principal ? '1' : '0',
+        c.tipo_terminal ?? '',
+        c.device_id ?? '',
+        c.ip_local ?? '',
+        c.impresora_recibos_id ?? '',
+        c.impresora_comandas_id ?? '',
+        c.monedero_dispositivo_id ?? '',
+      ].join('|')
+    )
+    .join(';;');
+}
+
 export function usePosShiftAndHardware({
   dispositivos,
   loading,
@@ -259,6 +277,11 @@ export function usePosShiftAndHardware({
   );
 
   const peripheralAutoScanDoneRef = useRef(false);
+  const cajasCatalogoRef = useRef<PosCaja[]>(cajasCatalogo);
+  cajasCatalogoRef.current = cajasCatalogo;
+  const refreshCajasInFlightRef = useRef<Promise<void> | null>(null);
+  const lastRefreshCajasAtRef = useRef<number>(0);
+  const bootstrapDoneRef = useRef(false);
 
   const isLanHostedWeb =
     typeof window !== 'undefined' &&
@@ -387,12 +410,18 @@ export function usePosShiftAndHardware({
   }, [isComanderoMode, isStandaloneDesktop]);
 
   const syncCatalogoAndBoundCaja = useCallback((cat: PosCaja[]) => {
-    setCajasCatalogo(cat);
-    try {
-      localStorage.setItem(CAJAS_CATALOGO_CACHE_KEY, JSON.stringify(cat));
-    } catch {
-      // ignore
-    }
+    const nextFp = computeCajasCatalogoFingerprint(cat);
+    setCajasCatalogo((prev) => {
+      if (computeCajasCatalogoFingerprint(prev) === nextFp) {
+        return prev;
+      }
+      try {
+        localStorage.setItem(CAJAS_CATALOGO_CACHE_KEY, JSON.stringify(cat));
+      } catch {
+        // ignore
+      }
+      return cat;
+    });
     setBoundCaja((prev) => {
       const merged = mergeCatalogoWithBoundCaja(cat, prev);
       if (merged && merged !== prev) {
@@ -439,85 +468,124 @@ export function usePosShiftAndHardware({
   }, []);
 
   const refreshTerminalCajas = useCallback(
-    async (devId: string, ip: string, opts?: { timeoutMs?: number }) => {
+    async (devId: string, ip: string, opts?: { timeoutMs?: number; force?: boolean }) => {
       if (isLanHostedWeb) return;
+      if (refreshCajasInFlightRef.current) {
+        return refreshCajasInFlightRef.current;
+      }
+      const nowMs = Date.now();
+      if (!opts?.force && nowMs - lastRefreshCajasAtRef.current < 2500) {
+        return;
+      }
       if (getPosCloudCircuitState().isOpen) {
         const restored = restoreBoundCajaFromStorage();
         if (restored) {
-          setBoundCaja(restored);
+          setBoundCaja((prev) =>
+            prev && prev.id === restored.id && prev.nombre === restored.nombre ? prev : restored
+          );
           setBoundTerminalCajaNombre(restored.nombre);
         }
         return;
       }
-      try {
-        const res = await posFetch(
-          `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}`,
-          opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined
-        );
-        const data = await res.json();
-        if (data.success) {
-          const bound = ((data.boundCaja || data.caja) as PosCaja | null) || null;
-          setBoundCaja(bound);
-          setCajasLibres((data.cajasLibres as PosCaja[]) || []);
-          const cat = Array.isArray(data.cajasCatalogo) ? (data.cajasCatalogo as PosCaja[]) : [];
-          if (cat.length > 0) {
-            syncCatalogoAndBoundCaja(cat);
-          }
-          const isDesktop = isTauriDesktop();
-          if (bound?.nombre) {
-            setBoundTerminalCajaNombre(bound.nombre);
-            try {
-              localStorage.setItem(BOUND_CAJA_CACHE_KEY, JSON.stringify(bound));
-            } catch {
-              // ignore storage error
-            }
-          }
-          setPosConfig((prev) => {
-            const resolved = resolveDesktopCajaRoleAndLanHost({
-              bound,
-              cajasCatalogo: cat.length > 0 ? cat : cajasCatalogo,
-              ipLocal: ip,
-              posConfig: prev,
-              isDesktop,
+      lastRefreshCajasAtRef.current = nowMs;
+      const run = (async () => {
+        try {
+          const res = await posFetch(
+            `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}`,
+            opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined
+          );
+          const data = await res.json();
+          if (data.success) {
+            const bound = ((data.boundCaja || data.caja) as PosCaja | null) || null;
+            setBoundCaja((prev) => {
+              if (!bound && !prev) return prev;
+              if (
+                prev &&
+                bound &&
+                computeCajasCatalogoFingerprint([prev]) === computeCajasCatalogoFingerprint([bound])
+              ) {
+                return prev;
+              }
+              return bound;
             });
-            const nextNombre = bound?.nombre || prev.nombreCaja;
-            if (
-              prev.rolTerminal === resolved.rolTerminal &&
-              prev.ipCajaPrincipal === resolved.ipCajaPrincipal &&
-              prev.nombreCaja === nextNombre
-            ) {
-              return prev;
+            setCajasLibres((prev) => {
+              const nextLibres = (data.cajasLibres as PosCaja[]) || [];
+              if (computeCajasCatalogoFingerprint(prev) === computeCajasCatalogoFingerprint(nextLibres)) {
+                return prev;
+              }
+              return nextLibres;
+            });
+            const cat = Array.isArray(data.cajasCatalogo) ? (data.cajasCatalogo as PosCaja[]) : [];
+            if (cat.length > 0) {
+              syncCatalogoAndBoundCaja(cat);
             }
-            const next: ElianaPosConfig = {
-              ...prev,
-              rolTerminal: resolved.rolTerminal,
-              ipCajaPrincipal: resolved.ipCajaPrincipal,
-              nombreCaja: nextNombre,
-            };
-            saveElianaPosConfig(next);
-            void syncLanNodeConfigToRust(next, devId);
-            return next;
-          });
+            const isDesktop = isTauriDesktop();
+            if (bound?.nombre) {
+              setBoundTerminalCajaNombre(bound.nombre);
+              try {
+                localStorage.setItem(BOUND_CAJA_CACHE_KEY, JSON.stringify(bound));
+              } catch {
+                // ignore storage error
+              }
+            }
+            setPosConfig((prev) => {
+              const resolved = resolveDesktopCajaRoleAndLanHost({
+                bound,
+                cajasCatalogo: cat.length > 0 ? cat : cajasCatalogoRef.current,
+                ipLocal: ip,
+                posConfig: prev,
+                isDesktop,
+              });
+              const nextNombre = bound?.nombre || prev.nombreCaja;
+              if (
+                prev.rolTerminal === resolved.rolTerminal &&
+                prev.ipCajaPrincipal === resolved.ipCajaPrincipal &&
+                prev.nombreCaja === nextNombre
+              ) {
+                return prev;
+              }
+              const next: ElianaPosConfig = {
+                ...prev,
+                rolTerminal: resolved.rolTerminal,
+                ipCajaPrincipal: resolved.ipCajaPrincipal,
+                nombreCaja: nextNombre,
+              };
+              saveElianaPosConfig(next);
+              void syncLanNodeConfigToRust(next, devId);
+              return next;
+            });
+          }
+        } catch {
+          const restored = restoreBoundCajaFromStorage();
+          if (restored) {
+            setBoundCaja((prev) =>
+              prev && prev.id === restored.id && prev.nombre === restored.nombre ? prev : restored
+            );
+            setBoundTerminalCajaNombre(restored.nombre);
+          }
+        } finally {
+          refreshCajasInFlightRef.current = null;
         }
-      } catch {
-        const restored = restoreBoundCajaFromStorage();
-        if (restored) {
-          setBoundCaja(restored);
-          setBoundTerminalCajaNombre(restored.nombre);
-        }
-      }
+      })();
+      refreshCajasInFlightRef.current = run;
+      return run;
     },
-    [isLanHostedWeb, syncCatalogoAndBoundCaja, cajasCatalogo]
+    [isLanHostedWeb, syncCatalogoAndBoundCaja]
   );
 
+  const refreshTerminalCajasRef = useRef(refreshTerminalCajas);
+  refreshTerminalCajasRef.current = refreshTerminalCajas;
+
   useEffect(() => {
+    if (bootstrapDoneRef.current) return;
+    bootstrapDoneRef.current = true;
     const cfg = loadElianaPosConfig();
     if (isLanHostedWeb && typeof window !== 'undefined' && window.location.host) {
       cfg.rolTerminal = 'COMANDERO';
       cfg.ipCajaPrincipal = window.location.host;
       saveElianaPosConfig(cfg);
     } else {
-      const boundCaja = restoreBoundCajaFromStorage();
+      const boundStoredInit = restoreBoundCajaFromStorage();
       let cachedCat: PosCaja[] = [];
       try {
         const rawCat = localStorage.getItem(CAJAS_CATALOGO_CACHE_KEY);
@@ -525,9 +593,9 @@ export function usePosShiftAndHardware({
       } catch {
         // ignore
       }
-      if (boundCaja) {
+      if (boundStoredInit) {
         const resolved = resolveDesktopCajaRoleAndLanHost({
-          bound: boundCaja,
+          bound: boundStoredInit,
           cajasCatalogo: cachedCat,
           ipLocal: '',
           posConfig: cfg,
@@ -535,11 +603,22 @@ export function usePosShiftAndHardware({
         });
         cfg.rolTerminal = resolved.rolTerminal;
         cfg.ipCajaPrincipal = resolved.ipCajaPrincipal;
-        cfg.nombreCaja = boundCaja.nombre;
+        cfg.nombreCaja = boundStoredInit.nombre;
         saveElianaPosConfig(cfg);
       }
     }
-    setPosConfig(cfg);
+    setPosConfig((prev) => {
+      if (
+        prev.rolTerminal === cfg.rolTerminal &&
+        prev.ipCajaPrincipal === cfg.ipCajaPrincipal &&
+        prev.nombreCaja === cfg.nombreCaja &&
+        prev.urlServidorNube === cfg.urlServidorNube &&
+        prev.themeDesktop === cfg.themeDesktop
+      ) {
+        return prev;
+      }
+      return cfg;
+    });
     const dId = getOrCreateDeviceId();
     setDeviceId(dId);
     void syncLanNodeConfigToRust(cfg, dId);
@@ -578,9 +657,9 @@ export function usePosShiftAndHardware({
           }
         }
       }
-      void refreshTerminalCajas(dId, ip);
+      void refreshTerminalCajasRef.current(dId, ip, { force: true });
     });
-  }, [refreshTerminalCajas, isLanHostedWeb]);
+  }, [isLanHostedWeb]);
 
   const effectiveScaleDecimal = useMemo(
     () => resolveEffectiveUiScale(posConfig, viewportWidth),

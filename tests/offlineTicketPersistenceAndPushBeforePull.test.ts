@@ -178,15 +178,23 @@ describe('WP-OFF-02: Persistencia offline, UUID v4 0ms y Push-Before-Pull', () =
       })
     ).toBe(false);
 
-    // Terminales secundarias no drenan outbox cloud
+    // Terminales secundarias no drenan outbox LAN de la principal, pero sí bloquean cloud si tienen offlineQueue local (WP-RES-04)
     expect(
       shouldBlockCloudPayloadForPendingOutbox({
         rolTerminal: 'SECUNDARIA',
         pendingLanCount: 5,
-        offlineQueueLength: 2,
+        offlineQueueLength: 0,
         lanPendingOpsLength: 4,
       })
     ).toBe(false);
+    expect(
+      shouldBlockCloudPayloadForPendingOutbox({
+        rolTerminal: 'SECUNDARIA',
+        pendingLanCount: 0,
+        offlineQueueLength: 2,
+        lanPendingOpsLength: 0,
+      })
+    ).toBe(true);
   });
 
   it('4. Compatibilidad intacta con tombstones: snapshot viejo no resucita ítems eliminados', () => {

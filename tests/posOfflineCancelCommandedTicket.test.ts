@@ -223,7 +223,9 @@ describe('WP-F3-01 — Desbloqueo de "Operación Crítica en Curso" y anulación
     expect(effectIdx).toBeGreaterThan(-1);
 
     // El worker periódico de reconexión sigue disparando syncBidirectionalWithCloud cuando !isOnline
-    expect(shellSrc).toContain('if (!isOnline || pendingLanCount > 0 || offlineQueue.length > 0)');
+    expect(shellSrc).toContain('!isOnlineRef.current ||');
+    expect(shellSrc).toContain('pendingLanCountRef.current > 0 ||');
+    expect(shellSrc).toContain('offlineQueueRef.current.length > 0');
     expect(shellSrc).toContain('void syncBidirectionalWithCloud();');
   });
 });

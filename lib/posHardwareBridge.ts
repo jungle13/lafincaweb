@@ -1387,21 +1387,51 @@ export async function lanRemoteOpenDrawer(
   }
 }
 
-export async function lanGetPendingOps(
+export interface LanPendingOpsResult {
+  ok: boolean;
+  pendingOps: Array<Record<string, unknown>>;
+  status?: number;
+  error?: string;
+}
+
+export async function lanGetPendingOpsDetailed(
   ipCajaPrincipal: string
-): Promise<Array<Record<string, unknown>>> {
+): Promise<LanPendingOpsResult> {
   try {
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/pending`, {
       headers: getLanHeaders(),
       cache: 'no-store',
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(3000),
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      const bodyText = await res.text().catch(() => '');
+      return {
+        ok: false,
+        pendingOps: [],
+        status: res.status,
+        error: bodyText ? `HTTP ${res.status}: ${bodyText.slice(0, 180)}` : `HTTP ${res.status}`,
+      };
+    }
     const data = (await res.json()) as { pendingOps?: Array<Record<string, unknown>> };
-    return Array.isArray(data.pendingOps) ? data.pendingOps : [];
-  } catch {
-    return [];
+    return {
+      ok: true,
+      pendingOps: Array.isArray(data.pendingOps) ? data.pendingOps : [],
+      status: res.status,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      pendingOps: [],
+      error: err instanceof Error ? err.message : 'Error leyendo cola pendiente LAN',
+    };
   }
+}
+
+export async function lanGetPendingOps(
+  ipCajaPrincipal: string
+): Promise<Array<Record<string, unknown>>> {
+  const result = await lanGetPendingOpsDetailed(ipCajaPrincipal);
+  return result.pendingOps;
 }
 
 export async function lanAckPendingOps(

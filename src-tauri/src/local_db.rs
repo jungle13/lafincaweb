@@ -604,12 +604,46 @@ impl LocalPosDb {
         tx.commit().is_ok()
     }
 
+    pub fn list_pending_outbox(&self) -> Vec<serde_json::Value> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT seq, op_id, payload_json
+             FROM sync_outbox
+             WHERE status = 'PENDING'
+             ORDER BY seq ASC",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |row| {
+            let seq: i64 = row.get(0)?;
+            let op_id: String = row.get(1)?;
+            let payload_json: String = row.get(2)?;
+            let mut val: serde_json::Value = serde_json::from_str(&payload_json)
+                .unwrap_or_else(|_| serde_json::json!({ "op_id": op_id, "raw": payload_json }));
+            if let Some(obj) = val.as_object_mut() {
+                if obj.get("seq").and_then(|v| v.as_i64()).is_none() {
+                    obj.insert("seq".to_string(), serde_json::json!(seq));
+                }
+                if obj.get("op_id").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+                    obj.insert("op_id".to_string(), serde_json::json!(op_id));
+                }
+            }
+            Ok(val)
+        });
+        match rows {
+            Ok(iter) => iter.flatten().collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     pub fn get_quarantined_ops(&self) -> Vec<serde_json::Value> {
         let Ok(guard) = self.conn.lock() else {
             return Vec::new();
         };
         let Ok(mut stmt) = guard.prepare(
-            "SELECT op_id, action, payload_json, last_error, quarantined_at_ms,
+            "SELECT seq, op_id, action, payload_json, last_error, quarantined_at_ms,
                     quarantine_http_status, retries, created_at_ms
              FROM sync_outbox
              WHERE status = 'QUARANTINE'
@@ -618,17 +652,19 @@ impl LocalPosDb {
             return Vec::new();
         };
         let rows = stmt.query_map([], |row| {
-            let op_id: String = row.get(0)?;
-            let action: String = row.get(1)?;
-            let payload_json: String = row.get(2)?;
-            let reason: Option<String> = row.get(3).ok();
-            let quarantined_at_ms: Option<i64> = row.get(4).ok();
-            let http_status: Option<i64> = row.get(5).ok();
-            let retries: i64 = row.get(6).unwrap_or(0);
-            let created_at_ms: i64 = row.get(7).unwrap_or(0);
+            let seq: i64 = row.get(0)?;
+            let op_id: String = row.get(1)?;
+            let action: String = row.get(2)?;
+            let payload_json: String = row.get(3)?;
+            let reason: Option<String> = row.get(4).ok();
+            let quarantined_at_ms: Option<i64> = row.get(5).ok();
+            let http_status: Option<i64> = row.get(6).ok();
+            let retries: i64 = row.get(7).unwrap_or(0);
+            let created_at_ms: i64 = row.get(8).unwrap_or(0);
             let payload_val: serde_json::Value = serde_json::from_str(&payload_json)
                 .unwrap_or_else(|_| serde_json::json!({ "raw": payload_json }));
             Ok(serde_json::json!({
+                "seq": seq,
                 "op_id": op_id,
                 "action": action,
                 "payload": payload_val,

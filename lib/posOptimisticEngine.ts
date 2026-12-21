@@ -871,12 +871,9 @@ export function shouldBlockCloudPayloadForPendingOutbox(params: {
   offlineQueueLength: number;
   lanPendingOpsLength: number;
 }): boolean {
+  if (params.offlineQueueLength > 0) return true;
   if (params.rolTerminal !== 'PRINCIPAL') return false;
-  return (
-    params.pendingLanCount > 0 ||
-    params.offlineQueueLength > 0 ||
-    params.lanPendingOpsLength > 0
-  );
+  return params.pendingLanCount > 0 || params.lanPendingOpsLength > 0;
 }
 
 /**

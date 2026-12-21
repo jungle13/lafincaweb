@@ -474,6 +474,7 @@ impl LanStore {
             }
             // Respaldo en arranque en frío si el snapshot no contiene insumos
             if let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&initial_raw) {
+                let mut changed = false;
                 let missing_insumos = root
                     .get("insumos")
                     .and_then(|v| v.as_array())
@@ -484,10 +485,16 @@ impl LanStore {
                     if !local_ins.is_empty() {
                         if let Some(obj) = root.as_object_mut() {
                             obj.insert("insumos".to_string(), serde_json::Value::Array(local_ins));
-                            if let Ok(patched) = serde_json::to_string(&root) {
-                                initial_raw = patched;
-                            }
+                            changed = true;
                         }
+                    }
+                }
+                if Self::reconcile_pending_ops_with_sqlite(&mut root, db) {
+                    changed = true;
+                }
+                if changed {
+                    if let Ok(patched) = serde_json::to_string(&root) {
+                        initial_raw = patched;
                     }
                 }
             }
@@ -6170,6 +6177,7 @@ impl LanStore {
             if let Some(ops) = arr {
                 ops.push(serde_json::json!({
                     "op_id": op_id,
+                    "seq": seq,
                     "queuedAt": ts as u64,
                     "action": "VINCULAR_TERMINAL_LAN",
                     "caja_id": caja_id,
@@ -6223,10 +6231,86 @@ impl LanStore {
         root.get("idMap").cloned().unwrap_or_else(|| serde_json::json!({}))
     }
 
+    fn reconcile_pending_ops_with_sqlite(
+        root: &mut serde_json::Value,
+        db: &local_db::LocalPosDb,
+    ) -> bool {
+        let sqlite_ops = db.list_pending_outbox();
+        if sqlite_ops.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let obj = match root.as_object_mut() {
+            Some(o) => o,
+            None => return false,
+        };
+        let arr = obj
+            .entry("pendingOps")
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut();
+        let ops = match arr {
+            Some(a) => a,
+            None => return false,
+        };
+        let mut existing_ids: std::collections::HashSet<String> = ops
+            .iter()
+            .filter_map(|item| item.get("op_id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
+        let mut sqlite_seq_map: std::collections::HashMap<String, serde_json::Value> =
+            std::collections::HashMap::new();
+        for sq_op in &sqlite_ops {
+            if let (Some(id), Some(seq_val)) = (
+                sq_op.get("op_id").and_then(|v| v.as_str()),
+                sq_op.get("seq"),
+            ) {
+                if !id.is_empty() {
+                    sqlite_seq_map.insert(id.to_string(), seq_val.clone());
+                }
+            }
+        }
+        for existing in ops.iter_mut() {
+            if let Some(ex_obj) = existing.as_object_mut() {
+                let has_seq = ex_obj
+                    .get("seq")
+                    .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|u| u as i64)))
+                    .is_some();
+                if !has_seq {
+                    if let Some(id) = ex_obj.get("op_id").and_then(|v| v.as_str()) {
+                        if let Some(seq_val) = sqlite_seq_map.get(id) {
+                            ex_obj.insert("seq".to_string(), seq_val.clone());
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        for sq_op in sqlite_ops {
+            let id = sq_op
+                .get("op_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if !id.is_empty() && !existing_ids.contains(&id) {
+                existing_ids.insert(id);
+                ops.push(sq_op);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn read_pending_ops(&self) -> String {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let raw = self.read_raw_cached();
-        let root: serde_json::Value =
+        let mut root: serde_json::Value =
             serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(ref db) = self.local_db {
+            if Self::reconcile_pending_ops_with_sqlite(&mut root, db) {
+                if let Ok(serialized) = serde_json::to_string(&root) {
+                    self.write_atomic(&serialized);
+                }
+            }
+        }
         let ops = root
             .get("pendingOps")
             .cloned()
@@ -8263,6 +8347,7 @@ impl LanStore {
 
         if let Some(op_obj) = op_json.as_object_mut() {
             op_obj.insert("op_id".to_string(), serde_json::json!(op_id));
+            op_obj.insert("seq".to_string(), serde_json::json!(seq));
             op_obj.insert("queuedAt".to_string(), serde_json::json!(ts as u64));
         }
 
@@ -9749,6 +9834,64 @@ mod tests {
         let remaining = store.ack_pending_ops(&[op_id]);
         assert_eq!(remaining, 1);
         let _ = fs::remove_file(&tmp_file);
+    }
+
+    #[test]
+    fn test_wp_sync_01_seq_persisted_and_sqlite_reconciled() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "eliana_wp_sync_01_test_{}_{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).expect("crear tmp dir");
+        let tmp_json = tmp_dir.join("lan_state.json");
+        let db = local_db::LocalPosDb::open(tmp_dir.join("pos_local.db")).expect("abrir sqlite test");
+        let store = LanStore::new(tmp_json.clone(), Some(db));
+
+        let r1 = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "mesa_numero": 1,
+            "items": [{ "producto_id": "p-1", "nombre_producto": "Sopa", "cantidad": 1, "precio_unitario": 10000 }]
+        }));
+        assert_eq!(r1.get("success").and_then(|v| v.as_bool()), Some(true));
+        let op_id = r1["op_id"].as_str().expect("op_id").to_string();
+
+        let pending_raw: serde_json::Value = serde_json::from_str(&store.read_pending_ops()).unwrap();
+        let pending_arr = pending_raw["pendingOps"].as_array().expect("pendingOps array");
+        assert_eq!(pending_arr.len(), 1);
+        assert_eq!(pending_arr[0]["op_id"].as_str(), Some(op_id.as_str()));
+        assert!(pending_arr[0]["seq"].as_u64().is_some(), "debe persistir seq numérico en pendingOps");
+
+        // Simular fila PENDING huérfana en SQLite ausente en root["pendingOps"]
+        if let Some(ref db_ref) = store.local_db {
+            let orphan_payload = serde_json::json!({
+                "op_id": "off-op-999999-77",
+                "action": "MOVIMIENTO_EFECTIVO_CAJA",
+                "tipo": "SALIDA",
+                "valor": 5000
+            });
+            db_ref.enqueue_outbox(
+                "off-op-999999-77",
+                "idemp-orphan-77",
+                "MOVIMIENTO_EFECTIVO_CAJA",
+                &orphan_payload.to_string(),
+            );
+        }
+
+        let reconciled_raw: serde_json::Value =
+            serde_json::from_str(&store.read_pending_ops()).unwrap();
+        let reconciled_arr = reconciled_raw["pendingOps"].as_array().expect("reconciled array");
+        let orphan_found = reconciled_arr
+            .iter()
+            .find(|o| o.get("op_id").and_then(|v| v.as_str()) == Some("off-op-999999-77"));
+        assert!(orphan_found.is_some(), "debe reconciliar fila PENDING huérfana desde SQLite");
+        assert!(
+            orphan_found.unwrap().get("seq").and_then(|v| v.as_i64()).is_some(),
+            "debe inyectar seq al reconciliar desde SQLite"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]

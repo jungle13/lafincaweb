@@ -6,6 +6,7 @@ import { useAuth } from '@/context/AuthContext';
 import { getTerminalCajaNombre, isTauriDesktop } from '@/lib/empresaConfig';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import { hasFullSuiteAccess } from '@/lib/suiteAccess';
+import { getOrCreateDeviceId } from '@/lib/terminalIdentity';
 
 const GESTOR_ALLOWED_PREFIXES = [
   '/',
@@ -67,14 +68,38 @@ export default function DesktopCloseGuard() {
 
     let shiftOpenRef = false;
     let active = true;
+    const isPosOrComanderoRoute = Boolean(
+      pathname?.startsWith('/pos') || pathname?.startsWith('/comandero')
+    );
+
+    const getTauriWindowLabel = (): string => {
+      if (typeof window === 'undefined') return 'main';
+      const w = window as unknown as {
+        __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } };
+        __TAURI__?: { window?: { getCurrentWindow?: () => { label?: string } } };
+      };
+      return (
+        w.__TAURI_INTERNALS__?.metadata?.currentWindow?.label ||
+        w.__TAURI__?.window?.getCurrentWindow?.()?.label ||
+        'main'
+      );
+    };
+
+    const shouldPollShiftHttp =
+      isTauriDesktop() &&
+      !isPosOrComanderoRoute &&
+      !getTauriWindowLabel().startsWith('suite_');
 
     const checkShift = async () => {
+      if (!shouldPollShiftHttp) return;
       try {
         const caja = getTerminalCajaNombre();
         const fecha = getColombiaDateStr();
-        const res = await fetch(`/api/pos?fecha=${encodeURIComponent(fecha)}&caja=${encodeURIComponent(caja)}`, {
-          cache: 'no-store',
-        });
+        const deviceId = getOrCreateDeviceId();
+        const res = await fetch(
+          `/api/pos?fecha=${encodeURIComponent(fecha)}&caja=${encodeURIComponent(caja)}&scope=live&device_id=${encodeURIComponent(deviceId)}`,
+          { cache: 'no-store' }
+        );
         if (!res.ok || !active) return;
         const data = await res.json();
         const open = Boolean(data?.sesionActiva && data.sesionActiva.estado === 'ABIERTA');
@@ -85,8 +110,11 @@ export default function DesktopCloseGuard() {
       }
     };
 
-    void checkShift();
-    const interval = setInterval(checkShift, 30000);
+    let interval: ReturnType<typeof setInterval> | null = null;
+    if (shouldPollShiftHttp) {
+      void checkShift();
+      interval = setInterval(checkShift, 30000);
+    }
 
     const handleShiftEvent = (ev: Event) => {
       const custom = ev as CustomEvent<{ isOpen: boolean }>;
@@ -129,12 +157,12 @@ export default function DesktopCloseGuard() {
 
     return () => {
       active = false;
-      clearInterval(interval);
+      if (interval) clearInterval(interval);
       window.removeEventListener('eliana-shift-state-changed', handleShiftEvent);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       if (unlistenFn) unlistenFn();
     };
-  }, [isAuthenticated, router]);
+  }, [isAuthenticated, pathname, router]);
 
   return null;
 }

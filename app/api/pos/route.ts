@@ -4983,6 +4983,7 @@ export async function POST(request: NextRequest) {
 
       const extractEntityKeys = (opObj: Record<string, unknown>): string[] => {
         const keys: string[] = [];
+        const opAction = typeof opObj.action === 'string' ? opObj.action.trim().toUpperCase() : '';
         for (const f of ['orden_id', 'temp_orden_id', 'orden_origen_id', 'orden_destino_id']) {
           const val = typeof opObj[f] === 'string' ? opObj[f].trim() : '';
           if (val) keys.push(`orden:${val}`);
@@ -4995,6 +4996,32 @@ export async function POST(request: NextRequest) {
           const val = typeof opObj[f] === 'string' ? opObj[f].trim() : '';
           if (val) keys.push(`cliente:${val}`);
         }
+        if (
+          opAction === 'CREAR_CLIENTE_POS' ||
+          opAction === 'ACTUALIZAR_CLIENTE_POS' ||
+          opAction === 'ELIMINAR_CLIENTE_POS'
+        ) {
+          const idVal = typeof opObj.id === 'string' ? opObj.id.trim() : '';
+          if (idVal) keys.push(`cliente:${idVal}`);
+        }
+        for (const f of ['insumo_id', 'temp_insumo_id']) {
+          const val = typeof opObj[f] === 'string' ? opObj[f].trim() : '';
+          if (val) keys.push(`insumo:${val}`);
+        }
+        if (opAction === 'CREAR_INSUMO_RAPIDO_POS') {
+          const idVal = typeof opObj.id === 'string' ? opObj.id.trim() : '';
+          if (idVal) keys.push(`insumo:${idVal}`);
+        }
+        if (Array.isArray(opObj.items_detalle)) {
+          for (const item of opObj.items_detalle) {
+            if (!item || typeof item !== 'object') continue;
+            const insId =
+              typeof (item as Record<string, unknown>).insumo_id === 'string'
+                ? ((item as Record<string, unknown>).insumo_id as string).trim()
+                : '';
+            if (insId) keys.push(`insumo:${insId}`);
+          }
+        }
         return keys;
       };
 
@@ -5006,16 +5033,20 @@ export async function POST(request: NextRequest) {
           __from_outbox_batch: true,
         };
 
-        // Remapear IDs de órdenes, sesiones y clientes usando idMap acumulado en el lote
+        // Remapear IDs de órdenes, items, sesiones, clientes e insumos usando idMap acumulado en el lote
         for (const field of [
           'orden_id',
           'temp_orden_id',
           'orden_origen_id',
           'orden_destino_id',
+          'item_id',
           'sesion_caja_id',
           'sesion_id',
+          'temp_sesion_id',
           'cliente_id',
           'temp_cliente_id',
+          'insumo_id',
+          'temp_insumo_id',
         ]) {
           const val = resolvedOp[field];
           if (typeof val === 'string' && idMap[val]) {
@@ -5031,6 +5062,20 @@ export async function POST(request: NextRequest) {
         }
         if (typeof rawOp.temp_cliente_id === 'string' && idMap[rawOp.temp_cliente_id]) {
           resolvedOp.cliente_id = idMap[rawOp.temp_cliente_id];
+        }
+        if (typeof rawOp.temp_insumo_id === 'string' && idMap[rawOp.temp_insumo_id]) {
+          resolvedOp.insumo_id = idMap[rawOp.temp_insumo_id];
+        }
+        if (Array.isArray(resolvedOp.items_detalle)) {
+          resolvedOp.items_detalle = resolvedOp.items_detalle.map((item) => {
+            if (!item || typeof item !== 'object') return item;
+            const itemObj = item as Record<string, unknown>;
+            const insId = itemObj.insumo_id;
+            if (typeof insId === 'string' && insId && idMap[insId]) {
+              return { ...itemObj, insumo_id: idMap[insId] };
+            }
+            return itemObj;
+          });
         }
 
         // Freno de dependencia por entidad: omitir si una operación previa de la misma orden/sesión falló en este lote
@@ -5086,6 +5131,18 @@ export async function POST(request: NextRequest) {
               }
               if (typeof rawOp.cliente_id === 'string' && rawOp.cliente_id) {
                 idMap[rawOp.cliente_id] = newCliId;
+              }
+            }
+            if (subData?.insumo?.id) {
+              const newInsId = String(subData.insumo.id);
+              if (typeof rawOp.temp_insumo_id === 'string' && rawOp.temp_insumo_id) {
+                idMap[rawOp.temp_insumo_id] = newInsId;
+              }
+              if (typeof rawOp.id === 'string' && rawOp.id) {
+                idMap[rawOp.id] = newInsId;
+              }
+              if (typeof rawOp.insumo_id === 'string' && rawOp.insumo_id) {
+                idMap[rawOp.insumo_id] = newInsId;
               }
             }
           } else {
