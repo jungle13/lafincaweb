@@ -2317,6 +2317,38 @@ impl LanStore {
                     }
                 }
             }
+        } else if action == "ACTUALIZAR_ESTADO_COCINA" {
+            let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
+            let next_estado = raw_op
+                .get("estado_cocina")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_uppercase();
+            if matches!(next_estado.as_str(), "NUEVO" | "PREPARANDO" | "LISTO" | "ENTREGADO") {
+                let ts_val = raw_op
+                    .get("cocina_updated_at")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!(iso_utc_from_ms(now_millis())));
+                if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                    if let Some(ord) = ordenes.iter_mut().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id) {
+                        if let Some(o_obj) = ord.as_object_mut() {
+                            o_obj.insert("estado_cocina".to_string(), serde_json::json!(next_estado));
+                            o_obj.insert("cocina_updated_at".to_string(), ts_val.clone());
+                            o_obj.insert("updated_at".to_string(), ts_val);
+                            if let Some(items) = o_obj.get_mut("items").and_then(|v| v.as_array_mut()) {
+                                for it in items.iter_mut() {
+                                    if it.get("estado_comanda").and_then(|v| v.as_str()).unwrap_or("") == "COMANDADO" {
+                                        if let Some(it_obj) = it.as_object_mut() {
+                                            it_obj.insert("estado_kds".to_string(), serde_json::json!(next_estado));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } else if action == "ACTUALIZAR_NOTA_ORDEN" {
             let ord_id = resolve_id(raw_op.get("orden_id").and_then(|v| v.as_str()).unwrap_or(""));
             let obs_val = raw_op
@@ -7112,6 +7144,46 @@ impl LanStore {
                     "error": "Faltan datos obligatorios de envío (nombre, teléfono y dirección) para despachar contraentrega."
                 });
             }
+        } else if action == "ACTUALIZAR_ESTADO_COCINA" {
+            let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
+            let next_estado = op_json
+                .get("estado_cocina")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_uppercase();
+            if ord_id.is_empty()
+                || !matches!(next_estado.as_str(), "NUEVO" | "PREPARANDO" | "LISTO" | "ENTREGADO")
+            {
+                return serde_json::json!({
+                    "success": false,
+                    "error": "orden_id y estado_cocina válido son requeridos."
+                });
+            }
+            let now_ts = iso_utc_from_ms(now_millis());
+            if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+                if let Some(ord) = ordenes
+                    .iter_mut()
+                    .find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id)
+                {
+                    if let Some(o_obj) = ord.as_object_mut() {
+                        o_obj.insert("estado_cocina".to_string(), serde_json::json!(next_estado));
+                        o_obj.insert("cocina_updated_at".to_string(), serde_json::json!(now_ts));
+                        o_obj.insert("updated_at".to_string(), serde_json::json!(now_ts));
+                        if let Some(items) = o_obj.get_mut("items").and_then(|v| v.as_array_mut()) {
+                            for it in items.iter_mut() {
+                                if it.get("estado_comanda").and_then(|v| v.as_str()).unwrap_or("") == "COMANDADO" {
+                                    if let Some(it_obj) = it.as_object_mut() {
+                                        it_obj.insert("estado_kds".to_string(), serde_json::json!(next_estado));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            op_json["estado_cocina"] = serde_json::json!(next_estado);
+            op_json["cocina_updated_at"] = serde_json::json!(now_ts);
         } else if action == "ACTUALIZAR_NOTA_ORDEN" {
             let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
             let obs_val = op_json
@@ -13213,6 +13285,74 @@ mod tests {
             .find(|op| op["action"].as_str() == Some("MOVIMIENTO_EFECTIVO_CAJA"))
             .expect("debe encolar MOVIMIENTO_EFECTIVO_CAJA");
         assert_eq!(queued_sal["consecutivo_offline"].as_str(), Some(rc_off));
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn wp_res_02_actualizar_estado_cocina_offline_and_overlay() {
+        let base_dir = std::env::temp_dir().join(format!("eliana_wp_res_02_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&base_dir);
+        let store = LanStore::new(base_dir.join("lan_state.json"), None);
+        let initial_state = serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-20",
+            "ordenes": [
+                {
+                    "id": "ord-kds-1",
+                    "consecutivo": "TK-100",
+                    "estado": "ABIERTA",
+                    "estado_cocina": "NUEVO",
+                    "items": [
+                        { "id": "it-1", "estado_comanda": "COMANDADO", "estado_kds": "NUEVO" },
+                        { "id": "it-2", "estado_comanda": "PENDIENTE", "estado_kds": "NUEVO" }
+                    ]
+                }
+            ]
+        });
+        store.write_state(&initial_state.to_string());
+
+        // 1) apply_and_queue_action
+        let res = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_ESTADO_COCINA",
+            "orden_id": "ord-kds-1",
+            "estado_cocina": "preparando"
+        }));
+        assert_eq!(res["success"], true);
+
+        let st: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let ord = st["ordenes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == "ord-kds-1")
+            .unwrap();
+        assert_eq!(ord["estado_cocina"].as_str(), Some("PREPARANDO"));
+        let items = ord["items"].as_array().unwrap();
+        assert_eq!(items[0]["estado_kds"].as_str(), Some("PREPARANDO"));
+        assert_eq!(items[1]["estado_kds"].as_str(), Some("NUEVO"));
+
+        // 2) apply_pending_overlay al re-sincronizar snapshot remoto más viejo
+        let mut fresh_remote = initial_state.clone();
+        let pending_op = serde_json::json!({
+            "action": "ACTUALIZAR_ESTADO_COCINA",
+            "orden_id": "ord-kds-1",
+            "estado_cocina": "LISTO"
+        });
+        let id_map = serde_json::Map::new();
+        let deleted_items = std::collections::HashSet::new();
+        let deleted_groups = std::collections::HashSet::new();
+        LanStore::apply_pending_overlay(
+            &mut fresh_remote,
+            &pending_op,
+            &id_map,
+            &deleted_items,
+            &deleted_groups,
+        );
+        let ord_after = &fresh_remote["ordenes"][0];
+        assert_eq!(ord_after["estado_cocina"].as_str(), Some("LISTO"));
+        assert_eq!(ord_after["items"][0]["estado_kds"].as_str(), Some("LISTO"));
+        assert_eq!(ord_after["items"][1]["estado_kds"].as_str(), Some("NUEVO"));
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

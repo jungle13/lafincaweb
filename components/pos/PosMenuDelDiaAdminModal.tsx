@@ -340,6 +340,7 @@ export default function PosMenuDelDiaAdminModal({
           es_compuesto: true,
           modo_precio: 'PRECIO_PLATO_BASE',
         }),
+        timeoutMs: 4000,
       });
       const parsed = await parseJsonSafe<{ success?: boolean; error?: string }>(res);
       if (!res.ok || !parsed.ok || !parsed.data?.success) {
@@ -382,6 +383,7 @@ export default function PosMenuDelDiaAdminModal({
           producto_id: activeProduct.id,
           es_compuesto: false,
         }),
+        timeoutMs: 4000,
       });
       const parsed = await parseJsonSafe<{ success?: boolean; error?: string }>(res);
       if (!res.ok || !parsed.ok || !parsed.data?.success) {
@@ -435,6 +437,7 @@ export default function PosMenuDelDiaAdminModal({
           modo_precio: newGroupModoPrecio,
           grupos: [],
         }),
+        timeoutMs: 4000,
       });
       const parsed = await parseJsonSafe<{
         success?: boolean;
@@ -499,6 +502,7 @@ export default function PosMenuDelDiaAdminModal({
           modo_precio: draftModoPrecio,
           grupos: payloadGrupos,
         }),
+        timeoutMs: 4000,
       });
       const parsed = await parseJsonSafe<{
         success?: boolean;
@@ -768,6 +772,11 @@ export default function PosMenuDelDiaAdminModal({
         </div>
 
         {/* Nivel 1: Selector de Grupo / Plato */}
+        {typeof navigator !== 'undefined' && navigator.onLine === false && (
+          <div className="px-4 py-2 border-b border-amber-300 bg-amber-50 text-xs font-semibold text-amber-950 shrink-0">
+            Sin conexión al servidor: puedes seguir editando el borrador, pero guardar cambios de grupos requiere conexión.
+          </div>
+        )}
         <div className="px-4 py-2.5 border-b border-zinc-200 bg-white flex flex-col gap-2 shrink-0">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 flex-1 min-w-0">

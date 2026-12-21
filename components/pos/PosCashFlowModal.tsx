@@ -9,6 +9,7 @@ import {
   type ReciboCajaTicketData,
 } from '@/lib/posHardwareBridge';
 import { posFetch } from '@/lib/posApiClient';
+import { generatePosUuid } from '@/lib/posOptimisticEngine';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import { useElianaNavLayer } from '@/components/ui/ElianaModalScope';
 import type { SalidaCajaItemDetalle } from './types';
@@ -49,6 +50,14 @@ interface PosCashFlowModalProps {
   onCompleted: () => Promise<void>;
   onClose: () => void;
   notify: (type: 'ok' | 'err', text: string) => void;
+  initialInsumos?: InsumoCatalogItem[];
+  operarios?: EmpleadoPosItem[];
+  initialSubcategoriasPos?: SubcategoriaPosOption[];
+  initialCategoriasContables?: CategoriaContablePos[];
+  initialConceptosRecientes?: string[];
+  initialCategoriasExtra?: string[];
+  isOnline?: boolean;
+  onInsumoCreated?: (insumo: InsumoCatalogItem) => void;
 }
 
 const CLASIFICACIONES: Array<{ id: SalidaClasificacion; label: string; sub: string }> = [
@@ -60,7 +69,7 @@ const CLASIFICACIONES: Array<{ id: SalidaClasificacion; label: string; sub: stri
 
 const UNIDADES_INSUMO = ['Kg', 'Und', 'Paquete', 'Caja', 'Paca', 'Bulto'];
 
-interface SubcategoriaPosOption {
+export interface SubcategoriaPosOption {
   subcategoria_id: string;
   subcategoria_nombre: string;
   categoria_principal_id: string;
@@ -79,7 +88,7 @@ const DEFAULT_GASTOS_POS_6 = [
   'Gastos Generales',
 ] as const;
 
-interface CategoriaContablePos {
+export interface CategoriaContablePos {
   id: string;
   codigo_slug: string;
   nombre: string;
@@ -87,6 +96,69 @@ interface CategoriaContablePos {
   cuenta_puc_codigo: string;
   es_gasto_fijo: boolean;
   aplica_pos_caja_menor: boolean;
+}
+
+/**
+ * Helper puro compartido para calcular la conversión de presentación de compra
+ * de un insumo (usado de forma idéntica por "+ Otro" y por el submit con Enter).
+ */
+export function calculateInsumoLineItem(params: {
+  nombre: string;
+  cantidad: number;
+  montoTotal: number;
+  unidadMedida: string;
+  selectedInsumo?: InsumoCatalogItem | null;
+}): SalidaCajaItemDetalle {
+  const { nombre, cantidad, montoTotal, unidadMedida, selectedInsumo } = params;
+  const isPresentation =
+    unidadMedida === 'Caja' ||
+    unidadMedida === 'Paca' ||
+    unidadMedida === 'Bulto' ||
+    unidadMedida === 'Paquete';
+  const factorPres = isPresentation
+    ? Math.max(1, Number(selectedInsumo?.unidades_por_presentacion || 1))
+    : 1;
+  const baseQty = cantidad * factorPres;
+  return {
+    concepto: nombre,
+    insumo_id: selectedInsumo?.id || null,
+    cantidad: baseQty,
+    unidad_medida: selectedInsumo?.unidad_medida || unidadMedida,
+    valor_unitario: baseQty > 0 ? Math.round(montoTotal / baseQty) : montoTotal,
+    subtotal: montoTotal,
+    presentacion_compra: factorPres > 1 ? unidadMedida.toUpperCase() : 'UNIDAD',
+    unidades_por_presentacion: factorPres,
+  };
+}
+
+/**
+ * Auto-selecciona el primer cargo real disponible si el cargo actual no existe
+ * (evita quedar bloqueado en un cargo hardcoded inexistente como 'Personal Cocina').
+ */
+export function resolveActiveCargo(
+  cargoActual: string,
+  cargosDisponibles: Array<{ id: string }>
+): string {
+  if (cargosDisponibles.length === 0) return '';
+  if (cargosDisponibles.some((c) => c.id === cargoActual)) return cargoActual;
+  return cargosDisponibles[0].id;
+}
+
+function readSalidasCatalogCache(): {
+  insumos?: InsumoCatalogItem[];
+  empleados?: EmpleadoPosItem[];
+  subcategoriasPos?: SubcategoriaPosOption[];
+  categoriasContables?: CategoriaContablePos[];
+  conceptosGastoRecientes?: string[];
+  categoriasGastoRecientes?: string[];
+} | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(SALIDAS_CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
 }
 
 const cop = (n: number) => `$${Math.round(n || 0).toLocaleString('es-CO')}`;
@@ -106,6 +178,14 @@ export default function PosCashFlowModal({
   onCompleted,
   onClose,
   notify,
+  initialInsumos,
+  operarios,
+  initialSubcategoriasPos,
+  initialCategoriasContables,
+  initialConceptosRecientes,
+  initialCategoriasExtra,
+  isOnline = true,
+  onInsumoCreated,
 }: PosCashFlowModalProps) {
   const [clasif, setClasif] = useState<SalidaClasificacion>('Gasto Operativo');
   const [montoNum, setMontoNum] = useState(0);
@@ -116,13 +196,45 @@ export default function PosCashFlowModal({
   // Lista multi-ítem para Gasto Operativo y Costo / Insumo
   const [itemsAgregados, setItemsAgregados] = useState<SalidaCajaItemDetalle[]>([]);
 
-  // Catálogos para F8
-  const [insumos, setInsumos] = useState<InsumoCatalogItem[]>([]);
-  const [empleados, setEmpleados] = useState<EmpleadoPosItem[]>([]);
-  const [conceptosRecientes, setConceptosRecientes] = useState<string[]>([]);
-  const [categoriasExtra, setCategoriasExtra] = useState<string[]>([]);
-  const [categoriasContables, setCategoriasContables] = useState<CategoriaContablePos[]>([]);
-  const [subcategoriasPos, setSubcategoriasPos] = useState<SubcategoriaPosOption[]>([]);
+  // Catálogos para F8 — inicializados en 0ms desde props hidratados (respaldo terciario: localStorage)
+  const [insumos, setInsumos] = useState<InsumoCatalogItem[]>(() => {
+    if (Array.isArray(initialInsumos) && initialInsumos.length > 0) return initialInsumos;
+    const cached = readSalidasCatalogCache();
+    return Array.isArray(cached?.insumos) ? cached.insumos : [];
+  });
+  const [empleados, setEmpleados] = useState<EmpleadoPosItem[]>(() => {
+    if (Array.isArray(operarios) && operarios.length > 0) return operarios;
+    const cached = readSalidasCatalogCache();
+    return Array.isArray(cached?.empleados) ? cached.empleados : [];
+  });
+  const [conceptosRecientes, setConceptosRecientes] = useState<string[]>(() => {
+    if (Array.isArray(initialConceptosRecientes) && initialConceptosRecientes.length > 0) {
+      return initialConceptosRecientes;
+    }
+    const cached = readSalidasCatalogCache();
+    return Array.isArray(cached?.conceptosGastoRecientes) ? cached.conceptosGastoRecientes : [];
+  });
+  const [categoriasExtra, setCategoriasExtra] = useState<string[]>(() => {
+    if (Array.isArray(initialCategoriasExtra) && initialCategoriasExtra.length > 0) {
+      return initialCategoriasExtra;
+    }
+    const cached = readSalidasCatalogCache();
+    return Array.isArray(cached?.categoriasGastoRecientes) ? cached.categoriasGastoRecientes : [];
+  });
+  const [categoriasContables, setCategoriasContables] = useState<CategoriaContablePos[]>(() => {
+    if (Array.isArray(initialCategoriasContables) && initialCategoriasContables.length > 0) {
+      return initialCategoriasContables;
+    }
+    const cached = readSalidasCatalogCache();
+    return Array.isArray(cached?.categoriasContables) ? cached.categoriasContables : [];
+  });
+  const [subcategoriasPos, setSubcategoriasPos] = useState<SubcategoriaPosOption[]>(() => {
+    if (Array.isArray(initialSubcategoriasPos) && initialSubcategoriasPos.length > 0) {
+      return initialSubcategoriasPos;
+    }
+    const cached = readSalidasCatalogCache();
+    return Array.isArray(cached?.subcategoriasPos) ? cached.subcategoriasPos : [];
+  });
 
   // Gasto Operativo / Administrativo
   const [categoriaGasto, setCategoriaGasto] = useState('Gastos Generales');
@@ -142,8 +254,8 @@ export default function PosCashFlowModal({
   const [creatingInsumo, setCreatingInsumo] = useState(false);
   const [categoriaCxC, setCategoriaCxC] = useState('CxC Empleados (Créditos y Préstamos)');
 
-  // Turno / Préstamo: Cargos y Usuarios del sistema
-  const [cargoSeleccionado, setCargoSeleccionado] = useState<string>('Personal Cocina');
+  // Turno / Préstamo: Cargos y Usuarios del sistema (auto-seleccionado al primer cargo real disponible)
+  const [cargoSeleccionado, setCargoSeleccionado] = useState<string>('');
   const [showOtroBeneficiario, setShowOtroBeneficiario] = useState(false);
 
   // Recibo generado post-registro
@@ -192,40 +304,53 @@ export default function PosCashFlowModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, reciboGenerado]);
 
+  // Sincroniza operarios hidratados desde PosAppShell como fuente primaria
+  useEffect(() => {
+    if (Array.isArray(operarios) && operarios.length > 0) {
+      setEmpleados(operarios);
+    }
+  }, [operarios]);
+
+  useEffect(() => {
+    if (Array.isArray(initialInsumos) && initialInsumos.length > 0) {
+      setInsumos(initialInsumos);
+    }
+  }, [initialInsumos]);
+
+  useEffect(() => {
+    if (Array.isArray(initialSubcategoriasPos) && initialSubcategoriasPos.length > 0) {
+      setSubcategoriasPos(initialSubcategoriasPos);
+    }
+  }, [initialSubcategoriasPos]);
+
+  useEffect(() => {
+    if (Array.isArray(initialCategoriasContables) && initialCategoriasContables.length > 0) {
+      setCategoriasContables(initialCategoriasContables);
+    }
+  }, [initialCategoriasContables]);
+
+  // Refresh silencioso en background ÚNICAMENTE si está online y los catálogos recibidos están vacíos
   useEffect(() => {
     if (mode !== 'SALIDA') return;
+    const hasHydratedProps =
+      (Array.isArray(initialInsumos) && initialInsumos.length > 0) ||
+      (Array.isArray(initialSubcategoriasPos) && initialSubcategoriasPos.length > 0);
+    if (hasHydratedProps) return;
+    if (!isOnline || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+
     let active = true;
-    try {
-      const cached = localStorage.getItem(SALIDAS_CACHE_KEY);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed.subcategoriasPos)) setSubcategoriasPos(parsed.subcategoriasPos);
-        if (Array.isArray(parsed.insumos)) setInsumos(parsed.insumos);
-        if (Array.isArray(parsed.empleados)) setEmpleados(parsed.empleados);
-        if (Array.isArray(parsed.conceptosGastoRecientes)) setConceptosRecientes(parsed.conceptosGastoRecientes);
-        if (Array.isArray(parsed.categoriasGastoRecientes)) setCategoriasExtra(parsed.categoriasGastoRecientes);
-        if (Array.isArray(parsed.categoriasContables)) setCategoriasContables(parsed.categoriasContables);
-      }
-    } catch {
-      // ignore
-    }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return () => {
-        active = false;
-      };
-    }
-    posFetch('/api/pos?scope=salidas_catalog', { cache: 'no-store' })
+    posFetch('/api/pos?scope=salidas_catalog', { cache: 'no-store', timeoutMs: 4000 })
       .then((r) => r.json())
       .then((d) => {
         if (!active || !d?.success) return;
-        setInsumos(d.insumos || []);
-        setEmpleados(d.empleados || []);
-        setConceptosRecientes(d.conceptosGastoRecientes || []);
-        setCategoriasExtra(d.categoriasGastoRecientes || []);
-        setCategoriasContables(d.categoriasContables || []);
-        if (Array.isArray(d.subcategoriasPos)) {
-          setSubcategoriasPos(d.subcategoriasPos);
+        if (Array.isArray(d.insumos) && d.insumos.length > 0) setInsumos(d.insumos);
+        if (Array.isArray(d.empleados) && d.empleados.length > 0 && (!operarios || operarios.length === 0)) {
+          setEmpleados(d.empleados);
         }
+        if (Array.isArray(d.conceptosGastoRecientes)) setConceptosRecientes(d.conceptosGastoRecientes);
+        if (Array.isArray(d.categoriasGastoRecientes)) setCategoriasExtra(d.categoriasGastoRecientes);
+        if (Array.isArray(d.categoriasContables)) setCategoriasContables(d.categoriasContables);
+        if (Array.isArray(d.subcategoriasPos)) setSubcategoriasPos(d.subcategoriasPos);
         try {
           localStorage.setItem(
             SALIDAS_CACHE_KEY,
@@ -246,7 +371,7 @@ export default function PosCashFlowModal({
     return () => {
       active = false;
     };
-  }, [mode]);
+  }, [mode, isOnline, initialInsumos, initialSubcategoriasPos, operarios]);
 
   const categoriasGasto = useMemo(() => {
     const fromHier = Array.from(
@@ -275,6 +400,13 @@ export default function PosCashFlowModal({
       )
     ).map((c) => ({ id: c, label: c, match: [c] }));
   }, [empleados]);
+
+  useEffect(() => {
+    const resolved = resolveActiveCargo(cargoSeleccionado, cargosDisponibles);
+    if (resolved !== cargoSeleccionado) {
+      setCargoSeleccionado(resolved);
+    }
+  }, [cargoSeleccionado, cargosDisponibles]);
 
   const empleadosPorCargo = useMemo(() => {
     const cargoObj = cargosDisponibles.find((c) => c.id === cargoSeleccionado);
@@ -334,16 +466,20 @@ export default function PosCashFlowModal({
     if (!nombre) return notify('err', 'Escribe el nombre del nuevo insumo.');
     setCreatingInsumo(true);
     try {
+      const clientInsumoId = generatePosUuid();
       const res = await executePosAction('CREAR_INSUMO_RAPIDO_POS', {
+        id: clientInsumoId,
         nombre,
         unidad_medida: quickUnidad,
         categoria: quickCategoria,
+        idempotency_key: clientInsumoId,
       });
       if (res?.insumo) {
         const nuevo = res.insumo as InsumoCatalogItem;
         setInsumos((prev) =>
           prev.some((p) => p.id === nuevo.id) ? prev : [nuevo, ...prev]
         );
+        onInsumoCreated?.(nuevo);
         handleSelectInsumo(nuevo);
         notify('ok', `Insumo "${nuevo.nombre}" creado y seleccionado.`);
       }
@@ -370,21 +506,13 @@ export default function PosCashFlowModal({
         montoRef.current?.focus();
         return notify('err', 'Ingresa el costo total del insumo.');
       }
-      const factorPres =
-        unidadMedida === 'Caja' || unidadMedida === 'Paca' || unidadMedida === 'Bulto' || unidadMedida === 'Paquete'
-          ? Math.max(1, Number(selectedInsumo?.unidades_por_presentacion || 1))
-          : 1;
-      const baseQty = cant * factorPres;
-      const nuevo: SalidaCajaItemDetalle = {
-        concepto: nombre,
-        insumo_id: selectedInsumo?.id || null,
-        cantidad: baseQty,
-        unidad_medida: selectedInsumo?.unidad_medida || unidadMedida,
-        valor_unitario: baseQty > 0 ? Math.round(montoNum / baseQty) : montoNum,
-        subtotal: montoNum,
-        presentacion_compra: factorPres > 1 ? unidadMedida.toUpperCase() : 'UNIDAD',
-        unidades_por_presentacion: factorPres,
-      };
+      const nuevo = calculateInsumoLineItem({
+        nombre,
+        cantidad: cant,
+        montoTotal: montoNum,
+        unidadMedida,
+        selectedInsumo,
+      });
       setItemsAgregados((prev) => [...prev, nuevo]);
       setSelectedInsumo(null);
       setInsumoQuery('');
@@ -504,14 +632,15 @@ export default function PosCashFlowModal({
           cantidadRef.current?.focus();
           return notify('err', 'Ingresa una cantidad mayor a 0.');
         }
-        itemsParaEnviar.push({
-          concepto: insNombre,
-          insumo_id: selectedInsumo?.id || null,
-          cantidad: cant,
-          unidad_medida: unidadMedida,
-          valor_unitario: Math.round(montoNum / cant),
-          subtotal: montoNum,
-        });
+        itemsParaEnviar.push(
+          calculateInsumoLineItem({
+            nombre: insNombre,
+            cantidad: cant,
+            montoTotal: montoNum,
+            unidadMedida,
+            selectedInsumo,
+          })
+        );
       }
       if (itemsParaEnviar.length === 0) {
         insumoInputRef.current?.focus();
@@ -592,17 +721,19 @@ export default function PosCashFlowModal({
         idempotency_key: idempotencyKeyRef.current,
       });
 
-      await onCompleted();
-
       if (res?.recibo) {
         const recibo = res.recibo as ReciboCajaTicketData;
         setReciboGenerado(recibo);
-        // Abrir cajón monedero + imprimir ticket térmico + guardar PDFs automáticos (Ticket + RC)
-        await openCashDrawer().catch(() => {});
-        const printRes = await printSalidaEfectivoTicket(recibo).catch(() => ({
-          ok: false,
-          error: 'No se pudo contactar la impresora',
-        }));
+        // Abrir cajón RJ11 + imprimir ticket térmico + archivar PDFs en paralelo no-bloqueante con refresh de estado
+        const refreshPromise = onCompleted().catch(() => {});
+        const [, printRes] = await Promise.all([
+          openCashDrawer().catch(() => {}),
+          printSalidaEfectivoTicket(recibo).catch(() => ({
+            ok: false,
+            error: 'No se pudo contactar la impresora',
+          })),
+        ]);
+        void refreshPromise;
         if (printRes.ok) {
           setPrintStatusMsg(
             `Cajón abierto · Ticket térmico y PDF de ${recibo.consecutivo} archivados automáticamente.`
@@ -614,6 +745,7 @@ export default function PosCashFlowModal({
         }
         notify('ok', `Salida registrada con Recibo ${recibo.consecutivo}`);
       } else {
+        void onCompleted().catch(() => {});
         notify('ok', `Salida de ${cop(valorTotal)} registrada.`);
         onClose();
       }

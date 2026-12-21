@@ -867,6 +867,7 @@ export default function PosTerminalSettingsModal({
                       permitir_anulacion_auditoria_secundaria:
                         nextDraft.permitirAnulacionAuditoriaEnSecundaria === true,
                     });
+                    let empresaSyncFailed = false;
                     try {
                       const res = await posFetch('/api/empresa', {
                         method: 'PUT',
@@ -879,9 +880,17 @@ export default function PosTerminalSettingsModal({
                         if (json?.empresa) {
                           saveCachedEmpresaConfig(json.empresa);
                         }
+                      } else {
+                        empresaSyncFailed = true;
                       }
                     } catch {
                       // Fallback offline: se conserva en localStorage
+                      empresaSyncFailed = true;
+                    }
+                    if (empresaSyncFailed && typeof window !== 'undefined') {
+                      window.alert(
+                        'Configuración guardada en este equipo (pendiente sincronizar datos de empresa al volver internet)'
+                      );
                     }
                     if (typeof window !== 'undefined') {
                       window.dispatchEvent(new Event('eliana-principios-updated'));

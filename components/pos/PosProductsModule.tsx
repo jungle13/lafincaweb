@@ -12,6 +12,7 @@ import PosMenuDelDiaAdminModal from './PosMenuDelDiaAdminModal';
 interface PosProductsModuleProps {
   productos: ProductoVenta[];
   categorias: PosCategoria[];
+  insumosCatalogo?: Array<{ id: string; nombre: string; codigo?: string | null; tipo_control_inventario?: string | null }>;
   canEditProducts: boolean;
   busyAction: boolean;
   onSaveProducto: (payload: Partial<ProductoVenta>) => Promise<void>;
@@ -46,6 +47,7 @@ interface PosProductsModuleProps {
 export default function PosProductsModule({
   productos,
   categorias,
+  insumosCatalogo,
   canEditProducts,
   busyAction,
   onSaveProducto,
@@ -62,19 +64,7 @@ export default function PosProductsModule({
   const [showMenuDiaModal, setShowMenuDiaModal] = useState(false);
   const [menuDiaInitialProductId, setMenuDiaInitialProductId] = useState<string | null>(null);
   const [editingProd, setEditingProd] = useState<Partial<ProductoVenta>>({});
-  const [kardexInsumos, setKardexInsumos] = useState<Array<{ id: string; nombre: string; codigo?: string; tipo_control_inventario?: string }>>([]);
-
-  useEffect(() => {
-    if (!showFormModal) return;
-    fetch('/api/catalogo', { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((j) => {
-        if (Array.isArray(j?.data)) {
-          setKardexInsumos(j.data);
-        }
-      })
-      .catch(() => {});
-  }, [showFormModal]);
+  const kardexInsumos = useMemo(() => insumosCatalogo || [], [insumosCatalogo]);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const cardRefs = useRef<Array<HTMLDivElement | null>>([]);

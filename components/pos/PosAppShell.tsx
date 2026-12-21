@@ -153,7 +153,11 @@ import { normalizePhoneDigits } from '@/lib/posClientesUtils';
 import PosSalesHistoryView, { getBilledTicketItems } from '@/components/pos/PosSalesHistoryView';
 import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
 import PosProductsModule from '@/components/pos/PosProductsModule';
-import PosCashFlowModal from '@/components/pos/PosCashFlowModal';
+import PosCashFlowModal, {
+  type CategoriaContablePos,
+  type InsumoCatalogItem,
+  type SubcategoriaPosOption,
+} from '@/components/pos/PosCashFlowModal';
 import PosInventoryModule from '@/components/pos/PosInventoryModule';
 import PosCheckoutModal from '@/components/pos/PosCheckoutModal';
 import PosTableManualStateModal from '@/components/pos/PosTableManualStateModal';
@@ -513,6 +517,11 @@ export default function PosAppShell({
   const [bootSplashDone, setBootSplashDone] = useState(false);
   const [showCancelarTicketModal, setShowCancelarTicketModal] = useState(false);
   const [operarios, setOperarios] = useState<OperarioPos[]>([]);
+  const [insumosCatalogo, setInsumosCatalogo] = useState<InsumoCatalogItem[]>([]);
+  const [subcategoriasPos, setSubcategoriasPos] = useState<SubcategoriaPosOption[]>([]);
+  const [categoriasContables, setCategoriasContables] = useState<CategoriaContablePos[]>([]);
+  const [conceptosGastoRecientes, setConceptosGastoRecientes] = useState<string[]>([]);
+  const [categoriasGastoRecientes, setCategoriasGastoRecientes] = useState<string[]>([]);
   const [categorias, setCategorias] = useState<PosCategoria[]>([]);
   const [zonasReales, setZonasReales] = useState<Array<{ id: string; nombre: string }>>([]);
   const [dispositivos, setDispositivos] = useState<PosDispositivo[]>([]);
@@ -756,6 +765,19 @@ export default function PosAppShell({
     setGananciaEstimadaHoy(Number(data.gananciaEstimadaHoy || 0));
     if (Array.isArray(data.movimientosInventario)) setMovimientosInventario(data.movimientosInventario as InventarioMovimiento[]);
     if (Array.isArray(data.operarios)) setOperarios(data.operarios as OperarioPos[]);
+    if (Array.isArray(data.insumos)) setInsumosCatalogo(data.insumos as InsumoCatalogItem[]);
+    if (Array.isArray(data.subcategoriasPos)) {
+      setSubcategoriasPos(data.subcategoriasPos as SubcategoriaPosOption[]);
+    }
+    if (Array.isArray(data.categoriasContables)) {
+      setCategoriasContables(data.categoriasContables as CategoriaContablePos[]);
+    }
+    if (Array.isArray(data.conceptosGastoRecientes)) {
+      setConceptosGastoRecientes(data.conceptosGastoRecientes as string[]);
+    }
+    if (Array.isArray(data.categoriasGastoRecientes)) {
+      setCategoriasGastoRecientes(data.categoriasGastoRecientes as string[]);
+    }
     if (Array.isArray(data.clientes)) setClientesDomicilioCache(data.clientes as PosCliente[]);
     if (Array.isArray(data.categorias)) setCategorias(data.categorias as PosCategoria[]);
     if (Array.isArray(data.zonas)) setZonasReales(data.zonas as Array<{ id: string; nombre: string }>);
@@ -2129,18 +2151,7 @@ export default function PosAppShell({
       return;
     }
     setTimeout(() => domTelefonoInputRef.current?.focus(), 60);
-    if (!isOnline || lanConnected) {
-      return;
-    }
-    posFetch('/api/admin-pos/clientes')
-      .then((r) => r.json())
-      .then((d) => {
-        if (d?.success && Array.isArray(d.clientes)) {
-          setClientesDomicilioCache(d.clientes);
-        }
-      })
-      .catch(() => {});
-  }, [showDomicilioModal, isOnline, lanConnected]);
+  }, [showDomicilioModal]);
 
   const handleDomTelefonoChange = useCallback(
     (rawVal: string) => {
@@ -2150,6 +2161,7 @@ export default function PosAppShell({
         setDomClienteEncontrado(null);
         return;
       }
+      // Búsqueda telefónica 100% offline-first en memoria sobre clientesDomicilioCache
       const localMatch = clientesDomicilioCache.find(
         (c) => (c.telefono_normalizado || (c.telefono || '').replace(/\D/g, '')) === digits
       );
@@ -2157,27 +2169,11 @@ export default function PosAppShell({
         setDomClienteEncontrado(localMatch);
         if (localMatch.nombre) setDomNombre(localMatch.nombre);
         if (localMatch.direccion) setDomDireccion(localMatch.direccion);
-        return;
-      }
-      if (!isOnline || lanConnected) {
+      } else {
         setDomClienteEncontrado(null);
-        return;
       }
-      posFetch(`/api/admin-pos/clientes?telefono=${encodeURIComponent(digits)}`)
-        .then((r) => r.json())
-        .then((d) => {
-          if (d?.success && d.cliente) {
-            const c = d.cliente as PosCliente;
-            setDomClienteEncontrado(c);
-            if (c.nombre) setDomNombre(c.nombre);
-            if (c.direccion) setDomDireccion(c.direccion);
-          } else {
-            setDomClienteEncontrado(null);
-          }
-        })
-        .catch(() => {});
     },
-    [clientesDomicilioCache, isOnline, lanConnected]
+    [clientesDomicilioCache]
   );
 
   const handleCambiarTicketDireccion = useCallback(
@@ -5671,10 +5667,9 @@ export default function PosAppShell({
                 prev.map((o) => (o.id === ordenId ? { ...o, estado_cocina: nextEstado } : o))
               );
               try {
-                await posFetch('/api/pos/kds', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ orden_id: ordenId, estado_cocina: nextEstado }),
+                await executePosAction('ACTUALIZAR_ESTADO_COCINA', {
+                  orden_id: ordenId,
+                  estado_cocina: nextEstado,
                 });
                 void fetchPosState('live');
               } catch (err: unknown) {
@@ -5822,6 +5817,7 @@ export default function PosAppShell({
           pedidos={pedidosCrm}
           currentCajaNombre={cajaNombre}
           busyAction={busyAction}
+          isOnline={isOnline}
           onTomarPedidoEnCaja={async (ped) => {
             setBusyAction(true);
             try {
@@ -5861,6 +5857,7 @@ export default function PosAppShell({
         <PosProductsModule
           productos={productos}
           categorias={categorias}
+          insumosCatalogo={insumosCatalogo}
           canEditProducts={canEditProducts}
           busyAction={busyAction}
           onMenuOptionsSynced={setPosConfig}
@@ -6391,6 +6388,18 @@ export default function PosAppShell({
           sesionId={sesionActiva?.id || null}
           busyAction={busyAction}
           executePosAction={executePosAction}
+          initialInsumos={insumosCatalogo}
+          operarios={operarios}
+          initialSubcategoriasPos={subcategoriasPos}
+          initialCategoriasContables={categoriasContables}
+          initialConceptosRecientes={conceptosGastoRecientes}
+          initialCategoriasExtra={categoriasGastoRecientes}
+          isOnline={isOnline}
+          onInsumoCreated={(nuevo) => {
+            setInsumosCatalogo((prev) =>
+              prev.some((p) => p.id === nuevo.id) ? prev : [nuevo, ...prev]
+            );
+          }}
           onCompleted={async () => {
             await fetchPosState();
           }}

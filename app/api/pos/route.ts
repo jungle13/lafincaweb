@@ -3480,6 +3480,39 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+    // 15C-cocina-kds. Actualizar estado de cocina (KDS híbrido online/offline + SYNC_OUTBOX_BATCH)
+    if (action === 'ACTUALIZAR_ESTADO_COCINA') {
+      const VALID_KDS_STATES = new Set(['NUEVO', 'PREPARANDO', 'LISTO', 'ENTREGADO']);
+      const ordenId = String(body?.orden_id || '').trim();
+      const nextEstado = String(body?.estado_cocina || '').trim().toUpperCase();
+      if (!ordenId || !VALID_KDS_STATES.has(nextEstado)) {
+        return NextResponse.json(
+          { success: false, error: 'orden_id y estado_cocina válido son requeridos.' },
+          { status: 400 }
+        );
+      }
+      const nowIso = new Date().toISOString();
+      const { data: updated, error } = await supabase
+        .from('pos_ordenes')
+        .update({
+          estado_cocina: nextEstado,
+          cocina_updated_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', ordenId)
+        .select('*')
+        .single();
+      if (error) throw error;
+
+      await supabase
+        .from('pos_orden_items')
+        .update({ estado_kds: nextEstado })
+        .eq('orden_id', ordenId)
+        .eq('estado_comanda', 'COMANDADO');
+
+      return NextResponse.json({ success: true, orden: updated });
+    }
+
     // 15C-nota-orden. Actualizar nota general del ticket (observaciones)
     if (action === 'ACTUALIZAR_NOTA_ORDEN') {
       const { orden_id, observaciones = null } = body;

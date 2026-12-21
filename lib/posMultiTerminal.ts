@@ -27,6 +27,7 @@ export const COMANDERO_FORBIDDEN_ACTIONS = new Set([
   'CREAR_CLIENTE_POS',
   'ACTUALIZAR_CLIENTE_POS',
   'ELIMINAR_CLIENTE_POS',
+  'CREAR_INSUMO_RAPIDO_POS',
 ]);
 
 export type ComanderoTableStatusFilter = 'TODAS' | 'ASIGNADAS_A_MI' | 'OCUPADAS' | 'LIBRES';

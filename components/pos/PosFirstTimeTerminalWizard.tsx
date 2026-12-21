@@ -69,6 +69,11 @@ export default function PosFirstTimeTerminalWizard({
 
   const [showServerCfg, setShowServerCfg] = useState(false);
   const [serverUrl, setServerUrl] = useState(() => getApiBaseUrl());
+  const [usingLanFallback, setUsingLanFallback] = useState(false);
+  const [lanHostInput, setLanHostInput] = useState(() => {
+    const cfg = loadElianaPosConfig();
+    return cfg.ipCajaPrincipal || '127.0.0.1:4545';
+  });
 
   const loadTerminals = useCallback(async () => {
     setLoadingCatalog(true);
@@ -134,7 +139,25 @@ export default function PosFirstTimeTerminalWizard({
 
       setCajasCatalogo((data.cajasCatalogo as PosCaja[]) || []);
       setPrincipalInfo((data.principalInfo as PrincipalInfo | null) || null);
+      setUsingLanFallback(false);
     } catch (err: unknown) {
+      // Fallback local contra Caja Principal LAN (/lan/terminals)
+      try {
+        const cleanHost = (lanHostInput || '127.0.0.1:4545').trim().replace(/^https?:\/\//i, '');
+        const hostWithPort = cleanHost.includes(':') ? cleanHost : `${cleanHost}:4545`;
+        const lanRes = await fetch(`http://${hostWithPort}/lan/terminals`, { cache: 'no-store' });
+        const lanData = await lanRes.json();
+        if (lanRes.ok && lanData?.success && Array.isArray(lanData.cajasCatalogo)) {
+          setCajasCatalogo(lanData.cajasCatalogo as PosCaja[]);
+          setPrincipalInfo((lanData.principalInfo as PrincipalInfo | null) || null);
+          setUsingLanFallback(true);
+          setCatalogError(null);
+          return;
+        }
+      } catch {
+        // continuar al error estándar si tampoco responde LAN
+      }
+      setUsingLanFallback(false);
       setCatalogError(
         err instanceof Error
           ? err.message
@@ -143,7 +166,7 @@ export default function PosFirstTimeTerminalWizard({
     } finally {
       setLoadingCatalog(false);
     }
-  }, [deviceId, onCompleted]);
+  }, [deviceId, onCompleted, lanHostInput]);
 
   useEffect(() => {
     void loadTerminals();
@@ -184,18 +207,34 @@ export default function PosFirstTimeTerminalWizard({
     setSubmitError(null);
     try {
       const ip = localIp || (await getLocalIpAddress());
-      const res = await posFetch('/api/pos/cajas', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'VINCULAR_Y_VALIDAR_CAJA',
-          caja_id: selectedCajaId,
-          password_caja: terminalPassword.trim(),
-          device_id: deviceId,
-          ip_local: ip && ip !== 'WEB' ? ip : '',
-        }),
-        timeoutMs: 8000,
-      });
+      let res: Response;
+      if (usingLanFallback) {
+        const cleanHost = (lanHostInput || '127.0.0.1:4545').trim().replace(/^https?:\/\//i, '');
+        const hostWithPort = cleanHost.includes(':') ? cleanHost : `${cleanHost}:4545`;
+        res = await fetch(`http://${hostWithPort}/lan/bind-terminal`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            caja_id: selectedCajaId,
+            password_caja: terminalPassword.trim(),
+            device_id: deviceId,
+            ip_local: ip && ip !== 'WEB' ? ip : '',
+          }),
+        });
+      } else {
+        res = await posFetch('/api/pos/cajas', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'VINCULAR_Y_VALIDAR_CAJA',
+            caja_id: selectedCajaId,
+            password_caja: terminalPassword.trim(),
+            device_id: deviceId,
+            ip_local: ip && ip !== 'WEB' ? ip : '',
+          }),
+          timeoutMs: 8000,
+        });
+      }
       const data = await res.json();
       if (!res.ok || !data?.success || !data?.caja) {
         throw new Error(data?.error || 'No se pudo vincular la terminal.');

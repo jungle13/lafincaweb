@@ -190,7 +190,8 @@ export default function ComanderoMyMovementsModal({
       setError(null);
     };
 
-    if (preferLocalOnly && Array.isArray(localOrdenesFallback)) {
+    const isOfflineBrowser = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if ((preferLocalOnly || isOfflineBrowser) && Array.isArray(localOrdenesFallback)) {
       applyLocalSnapshot();
       setLoading(false);
       return;

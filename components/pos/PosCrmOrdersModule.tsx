@@ -9,6 +9,7 @@ interface PosCrmOrdersModuleProps {
   pedidos: CrmPedidoRecord[];
   currentCajaNombre: string;
   busyAction: boolean;
+  isOnline?: boolean;
   onTomarPedidoEnCaja: (pedido: CrmPedidoRecord) => Promise<void>;
 }
 
@@ -16,6 +17,7 @@ export default function PosCrmOrdersModule({
   pedidos,
   currentCajaNombre,
   busyAction,
+  isOnline = true,
   onTomarPedidoEnCaja,
 }: PosCrmOrdersModuleProps) {
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -74,6 +76,15 @@ export default function PosCrmOrdersModule({
           <span>{activos.filter((p) => p.estado_operativo === 'PENDIENTE_CAJA').length} sin tomar en caja</span>
         </div>
       </div>
+
+      {!isOnline && (
+        <div
+          role="status"
+          className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-950"
+        >
+          Modo sin internet: mostrando últimos pedidos CRM sincronizados. Para tomar un pedido nuevo en caja se requiere conexión al servidor.
+        </div>
+      )}
 
       {activos.length === 0 ? (
         <div className="bg-white border border-zinc-200 rounded-xl p-12 text-center text-sm text-zinc-400">
@@ -155,9 +166,10 @@ export default function PosCrmOrdersModule({
                     </button>
                     <button
                       type="button"
-                      disabled={busyAction || lockedByOther}
+                      disabled={busyAction || lockedByOther || !isOnline}
+                      title={!isOnline ? 'Se requiere conexión al servidor para tomar pedidos CRM en caja.' : undefined}
                       onClick={() => void onTomarPedidoEnCaja(p)}
-                      className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold disabled:opacity-40 cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                     >
                       {p.caja_asignada_nombre === currentCajaNombre ? 'Abrir Ticket' : 'Generar Ticket'}
                     </button>
@@ -218,13 +230,14 @@ export default function PosCrmOrdersModule({
               </div>
               <button
                 type="button"
-                disabled={busyAction}
+                disabled={busyAction || !isOnline}
+                title={!isOnline ? 'Se requiere conexión al servidor para tomar pedidos CRM en caja.' : undefined}
                 onClick={async () => {
                   const target = detailPedido;
                   setDetailPedido(null);
                   await onTomarPedidoEnCaja(target);
                 }}
-                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer"
+                className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold inline-flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 Generar Ticket y Abrir en Caja
