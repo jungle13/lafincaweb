@@ -19,11 +19,13 @@ import {
 } from '@/lib/terminalIdentity';
 import {
   authenticateOffline,
+  buildDesktopSuiteSsoUrl,
   clearDesktopAuthSession,
   DESKTOP_SERVER_URL_KEY,
   getApiBaseUrl,
   getCachedOfflineSession,
   getStoredDesktopToken,
+  normalizePosCloudOrigin,
   POS_CLOUD_FORCE_SYNC_EVENT,
   posFetch,
   resetPosCloudCircuit,
@@ -346,11 +348,7 @@ function DesktopAuthGate() {
         return;
       }
 
-      const token = getStoredDesktopToken() || '';
-      const base = getApiBaseUrl() || (typeof window !== 'undefined' ? window.location.origin : '');
-      const ssoUrl = token
-        ? `${base}/api/auth/sso?token=${encodeURIComponent(token)}&next=${encodeURIComponent(mod.href)}`
-        : `${base}${mod.href}`;
+      const ssoUrl = buildDesktopSuiteSsoUrl(mod.href, getStoredDesktopToken());
 
       if (mode === 'BROWSER') {
         await openExternalBrowser(ssoUrl);
@@ -700,7 +698,9 @@ function DesktopAuthGate() {
               <button
                 type="button"
                 onClick={() => {
-                  localStorage.setItem(DESKTOP_SERVER_URL_KEY, serverUrl.trim().replace(/\/+$/, ''));
+                  const normalizedUrl = normalizePosCloudOrigin(serverUrl);
+                  setServerUrl(normalizedUrl);
+                  localStorage.setItem(DESKTOP_SERVER_URL_KEY, normalizedUrl);
                   resetPosCloudCircuit();
                   if (typeof window !== 'undefined') {
                     window.dispatchEvent(

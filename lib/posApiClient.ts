@@ -37,16 +37,104 @@ export interface CachedSessionUser {
 
 const DEFAULT_CLOUD_ORIGIN = 'https://lafincaweb.vercel.app';
 
-export function getApiBaseUrl(): string {
-  if (!isTauriDesktop()) return '';
-  if (typeof window === 'undefined') return DEFAULT_CLOUD_ORIGIN;
-  const raw = localStorage.getItem(DESKTOP_SERVER_URL_KEY) || DEFAULT_CLOUD_ORIGIN;
+function shouldInferHttpScheme(rawWithoutScheme: string): boolean {
+  const hostPortPart = rawWithoutScheme.split('/')[0]?.split('?')[0]?.split('#')[0]?.trim() || '';
+  if (!hostPortPart) return false;
+  if (hostPortPart.startsWith('[')) {
+    // IPv6 literal ej. [::1], [::], [::1]:3000
+    return true;
+  }
+  const hasExplicitPort = /^[^:\s]+:\d+$/.test(hostPortPart);
+  if (hasExplicitPort) return true;
+  const hostname = hostPortPart.split(':')[0].toLowerCase();
+  if (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '0.0.0.0' ||
+    hostname.endsWith('.local')
+  ) {
+    return true;
+  }
+  // IPv4 privada RFC1918: 10.*, 192.168.*, 172.16..31.*
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 10) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  return false;
+}
+
+export function normalizePosCloudOrigin(rawUrl?: string | null): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return DEFAULT_CLOUD_ORIGIN;
+  const withScheme = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `${shouldInferHttpScheme(trimmed) ? 'http' : 'https'}://${trimmed}`;
   try {
-    const parsed = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
+    const parsed = new URL(withScheme);
+    if (
+      parsed.hostname === '0.0.0.0' ||
+      parsed.hostname === '::' ||
+      parsed.hostname === '[::]'
+    ) {
+      parsed.hostname = 'localhost';
+    }
     return parsed.origin;
   } catch {
     return DEFAULT_CLOUD_ORIGIN;
   }
+}
+
+export function getPosCloudBaseUrl(): string {
+  if (typeof window === 'undefined') return DEFAULT_CLOUD_ORIGIN;
+  try {
+    const stored = localStorage.getItem(DESKTOP_SERVER_URL_KEY);
+    if (stored && stored.trim()) {
+      return normalizePosCloudOrigin(stored);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  if (
+    !isTauriDesktop() &&
+    window.location?.origin &&
+    /^https?:\/\//i.test(window.location.origin) &&
+    !window.location.hostname.toLowerCase().endsWith('tauri.localhost')
+  ) {
+    return normalizePosCloudOrigin(window.location.origin);
+  }
+  return DEFAULT_CLOUD_ORIGIN;
+}
+
+export function getApiBaseUrl(): string {
+  if (!isTauriDesktop()) return '';
+  if (typeof window === 'undefined') return DEFAULT_CLOUD_ORIGIN;
+  try {
+    const raw = localStorage.getItem(DESKTOP_SERVER_URL_KEY);
+    return normalizePosCloudOrigin(raw);
+  } catch {
+    return DEFAULT_CLOUD_ORIGIN;
+  }
+}
+
+export function buildDesktopSuiteSsoUrl(
+  targetPath: string,
+  token?: string | null
+): string {
+  const rawPath = (targetPath || '/').trim();
+  const safePath =
+    rawPath.startsWith('/') && !rawPath.startsWith('//') && !rawPath.startsWith('/\\')
+      ? rawPath
+      : '/';
+  const base = getPosCloudBaseUrl();
+  const cleanToken = (token || '').trim();
+  if (cleanToken) {
+    return `${base}/api/auth/sso?token=${encodeURIComponent(cleanToken)}&next=${encodeURIComponent(safePath)}`;
+  }
+  return `${base}${safePath}`;
 }
 
 export function getStoredDesktopToken(): string | null {
@@ -684,10 +772,11 @@ export async function probePosCloudHealthAndResetCircuit(
   error?: string;
 }> {
   if (typeof serverUrlOverride === 'string') {
-    const clean = serverUrlOverride.trim().replace(/\/+$/, '');
-    if (clean && typeof window !== 'undefined') {
+    const rawOverride = serverUrlOverride.trim();
+    if (rawOverride && typeof window !== 'undefined') {
+      const normalized = normalizePosCloudOrigin(rawOverride);
       try {
-        localStorage.setItem(DESKTOP_SERVER_URL_KEY, clean);
+        localStorage.setItem(DESKTOP_SERVER_URL_KEY, normalized);
       } catch {
         // ignore storage error
       }

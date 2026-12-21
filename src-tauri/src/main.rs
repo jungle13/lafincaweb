@@ -9632,6 +9632,19 @@ fn read_scale_weight(port_name: String, model: Option<String>) -> Result<f64, St
         .map_err(|_| format!("Lectura no numérica desde gramera ({}): {}", model_str, text))
 }
 
+fn sanitize_outbound_desktop_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let mut parsed: tauri::Url = trimmed
+        .parse()
+        .map_err(|e| format!("URL inválida ({}): {}", trimmed, e))?;
+    if matches!(parsed.host_str(), Some("0.0.0.0") | Some("::") | Some("[::]")) {
+        parsed
+            .set_host(Some("localhost"))
+            .map_err(|e| format!("No se pudo normalizar host ({}): {}", trimmed, e))?;
+    }
+    Ok(parsed.to_string())
+}
+
 #[tauri::command]
 async fn open_suite_module_window(
     app: tauri::AppHandle,
@@ -9639,9 +9652,10 @@ async fn open_suite_module_window(
     title: String,
     url: String,
 ) -> Result<(), String> {
-    let parsed_url: tauri::Url = url
+    let safe_url_str = sanitize_outbound_desktop_url(&url)?;
+    let parsed_url: tauri::Url = safe_url_str
         .parse()
-        .map_err(|e| format!("URL inválida ({}): {}", url, e))?;
+        .map_err(|e| format!("URL inválida ({}): {}", safe_url_str, e))?;
     let clean_key: String = module_key
         .chars()
         .map(|c| {
@@ -9754,16 +9768,17 @@ fn export_local_backup_now(
 
 #[tauri::command]
 fn open_external_browser(url: String) -> Result<(), String> {
+    let safe_url = sanitize_outbound_desktop_url(&url)?;
     #[cfg(target_os = "windows")]
     {
         Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", url.trim()])
+            .args(["url.dll,FileProtocolHandler", safe_url.as_str()])
             .spawn()
             .map_err(|e| format!("No se pudo abrir el navegador: {}", e))?;
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = url;
+        let _ = safe_url;
     }
     Ok(())
 }
@@ -13642,5 +13657,26 @@ mod tests {
         assert_eq!(ord_after["items"][1]["estado_kds"].as_str(), Some("NUEVO"));
 
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn wp_sync_03_sanitize_outbound_desktop_url() {
+        assert_eq!(
+            sanitize_outbound_desktop_url("http://0.0.0.0:3000/admin-pos").unwrap(),
+            "http://localhost:3000/admin-pos"
+        );
+        assert_eq!(
+            sanitize_outbound_desktop_url("http://0.0.0.0:3000/api/auth/sso?token=abc&next=%2Fadmin-pos").unwrap(),
+            "http://localhost:3000/api/auth/sso?token=abc&next=%2Fadmin-pos"
+        );
+        assert_eq!(
+            sanitize_outbound_desktop_url("http://[::]:3000/cocina").unwrap(),
+            "http://localhost:3000/cocina"
+        );
+        assert_eq!(
+            sanitize_outbound_desktop_url("https://lafincaweb.vercel.app/admin-pos?tab=1").unwrap(),
+            "https://lafincaweb.vercel.app/admin-pos?tab=1"
+        );
+        assert!(sanitize_outbound_desktop_url("not-a-valid-url").is_err());
     }
 }

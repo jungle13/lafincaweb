@@ -21,12 +21,13 @@ import {
   isTauriDesktop,
   listWindowsPrintersDetailed,
   openCashDrawer,
+  openSuiteModuleWindow,
   scanLanPrinters,
   sendRawTicketOutput,
   type WindowsPrinterDetailInfo,
 } from '@/lib/posHardwareBridge';
 import { loadElianaPosConfig, saveElianaPosConfig } from '@/lib/posConfig';
-import { posFetch } from '@/lib/posApiClient';
+import { buildDesktopSuiteSsoUrl, getStoredDesktopToken, posFetch } from '@/lib/posApiClient';
 import {
   loadOfflinePeripheralsCache,
   saveOfflinePeripheralsCache,
@@ -480,6 +481,16 @@ export default function AdminDispositivosCocinaTab({
               href="/cocina"
               target="_blank"
               rel="noreferrer"
+              onClick={(e) => {
+                if (!isTauriDesktop()) return;
+                e.preventDefault();
+                const url = buildDesktopSuiteSsoUrl('/cocina', getStoredDesktopToken());
+                void openSuiteModuleWindow({
+                  moduleKey: 'COCINA_KDS',
+                  title: 'Cocina Kanban (KDS)',
+                  url,
+                });
+              }}
               className="px-4 py-2 bg-[#111111] hover:bg-zinc-800 text-white font-mono text-xs font-semibold uppercase tracking-wider inline-flex items-center gap-2"
             >
               <Kanban className="w-4 h-4" />
