@@ -51,6 +51,7 @@ export interface PosSyncInspectorDrawerProps {
   getBlockedDetailsSnapshot: () => Record<string, OutboxBlockedDetail>;
   onForceSyncNow: () => void;
   onClearRetryMap: () => void;
+  onClearBlockedDetail?: (opId?: string) => void;
   onCountsChanged: (counts: { pendingLanCount?: number; quarantinedOpsCount?: number }) => void;
   onNotify?: (type: 'ok' | 'err', msg: string) => void;
 }
@@ -120,6 +121,7 @@ export default function PosSyncInspectorDrawer({
   getBlockedDetailsSnapshot,
   onForceSyncNow,
   onClearRetryMap,
+  onClearBlockedDetail,
   onCountsChanged,
   onNotify,
 }: PosSyncInspectorDrawerProps) {
@@ -133,6 +135,8 @@ export default function PosSyncInspectorDrawer({
   const [copied, setCopied] = useState(false);
   const [busyOpId, setBusyOpId] = useState<string | null>(null);
   const [confirmDiscardOpId, setConfirmDiscardOpId] = useState<string | null>(null);
+  const [confirmDiscardAllQuarantine, setConfirmDiscardAllQuarantine] = useState(false);
+  const [busyDiscardAll, setBusyDiscardAll] = useState(false);
 
   const serverUrl = useMemo(() => getApiBaseUrl(), [open]);
 
@@ -164,6 +168,7 @@ export default function PosSyncInspectorDrawer({
   useEffect(() => {
     if (!open) {
       setConfirmDiscardOpId(null);
+      setConfirmDiscardAllQuarantine(false);
       return;
     }
     void refreshInspector();
@@ -331,6 +336,7 @@ export default function PosSyncInspectorDrawer({
       const res = await lanDiscardQuarantinedOp(effectiveLanHost, opId);
       if (res.success) {
         setConfirmDiscardOpId(null);
+        onClearBlockedDetail?.(opId);
         onCountsChanged({ quarantinedOpsCount: res.quarantinedCount });
         onNotify?.('ok', `Operación en cuarentena ${opId} descartada definitivamente.`);
         await refreshInspector();
@@ -339,6 +345,36 @@ export default function PosSyncInspectorDrawer({
       }
     } finally {
       setBusyOpId(null);
+    }
+  };
+
+  const handleConfirmDiscardAllQuarantined = async () => {
+    if (quarantinedOps.length === 0) return;
+    setBusyDiscardAll(true);
+    let discarded = 0;
+    let lastCount = quarantinedOps.length;
+    try {
+      for (const q of quarantinedOps) {
+        const opId = q.op_id;
+        if (!opId) continue;
+        const res = await lanDiscardQuarantinedOp(effectiveLanHost, opId);
+        if (res.success) {
+          discarded += 1;
+          lastCount = typeof res.quarantinedCount === 'number' ? res.quarantinedCount : Math.max(0, lastCount - 1);
+          onClearBlockedDetail?.(opId);
+        }
+      }
+      setConfirmDiscardAllQuarantine(false);
+      setConfirmDiscardOpId(null);
+      onCountsChanged({ quarantinedOpsCount: lastCount });
+      if (discarded > 0) {
+        onNotify?.('ok', `Se descartaron ${discarded} operaciones en cuarentena definitivamente.`);
+      } else {
+        onNotify?.('err', 'No se pudo descartar ninguna operación en cuarentena.');
+      }
+      await refreshInspector();
+    } finally {
+      setBusyDiscardAll(false);
     }
   };
 
@@ -532,6 +568,57 @@ export default function PosSyncInspectorDrawer({
                 {quarantinedOps.length}
               </span>
             </div>
+
+            {quarantinedOps.length >= 2 && (
+              <div
+                className={`rounded border px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                  isDark
+                    ? 'bg-red-950/40 border-red-800 text-red-200'
+                    : 'bg-red-50 border-red-200 text-red-900'
+                }`}
+              >
+                <span className="font-mono text-[10.5px] font-bold">
+                  Cuarentena ({quarantinedOps.length})
+                </span>
+                {!confirmDiscardAllQuarantine ? (
+                  <button
+                    type="button"
+                    disabled={busyDiscardAll || Boolean(busyOpId)}
+                    onClick={() => setConfirmDiscardAllQuarantine(true)}
+                    className="px-2 py-1 rounded border border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300 font-bold text-[10.5px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    Descartar todas las cuarentenas ({quarantinedOps.length})
+                  </button>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[10.5px] font-bold text-red-600">
+                      ¿Confirmar descarte de las {quarantinedOps.length}?
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busyDiscardAll}
+                      onClick={() => void handleConfirmDiscardAllQuarantined()}
+                      className="px-2 py-1 rounded bg-red-600 text-white font-bold text-[10.5px] cursor-pointer disabled:opacity-50"
+                    >
+                      Sí, descartar todas
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyDiscardAll}
+                      onClick={() => setConfirmDiscardAllQuarantine(false)}
+                      className={`px-2 py-1 rounded border font-bold text-[10.5px] cursor-pointer ${
+                        isDark
+                          ? 'border-zinc-700 bg-zinc-800 text-zinc-200'
+                          : 'border-zinc-300 bg-white text-zinc-700'
+                      }`}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {unifiedRows.length === 0 ? (
               <div className={`text-xs py-4 text-center ${mutedCls}`}>

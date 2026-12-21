@@ -40,6 +40,10 @@ import {
   normalizePhoneDigits,
   validatePosClienteInput,
 } from '@/lib/posClientesUtils';
+import {
+  extractOutboxBlockingKeys,
+  extractOutboxDependencyKeys,
+} from '@/lib/posOutboxSyncEngine';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -1074,6 +1078,33 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    const fromOutboxBatchGlobal = body.__from_outbox_batch === true;
+    const isFinalizedOrderState = (estado: unknown): boolean => {
+      const st = String(estado || '').trim().toUpperCase();
+      return st === 'FACTURADA' || st === 'ANULADA';
+    };
+    const checkOutboxOrderAlreadyFinalized = async (
+      targetOrdenId: unknown
+    ): Promise<NextResponse | null> => {
+      if (!fromOutboxBatchGlobal) return null;
+      const oid = String(targetOrdenId || '').trim();
+      if (!oid) return null;
+      const { data: ordRow } = await supabase
+        .from('pos_ordenes')
+        .select('id, estado')
+        .eq('id', oid)
+        .maybeSingle();
+      if (ordRow && isFinalizedOrderState(ordRow.estado)) {
+        return NextResponse.json({
+          success: true,
+          idempotent: true,
+          alreadySynced: true,
+          orden_id: ordRow.id,
+        });
+      }
+      return null;
+    };
+
     // 0. Candado preventivo anti-doble-cobro (Checkout Lease 90s)
     if (action === 'BLOQUEAR_ORDEN_COBRO') {
       const { orden_id } = body;
@@ -1585,6 +1616,9 @@ export async function POST(request: NextRequest) {
 
     // 2. Abrir o agregar ítems a una orden (RPC ACID con secuencia lock-free)
     if (action === 'ABRIR_O_AGREGAR_ORDEN') {
+      const finalizedAck = await checkOutboxOrderAlreadyFinalized(body.orden_id);
+      if (finalizedAck) return finalizedAck;
+
       const payloadItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
       const priceValidation = await validateGroupItemsServerPricing(supabase, payloadItems);
       if (!priceValidation.ok) {
@@ -1605,6 +1639,14 @@ export async function POST(request: NextRequest) {
       });
       if (rpcErr) {
         const msg = String(rpcErr.message || '');
+        if (fromOutboxBatchGlobal && body.orden_id && /facturada|anulada/i.test(msg)) {
+          return NextResponse.json({
+            success: true,
+            idempotent: true,
+            alreadySynced: true,
+            orden_id: String(body.orden_id),
+          });
+        }
         if (/uuid|not found|no existe|cerrada|facturada|anulada/i.test(msg)) {
           return NextResponse.json({ success: false, error: msg }, { status: 422 });
         }
@@ -1631,6 +1673,8 @@ export async function POST(request: NextRequest) {
     // 3. Enviar Comanda a Cocina (RPC 1-roundtrip con fallback automático)
     if (action === 'ENVIAR_COMANDA') {
       const { orden_id, nota_comanda_general = '' } = body;
+      const finalizedAck = await checkOutboxOrderAlreadyFinalized(orden_id);
+      if (finalizedAck) return finalizedAck;
       const notaExtra = String(nota_comanda_general || '').trim();
       const { data: rpcCom, error: rpcComErr } = await supabase.rpc('rpc_pos_enviar_comanda', {
         p_orden_id: orden_id,
@@ -1755,6 +1799,14 @@ export async function POST(request: NextRequest) {
       if (!ord) {
         return NextResponse.json({ success: false, error: 'Orden no encontrada' }, { status: 404 });
       }
+      if (fromOutboxBatchGlobal && isFinalizedOrderState(ord.estado)) {
+        return NextResponse.json({
+          success: true,
+          idempotent: true,
+          alreadySynced: true,
+          orden_id: ord.id,
+        });
+      }
 
       const nextVeces = Number(ord.precuenta_impresa_veces || 0) + 1;
       await supabase
@@ -1804,7 +1856,27 @@ export async function POST(request: NextRequest) {
       ]);
 
       if (!item || !ord) {
+        if (fromOutboxBatchGlobal && ord && isFinalizedOrderState(ord.estado)) {
+          return NextResponse.json({
+            success: true,
+            idempotent: true,
+            alreadySynced: true,
+            orden_id: ord.id,
+          });
+        }
         return NextResponse.json({ success: false, error: 'Ítem u orden no encontrada' }, { status: 404 });
+      }
+      if (
+        fromOutboxBatchGlobal &&
+        (isFinalizedOrderState(ord.estado) ||
+          String(item.estado_comanda || '').trim().toUpperCase() === 'ANULADO')
+      ) {
+        return NextResponse.json({
+          success: true,
+          idempotent: true,
+          alreadySynced: true,
+          orden_id: ord.id,
+        });
       }
 
       const wasCommanded = item.estado_comanda !== 'PENDIENTE' || Boolean(item.comandado_at);
@@ -1989,6 +2061,14 @@ export async function POST(request: NextRequest) {
       if (ordErr || !existingOrd) {
         return NextResponse.json({ error: 'Orden no encontrada.' }, { status: 404 });
       }
+      if (fromOutboxBatchGlobal && isFinalizedOrderState(existingOrd.estado)) {
+        return NextResponse.json({
+          success: true,
+          idempotent: true,
+          alreadySynced: true,
+          orden_id: existingOrd.id,
+        });
+      }
       const { data: itemsData } = await supabase
         .from('pos_orden_items')
         .select('subtotal, tarifa_impuesto, estado_comanda')
@@ -2046,6 +2126,14 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Orden de domicilio no encontrada.' }, { status: 404 });
       }
       if (ordRow.estado === 'FACTURADA' || ordRow.estado === 'ANULADA') {
+        if (fromOutboxBatchGlobal) {
+          return NextResponse.json({
+            success: true,
+            idempotent: true,
+            alreadySynced: true,
+            orden_id: ordRow.id,
+          });
+        }
         return NextResponse.json(
           { error: 'La orden ya está cerrada y no puede despacharse contraentrega.' },
           { status: 409 }
@@ -2943,6 +3031,14 @@ export async function POST(request: NextRequest) {
       if (!orden) {
         return NextResponse.json({ success: false, error: 'Orden no encontrada' }, { status: 404 });
       }
+      if (fromOutboxBatchGlobal && isFinalizedOrderState(orden.estado)) {
+        return NextResponse.json({
+          success: true,
+          idempotent: true,
+          alreadySynced: true,
+          orden_id: orden.id,
+        });
+      }
 
       const { data: itemsOrden } = await supabase
         .from('pos_orden_items')
@@ -3332,6 +3428,8 @@ export async function POST(request: NextRequest) {
       if (!orden_id) {
         return NextResponse.json({ success: false, error: 'orden_id es requerido' }, { status: 400 });
       }
+      const finalizedAck = await checkOutboxOrderAlreadyFinalized(orden_id);
+      if (finalizedAck) return finalizedAck;
 
       const compsArr = Array.isArray(componentes_compuesto)
         ? (componentes_compuesto as Array<Record<string, unknown>>)
@@ -3355,6 +3453,26 @@ export async function POST(request: NextRequest) {
         targetGroupInstanceId || null
       );
       if (!itemLookup.ok) {
+        if (fromOutboxBatchGlobal) {
+          const ordAck = await checkOutboxOrderAlreadyFinalized(orden_id);
+          if (ordAck) return ordAck;
+          if (item_id) {
+            const { data: existingItem } = await supabase
+              .from('pos_orden_items')
+              .select('id, estado_comanda')
+              .eq('id', String(item_id))
+              .maybeSingle();
+            const itemEstado = String(existingItem?.estado_comanda || '').trim().toUpperCase();
+            if (itemEstado === 'COMANDADO' || itemEstado === 'ANULADO') {
+              return NextResponse.json({
+                success: true,
+                idempotent: true,
+                alreadySynced: true,
+                orden_id: String(orden_id),
+              });
+            }
+          }
+        }
         return NextResponse.json(
           { success: false, error: itemLookup.error },
           { status: itemLookup.status }
@@ -3446,6 +3564,8 @@ export async function POST(request: NextRequest) {
       if (!orden_id) {
         return NextResponse.json({ success: false, error: 'orden_id requerido' }, { status: 400 });
       }
+      const finalizedAck = await checkOutboxOrderAlreadyFinalized(orden_id);
+      if (finalizedAck) return finalizedAck;
       const cleanMesero = String(mesero_nombre || '').trim() || null;
       const { data: orden, error } = await supabase
         .from('pos_ordenes')
@@ -3491,6 +3611,8 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
+      const finalizedAck = await checkOutboxOrderAlreadyFinalized(ordenId);
+      if (finalizedAck) return finalizedAck;
       const nowIso = new Date().toISOString();
       const { data: updated, error } = await supabase
         .from('pos_ordenes')
@@ -3622,6 +3744,8 @@ export async function POST(request: NextRequest) {
       if (!orden_id) {
         return NextResponse.json({ success: false, error: 'orden_id es requerido' }, { status: 400 });
       }
+      const finalizedAck = await checkOutboxOrderAlreadyFinalized(orden_id);
+      if (finalizedAck) return finalizedAck;
 
       const compsArr = Array.isArray(componentes_compuesto)
         ? (componentes_compuesto as Array<Record<string, unknown>>)
@@ -3645,6 +3769,26 @@ export async function POST(request: NextRequest) {
         targetGroupInstanceId || null
       );
       if (!itemLookup.ok) {
+        if (fromOutboxBatchGlobal) {
+          const ordAck = await checkOutboxOrderAlreadyFinalized(orden_id);
+          if (ordAck) return ordAck;
+          if (item_id) {
+            const { data: existingItem } = await supabase
+              .from('pos_orden_items')
+              .select('id, estado_comanda')
+              .eq('id', String(item_id))
+              .maybeSingle();
+            const itemEstado = String(existingItem?.estado_comanda || '').trim().toUpperCase();
+            if (itemEstado === 'COMANDADO' || itemEstado === 'ANULADO') {
+              return NextResponse.json({
+                success: true,
+                idempotent: true,
+                alreadySynced: true,
+                orden_id: String(orden_id),
+              });
+            }
+          }
+        }
         return NextResponse.json(
           { success: false, error: itemLookup.error },
           { status: itemLookup.status }
@@ -3908,6 +4052,8 @@ export async function POST(request: NextRequest) {
       if (!orden_id || !canal_venta) {
         return NextResponse.json({ success: false, error: 'orden_id y canal_venta requeridos' }, { status: 400 });
       }
+      const finalizedAck = await checkOutboxOrderAlreadyFinalized(orden_id);
+      if (finalizedAck) return finalizedAck;
 
       const { data: rpcCanal, error: rpcCanalErr } = await supabase.rpc('rpc_pos_cambiar_canal_o_mesa', {
         p_payload: {
@@ -4981,50 +5127,6 @@ export async function POST(request: NextRequest) {
       const cookieHdr = request.headers.get('cookie');
       if (cookieHdr) forwardHeaders['cookie'] = cookieHdr;
 
-      const extractEntityKeys = (opObj: Record<string, unknown>): string[] => {
-        const keys: string[] = [];
-        const opAction = typeof opObj.action === 'string' ? opObj.action.trim().toUpperCase() : '';
-        for (const f of ['orden_id', 'temp_orden_id', 'orden_origen_id', 'orden_destino_id']) {
-          const val = typeof opObj[f] === 'string' ? opObj[f].trim() : '';
-          if (val) keys.push(`orden:${val}`);
-        }
-        for (const f of ['sesion_caja_id', 'sesion_id', 'temp_sesion_id']) {
-          const val = typeof opObj[f] === 'string' ? opObj[f].trim() : '';
-          if (val) keys.push(`sesion:${val}`);
-        }
-        for (const f of ['cliente_id', 'temp_cliente_id']) {
-          const val = typeof opObj[f] === 'string' ? opObj[f].trim() : '';
-          if (val) keys.push(`cliente:${val}`);
-        }
-        if (
-          opAction === 'CREAR_CLIENTE_POS' ||
-          opAction === 'ACTUALIZAR_CLIENTE_POS' ||
-          opAction === 'ELIMINAR_CLIENTE_POS'
-        ) {
-          const idVal = typeof opObj.id === 'string' ? opObj.id.trim() : '';
-          if (idVal) keys.push(`cliente:${idVal}`);
-        }
-        for (const f of ['insumo_id', 'temp_insumo_id']) {
-          const val = typeof opObj[f] === 'string' ? opObj[f].trim() : '';
-          if (val) keys.push(`insumo:${val}`);
-        }
-        if (opAction === 'CREAR_INSUMO_RAPIDO_POS') {
-          const idVal = typeof opObj.id === 'string' ? opObj.id.trim() : '';
-          if (idVal) keys.push(`insumo:${idVal}`);
-        }
-        if (Array.isArray(opObj.items_detalle)) {
-          for (const item of opObj.items_detalle) {
-            if (!item || typeof item !== 'object') continue;
-            const insId =
-              typeof (item as Record<string, unknown>).insumo_id === 'string'
-                ? ((item as Record<string, unknown>).insumo_id as string).trim()
-                : '';
-            if (insId) keys.push(`insumo:${insId}`);
-          }
-        }
-        return keys;
-      };
-
       for (const rawOp of ops) {
         if (!rawOp || typeof rawOp !== 'object' || !rawOp.action) continue;
         const opId = String(rawOp.op_id || '');
@@ -5078,12 +5180,21 @@ export async function POST(request: NextRequest) {
           });
         }
 
-        // Freno de dependencia por entidad: omitir si una operación previa de la misma orden/sesión falló en este lote
-        const entityKeys = [
-          ...extractEntityKeys(rawOp as Record<string, unknown>),
-          ...extractEntityKeys(resolvedOp),
-        ];
-        const blockedBy = entityKeys.find((k) => blockedEntities.has(k));
+        // Freno de dependencia por entidad: comprobar `dependencyKeys`, pero bloquear solo `blockingKeys`
+        // (evita que 1 orden fallida envenene `sesion:<id>` y congele otras órdenes del mismo lote).
+        const dependencyKeys = Array.from(
+          new Set([
+            ...extractOutboxDependencyKeys(rawOp as Record<string, unknown>),
+            ...extractOutboxDependencyKeys(resolvedOp),
+          ])
+        );
+        const blockingKeys = Array.from(
+          new Set([
+            ...extractOutboxBlockingKeys(rawOp as Record<string, unknown>),
+            ...extractOutboxBlockingKeys(resolvedOp),
+          ])
+        );
+        const blockedBy = dependencyKeys.find((k) => blockedEntities.has(k));
         if (blockedBy) {
           skippedOps.push({
             op_id: opId,
@@ -5146,7 +5257,7 @@ export async function POST(request: NextRequest) {
               }
             }
           } else {
-            for (const k of entityKeys) blockedEntities.add(k);
+            for (const k of blockingKeys) blockedEntities.add(k);
             failedOps.push({
               op_id: opId,
               status: subRes.status,
@@ -5154,7 +5265,7 @@ export async function POST(request: NextRequest) {
             });
           }
         } catch (batchErr: any) {
-          for (const k of entityKeys) blockedEntities.add(k);
+          for (const k of blockingKeys) blockedEntities.add(k);
           failedOps.push({ op_id: opId, error: batchErr?.message || 'Error en lote outbox' });
         }
       }

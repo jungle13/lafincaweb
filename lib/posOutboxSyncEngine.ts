@@ -26,7 +26,50 @@ const CLIENT_ACTIONS = new Set([
   'ELIMINAR_CLIENTE_POS',
 ]);
 
+const CLIENT_BLOCKING_ACTIONS = new Set([
+  'CREAR_CLIENTE_POS',
+  'ACTUALIZAR_CLIENTE_POS',
+]);
+
 const INSUMO_ACTIONS = new Set(['CREAR_INSUMO_RAPIDO_POS']);
+
+const NON_SESSION_BLOCKING_ACTIONS = new Set([
+  'MOVIMIENTO_EFECTIVO_CAJA',
+  'REGISTRAR_ABONO_CREDITO',
+  'CIERRE_PARCIAL_TURNO',
+  'CIERRE_TOTAL_CAJA',
+  'REGISTRAR_APERTURA_CAJON_SIN_VENTA',
+]);
+
+const ORDER_ACTIONS = new Set([
+  'ABRIR_O_AGREGAR_ORDEN',
+  'ACTUALIZAR_ITEM_GRUPO_ORDEN',
+  'ACTUALIZAR_ITEM_PRECIO_CANTIDAD',
+  'ACTUALIZAR_NOTA_ITEM',
+  'ACTUALIZAR_NOTA_ORDEN',
+  'ANULAR_ITEM_ORDEN',
+  'ENVIAR_COMANDA',
+  'CAMBIAR_CANAL_ORDEN',
+  'ASIGNAR_MESERO_ORDEN',
+  'ASIGNAR_CLIENTE_ORDEN',
+  'ASIGNAR_DOMICILIARIO_ORDEN',
+  'ACTUALIZAR_DATOS_DOMICILIO',
+  'ACTUALIZAR_ESTADO_DOMICILIO',
+  'DESPACHAR_DOMICILIO_CONTRAENTREGA',
+  'IMPRIMIR_PRECUENTA',
+  'REGISTRAR_PAGO_PARCIAL',
+  'ELIMINAR_PAGO_PARCIAL',
+  'FACTURAR_ORDEN',
+  'ANULAR_ORDEN_COMPLETA',
+  'ACTUALIZAR_ESTADO_COCINA',
+  'APLICAR_RECARGO_MENU_DIA',
+  'CONVERTIR_O_REVERTIR_GRUPO',
+  'BLOQUEAR_ORDEN_COBRO',
+  'LIBERAR_ORDEN_COBRO',
+  'UNIR_MESAS',
+  'UNIR_MESA_CONTIGUA',
+  'SEPARAR_MESA_CONTIGUA',
+]);
 
 const REMAP_SCALAR_FIELDS = [
   'orden_id',
@@ -51,9 +94,10 @@ function pushUnique(target: string[], seen: Set<string>, key: string): void {
 
 /**
  * Extrae todas las llaves de dependencia causal de una operación del outbox
- * cubriendo las 4 familias de entidades: sesion, cliente, insumo y orden.
+ * (qué entidades deben estar libres para poder enviar esta operación):
+ * sesion, cliente, insumo y orden.
  */
-export function extractOutboxEntityKeys(op: OutboxOperation): string[] {
+export function extractOutboxDependencyKeys(op: OutboxOperation): string[] {
   const keys: string[] = [];
   const seen = new Set<string>();
   if (!op || typeof op !== 'object') return keys;
@@ -103,6 +147,71 @@ export function extractOutboxEntityKeys(op: OutboxOperation): string[] {
   }
 
   return keys;
+}
+
+/**
+ * Extrae únicamente las llaves que deben quedar bloqueadas si ESTA operación
+ * falla o entra en backoff. Evita que una orden con error envenene `sesion:<id>`
+ * y congele órdenes independientes del mismo turno.
+ */
+export function extractOutboxBlockingKeys(op: OutboxOperation): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  if (!op || typeof op !== 'object') return keys;
+
+  const action = typeof op.action === 'string' ? op.action.trim().toUpperCase() : '';
+
+  if (action === 'ABRIR_TURNO_CAJA') {
+    for (const field of ['sesion_id', 'sesion_caja_id', 'temp_sesion_id', 'id']) {
+      const val = typeof op[field] === 'string' ? (op[field] as string).trim() : '';
+      if (val) pushUnique(keys, seen, `sesion:${val}`);
+    }
+    return keys;
+  }
+
+  if (CLIENT_BLOCKING_ACTIONS.has(action)) {
+    for (const field of ['cliente_id', 'temp_cliente_id', 'id']) {
+      const val = typeof op[field] === 'string' ? (op[field] as string).trim() : '';
+      if (val) pushUnique(keys, seen, `cliente:${val}`);
+    }
+    return keys;
+  }
+
+  if (action === 'CREAR_INSUMO_RAPIDO_POS') {
+    for (const field of ['insumo_id', 'temp_insumo_id', 'id']) {
+      const val = typeof op[field] === 'string' ? (op[field] as string).trim() : '';
+      if (val) pushUnique(keys, seen, `insumo:${val}`);
+    }
+    return keys;
+  }
+
+  if (NON_SESSION_BLOCKING_ACTIONS.has(action)) {
+    return keys;
+  }
+
+  if (ORDER_ACTIONS.has(action) || action.startsWith('TRANSFERIR_')) {
+    for (const field of ['orden_id', 'temp_orden_id', 'orden_origen_id', 'orden_destino_id']) {
+      const val = typeof op[field] === 'string' ? (op[field] as string).trim() : '';
+      if (val) pushUnique(keys, seen, `orden:${val}`);
+    }
+    return keys;
+  }
+
+  // Fallback conservador: si la operación referencia una orden, bloquear únicamente la orden
+  // y jamás `sesion:` para evitar congelar el resto del turno.
+  for (const field of ['orden_id', 'temp_orden_id', 'orden_origen_id', 'orden_destino_id']) {
+    const val = typeof op[field] === 'string' ? (op[field] as string).trim() : '';
+    if (val) pushUnique(keys, seen, `orden:${val}`);
+  }
+
+  return keys;
+}
+
+/**
+ * Alias de compatibilidad: delega a `extractOutboxDependencyKeys`.
+ */
+export function extractOutboxEntityKeys(op: OutboxOperation): string[] {
+  return extractOutboxDependencyKeys(op);
 }
 
 /**
@@ -219,19 +328,28 @@ export function prepareDeterministicOutboxChunk(
 
     const opId = typeof rawOp.op_id === 'string' ? rawOp.op_id : '';
     const remappedFull = remapOutboxOperationPayload(rawOp, idMap);
-    const entityKeys = Array.from(
-      new Set([...extractOutboxEntityKeys(rawOp), ...extractOutboxEntityKeys(remappedFull)])
+    const dependencyKeys = Array.from(
+      new Set([
+        ...extractOutboxDependencyKeys(rawOp),
+        ...extractOutboxDependencyKeys(remappedFull),
+      ])
+    );
+    const blockingKeys = Array.from(
+      new Set([
+        ...extractOutboxBlockingKeys(rawOp),
+        ...extractOutboxBlockingKeys(remappedFull),
+      ])
     );
 
     const retryMeta = opId ? retryMap.get(opId) : undefined;
     const inBackoff = !ignoreBackoff && Boolean(retryMeta && nowMs < retryMeta.nextRetryAt);
-    const matchedParentEntity = entityKeys.find((key) => clientBlockedEntities.has(key));
+    const matchedParentEntity = dependencyKeys.find((key) => clientBlockedEntities.has(key));
     const blockedByEntity = Boolean(matchedParentEntity);
 
     if (inBackoff || blockedByEntity) {
-      // Bloqueo transitivo: registrar todas las entityKeys de la op retenida (padre o hija)
-      // para evitar que operaciones hijas o nietas viajen huérfanas y terminen en cuarentena.
-      for (const key of entityKeys) {
+      // Bloqueo transitivo acotado a `blockingKeys`: evita que una orden rota
+      // envenene `sesion:<id>` y congele órdenes independientes del mismo turno.
+      for (const key of blockingKeys) {
         clientBlockedEntities.add(key);
       }
       if (opId) {

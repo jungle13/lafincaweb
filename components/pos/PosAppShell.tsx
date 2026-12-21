@@ -1715,6 +1715,7 @@ export default function PosAppShell({
                           });
                           if (qRes.success) {
                             failedLanOpRetriesRef.current.delete(opId);
+                            delete syncBlockedDetailsRef.current[opId];
                             if (typeof qRes.quarantinedCount === 'number') {
                               setQuarantinedOpsCount(qRes.quarantinedCount);
                             } else {
@@ -3895,7 +3896,17 @@ export default function PosAppShell({
         getRetryMapSnapshot={() => new Map(failedLanOpRetriesRef.current)}
         getBlockedDetailsSnapshot={() => ({ ...syncBlockedDetailsRef.current })}
         onForceSyncNow={() => void syncBidirectionalWithCloud({ forceNow: true })}
-        onClearRetryMap={() => failedLanOpRetriesRef.current.clear()}
+        onClearRetryMap={() => {
+          failedLanOpRetriesRef.current.clear();
+          syncBlockedDetailsRef.current = {};
+        }}
+        onClearBlockedDetail={(opId) => {
+          if (opId) {
+            delete syncBlockedDetailsRef.current[opId];
+          } else {
+            syncBlockedDetailsRef.current = {};
+          }
+        }}
         onCountsChanged={({ pendingLanCount: pCount, quarantinedOpsCount: qCount }) => {
           if (typeof pCount === 'number') {
             pendingLanCountRef.current = pCount;
@@ -8228,7 +8239,17 @@ export default function PosAppShell({
         getRetryMapSnapshot={() => new Map(failedLanOpRetriesRef.current)}
         getBlockedDetailsSnapshot={() => ({ ...syncBlockedDetailsRef.current })}
         onForceSyncNow={() => void syncBidirectionalWithCloud({ forceNow: true })}
-        onClearRetryMap={() => failedLanOpRetriesRef.current.clear()}
+        onClearRetryMap={() => {
+          failedLanOpRetriesRef.current.clear();
+          syncBlockedDetailsRef.current = {};
+        }}
+        onClearBlockedDetail={(opId) => {
+          if (opId) {
+            delete syncBlockedDetailsRef.current[opId];
+          } else {
+            syncBlockedDetailsRef.current = {};
+          }
+        }}
         onCountsChanged={({ pendingLanCount: pCount, quarantinedOpsCount: qCount }) => {
           if (typeof pCount === 'number') {
             pendingLanCountRef.current = pCount;

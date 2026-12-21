@@ -262,10 +262,13 @@ describe('WP-RES-04: Contratos de route.ts, PosAppShell.tsx y shouldBlockCloudPa
     ).toBe(true);
   });
 
-  it('app/api/pos/route.ts soporta insumo: en extractEntityKeys, remapeo items_detalle y subData?.insumo?.id', () => {
+  it('app/api/pos/route.ts delega insumo: a extractOutboxDependencyKeys/BlockingKeys, remapea items_detalle y captura subData?.insumo?.id', () => {
     const src = readFileSync(join(ROOT, 'app/api/pos/route.ts'), 'utf8');
-    expect(src).toContain('keys.push(`insumo:${val}`)');
-    expect(src).toContain("opAction === 'CREAR_INSUMO_RAPIDO_POS'");
+    const engineSrc = readFileSync(join(ROOT, 'lib/posOutboxSyncEngine.ts'), 'utf8');
+    expect(src).toContain('extractOutboxDependencyKeys');
+    expect(src).toContain('extractOutboxBlockingKeys');
+    expect(engineSrc).toContain('insumo:${val}');
+    expect(engineSrc).toContain('CREAR_INSUMO_RAPIDO_POS');
     expect(src).toContain('resolvedOp.items_detalle = resolvedOp.items_detalle.map');
     expect(src).toContain('if (subData?.insumo?.id)');
   });
