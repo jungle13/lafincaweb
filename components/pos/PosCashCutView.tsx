@@ -356,6 +356,7 @@ export default function PosCashCutView({
   const efectivoEsperado = roundToColombianCash50(Math.max(0, efectivoEsperadoRaw)).rounded;
   const datafonoEsperado = Math.max(0, Math.round(Number(resumenDia.totalDatafono || 0) + Number(abonosDatafonoHoy || 0)));
   const transferenciaEsperada = Math.max(0, Math.round(Number(resumenDia.totalTransferencia || 0) + Number(abonosTransferenciaHoy || 0)));
+  const mediosElectronicosEsperados = datafonoEsperado + transferenciaEsperada;
   const totalAbonosCarteraTurno = Math.max(
     0,
     Math.round(Number(abonosEfectivoHoy || 0) + Number(abonosDatafonoHoy || 0) + Number(abonosTransferenciaHoy || 0))
@@ -591,8 +592,8 @@ export default function PosCashCutView({
   const handleRunCierre = async () => {
     if (!efectivoTouched || !domicilioCutGuard.allowed) return;
     const tipo = modoCorte === 'DIA_Z' ? 'CIERRE_TOTAL_CAJA' : 'CIERRE_PARCIAL_TURNO';
-    const datVal = datafonosContados !== null ? datafonosContados : resumenDia.totalDatafono;
-    const trfVal = transfContadas !== null ? transfContadas : resumenDia.totalTransferencia;
+    const datVal = datafonosContados !== null ? datafonosContados : datafonoEsperado;
+    const trfVal = transfContadas !== null ? transfContadas : transferenciaEsperada;
     const res = await onExecuteCierre(tipo, Number(efectivoContado || 0), obsCierre, datVal, trfVal);
     if (res) setUltimoCierreResumen(res);
   };
@@ -612,7 +613,7 @@ export default function PosCashCutView({
   );
 
   return (
-    <div className="flex-1 p-2.5 sm:p-4 overflow-y-auto bg-zinc-100 space-y-4 safe-area-pb">
+    <div className="flex-1 min-h-0 p-2.5 sm:p-4 overflow-y-auto bg-zinc-100 space-y-4 safe-area-pb">
       {/* Cabecera y Navegación de Vistas */}
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-3 flex-wrap">
@@ -683,45 +684,39 @@ export default function PosCashCutView({
 
       {vistaTab === 'MI_TURNO' ? (
         <>
-          {/* Franja Superior: Totalizado General Vendido en el Turno */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 tabular-nums">
-            <div className="col-span-2 sm:col-span-2 lg:col-span-1 p-3 rounded-lg bg-zinc-900 text-white border border-zinc-900">
+          {/* Franja Superior: 4 KPIs Operativos de Alto Contraste */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 tabular-nums">
+            <div className="p-3.5 rounded-lg bg-zinc-900 text-white border border-zinc-900">
               <div className="text-[11px] uppercase tracking-wider text-zinc-300 font-semibold">
                 Total Vendido Turno
               </div>
-              <div className="text-lg font-extrabold mt-0.5">{formatMoney(totalVendidoTurno)}</div>
-              <div className="text-[10px] text-zinc-400">{resumenDia.cantidadFacturas || 0} facturas</div>
+              <div className="text-xl font-extrabold mt-0.5">{formatMoney(totalVendidoTurno)}</div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">{resumenDia.cantidadFacturas || 0} facturas</div>
             </div>
-            <div className="p-3 rounded-lg bg-white border border-zinc-200">
-              <div className="text-[11px] text-zinc-500">Efectivo Ventas</div>
-              <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(resumenDia.totalEfectivo)}</div>
-            </div>
-            <div className="p-3 rounded-lg bg-white border border-zinc-200">
-              <div className="text-[11px] text-zinc-500">Datáfono</div>
-              <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(resumenDia.totalDatafono)}</div>
-            </div>
-            <div className="p-3 rounded-lg bg-white border border-zinc-200">
-              <div className="text-[11px] text-zinc-500">Transferencias</div>
-              <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(resumenDia.totalTransferencia)}</div>
-            </div>
-            <div className="p-3 rounded-lg bg-white border border-zinc-200">
-              <div className="text-[11px] text-zinc-500">Crédito / Cartera</div>
-              <div className="text-sm font-bold text-zinc-950 mt-0.5">{formatMoney(totalCreditoTurno)}</div>
-            </div>
-            <div className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200">
-              <div className="text-[11px] font-semibold text-emerald-900">
-                Servicio Voluntario / Propinas (0% Imp.)
+            <div className="p-3.5 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">
+                Efectivo Esperado en Cajón
               </div>
-              <div className="text-sm font-extrabold text-emerald-800 mt-0.5">
-                {formatMoney(propinasResumen.total)}
+              <div className="text-xl font-extrabold text-zinc-950 mt-0.5">{formatMoney(efectivoEsperado)}</div>
+              <div className="text-[11px] text-zinc-500 mt-0.5">Base {formatMoney(baseInicial)} · Efec. {formatMoney(resumenDia.totalEfectivo)}</div>
+            </div>
+            <div className="p-3.5 rounded-lg bg-sky-50/70 border border-sky-200">
+              <div className="text-[11px] uppercase tracking-wider text-sky-900 font-semibold">
+                Medios Electrónicos Esperados
               </div>
-              <div className="text-[10px] text-emerald-700 mt-0.5">
-                Efec: {formatMoney(propinasResumen.efectivo)} · Elec: {formatMoney(propinasResumen.electronico)}
+              <div className="text-xl font-extrabold text-sky-950 mt-0.5">{formatMoney(mediosElectronicosEsperados)}</div>
+              <div className="text-[11px] text-sky-800 mt-0.5">
+                Dat: {formatMoney(datafonoEsperado)} · Transf: {formatMoney(transferenciaEsperada)}
               </div>
             </div>
-            <div className="p-3 rounded-lg bg-white border border-zinc-200">
-              <div className="text-[11px] text-zinc-500">Consumos Internos ($0)</div>
-              <div className="text-sm font-bold text-zinc-700 mt-0.5">{formatMoney(totalConsumosValorizados)}</div>
+            <div className="p-3.5 rounded-lg bg-white border border-zinc-200">
+              <div className="text-[11px] uppercase tracking-wider text-zinc-500 font-semibold">
+                Crédito / Recaudo Cartera
+              </div>
+              <div className="text-xl font-extrabold text-zinc-950 mt-0.5">{formatMoney(totalCreditoTurno)}</div>
+              <div className="text-[11px] text-zinc-500 mt-0.5">
+                Abonos recibidos: {formatMoney(totalAbonosCarteraTurno)}
+              </div>
             </div>
           </div>
 
@@ -749,60 +744,42 @@ export default function PosCashCutView({
                   <span>Efectivo Esperado en Cajón</span>
                   <span>{formatMoney(efectivoEsperado)}</span>
                 </div>
-                {(abonosDatafonoHoy > 0 || abonosTransferenciaHoy > 0 || totalAbonosCarteraTurno > 0) && (
-                  <div className="mt-2 p-2.5 rounded-md bg-sky-50 border border-sky-200 space-y-1 text-[11px]">
-                    <div className="font-bold text-sky-900 uppercase tracking-wide text-[10px]">
-                      Arqueo Medios Electrónicos + Recaudo Cartera
-                    </div>
-                    <div className="flex justify-between text-sky-800">
-                      <span>Datáfono Esperado (Ventas + Abonos):</span>
-                      <span className="font-bold">{formatMoney(datafonoEsperado)}</span>
-                    </div>
-                    {abonosDatafonoHoy > 0 && (
-                      <div className="flex justify-between text-sky-700 text-[10px] pl-2">
-                        <span>Incluye Abono Cartera Datáfono:</span>
-                        <span className="font-semibold">+{formatMoney(abonosDatafonoHoy)}</span>
+                <div className="mt-2 p-2.5 rounded-md bg-sky-50 border border-sky-200 space-y-2 text-[11px]">
+                  <div className="font-bold text-sky-900 uppercase tracking-wide text-[10px]">
+                    ARQUEO MEDIOS ELECTRÓNICOS
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="p-2 rounded bg-white border border-sky-200 space-y-1">
+                      <div className="font-bold text-sky-950 text-[11px]">Datáfono</div>
+                      <div className="flex justify-between text-zinc-600">
+                        <span>Ventas</span>
+                        <span className="font-semibold text-zinc-900">{formatMoney(resumenDia.totalDatafono)}</span>
                       </div>
-                    )}
-                    <div className="flex justify-between text-sky-800">
-                      <span>Transferencia Esperada (Ventas + Abonos):</span>
-                      <span className="font-bold">{formatMoney(transferenciaEsperada)}</span>
-                    </div>
-                    {abonosTransferenciaHoy > 0 && (
-                      <div className="flex justify-between text-sky-700 text-[10px] pl-2">
-                        <span>Incluye Abono Cartera Transferencia:</span>
-                        <span className="font-semibold">+{formatMoney(abonosTransferenciaHoy)}</span>
+                      <div className="flex justify-between text-zinc-600">
+                        <span>Abonos</span>
+                        <span className="font-semibold text-zinc-900">{formatMoney(abonosDatafonoHoy)}</span>
                       </div>
-                    )}
-                    <div className="text-[10px] text-sky-700 pt-0.5">
-                      Los abonos no inflan Total Vendido Turno ni Impoconsumo 8%.
+                      <div className="flex justify-between pt-1 border-t border-sky-100 font-bold text-sky-950">
+                        <span>Total Esperado</span>
+                        <span>{formatMoney(datafonoEsperado)}</span>
+                      </div>
+                    </div>
+                    <div className="p-2 rounded bg-white border border-sky-200 space-y-1">
+                      <div className="font-bold text-sky-950 text-[11px]">Transferencia</div>
+                      <div className="flex justify-between text-zinc-600">
+                        <span>Ventas</span>
+                        <span className="font-semibold text-zinc-900">{formatMoney(resumenDia.totalTransferencia)}</span>
+                      </div>
+                      <div className="flex justify-between text-zinc-600">
+                        <span>Abonos</span>
+                        <span className="font-semibold text-zinc-900">{formatMoney(abonosTransferenciaHoy)}</span>
+                      </div>
+                      <div className="flex justify-between pt-1 border-t border-sky-100 font-bold text-sky-950">
+                        <span>Total Esperado</span>
+                        <span>{formatMoney(transferenciaEsperada)}</span>
+                      </div>
                     </div>
                   </div>
-                )}
-                <div className="mt-2 p-2.5 rounded-md bg-zinc-50 border border-zinc-200 space-y-1 text-[11px]">
-                  <div className="font-bold text-zinc-800 uppercase tracking-wide text-[10px]">
-                    Discriminación DIAN · Impoconsumo (8% — Form. 310)
-                  </div>
-                  <div className="flex justify-between text-zinc-600">
-                    <span>Base Gravable Consumo (8%):</span>
-                    <span className="font-semibold text-zinc-900">{formatMoney(fiscalCorte.baseGravable8)}</span>
-                  </div>
-                  <div className="flex justify-between text-zinc-600">
-                    <span>Impoconsumo Recaudado (8%):</span>
-                    <span className="font-bold text-amber-800">{formatMoney(fiscalCorte.impoconsumo8)}</span>
-                  </div>
-                  {fiscalCorte.excluido0 > 0 && (
-                    <div className="flex justify-between text-zinc-600">
-                      <span>Excluidos Art. 512-9 (0%):</span>
-                      <span className="font-semibold text-zinc-900">{formatMoney(fiscalCorte.excluido0)}</span>
-                    </div>
-                  )}
-                  {fiscalCorte.propina0 > 0 && (
-                    <div className="flex justify-between text-zinc-600">
-                      <span>Servicio Voluntario / Propinas (0% Imp.):</span>
-                      <span className="font-semibold text-emerald-700">{formatMoney(fiscalCorte.propina0)}</span>
-                    </div>
-                  )}
                 </div>
                 {efectivoEsperadoRaw < 0 && (
                   <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded">
@@ -919,7 +896,7 @@ export default function PosCashCutView({
                       Vouchers Datáfono ($)
                     </label>
                     <CurrencyInput
-                      value={datafonosContados !== null ? datafonosContados : resumenDia.totalDatafono}
+                      value={datafonosContados !== null ? datafonosContados : datafonoEsperado}
                       onValueChange={(num) => setDatafonosContados(num)}
                       allowEmpty={false}
                       className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md text-xs font-bold text-zinc-900 tabular-nums"
@@ -930,7 +907,7 @@ export default function PosCashCutView({
                       Transferencias ($)
                     </label>
                     <CurrencyInput
-                      value={transfContadas !== null ? transfContadas : resumenDia.totalTransferencia}
+                      value={transfContadas !== null ? transfContadas : transferenciaEsperada}
                       onValueChange={(num) => setTransfContadas(num)}
                       allowEmpty={false}
                       className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md text-xs font-bold text-zinc-900 tabular-nums"
@@ -974,7 +951,7 @@ export default function PosCashCutView({
               )}
             </div>
 
-            {/* COLUMNA 2: Medios de Pago, Departamentos e Impuestos del Turno */}
+            {/* COLUMNA 2: Medios de Pago e Impuestos del Turno */}
             <div className="bg-white rounded-lg border border-zinc-200 p-4 space-y-4">
               <div>
                 <h3 className="text-sm font-bold text-zinc-900 mb-2">2. Totalizado por Medio de Pago (Turno)</h3>
@@ -1006,48 +983,12 @@ export default function PosCashCutView({
                 </div>
               </div>
 
-              <div>
-                <h3 className="text-sm font-bold text-zinc-900 mb-2">
-                  Ventas por Departamento (Turno)
-                </h3>
-                <div className="border border-zinc-200 rounded-md overflow-hidden">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-500 font-semibold">
-                      <tr>
-                        <th className="py-2 px-2.5">Categoría</th>
-                        <th className="py-2 px-2 text-right">Cant.</th>
-                        <th className="py-2 px-2.5 text-right">Total</th>
-                        <th className="py-2 px-2 text-right">%</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-zinc-100 tabular-nums">
-                      {corteDepartamentos.length === 0 ? (
-                        <tr>
-                          <td colSpan={4} className="py-5 text-center text-zinc-400">
-                            Sin ventas facturadas en este turno.
-                          </td>
-                        </tr>
-                      ) : (
-                        corteDepartamentos.map((d) => (
-                          <tr key={d.categoria}>
-                            <td className="py-1.5 px-2.5 font-semibold text-zinc-900">{d.categoria}</td>
-                            <td className="py-1.5 px-2 text-right text-zinc-600">{d.cantidad}</td>
-                            <td className="py-1.5 px-2.5 text-right font-bold text-zinc-900">{formatMoney(d.total)}</td>
-                            <td className="py-1.5 px-2 text-right text-zinc-500">{d.porcentaje}%</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
               <div className="p-3 rounded-md bg-zinc-50 border border-zinc-200 space-y-1.5 text-xs tabular-nums">
                 <div className="font-bold text-zinc-900">
                   Desglose Fiscal DIAN (Impoconsumo 8% · Form. 310)
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-zinc-600">Base Neta Gravable (8%):</span>
+                  <span className="text-zinc-600">Base Gravable (8%):</span>
                   <span className="font-semibold text-zinc-900">{formatMoney(fiscalCorte.baseGravable8)}</span>
                 </div>
                 <div className="flex justify-between">
@@ -1072,55 +1013,57 @@ export default function PosCashCutView({
                 </div>
               </div>
 
-              <div className="p-3 rounded-md bg-emerald-50/70 border border-emerald-200 space-y-2 text-xs tabular-nums">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="font-bold text-emerald-950">
-                    Servicio Voluntario / Propinas (0% Imp.)
+              {propinasResumen.total > 0 && (
+                <div className="p-3 rounded-md bg-emerald-50/70 border border-emerald-200 space-y-2 text-xs tabular-nums">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-bold text-emerald-950">
+                      Servicio Voluntario / Propinas (0% Imp.)
+                    </div>
+                    <div className="font-extrabold text-emerald-800">
+                      {formatMoney(propinasResumen.total)}
+                    </div>
                   </div>
-                  <div className="font-extrabold text-emerald-800">
-                    {formatMoney(propinasResumen.total)}
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="px-2 py-1.5 rounded bg-white border border-emerald-200">
+                      <div className="text-zinc-500">Efectivo (en cajón)</div>
+                      <div className="font-bold text-zinc-900">{formatMoney(propinasResumen.efectivo)}</div>
+                    </div>
+                    <div className="px-2 py-1.5 rounded bg-white border border-emerald-200">
+                      <div className="text-zinc-500">Electrónico (Dat./Transf.)</div>
+                      <div className="font-bold text-zinc-900">{formatMoney(propinasResumen.electronico)}</div>
+                    </div>
                   </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <div className="px-2 py-1.5 rounded bg-white border border-emerald-200">
-                    <div className="text-zinc-500">Efectivo (en cajón)</div>
-                    <div className="font-bold text-zinc-900">{formatMoney(propinasResumen.efectivo)}</div>
-                  </div>
-                  <div className="px-2 py-1.5 rounded bg-white border border-emerald-200">
-                    <div className="text-zinc-500">Electrónico (Dat./Transf.)</div>
-                    <div className="font-bold text-zinc-900">{formatMoney(propinasResumen.electronico)}</div>
-                  </div>
-                </div>
-                <p className="text-[10px] text-emerald-900/80 leading-snug">
-                  La porción en efectivo está incluida físicamente en el efectivo esperado del cajón. No infla ventas_diarias ni genera impoconsumo.
-                </p>
-                {propinasResumen.porMesero.length > 0 && (
-                  <div className="border border-emerald-200 rounded bg-white overflow-hidden">
-                    <table className="w-full text-[11px] text-left">
-                      <thead className="bg-emerald-100/70 text-emerald-950 font-semibold">
-                        <tr>
-                          <th className="py-1 px-2">Mesero</th>
-                          <th className="py-1 px-1.5 text-right">Efec.</th>
-                          <th className="py-1 px-1.5 text-right">Elec.</th>
-                          <th className="py-1 px-2 text-right">Total</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-emerald-100">
-                        {propinasResumen.porMesero.map((row) => (
-                          <tr key={row.mesero}>
-                            <td className="py-1 px-2 font-semibold text-zinc-900 truncate max-w-[110px]">
-                              {row.mesero}
-                            </td>
-                            <td className="py-1 px-1.5 text-right text-zinc-600">{formatMoney(row.efectivo)}</td>
-                            <td className="py-1 px-1.5 text-right text-zinc-600">{formatMoney(row.electronico)}</td>
-                            <td className="py-1 px-2 text-right font-bold text-emerald-800">{formatMoney(row.total)}</td>
+                  <p className="text-[10px] text-emerald-900/80 leading-snug">
+                    La porción en efectivo está incluida físicamente en el efectivo esperado del cajón. No infla ventas_diarias ni genera impoconsumo.
+                  </p>
+                  {propinasResumen.porMesero.length > 0 && (
+                    <div className="border border-emerald-200 rounded bg-white overflow-hidden">
+                      <table className="w-full text-[11px] text-left">
+                        <thead className="bg-emerald-100/70 text-emerald-950 font-semibold">
+                          <tr>
+                            <th className="py-1 px-2">Mesero</th>
+                            <th className="py-1 px-1.5 text-right">Efec.</th>
+                            <th className="py-1 px-1.5 text-right">Elec.</th>
+                            <th className="py-1 px-2 text-right">Total</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
+                        </thead>
+                        <tbody className="divide-y divide-emerald-100">
+                          {propinasResumen.porMesero.map((row) => (
+                            <tr key={row.mesero}>
+                              <td className="py-1 px-2 font-semibold text-zinc-900 truncate max-w-[110px]">
+                                {row.mesero}
+                              </td>
+                              <td className="py-1 px-1.5 text-right text-zinc-600">{formatMoney(row.efectivo)}</td>
+                              <td className="py-1 px-1.5 text-right text-zinc-600">{formatMoney(row.electronico)}</td>
+                              <td className="py-1 px-2 text-right font-bold text-emerald-800">{formatMoney(row.total)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {consumosInternosHoy.length > 0 && (
                 <div className="space-y-1.5">
@@ -1138,6 +1081,14 @@ export default function PosCashCutView({
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {(propinasResumen.total === 0 || consumosInternosHoy.length === 0) && (
+                <div className="px-2.5 py-1.5 rounded bg-zinc-50 border border-zinc-200 text-[11px] text-zinc-500 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  {propinasResumen.total === 0 && <span>Propinas: {formatMoney(0)}</span>}
+                  {propinasResumen.total === 0 && consumosInternosHoy.length === 0 && <span>·</span>}
+                  {consumosInternosHoy.length === 0 && <span>Consumos Internos: {formatMoney(0)}</span>}
                 </div>
               )}
             </div>
