@@ -26,6 +26,8 @@ import {
 import ElianaModalScope from '@/components/ui/ElianaModalScope';
 import { posFetch } from '@/lib/posApiClient';
 import { clearTerminalBinding, getOrCreateDeviceId, loadTerminalBindingSync } from '@/lib/terminalIdentity';
+import { loadOfflinePeripheralsCache } from '@/lib/posPeripheralManager';
+import { formatPrinterDisplayLabel } from '@/lib/posPrinterDeduplicator';
 import AdminDispositivosCocinaTab from '@/components/admin-pos/AdminDispositivosCocinaTab';
 
 interface PosTerminalSettingsModalProps {
@@ -82,7 +84,43 @@ export default function PosTerminalSettingsModal({
   const [localDbInfo, setLocalDbInfo] = useState<LocalDbStatusInfo | null>(null);
   const [backupStatusMsg, setBackupStatusMsg] = useState<string>('');
   const [exportingBackup, setExportingBackup] = useState(false);
+  const [printerSummary, setPrinterSummary] = useState<{
+    comandasLabel: string;
+    precuentasLabel: string;
+  }>({
+    comandasLabel: 'Sin asignar (automática)',
+    precuentasLabel: 'Sin asignar (automática)',
+  });
   const currentBinding = loadTerminalBindingSync();
+
+  useEffect(() => {
+    const refreshSummary = () => {
+      const cached = loadOfflinePeripheralsCache();
+      const cajaId = currentBinding?.cajaId || null;
+      const caja =
+        (cajaId ? cached.cajas.find((c) => c.id === cajaId) : null) ||
+        cached.cajas.find((c) => c.es_principal) ||
+        null;
+      const comDev = caja?.impresora_comandas_id
+        ? cached.dispositivos.find((d) => d.id === caja.impresora_comandas_id)
+        : null;
+      const recDev = caja?.impresora_recibos_id
+        ? cached.dispositivos.find((d) => d.id === caja.impresora_recibos_id)
+        : null;
+      setPrinterSummary({
+        comandasLabel: comDev
+          ? formatPrinterDisplayLabel(comDev, cached.cajas, cajaId)
+          : 'Sin asignar (automática)',
+        precuentasLabel: recDev
+          ? formatPrinterDisplayLabel(recDev, cached.cajas, cajaId)
+          : 'Sin asignar (automática)',
+      });
+    };
+    refreshSummary();
+    if (typeof window === 'undefined') return;
+    window.addEventListener('eliana-peripherals-updated', refreshSummary);
+    return () => window.removeEventListener('eliana-peripherals-updated', refreshSummary);
+  }, [currentBinding?.cajaId, tab]);
 
   useEffect(() => {
     getLocalLanIp().then((ip) => setLocalIpDetected(ip));
@@ -284,7 +322,7 @@ export default function PosTerminalSettingsModal({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5 text-xs">
+        <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 space-y-5 text-xs">
           <div className="max-w-7xl mx-auto space-y-5">
           {tab === 'NEGOCIO' && (
             <>
@@ -649,6 +687,30 @@ export default function PosTerminalSettingsModal({
 
               {lanTestStatus && <div className="text-xs font-semibold text-blue-700">{lanTestStatus}</div>}
 
+              {/* Resumen de solo lectura de impresoras asignadas + enlace directo a Impresoras */}
+              <div className="p-3.5 border border-zinc-200 bg-zinc-50 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1 text-xs">
+                  <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                    Impresoras asignadas actualmente (solo lectura)
+                  </div>
+                  <div className="text-zinc-800">
+                    <span className="font-semibold">Comandas:</span>{' '}
+                    <span>{printerSummary.comandasLabel}</span>
+                  </div>
+                  <div className="text-zinc-800">
+                    <span className="font-semibold">Precuentas y Recibos:</span>{' '}
+                    <span>{printerSummary.precuentasLabel}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTab('HARDWARE')}
+                  className="px-3.5 py-2 border border-zinc-900 bg-white hover:bg-zinc-100 text-zinc-900 font-semibold text-xs cursor-pointer shrink-0"
+                >
+                  Ir a Impresoras
+                </button>
+              </div>
+
               <div className="pt-2 border-t border-zinc-200 flex items-center justify-between">
                 <span className="text-[11px] text-zinc-500">
                   ¿Necesitas cambiar este computador a otro rol o caja?
@@ -692,7 +754,7 @@ export default function PosTerminalSettingsModal({
                   onClick={() => setShowAdvancedHw((v) => !v)}
                   className="w-full px-4 py-2.5 text-left text-xs font-medium text-zinc-700 flex items-center justify-between cursor-pointer"
                 >
-                  <span>Ajustes técnicos avanzados (Gramera serial / IP manual de respaldo)</span>
+                  <span>Ajustes técnicos avanzados (Gramera serial / Pulso de cajón)</span>
                   <span>{showAdvancedHw ? 'Ocultar' : 'Mostrar'}</span>
                 </button>
 
@@ -737,17 +799,7 @@ export default function PosTerminalSettingsModal({
                       </select>
                     </div>
                     <div>
-                      <label className="font-semibold text-zinc-700 block mb-1">Cola USB o IP Respaldo</label>
-                      <input
-                        type="text"
-                        value={draft.ipImpresora}
-                        onChange={(e) => setDraft({ ...draft, ipImpresora: e.target.value })}
-                        placeholder="usb:default"
-                        className="w-full px-2.5 py-1.5 border border-zinc-300 font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="font-semibold text-zinc-700 block mb-1">Ancho de Papel</label>
+                      <label className="font-semibold text-zinc-700 block mb-1">Ancho de Papel por Defecto</label>
                       <select
                         value={draft.anchoTicketMm}
                         onChange={(e) => setDraft({ ...draft, anchoTicketMm: Number(e.target.value) as 80 | 58 })}

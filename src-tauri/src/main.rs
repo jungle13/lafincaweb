@@ -8636,11 +8636,41 @@ impl LanStore {
             .cloned()
             .unwrap_or_else(|| serde_json::json!([]));
         let ver = root.get("lanVersion").and_then(|v| v.as_u64()).unwrap_or(0);
+
+        let windows_printers: Vec<winspool_native::WindowsPrinterDetail> = if cfg!(test) {
+            Vec::new()
+        } else {
+            winspool_native::list_windows_printers_detailed_native()
+        };
+
+        let host_caja_id = cajas
+            .as_array()
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|c| {
+                        c.get("tipo_terminal").and_then(|v| v.as_str()) == Some("CAJA_PRINCIPAL")
+                            || c.get("es_principal").and_then(|v| v.as_bool()) == Some(true)
+                    })
+                    .and_then(|c| c.get("id").and_then(|v| v.as_str()))
+            })
+            .or_else(|| root.get("hostCajaId").and_then(|v| v.as_str()))
+            .map(|s| s.to_string());
+
+        let detected_ip = get_local_ip();
+        let host_ip_lan = if !detected_ip.trim().is_empty() && detected_ip != "0.0.0.0" {
+            Some(detected_ip)
+        } else {
+            None
+        };
+
         serde_json::json!({
             "success": true,
             "cajasCatalogo": cajas,
             "dispositivos": dispositivos,
             "pendingPeripheralSync": pending,
+            "windowsPrinters": windows_printers,
+            "hostCajaId": host_caja_id,
+            "hostIpLan": host_ip_lan,
             "state_version": ver
         })
     }
@@ -14635,6 +14665,8 @@ mod tests {
                 {
                     "id": "caja-1",
                     "nombre": "CAJA PRINCIPAL",
+                    "es_principal": true,
+                    "tipo_terminal": "CAJA_PRINCIPAL",
                     "impresora_recibos_id": "dev-cloud-9",
                     "impresora_comandas_id": null
                 }
@@ -14656,6 +14688,10 @@ mod tests {
             snap_after_ack["cajasCatalogo"][0]["impresora_recibos_id"],
             "dev-cloud-9"
         );
+        // WP-PRT-03: GET /lan/peripherals expone windowsPrinters, hostCajaId y hostIpLan
+        assert!(snap_after_ack["windowsPrinters"].is_array());
+        assert_eq!(snap_after_ack["hostCajaId"], "caja-1");
+        assert!(snap_after_ack.get("hostIpLan").is_some());
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

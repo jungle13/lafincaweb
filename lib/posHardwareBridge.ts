@@ -1657,6 +1657,9 @@ export interface LanPeripheralsResponse {
   cajasCatalogo: unknown[];
   dispositivos: unknown[];
   pendingPeripheralSync: Array<LanPeripheralsPayload & { mutation_id?: string }>;
+  windowsPrinters: WindowsPrinterDetailInfo[];
+  hostCajaId: string | null;
+  hostIpLan: string | null;
   state_version: number;
   error?: string;
 }
@@ -1681,6 +1684,11 @@ export async function lanGetPeripherals(
       pendingPeripheralSync: Array.isArray(data.pendingPeripheralSync)
         ? data.pendingPeripheralSync
         : [],
+      windowsPrinters: Array.isArray(data.windowsPrinters)
+        ? (data.windowsPrinters as WindowsPrinterDetailInfo[])
+        : [],
+      hostCajaId: typeof data.hostCajaId === 'string' && data.hostCajaId.trim() ? data.hostCajaId : null,
+      hostIpLan: typeof data.hostIpLan === 'string' && data.hostIpLan.trim() ? data.hostIpLan : null,
       state_version: Number(data.state_version || 0),
     };
   } catch {
@@ -1713,6 +1721,11 @@ export async function lanSavePeripherals(
       pendingPeripheralSync: Array.isArray(data.pendingPeripheralSync)
         ? data.pendingPeripheralSync
         : [],
+      windowsPrinters: Array.isArray(data.windowsPrinters)
+        ? (data.windowsPrinters as WindowsPrinterDetailInfo[])
+        : [],
+      hostCajaId: typeof data.hostCajaId === 'string' && data.hostCajaId.trim() ? data.hostCajaId : null,
+      hostIpLan: typeof data.hostIpLan === 'string' && data.hostIpLan.trim() ? data.hostIpLan : null,
       state_version: Number(data.state_version || 0),
     };
   } catch {
