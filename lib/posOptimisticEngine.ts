@@ -911,3 +911,94 @@ export function shouldPreserveLocalOrdersOverStaleSnapshot(params: {
 }): boolean {
   return params.offlineQueueLength > 0 && params.localOrdersCount > 0;
 }
+
+export const POS_SNAPSHOT_PRESERVED_ARRAY_KEYS = [
+  'productos',
+  'clientes',
+  'operarios',
+  'categorias',
+  'zonas',
+  'creditosClientes',
+  'insumos',
+  'subcategoriasPos',
+  'categoriasContables',
+  'conceptosGastoRecientes',
+  'categoriasGastoRecientes',
+] as const;
+
+/**
+ * Fusiona un snapshot entrante (p. ej. `scope=live`) sobre `eliana_pos_snapshot_v1`
+ * preservando intactos los catálogos maestros cuando el payload nuevo no los incluye.
+ */
+export function mergePosSnapshotPreservingCatalogs(
+  prevSnap: Record<string, unknown> | null | undefined,
+  incomingData: Record<string, unknown>
+): Record<string, unknown> {
+  const base = prevSnap && typeof prevSnap === 'object' ? prevSnap : {};
+  const merged: Record<string, unknown> = {
+    ...base,
+    ...incomingData,
+  };
+
+  for (const key of POS_SNAPSHOT_PRESERVED_ARRAY_KEYS) {
+    if (!Array.isArray(incomingData[key]) && Array.isArray(base[key])) {
+      merged[key] = base[key];
+    }
+  }
+
+  const incomingEmpresa = incomingData.empresaConfig;
+  const prevEmpresa = base.empresaConfig;
+  if (
+    (!incomingEmpresa || typeof incomingEmpresa !== 'object' || Array.isArray(incomingEmpresa)) &&
+    prevEmpresa &&
+    typeof prevEmpresa === 'object' &&
+    !Array.isArray(prevEmpresa)
+  ) {
+    merged.empresaConfig = prevEmpresa;
+  }
+
+  return merged;
+}
+
+/**
+ * Guardia anti-race para `applyPosPayload` / `fetchPosState`:
+ * - Si llegó una respuesta con `fetchSeq < latestAppliedSeq`, se descarta completa (`skipAll`).
+ * - Si un `GET scope=live` se inició antes de `lastMutationAtMs`, omite los campos financieros
+ *   de turno/caja para no pisar mutaciones recientes (p. ej. salida `F8` o apertura de turno)
+ *   y recomienda disparar un refresh limpio post-mutación.
+ */
+export function shouldSkipStaleCashPayload(params: {
+  scope: 'live' | 'full' | 'lan';
+  fetchSeq: number;
+  latestAppliedSeq: number;
+  fetchStartedAtMs: number;
+  lastMutationAtMs: number;
+}): {
+  skipAll: boolean;
+  skipCashFields: boolean;
+  scheduleFollowUpRefresh: boolean;
+} {
+  if (params.fetchSeq > 0 && params.fetchSeq < params.latestAppliedSeq) {
+    return {
+      skipAll: true,
+      skipCashFields: true,
+      scheduleFollowUpRefresh: false,
+    };
+  }
+  if (
+    params.scope === 'live' &&
+    params.lastMutationAtMs > 0 &&
+    params.fetchStartedAtMs < params.lastMutationAtMs
+  ) {
+    return {
+      skipAll: false,
+      skipCashFields: true,
+      scheduleFollowUpRefresh: true,
+    };
+  }
+  return {
+    skipAll: false,
+    skipCashFields: false,
+    scheduleFollowUpRefresh: false,
+  };
+}

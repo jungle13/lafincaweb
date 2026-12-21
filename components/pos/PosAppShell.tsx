@@ -88,6 +88,7 @@ import {
 } from '@/lib/posPeripheralManager';
 import {
   applyOptimisticManualTableState,
+  mergePosSnapshotPreservingCatalogs,
   reconcileServerOrdersWithTombstonesAndInFlight,
   sanitizeOrderGeneralNote,
   updateOptimisticItemQtyOrPrice,
@@ -95,6 +96,7 @@ import {
   shouldBlockCloudPayloadForPendingOutbox,
   shouldPreserveLocalOrdersOverStaleSnapshot,
   shouldReconcileLanStateAfterMutation,
+  shouldSkipStaleCashPayload,
   updateOptimisticOrderNote,
   type DeletedItemTombstone,
 } from '@/lib/posOptimisticEngine';
@@ -107,7 +109,13 @@ import {
 import {
   authenticateOffline,
   clearDesktopAuthSession,
+  getPosCloudCircuitState,
+  isRetriableCloudOutageError,
+  parseJsonSafe,
+  PosCloudUnavailableError,
   posFetch,
+  recordPosCloudFailure,
+  recordPosCloudSuccess,
   requiresSupervisorPinOffline,
   verifySupervisorPinOffline,
 } from '@/lib/posApiClient';
@@ -387,6 +395,9 @@ export default function PosAppShell({
   const inFlightOrderIdsRef = useRef<Set<string>>(new Set());
   const deletedItemTombstonesRef = useRef<Map<string, DeletedItemTombstone>>(new Map());
   const lastOrderMutationAtRef = useRef<number>(0);
+  const lastMutationAtRef = useRef<number>(0);
+  const fetchSeqRef = useRef<number>(0);
+  const latestAppliedFetchSeqRef = useRef<number>(0);
   const syncBidirectionalInFlightRef = useRef(false);
   const syncBidirectionalFnRef = useRef<(() => Promise<void>) | null>(null);
   const offlineQueueRef = useRef<OfflineOp[]>([]);
@@ -679,12 +690,44 @@ export default function PosAppShell({
     }
   }, []);
 
+  const persistSnapshotPreservingCatalogs = useCallback((incomingData: Record<string, unknown>) => {
+    try {
+      const rawPrev = localStorage.getItem('eliana_pos_snapshot_v1');
+      const prevSnap = rawPrev ? (JSON.parse(rawPrev) as Record<string, unknown>) : null;
+      const merged = mergePosSnapshotPreservingCatalogs(prevSnap, incomingData);
+      localStorage.setItem('eliana_pos_snapshot_v1', JSON.stringify(merged));
+    } catch {
+      // ignore quota or parse error
+    }
+  }, []);
+
   const applyPosPayload = useCallback(
     (
       data: Record<string, unknown>,
       fetchStartedAtMs = Date.now(),
-      opts?: { persistSnapshot?: boolean }
+      opts?: { persistSnapshot?: boolean; scope?: 'live' | 'full' | 'lan'; fetchSeq?: number }
     ) => {
+      const effectiveScope = opts?.scope ?? (Array.isArray(data.productos) ? 'full' : 'live');
+      const incomingSeq = typeof opts?.fetchSeq === 'number' ? opts.fetchSeq : 0;
+      const staleness = shouldSkipStaleCashPayload({
+        scope: effectiveScope,
+        fetchSeq: incomingSeq,
+        latestAppliedSeq: latestAppliedFetchSeqRef.current,
+        fetchStartedAtMs,
+        lastMutationAtMs: lastMutationAtRef.current,
+      });
+      if (staleness.skipAll) {
+        return;
+      }
+      if (incomingSeq > latestAppliedFetchSeqRef.current) {
+        latestAppliedFetchSeqRef.current = incomingSeq;
+      }
+      if (staleness.scheduleFollowUpRefresh) {
+        setTimeout(() => {
+          void fetchPosStateRef.current?.('live');
+        }, 120);
+      }
+
       if (typeof data.lanVersion === 'number' && data.lanVersion > 0) {
         lanVersionRef.current = data.lanVersion;
       }
@@ -707,12 +750,8 @@ export default function PosAppShell({
         latestOrdenesRef.current = reconciled;
         setOrdenes(reconciled);
         if (opts?.persistSnapshot) {
-          try {
-            const snap = buildSnapshotPayloadWithReconciledOrders(data, reconciled);
-            localStorage.setItem('eliana_pos_snapshot_v1', JSON.stringify(snap));
-          } catch {
-            // ignore quota error
-          }
+          const snap = buildSnapshotPayloadWithReconciledOrders(data, reconciled);
+          persistSnapshotPreservingCatalogs(snap);
         }
       }
     const incomingCatalogVer =
@@ -738,29 +777,31 @@ export default function PosAppShell({
     } else if (incomingCatalogVer && !lastCatalogVersionRef.current) {
       lastCatalogVersionRef.current = incomingCatalogVer;
     }
-    setSesionActiva((data.sesionActiva as SesionCaja) || null);
-    if (Array.isArray(data.sesionesHoy)) setSesionesHoy(data.sesionesHoy as SesionCajaResumenHoy[]);
-    else if (Array.isArray(data.sesiones)) setSesionesHoy(data.sesiones as SesionCajaResumenHoy[]);
-    if (data.resumenTurnoCaja && typeof data.resumenTurnoCaja === 'object') {
-      setResumenTurnoCaja(data.resumenTurnoCaja as ResumenTurnoCaja);
+    if (!staleness.skipCashFields) {
+      setSesionActiva((data.sesionActiva as SesionCaja) || null);
+      if (Array.isArray(data.sesionesHoy)) setSesionesHoy(data.sesionesHoy as SesionCajaResumenHoy[]);
+      else if (Array.isArray(data.sesiones)) setSesionesHoy(data.sesiones as SesionCajaResumenHoy[]);
+      if (data.resumenTurnoCaja && typeof data.resumenTurnoCaja === 'object') {
+        setResumenTurnoCaja(data.resumenTurnoCaja as ResumenTurnoCaja);
+      }
+      if (data.consolidadoDia && typeof data.consolidadoDia === 'object') {
+        setConsolidadoDia(data.consolidadoDia as ConsolidadoDiaPos);
+      }
+      setSalidasDiaCaja(Number(data.salidasDiaCaja || 0));
+      if (Array.isArray(data.abonosCreditoHoy)) {
+        setAbonosCreditoHoy(data.abonosCreditoHoy as Array<Record<string, unknown>>);
+      }
+      setAbonosEfectivoHoy(Number(data.abonosEfectivoHoy || 0));
+      setAbonosDatafonoHoy(Number(data.abonosDatafonoHoy || 0));
+      setAbonosTransferenciaHoy(Number(data.abonosTransferenciaHoy || 0));
+      setEntradasEfectivoHoy(Number(data.entradasEfectivoHoy || 0));
+      setDevolucionesEfectivoHoy(Number(data.devolucionesEfectivoHoy || 0));
+      setFlujoEfectivoDetallado((data.flujoEfectivoDetallado as FlujoEfectivoRow[]) || []);
     }
-    if (data.consolidadoDia && typeof data.consolidadoDia === 'object') {
-      setConsolidadoDia(data.consolidadoDia as ConsolidadoDiaPos);
-    }
-    setSalidasDiaCaja(Number(data.salidasDiaCaja || 0));
-    if (Array.isArray(data.abonosCreditoHoy)) {
-      setAbonosCreditoHoy(data.abonosCreditoHoy as Array<Record<string, unknown>>);
-    }
-    setAbonosEfectivoHoy(Number(data.abonosEfectivoHoy || 0));
-    setAbonosDatafonoHoy(Number(data.abonosDatafonoHoy || 0));
-    setAbonosTransferenciaHoy(Number(data.abonosTransferenciaHoy || 0));
-    setEntradasEfectivoHoy(Number(data.entradasEfectivoHoy || 0));
-    setDevolucionesEfectivoHoy(Number(data.devolucionesEfectivoHoy || 0));
     setEventosTurno((data.eventosTurno as EventoTurno[]) || []);
     if (Array.isArray(data.creditosClientes)) setCreditosClientes(data.creditosClientes as ClienteCreditoResumen[]);
     setDevolucionesDia((data.devolucionesDia as DevolucionDia[]) || []);
     setCorteDepartamentos((data.corteDepartamentos as CorteDepartamento[]) || []);
-    setFlujoEfectivoDetallado((data.flujoEfectivoDetallado as FlujoEfectivoRow[]) || []);
     setConsumosInternosHoy((data.consumosInternosHoy as PosOrden[]) || []);
     setGananciaEstimadaHoy(Number(data.gananciaEstimadaHoy || 0));
     if (Array.isArray(data.movimientosInventario)) setMovimientosInventario(data.movimientosInventario as InventarioMovimiento[]);
@@ -794,15 +835,16 @@ export default function PosAppShell({
       prevCrmPendientesRef.current = pend;
     }
     setJornadaCerradaTotal(Boolean(data.jornadaCerradaTotal));
-  }, [syncCatalogoAndBoundCaja]);
+  }, [syncCatalogoAndBoundCaja, persistSnapshotPreservingCatalogs]);
 
   const fetchPosState = useCallback(async (scope: 'live' | 'full' = 'live') => {
     if (isLanHostedWeb) {
       const fetchStartedAtMs = Date.now();
+      const myFetchSeq = ++fetchSeqRef.current;
       try {
         const lanData = await lanGetState(posConfig.ipCajaPrincipal, cajaNombre);
         if (lanData) {
-          applyPosPayload(lanData, fetchStartedAtMs);
+          applyPosPayload(lanData, fetchStartedAtMs, { scope: 'lan', fetchSeq: myFetchSeq });
           setIsOnline(false);
           setLanConnected(true);
         }
@@ -817,6 +859,7 @@ export default function PosAppShell({
     }
     fetchPosInFlightRef.current = true;
 
+    const myFetchSeq = ++fetchSeqRef.current;
     const fetchStartedAtMs = Date.now();
     const fechaHoy = getColombiaDateStr();
     try {
@@ -825,13 +868,24 @@ export default function PosAppShell({
           deviceId ? `&device_id=${encodeURIComponent(deviceId)}` : ''
         }${posConfig.rolTerminal === 'PRINCIPAL' ? '&claim_print=1' : ''}`,
         {
-          timeoutMs: 8000,
+          timeoutMs: scope === 'full' ? 5000 : 4000,
         }
       );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      const parsed = await parseJsonSafe<Record<string, unknown>>(res);
+      if (!res.ok || !parsed.ok) {
+        const statusErr = new Error(
+          parsed.ok
+            ? String(parsed.data?.error || `HTTP ${res.status}`)
+            : `HTTP ${res.status}: ${parsed.error.message}`
+        ) as Error & { status?: number; body?: unknown };
+        statusErr.status = res.status;
+        statusErr.body = parsed.ok ? parsed.data : parsed.rawText;
+        throw statusErr;
+      }
+      const data = parsed.data;
       if (data.success) {
         cloudFailureStreakRef.current = 0;
+        recordPosCloudSuccess();
         if (posConfig.rolTerminal === 'PRINCIPAL') {
           const ops = await lanGetPendingOps(effectiveLanHost);
           pendingLanCountRef.current = ops.length;
@@ -848,13 +902,17 @@ export default function PosAppShell({
             }
             const lanPendingView = await lanGetState(effectiveLanHost, cajaNombre);
             if (lanPendingView) {
-              applyPosPayload(lanPendingView, fetchStartedAtMs, { persistSnapshot: true });
+              applyPosPayload(lanPendingView, fetchStartedAtMs, {
+                persistSnapshot: true,
+                scope: 'lan',
+                fetchSeq: myFetchSeq,
+              });
               setLanConnected(true);
             }
             return;
           }
         }
-        applyPosPayload(data, fetchStartedAtMs);
+        applyPosPayload(data, fetchStartedAtMs, { scope, fetchSeq: myFetchSeq });
         setIsOnline(true);
         setLanConnected(false);
         const shouldMirrorToLocalLan =
@@ -894,17 +952,24 @@ export default function PosAppShell({
           }
         }
         setTimeout(() => {
-          try {
-            localStorage.setItem('eliana_pos_snapshot_v1', JSON.stringify(data));
-          } catch {
-            // ignore quota error
-          }
+          persistSnapshotPreservingCatalogs(data);
         }, 0);
         return;
       }
-    } catch {
+    } catch (err: unknown) {
       cloudFailureStreakRef.current += 1;
-      if (cloudFailureStreakRef.current < 2 && navigator.onLine) {
+      const errWithMeta = err as { status?: number; body?: unknown; message?: string } | null;
+      const isOutage =
+        err instanceof PosCloudUnavailableError ||
+        isRetriableCloudOutageError(err, errWithMeta?.status, errWithMeta?.body);
+      if (isOutage) {
+        recordPosCloudFailure(errWithMeta?.message || 'polling_outage', { kind: 'polling' });
+      }
+      if (
+        cloudFailureStreakRef.current < 2 &&
+        navigator.onLine &&
+        !getPosCloudCircuitState().isOpen
+      ) {
         return;
       }
       setIsOnline(false);
@@ -929,7 +994,11 @@ export default function PosAppShell({
         }
       }
       if (lanData) {
-        applyPosPayload(lanData, fetchStartedAtMs, { persistSnapshot: true });
+        applyPosPayload(lanData, fetchStartedAtMs, {
+          persistSnapshot: true,
+          scope: 'lan',
+          fetchSeq: myFetchSeq,
+        });
         setLanConnected(true);
         const ops = await lanGetPendingOps(effectiveLanHost);
         pendingLanCountRef.current = ops.length;
@@ -947,7 +1016,7 @@ export default function PosAppShell({
             const safeSnap = preserveLocalOrders
               ? { ...parsedSnap, ordenes: undefined }
               : parsedSnap;
-            applyPosPayload(safeSnap, fetchStartedAtMs);
+            applyPosPayload(safeSnap, fetchStartedAtMs, { scope: 'lan', fetchSeq: myFetchSeq });
             restoredLocal = true;
           }
         } catch {
@@ -961,7 +1030,7 @@ export default function PosAppShell({
       fetchPosInFlightRef.current = false;
       setLoading(false);
     }
-  }, [isLanHostedWeb, cajaNombre, posConfig.rolTerminal, effectiveLanHost, applyPosPayload, notify]);
+  }, [isLanHostedWeb, cajaNombre, deviceId, ipLocal, posConfig, effectiveLanHost, applyPosPayload, persistSnapshotPreservingCatalogs, notify]);
 
   fetchPosStateRef.current = fetchPosState;
 
@@ -1042,23 +1111,54 @@ export default function PosAppShell({
     };
   }, [fetchPosState]);
 
+  // Espejo caliente periódico: refrescar scope=full cada 15 min mientras esté Online
+  useEffect(() => {
+    if (isLanHostedWeb || !isOnline || lanConnected) return;
+    const warmTimer = setInterval(() => {
+      if (navigator.onLine && !getPosCloudCircuitState().isOpen) {
+        void fetchPosState('full');
+      }
+    }, 15 * 60 * 1000);
+    return () => clearInterval(warmTimer);
+  }, [isOnline, lanConnected, isLanHostedWeb, fetchPosState]);
+
+  const pushHotCatalogMirrorToLan = useCallback(
+    (patch: Record<string, unknown>) => {
+      const shouldMirror =
+        posConfig.rolTerminal === 'PRINCIPAL' ||
+        (isTauriDesktop() && effectiveLanHost === '127.0.0.1:4545');
+      if (!shouldMirror) return;
+      persistSnapshotPreservingCatalogs(patch);
+      void lanSyncSnapshot(effectiveLanHost, patch);
+    },
+    [posConfig.rolTerminal, effectiveLanHost, persistSnapshotPreservingCatalogs]
+  );
+
   const executePosAction = useCallback(
-    async (action: string, payload: Record<string, unknown>) => {
+    async (action: string, payload: Record<string, unknown>): Promise<Record<string, any>> => {
       const permCheck = isComanderoActionAllowed(action, isComanderoMode);
       if (!permCheck.allowed) {
         throw new Error(permCheck.reason || 'Acción no permitida en terminal Comandero.');
       }
 
-      // Mutex síncrono anti-doble-clic para operaciones críticas
+      // Mutex síncrono anti-doble-clic para todas las mutaciones financieras y maestras
       const mutexActions = new Set([
         'FACTURAR_ORDEN',
         'ENVIAR_COMANDA',
         'DEVOLVER_ITEM_FACTURADO',
         'DEVOLVER_TICKET_COMPLETO',
         'ABRIR_TURNO_CAJA',
+        'MOVIMIENTO_EFECTIVO_CAJA',
+        'REGISTRAR_ABONO_CREDITO',
+        'REGISTRAR_PAGO_PARCIAL',
+        'ELIMINAR_PAGO_PARCIAL',
+        'CIERRE_PARCIAL_TURNO',
+        'CIERRE_TOTAL_CAJA',
+        'CREAR_CLIENTE_POS',
+        'CREAR_INSUMO_RAPIDO_POS',
       ]);
       const mutexKey = mutexActions.has(action)
-        ? `${action}:${String(payload.orden_id || payload.item_id || 'global')}`
+        ? `${action}:${String(payload.orden_id || payload.item_id || payload.id || 'global')}`
         : null;
       if (mutexKey) {
         if (inFlightActionKeysRef.current.has(mutexKey)) {
@@ -1067,6 +1167,7 @@ export default function PosAppShell({
         inFlightActionKeysRef.current.add(mutexKey);
       }
 
+      lastMutationAtRef.current = Date.now();
       try {
         const needsIdemp =
           action === 'REGISTRAR_PAGO_PARCIAL' ||
@@ -1176,39 +1277,68 @@ export default function PosAppShell({
           fullPayload.supervisor_pin = pin.trim();
         };
 
-        if (!navigator.onLine || !isOnline || lanConnected || isLanHostedWeb) {
+        if (
+          !navigator.onLine ||
+          !isOnline ||
+          lanConnected ||
+          isLanHostedWeb ||
+          getPosCloudCircuitState().isOpen
+        ) {
           await ensureSupervisorPinOffline();
           return await runLanFallback();
         }
 
+        const isCloseAction =
+          action === 'CIERRE_PARCIAL_TURNO' || action === 'CIERRE_TOTAL_CAJA';
         const sendReq = async (bodyObj: Record<string, unknown>) => {
           const res = await posFetch('/api/pos', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(bodyObj),
-            timeoutMs: 7500,
+            timeoutMs: isCloseAction ? 5000 : 3500,
           });
-          return res.json();
+          const parsed = await parseJsonSafe<Record<string, unknown>>(res);
+          if (!parsed.ok) {
+            const parseErr = parsed.error as Error & { status?: number; body?: unknown };
+            parseErr.status = res.status;
+            parseErr.body = parsed.rawText;
+            throw parseErr;
+          }
+          if (!res.ok) {
+            if (isRetriableCloudOutageError(null, res.status, parsed.data)) {
+              const outageErr = new Error(
+                String(parsed.data?.error || `HTTP ${res.status}`)
+              ) as Error & { status?: number; body?: unknown };
+              outageErr.status = res.status;
+              outageErr.body = parsed.data;
+              throw outageErr;
+            }
+          }
+          return { status: res.status, data: parsed.data };
         };
 
         try {
-          let data = await sendReq(fullPayload);
+          let reqRes = await sendReq(fullPayload);
           cloudFailureStreakRef.current = 0;
-          if (!data.success && data.code === 'SUPERVISOR_PIN_REQUIRED') {
+          recordPosCloudSuccess();
+          if (!reqRes.data.success && reqRes.data.code === 'SUPERVISOR_PIN_REQUIRED') {
             const pin = await requestSupervisorPin(action);
             if (!pin) throw new Error('Operación cancelada: requiere PIN de Supervisor.');
-            data = await sendReq({ ...fullPayload, supervisor_pin: pin });
+            reqRes = await sendReq({ ...fullPayload, supervisor_pin: pin });
           }
-          if (!data.success) throw new Error(data.error || 'Error en operación POS');
-          return data;
+          if (!reqRes.data.success) {
+            throw new Error(String(reqRes.data.error || 'Error en operación POS'));
+          }
+          return reqRes.data;
         } catch (err: unknown) {
-          // Si falló por error de red / timeout (no por validación de negocio), conmutar a LAN al instante
+          const errWithMeta = err as { status?: number; body?: unknown; message?: string } | null;
+          // Conmutación instantánea a LAN ante caída de nube, timeout, 5xx/HTML o circuito OPEN
           const isAbortOrNetwork =
-            err instanceof TypeError ||
-            (err instanceof DOMException && err.name === 'TimeoutError') ||
-            (err instanceof Error && /network|fetch|timeout|failed to fetch|aborted/i.test(err.message));
+            err instanceof PosCloudUnavailableError ||
+            isRetriableCloudOutageError(err, errWithMeta?.status, errWithMeta?.body);
           if (isAbortOrNetwork) {
             cloudFailureStreakRef.current += 1;
+            recordPosCloudFailure(errWithMeta?.message || 'mutation_outage', { kind: 'mutation' });
             setIsOnline(false);
             setLanConnected(true);
             await ensureSupervisorPinOffline();
@@ -1217,6 +1347,7 @@ export default function PosAppShell({
           throw err;
         }
       } finally {
+        lastMutationAtRef.current = Date.now();
         if (mutexKey) {
           inFlightActionKeysRef.current.delete(mutexKey);
         }
@@ -3184,10 +3315,14 @@ export default function PosAppShell({
           notas: payload.notas,
         });
         const serverCliente = (res?.cliente as PosCliente | undefined) || optimistic;
-        setClientesDomicilioCache((prev) => [
+        const nextClientes = [
           serverCliente,
-          ...prev.filter((c) => c.id !== clientId && c.id !== serverCliente.id),
-        ]);
+          ...clientesDomicilioCache.filter((c) => c.id !== clientId && c.id !== serverCliente.id),
+        ];
+        setClientesDomicilioCache(nextClientes);
+        if (isOnline && !res?.lan && !res?.offline) {
+          pushHotCatalogMirrorToLan({ clientes: nextClientes });
+        }
         notify('ok', `Cliente creado: ${serverCliente.nombre}`);
         if (clientsModuleContext) {
           handleUseClienteInTicket(serverCliente);
@@ -3198,7 +3333,7 @@ export default function PosAppShell({
         throw err;
       }
     },
-    [clientesDomicilioCache, clientsModuleContext, executePosAction, handleUseClienteInTicket, notify]
+    [clientesDomicilioCache, clientsModuleContext, executePosAction, handleUseClienteInTicket, isOnline, pushHotCatalogMirrorToLan, notify]
   );
 
   const handleUpdateClientePos = useCallback(
@@ -3233,9 +3368,13 @@ export default function PosAppShell({
           notas: payload.notas,
         });
         const serverCliente = (res?.cliente as PosCliente | undefined) || optimistic;
-        setClientesDomicilioCache((prev) =>
-          prev.map((c) => (c.id === payload.id ? serverCliente : c))
+        const nextClientes = clientesDomicilioCache.map((c) =>
+          c.id === payload.id ? serverCliente : c
         );
+        setClientesDomicilioCache(nextClientes);
+        if (isOnline && !res?.lan && !res?.offline) {
+          pushHotCatalogMirrorToLan({ clientes: nextClientes });
+        }
         notify('ok', `Cliente actualizado: ${serverCliente.nombre}`);
         return serverCliente;
       } catch (err: unknown) {
@@ -3243,7 +3382,7 @@ export default function PosAppShell({
         throw err;
       }
     },
-    [clientesDomicilioCache, executePosAction, notify]
+    [clientesDomicilioCache, executePosAction, isOnline, pushHotCatalogMirrorToLan, notify]
   );
 
   const handleDeleteClientePos = useCallback(
@@ -3254,8 +3393,15 @@ export default function PosAppShell({
       );
       try {
         const res = await executePosAction('ELIMINAR_CLIENTE_POS', { id: cliente.id });
-        if (res?.deleted === true) {
-          setClientesDomicilioCache((prev) => prev.filter((c) => c.id !== cliente.id));
+        const nextClientes =
+          res?.deleted === true
+            ? clientesDomicilioCache.filter((c) => c.id !== cliente.id)
+            : clientesDomicilioCache.map((c) =>
+                c.id === cliente.id ? { ...c, activo: false } : c
+              );
+        setClientesDomicilioCache(nextClientes);
+        if (isOnline && !res?.lan && !res?.offline) {
+          pushHotCatalogMirrorToLan({ clientes: nextClientes });
         }
         notify('ok', `Cliente "${cliente.nombre}" desactivado / eliminado.`);
       } catch (err: unknown) {
@@ -3263,7 +3409,7 @@ export default function PosAppShell({
         throw err;
       }
     },
-    [clientesDomicilioCache, executePosAction, notify]
+    [clientesDomicilioCache, executePosAction, isOnline, pushHotCatalogMirrorToLan, notify]
   );
 
   // Evitar warning de variables reservadas para WP-F4-06 (preselectedCreditClient / openCreateClientInModule)
@@ -3555,6 +3701,7 @@ export default function PosAppShell({
         onOpenShift={async (payload) => {
           setBusyAction(true);
           setShiftError(null);
+          lastMutationAtRef.current = Date.now();
           try {
             let data: any = null;
             const shiftSesionId = generatePosUuid();
@@ -3562,15 +3709,7 @@ export default function PosAppShell({
               ...payload,
               sesion_id: shiftSesionId,
             };
-            try {
-              const res = await posFetch('/api/pos', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'ABRIR_TURNO_CAJA', ...shiftPayload }),
-                timeoutMs: 8000,
-              });
-              data = await res.json();
-            } catch {
+            const openShiftOffline = async () => {
               const offlineCashier = user?.username
                 ? { username: user.username, name: user.name || user.username }
                 : await authenticateOffline(
@@ -3581,14 +3720,67 @@ export default function PosAppShell({
               if (!offlineCashier) {
                 throw new Error('Usuario o contraseña del cajero incorrectos (validación offline).');
               }
-              data = await lanPostAction(effectiveLanHost, {
+              return lanPostAction(effectiveLanHost, {
                 action: 'ABRIR_TURNO_CAJA',
                 ...shiftPayload,
                 cajero_nombre: offlineCashier.name.toUpperCase(),
                 usuario_username: offlineCashier.username.toLowerCase(),
               });
+            };
+
+            if (
+              !navigator.onLine ||
+              !isOnline ||
+              lanConnected ||
+              isLanHostedWeb ||
+              getPosCloudCircuitState().isOpen
+            ) {
+              data = await openShiftOffline();
+            } else {
+              try {
+                const res = await posFetch('/api/pos', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ action: 'ABRIR_TURNO_CAJA', ...shiftPayload }),
+                  timeoutMs: 3500,
+                });
+                const parsed = await parseJsonSafe<Record<string, unknown>>(res);
+                if (!parsed.ok) {
+                  const pErr = parsed.error as Error & { status?: number; body?: unknown };
+                  pErr.status = res.status;
+                  pErr.body = parsed.rawText;
+                  throw pErr;
+                }
+                if (!res.ok && isRetriableCloudOutageError(null, res.status, parsed.data)) {
+                  const oErr = new Error(String(parsed.data?.error || `HTTP ${res.status}`)) as Error & {
+                    status?: number;
+                    body?: unknown;
+                  };
+                  oErr.status = res.status;
+                  oErr.body = parsed.data;
+                  throw oErr;
+                }
+                recordPosCloudSuccess();
+                data = parsed.data;
+              } catch (err: unknown) {
+                const errWithMeta = err as { status?: number; body?: unknown; message?: string } | null;
+                if (
+                  err instanceof PosCloudUnavailableError ||
+                  isRetriableCloudOutageError(err, errWithMeta?.status, errWithMeta?.body)
+                ) {
+                  recordPosCloudFailure(errWithMeta?.message || 'open_shift_outage', {
+                    kind: 'mutation',
+                  });
+                  setIsOnline(false);
+                  setLanConnected(true);
+                  data = await openShiftOffline();
+                } else {
+                  throw err;
+                }
+              }
             }
             if (!data?.success) throw new Error(data?.error || 'Error abriendo turno');
+            lastMutationAtRef.current = Date.now();
             setForceBlankCashierAfterCut(false);
             if (data.authUser && onSwitchDesktopSession) {
               onSwitchDesktopSession(data.authUser, data.authToken);
@@ -3609,7 +3801,7 @@ export default function PosAppShell({
             setPosConfig(nextCfg);
             saveElianaPosConfig(nextCfg);
             void syncLanNodeConfigToRust(nextCfg);
-            await refreshTerminalCajas(payload.device_id, payload.ip_local);
+            void refreshTerminalCajas(payload.device_id, payload.ip_local, { timeoutMs: 3000 });
             await fetchPosState();
             notify('ok', `Turno abierto en ${payload.caja_nombre}.`);
           } catch (e: unknown) {
@@ -5888,7 +6080,17 @@ export default function PosAppShell({
           onSaveProducto={async (payload) => {
             setBusyAction(true);
             try {
-              await executePosAction('GUARDAR_PRODUCTO_POS', payload);
+              const res = await executePosAction('GUARDAR_PRODUCTO_POS', payload);
+              if (isOnline && !res?.lan && !res?.offline) {
+                const savedProd = res?.producto as ProductoVenta | undefined;
+                if (savedProd?.id) {
+                  const nextProds = [
+                    savedProd,
+                    ...productos.filter((p) => p.id !== savedProd.id),
+                  ];
+                  pushHotCatalogMirrorToLan({ productos: nextProds });
+                }
+              }
               await fetchPosState('full');
               notify('ok', 'Producto guardado correctamente.');
             } catch (e: unknown) {
@@ -6396,9 +6598,13 @@ export default function PosAppShell({
           initialCategoriasExtra={categoriasGastoRecientes}
           isOnline={isOnline}
           onInsumoCreated={(nuevo) => {
-            setInsumosCatalogo((prev) =>
-              prev.some((p) => p.id === nuevo.id) ? prev : [nuevo, ...prev]
-            );
+            setInsumosCatalogo((prev) => {
+              const next = prev.some((p) => p.id === nuevo.id) ? prev : [nuevo, ...prev];
+              if (isOnline) {
+                pushHotCatalogMirrorToLan({ insumos: next });
+              }
+              return next;
+            });
           }}
           onCompleted={async () => {
             await fetchPosState();

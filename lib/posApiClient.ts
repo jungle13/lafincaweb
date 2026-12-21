@@ -401,17 +401,279 @@ async function invokeDesktopHttpProxy(
   }
 }
 
+export const POS_CLOUD_CIRCUIT_COOLDOWN_MS = 15_000;
+
+export type PosCloudCircuitStatus = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+
+export interface PosCloudCircuitState {
+  status: PosCloudCircuitStatus;
+  isOpen: boolean;
+  failureCount: number;
+  openedAtMs: number | null;
+  nextProbeAtMs: number | null;
+  lastReason: string | null;
+}
+
+export class PosCloudUnavailableError extends Error {
+  readonly code = 'POS_CLOUD_UNAVAILABLE';
+  constructor(message = 'Servidor en nube temporalmente no disponible (circuito abierto).') {
+    super(message);
+    this.name = 'PosCloudUnavailableError';
+  }
+}
+
+let posCloudCircuitState: {
+  status: PosCloudCircuitStatus;
+  failureCount: number;
+  openedAtMs: number | null;
+  lastReason: string | null;
+} = {
+  status: 'CLOSED',
+  failureCount: 0,
+  openedAtMs: null,
+  lastReason: null,
+};
+
+function isNavigatorExplicitlyOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+export function getPosCloudCircuitState(nowMs = Date.now()): PosCloudCircuitState {
+  if (isNavigatorExplicitlyOffline()) {
+    return {
+      status: 'OPEN',
+      isOpen: true,
+      failureCount: Math.max(1, posCloudCircuitState.failureCount),
+      openedAtMs: posCloudCircuitState.openedAtMs ?? nowMs,
+      nextProbeAtMs: (posCloudCircuitState.openedAtMs ?? nowMs) + POS_CLOUD_CIRCUIT_COOLDOWN_MS,
+      lastReason: posCloudCircuitState.lastReason || 'offline',
+    };
+  }
+
+  if (
+    posCloudCircuitState.status === 'OPEN' &&
+    posCloudCircuitState.openedAtMs !== null &&
+    nowMs - posCloudCircuitState.openedAtMs >= POS_CLOUD_CIRCUIT_COOLDOWN_MS
+  ) {
+    posCloudCircuitState.status = 'HALF_OPEN';
+  }
+
+  return {
+    status: posCloudCircuitState.status,
+    isOpen: posCloudCircuitState.status === 'OPEN',
+    failureCount: posCloudCircuitState.failureCount,
+    openedAtMs: posCloudCircuitState.openedAtMs,
+    nextProbeAtMs:
+      posCloudCircuitState.status === 'OPEN' && posCloudCircuitState.openedAtMs !== null
+        ? posCloudCircuitState.openedAtMs + POS_CLOUD_CIRCUIT_COOLDOWN_MS
+        : null,
+    lastReason: posCloudCircuitState.lastReason,
+  };
+}
+
+export function recordPosCloudSuccess(): void {
+  posCloudCircuitState = {
+    status: 'CLOSED',
+    failureCount: 0,
+    openedAtMs: null,
+    lastReason: null,
+  };
+}
+
+export function recordPosCloudFailure(
+  reason?: string,
+  opts?: { kind?: 'mutation' | 'polling' | 'network'; nowMs?: number }
+): PosCloudCircuitState {
+  const nowMs = opts?.nowMs ?? Date.now();
+  const kind = opts?.kind ?? 'mutation';
+  const nextFailures = posCloudCircuitState.failureCount + 1;
+  const threshold =
+    kind === 'polling' && posCloudCircuitState.status !== 'HALF_OPEN' ? 2 : 1;
+
+  posCloudCircuitState.failureCount = nextFailures;
+  posCloudCircuitState.lastReason = reason || posCloudCircuitState.lastReason || 'cloud_failure';
+
+  if (isNavigatorExplicitlyOffline() || nextFailures >= threshold) {
+    posCloudCircuitState.status = 'OPEN';
+    posCloudCircuitState.openedAtMs = nowMs;
+  }
+
+  return getPosCloudCircuitState(nowMs);
+}
+
+export function resetPosCloudCircuit(): void {
+  posCloudCircuitState = {
+    status: 'CLOSED',
+    failureCount: 0,
+    openedAtMs: null,
+    lastReason: null,
+  };
+}
+
+const TRANSPORT_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'EPIPE',
+  'FETCH_FAILED',
+  'POS_CLOUD_UNAVAILABLE',
+]);
+
+const NON_RETRIABLE_HTTP_STATUSES = new Set([400, 401, 403, 404, 409, 422]);
+
+export function isRetriableCloudOutageError(
+  err: unknown,
+  httpStatus?: number | null,
+  bodyOrCode?: unknown
+): boolean {
+  if (
+    err instanceof PosCloudUnavailableError ||
+    (err as { name?: string } | null)?.name === 'PosCloudUnavailableError'
+  ) {
+    return true;
+  }
+  if (isNavigatorExplicitlyOffline()) {
+    return true;
+  }
+
+  if (typeof httpStatus === 'number' && Number.isFinite(httpStatus)) {
+    if (NON_RETRIABLE_HTTP_STATUSES.has(httpStatus)) {
+      return false;
+    }
+    if (
+      httpStatus === 502 ||
+      httpStatus === 503 ||
+      httpStatus === 504 ||
+      (httpStatus >= 520 && httpStatus <= 524)
+    ) {
+      return true;
+    }
+    if (httpStatus === 500) {
+      const hasBusinessCode = (() => {
+        if (!bodyOrCode || typeof bodyOrCode !== 'object') return false;
+        const codeRaw = (bodyOrCode as { code?: unknown }).code;
+        if (typeof codeRaw !== 'string') return false;
+        const upper = codeRaw.trim().toUpperCase();
+        if (!upper) return false;
+        if (TRANSPORT_ERROR_CODES.has(upper) || upper.startsWith('UND_ERR_')) return false;
+        return true;
+      })();
+      if (hasBusinessCode) return false;
+
+      if (err instanceof SyntaxError) return true;
+
+      const textSample =
+        typeof bodyOrCode === 'string'
+          ? bodyOrCode
+          : bodyOrCode && typeof bodyOrCode === 'object'
+            ? String(
+                (bodyOrCode as { error?: unknown; message?: unknown }).error ??
+                  (bodyOrCode as { message?: unknown }).message ??
+                  ''
+              )
+            : '';
+      const trimmed = textSample.trim();
+      if (!trimmed) return true;
+      if (/<(!doctype|html|head|body)\b/i.test(trimmed)) return true;
+      if (
+        /fetch failed|econnreset|etimedout|econnrefused|enotfound|upstream|bad gateway|gateway time-?out|service unavailable|socket hang up/i.test(
+          trimmed
+        )
+      ) {
+        return true;
+      }
+      return false;
+    }
+  }
+
+  if (err instanceof SyntaxError || err instanceof TypeError) {
+    return true;
+  }
+  const errName = (err as { name?: string } | null)?.name || '';
+  if (errName === 'AbortError' || errName === 'TimeoutError' || errName === 'TypeError') {
+    return true;
+  }
+  if (
+    err instanceof Error &&
+    /failed to fetch|fetch failed|network|econnreset|etimedout|econnrefused|enotfound|upstream|timeout|aborted|offline|sin conexi[oó]n/i.test(
+      err.message
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export async function parseJsonSafe<T = Record<string, unknown>>(
+  res: Response
+): Promise<
+  | { ok: true; data: T; rawText: string }
+  | { ok: false; data: null; rawText: string; error: SyntaxError }
+> {
+  const rawText = await res.text();
+  if (!rawText || !rawText.trim()) {
+    return {
+      ok: false,
+      data: null,
+      rawText: rawText || '',
+      error: new SyntaxError('Respuesta vacía del servidor.'),
+    };
+  }
+  try {
+    const parsed = JSON.parse(rawText) as T;
+    return { ok: true, data: parsed, rawText };
+  } catch (e) {
+    const synErr =
+      e instanceof SyntaxError
+        ? e
+        : new SyntaxError(e instanceof Error ? e.message : 'JSON inválido del servidor.');
+    return { ok: false, data: null, rawText, error: synErr };
+  }
+}
+
+function resolveDefaultPosFetchTimeoutMs(
+  path: string,
+  method: string,
+  body: BodyInit | null | undefined
+): number {
+  if (path.includes('/api/health')) return 2500;
+  if (path.includes('scope=full')) return 5000;
+  if (path.includes('scope=live')) return 4000;
+  if (method === 'POST') {
+    if (typeof body === 'string') {
+      if (body.includes('"SYNC_OUTBOX_BATCH"')) return 12000;
+      if (body.includes('"CIERRE_PARCIAL_TURNO"') || body.includes('"CIERRE_TOTAL_CAJA"')) {
+        return 5000;
+      }
+    }
+    return 3500;
+  }
+  return 8000;
+}
+
 export async function posFetch(
   path: string,
-  init: RequestInit & { timeoutMs?: number } = {}
+  init: RequestInit & { timeoutMs?: number; bypassCircuit?: boolean } = {}
 ): Promise<Response> {
-  const { timeoutMs = 8000, headers, ...rest } = init;
+  const { timeoutMs, bypassCircuit = false, headers, ...rest } = init;
+  const method = String(rest.method || 'GET').toUpperCase();
+  const effectiveTimeoutMs =
+    typeof timeoutMs === 'number' && timeoutMs > 0
+      ? timeoutMs
+      : resolveDefaultPosFetchTimeoutMs(path, method, rest.body);
 
   // Fast-fail real cuando el navegador/WebView ya reporta estar offline
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  if (isNavigatorExplicitlyOffline()) {
     const offlineErr = new Error('Sin conexión a internet (offline).');
     offlineErr.name = 'TypeError';
     throw offlineErr;
+  }
+
+  // Fast-fail 0ms cuando el circuit breaker está OPEN y no se fuerza bypass
+  if (!bypassCircuit && getPosCloudCircuitState().isOpen) {
+    throw new PosCloudUnavailableError();
   }
 
   const baseUrl = getApiBaseUrl();
@@ -434,7 +696,7 @@ export async function posFetch(
     return await fetch(fullUrl, {
       ...rest,
       headers: mergedHeaders,
-      signal: rest.signal || AbortSignal.timeout(timeoutMs),
+      signal: rest.signal || AbortSignal.timeout(effectiveTimeoutMs),
     });
   } catch (err) {
     const errName = (err as { name?: string } | null)?.name || '';
@@ -451,10 +713,10 @@ export async function posFetch(
     ) {
       const proxyRes = await invokeDesktopHttpProxy(
         fullUrl,
-        String(rest.method || 'GET').toUpperCase(),
+        method,
         mergedHeaders,
         rest.body,
-        Math.min(timeoutMs, 3000)
+        Math.min(effectiveTimeoutMs, 3000)
       );
       if (proxyRes) return proxyRes;
     }

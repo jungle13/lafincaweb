@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import type { OperarioPos, PosCaja, PosDispositivo } from '@/components/pos/types';
-import { BOUND_CAJA_CACHE_KEY, posFetch } from '@/lib/posApiClient';
+import { BOUND_CAJA_CACHE_KEY, getPosCloudCircuitState, posFetch } from '@/lib/posApiClient';
 import {
   DEFAULT_ELIANA_POS_CONFIG,
   loadElianaPosConfig,
@@ -439,11 +439,20 @@ export function usePosShiftAndHardware({
   }, []);
 
   const refreshTerminalCajas = useCallback(
-    async (devId: string, ip: string) => {
+    async (devId: string, ip: string, opts?: { timeoutMs?: number }) => {
       if (isLanHostedWeb) return;
+      if (getPosCloudCircuitState().isOpen) {
+        const restored = restoreBoundCajaFromStorage();
+        if (restored) {
+          setBoundCaja(restored);
+          setBoundTerminalCajaNombre(restored.nombre);
+        }
+        return;
+      }
       try {
         const res = await posFetch(
-          `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}`
+          `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}`,
+          opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined
         );
         const data = await res.json();
         if (data.success) {
