@@ -242,7 +242,7 @@ export async function POST(req: NextRequest) {
         ultima_conexion_at: new Date().toISOString(),
       })
       .eq('id', caja.id)
-      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, pairing_code, allow_cloud_mobile')
+      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, pairing_code, allow_cloud_mobile, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
       .single();
 
     if (errUpd) throw errUpd;

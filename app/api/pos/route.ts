@@ -965,6 +965,34 @@ export async function GET(request: Request) {
     };
 
     if (scope !== 'full') {
+      const cajasSig = Array.isArray(cajasCatalogo)
+        ? cajasCatalogo.map((c: Record<string, unknown>) =>
+            [
+              c.id ?? '',
+              c.ip_local ?? '',
+              c.impresora_recibos_id ?? '',
+              c.impresora_comandas_id ?? '',
+              c.monedero_dispositivo_id ?? '',
+              c.activa === false ? '0' : '1',
+            ].join('|')
+          )
+        : [];
+      const dispositivosSig = Array.isArray(dispositivos)
+        ? dispositivos.map((d: Record<string, unknown>) =>
+            [
+              d.id ?? '',
+              d.nombre ?? '',
+              d.conexion ?? '',
+              d.direccion ?? '',
+              d.rol_uso ?? '',
+              d.caja_host_usb_id ?? '',
+              d.host_ip_lan ?? '',
+              d.es_contingencia_cocina ? '1' : '0',
+              d.activo === false ? '0' : '1',
+              d.ancho_papel ?? '',
+            ].join('|')
+          )
+        : [];
       const sigSource = JSON.stringify({
         catalogVersion,
         mesas: mesasEnriquecidas,
@@ -973,6 +1001,8 @@ export async function GET(request: Request) {
         salidasDiaCaja,
         impresionesRemotasPendientes,
         pedidosCrmPendientesCount,
+        cajasCatalogo: cajasSig,
+        dispositivos: dispositivosSig,
       });
       const etag = `"${createHash('sha1').update(sigSource).digest('hex').slice(0, 16)}"`;
       const ifNoneMatch = request.headers.get('if-none-match');

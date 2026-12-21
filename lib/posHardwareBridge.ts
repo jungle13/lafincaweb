@@ -1639,6 +1639,87 @@ export async function lanMergeIdMap(
   }
 }
 
+export interface LanPeripheralsPayload {
+  op: 'ASSIGN_CAJA' | 'UPSERT_DEVICE' | 'DELETE_DEVICE' | 'SYNC_CATALOG' | 'ACK_PERIPHERAL_SYNC';
+  caja?: Record<string, unknown>;
+  dispositivo?: Record<string, unknown>;
+  dispositivo_id?: string;
+  cajasCatalogo?: unknown[];
+  dispositivos?: unknown[];
+  acked_ids?: string[];
+  mutation_id?: string;
+  updated_at_ms?: number;
+  dirty_for_cloud?: boolean;
+}
+
+export interface LanPeripheralsResponse {
+  success: boolean;
+  cajasCatalogo: unknown[];
+  dispositivos: unknown[];
+  pendingPeripheralSync: Array<LanPeripheralsPayload & { mutation_id?: string }>;
+  state_version: number;
+  error?: string;
+}
+
+export async function lanGetPeripherals(
+  ipCajaPrincipal: string
+): Promise<LanPeripheralsResponse | null> {
+  if (!ipCajaPrincipal || !ipCajaPrincipal.trim()) return null;
+  try {
+    const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/peripherals`, {
+      headers: getLanHeaders(),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<LanPeripheralsResponse>;
+    if (!data?.success) return null;
+    return {
+      success: true,
+      cajasCatalogo: Array.isArray(data.cajasCatalogo) ? data.cajasCatalogo : [],
+      dispositivos: Array.isArray(data.dispositivos) ? data.dispositivos : [],
+      pendingPeripheralSync: Array.isArray(data.pendingPeripheralSync)
+        ? data.pendingPeripheralSync
+        : [],
+      state_version: Number(data.state_version || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function lanSavePeripherals(
+  ipCajaPrincipal: string,
+  payload: LanPeripheralsPayload
+): Promise<LanPeripheralsResponse | null> {
+  if (!ipCajaPrincipal || !ipCajaPrincipal.trim()) return null;
+  try {
+    const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/peripherals`, {
+      method: 'POST',
+      headers: getLanHeaders(),
+      body: JSON.stringify({
+        ...payload,
+        updated_at_ms: payload.updated_at_ms ?? Date.now(),
+      }),
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<LanPeripheralsResponse>;
+    if (!data?.success) return null;
+    return {
+      success: true,
+      cajasCatalogo: Array.isArray(data.cajasCatalogo) ? data.cajasCatalogo : [],
+      dispositivos: Array.isArray(data.dispositivos) ? data.dispositivos : [],
+      pendingPeripheralSync: Array.isArray(data.pendingPeripheralSync)
+        ? data.pendingPeripheralSync
+        : [],
+      state_version: Number(data.state_version || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Hook global para pistolas lectoras de código de barras (USB HID / emulación teclado).
  */

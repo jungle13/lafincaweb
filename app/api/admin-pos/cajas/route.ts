@@ -122,7 +122,7 @@ export async function POST(req: NextRequest) {
     const { data, error } = await supabase
       .from('pos_cajas')
       .insert({ nombre, password_caja, es_principal, tipo_terminal, activa: true, pairing_code, allow_cloud_mobile: true })
-      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile')
+      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
       .single();
     if (error) throw error;
 
@@ -222,7 +222,7 @@ export async function PUT(req: NextRequest) {
       .from('pos_cajas')
       .update(updatePayload)
       .eq('id', id)
-      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa')
+      .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
       .single();
     if (error) throw error;
     invalidatePosCatalogCache();

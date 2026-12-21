@@ -10,6 +10,7 @@ import {
 } from '@/lib/posConfig';
 import {
   isTauriDesktop,
+  lanSavePeripherals,
   printThermalTicket,
   readScaleWeightOnce,
   setDesktopFullscreen,
@@ -22,8 +23,10 @@ import {
 import {
   autoDiscoverAndRegisterPeripherals,
   resolvePrinterForAction,
+  saveOfflinePeripheralsCache,
   type PrintPurpose,
 } from '@/lib/posPeripheralManager';
+import { deduplicatePrintersAndRemapCajas } from '@/lib/posPrinterDeduplicator';
 import {
   isLoopbackOrSelfLanHost,
   isSameIpv4Subnet24,
@@ -439,34 +442,92 @@ export function usePosShiftAndHardware({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onPeripheralsUpdated = (ev: Event) => {
-      const updatedCaja = (ev as CustomEvent<{ caja?: PosCaja }>)?.detail?.caja;
-      if (!updatedCaja?.id) return;
-      setCajasCatalogo((prevCat) => {
-        const exists = prevCat.some((c) => c.id === updatedCaja.id);
-        const nextCat = exists
-          ? prevCat.map((c) => (c.id === updatedCaja.id ? { ...c, ...updatedCaja } : c))
-          : [...prevCat, updatedCaja];
-        try {
-          localStorage.setItem(CAJAS_CATALOGO_CACHE_KEY, JSON.stringify(nextCat));
-        } catch {
-          // ignore
+      const detail = (
+        ev as CustomEvent<{
+          caja?: PosCaja;
+          cajasCatalogo?: PosCaja[];
+          dispositivos?: PosDispositivo[];
+        }>
+      )?.detail;
+      const updatedCaja = detail?.caja;
+      const incomingCatalogo = Array.isArray(detail?.cajasCatalogo)
+        ? detail.cajasCatalogo
+        : null;
+      const incomingDevs = Array.isArray(detail?.dispositivos)
+        ? detail.dispositivos
+        : null;
+
+      if (!updatedCaja?.id && !incomingCatalogo && !incomingDevs) return;
+
+      let nextCatSnapshot: PosCaja[] = cajasCatalogoRef.current;
+      if (incomingCatalogo || updatedCaja?.id) {
+        setCajasCatalogo((prevCat) => {
+          let nextCat = incomingCatalogo ? [...incomingCatalogo] : [...prevCat];
+          if (updatedCaja?.id) {
+            const exists = nextCat.some((c) => c.id === updatedCaja.id);
+            nextCat = exists
+              ? nextCat.map((c) => (c.id === updatedCaja.id ? { ...c, ...updatedCaja } : c))
+              : [...nextCat, updatedCaja];
+          }
+          if (incomingDevs) {
+            const dedup = deduplicatePrintersAndRemapCajas(incomingDevs, nextCat);
+            nextCat = dedup.cajas;
+            saveOfflinePeripheralsCache(dedup.dispositivos, nextCat);
+          }
+          nextCatSnapshot = nextCat;
+          try {
+            localStorage.setItem(CAJAS_CATALOGO_CACHE_KEY, JSON.stringify(nextCat));
+          } catch {
+            // ignore
+          }
+          return nextCat;
+        });
+      }
+
+      if (updatedCaja?.id || incomingCatalogo) {
+        setBoundCaja((prevBound) => {
+          if (!prevBound?.id) return prevBound;
+          const match =
+            (updatedCaja?.id === prevBound.id ? updatedCaja : null) ||
+            incomingCatalogo?.find((c) => c.id === prevBound.id) ||
+            null;
+          if (!match) return prevBound;
+          const merged = { ...prevBound, ...match };
+          try {
+            localStorage.setItem(BOUND_CAJA_CACHE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+      }
+
+      // Sincronizar en vivo hacia LanStore :4545 para propagar a todas las terminales LAN
+      if (effectiveLanHost && (incomingCatalogo || incomingDevs || updatedCaja?.id)) {
+        const shouldPushFull = Boolean(incomingCatalogo || incomingDevs);
+        if (shouldPushFull) {
+          const dedup = deduplicatePrintersAndRemapCajas(
+            incomingDevs ?? dispositivos,
+            incomingCatalogo ?? nextCatSnapshot
+          );
+          void lanSavePeripherals(effectiveLanHost, {
+            op: 'SYNC_CATALOG',
+            cajasCatalogo: dedup.cajas,
+            dispositivos: dedup.dispositivos,
+            dirty_for_cloud: false,
+          });
+        } else if (updatedCaja?.id) {
+          void lanSavePeripherals(effectiveLanHost, {
+            op: 'ASSIGN_CAJA',
+            caja: updatedCaja as unknown as Record<string, unknown>,
+            dirty_for_cloud: false,
+          });
         }
-        return nextCat;
-      });
-      setBoundCaja((prevBound) => {
-        if (!prevBound || prevBound.id !== updatedCaja.id) return prevBound;
-        const merged = { ...prevBound, ...updatedCaja };
-        try {
-          localStorage.setItem(BOUND_CAJA_CACHE_KEY, JSON.stringify(merged));
-        } catch {
-          // ignore
-        }
-        return merged;
-      });
+      }
     };
     window.addEventListener('eliana-peripherals-updated', onPeripheralsUpdated);
     return () => window.removeEventListener('eliana-peripherals-updated', onPeripheralsUpdated);
-  }, []);
+  }, [dispositivos, effectiveLanHost]);
 
   const refreshTerminalCajas = useCallback(
     async (devId: string, ip: string, opts?: { timeoutMs?: number; force?: boolean }) => {

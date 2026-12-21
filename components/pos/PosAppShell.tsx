@@ -86,7 +86,9 @@ import {
 import {
   executeOpenTargetDrawer,
   getAccessibleDrawersForTerminal,
+  reconcilePendingPeripheralSyncWithCloud,
 } from '@/lib/posPeripheralManager';
+import { deduplicatePrintersAndRemapCajas } from '@/lib/posPrinterDeduplicator';
 import {
   applyOptimisticManualTableState,
   mergePosSnapshotPreservingCatalogs,
@@ -1603,6 +1605,9 @@ export default function PosAppShell({
           setIsOnline(true);
 
           const isPrincipal = cur.posConfig.rolTerminal === 'PRINCIPAL';
+          if (isPrincipal && cur.effectiveLanHost) {
+            void reconcilePendingPeripheralSyncWithCloud(cur.effectiveLanHost).catch(() => {});
+          }
           const shouldReadLocalLan =
             isPrincipal || (isTauriDesktop() && cur.effectiveLanHost === '127.0.0.1:4545');
           let lanOps: Array<Record<string, unknown>> = [];
@@ -1982,6 +1987,26 @@ export default function PosAppShell({
   );
 
   syncBidirectionalFnRef.current = syncBidirectionalWithCloud;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPeripheralsUpdated = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          dispositivos?: PosDispositivo[];
+          cajasCatalogo?: PosCaja[];
+        }>
+      )?.detail;
+      if (!Array.isArray(detail?.dispositivos)) return;
+      const dedup = deduplicatePrintersAndRemapCajas(
+        detail.dispositivos,
+        Array.isArray(detail.cajasCatalogo) ? detail.cajasCatalogo : []
+      );
+      setDispositivos(dedup.dispositivos);
+    };
+    window.addEventListener('eliana-peripherals-updated', onPeripheralsUpdated);
+    return () => window.removeEventListener('eliana-peripherals-updated', onPeripheralsUpdated);
+  }, []);
 
   useEffect(() => {
     if (isLanHostedWeb) return;

@@ -916,9 +916,15 @@ impl LanStore {
             if let Some(obj) = next_root.as_object_mut() {
                 if let Some(prev) = existing_root.as_ref().and_then(|v| v.as_object()) {
                     next_ver = prev.get("lanVersion").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
-                    // Preservar pendingOps, idMap y catálogos estáticos si el snapshot entrante (scope=live) los omite
+                    // Preservar pendingOps, pendingPeripheralSync, idMap y catálogos estáticos si el snapshot entrante (scope=live) los omite
+                    let has_pending_peripheral_sync = prev
+                        .get("pendingPeripheralSync")
+                        .and_then(|v| v.as_array())
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false);
                     for key in [
                         "pendingOps",
+                        "pendingPeripheralSync",
                         "idMap",
                         "productos",
                         "operarios",
@@ -940,8 +946,13 @@ impl LanStore {
                         "conceptosGastoRecientes",
                         "categoriasGastoRecientes",
                     ] {
+                        let protect_dirty_peripherals =
+                            has_pending_peripheral_sync
+                                && (key == "cajasCatalogo"
+                                    || key == "dispositivos"
+                                    || key == "pendingPeripheralSync");
                         let incoming_missing = !obj.contains_key(key) || obj.get(key).map(|v| v.is_null()).unwrap_or(true);
-                        if incoming_missing {
+                        if protect_dirty_peripherals || incoming_missing {
                             if let Some(prev_val) = prev.get(key) {
                                 obj.insert(key.to_string(), prev_val.clone());
                             }
@@ -8443,6 +8454,433 @@ impl LanStore {
         }
         resp
     }
+
+    fn canonical_printer_key_rs(dev: &serde_json::Value) -> String {
+        let dir = dev
+            .get("direccion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let conn = dev
+            .get("conexion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_uppercase();
+        let dir_low = dir.to_lowercase();
+        let is_usb = dir_low.starts_with("usb:")
+            || dir_low.starts_with("win:")
+            || dir_low.starts_with("spool:");
+
+        let extract_ipv4 = |s: &str| -> Option<String> {
+            let bytes: Vec<&str> = s
+                .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .filter(|tok| !tok.is_empty())
+                .collect();
+            for tok in bytes {
+                let parts: Vec<&str> = tok.split('.').collect();
+                if parts.len() == 4
+                    && parts
+                        .iter()
+                        .all(|p| !p.is_empty() && p.parse::<u8>().is_ok())
+                {
+                    return Some(parts.join("."));
+                }
+            }
+            None
+        };
+
+        if dev.get("is_network_port").and_then(|v| v.as_bool()) == Some(true) {
+            if let Some(port_name) = dev.get("port_name").and_then(|v| v.as_str()) {
+                if let Some(ip) = extract_ipv4(port_name) {
+                    return format!("tcp:{}:9100", ip);
+                }
+            }
+        }
+
+        if !dir.is_empty() && !is_usb {
+            if let Some(ip) = extract_ipv4(dir) {
+                let port = dir
+                    .split(':')
+                    .nth(1)
+                    .and_then(|p| p.trim().parse::<u16>().ok())
+                    .filter(|&p| p > 0)
+                    .unwrap_or(9100);
+                return format!("tcp:{}:{}", ip, port);
+            }
+            if conn == "LAN_9100" {
+                return format!("tcp:{}", dir_low);
+            }
+        }
+
+        if conn == "USB_WINDOWS" || is_usb {
+            let host = dev
+                .get("caja_host_usb_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("legacy");
+            let queue = if dir_low.starts_with("usb:") || dir_low.starts_with("win:") {
+                &dir[4..]
+            } else if dir_low.starts_with("spool:") {
+                &dir[6..]
+            } else {
+                dir
+            };
+            return format!("usb:{}:{}", host, queue.trim().to_lowercase());
+        }
+
+        let tipo = dev
+            .get("tipo")
+            .and_then(|v| v.as_str())
+            .unwrap_or("DEVICE")
+            .trim()
+            .to_uppercase();
+        format!("{}:{}:{}", tipo, if conn.is_empty() { "GEN" } else { &conn }, dir_low)
+    }
+
+    fn deduplicate_devices_in_root(root: &mut serde_json::Value) {
+        let cajas = root
+            .get("cajasCatalogo")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut referenced: HashSet<String> = HashSet::new();
+        for c in &cajas {
+            for field in [
+                "impresora_recibos_id",
+                "impresora_comandas_id",
+                "monedero_dispositivo_id",
+            ] {
+                if let Some(id) = c.get(field).and_then(|v| v.as_str()) {
+                    if !id.trim().is_empty() {
+                        referenced.insert(id.trim().to_string());
+                    }
+                }
+            }
+        }
+
+        let devs = match root.get("dispositivos").and_then(|v| v.as_array()) {
+            Some(arr) => arr.clone(),
+            None => return,
+        };
+
+        let mut winners: Vec<serde_json::Value> = Vec::new();
+        let mut key_to_idx: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut remapped: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+
+        for dev in devs {
+            let key = Self::canonical_printer_key_rs(&dev);
+            if let Some(&idx) = key_to_idx.get(&key) {
+                let existing = &winners[idx];
+                let ex_id = existing.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let new_id = dev.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let ex_synth = ex_id.starts_with("local-dev-");
+                let new_synth = new_id.starts_with("local-dev-");
+                let ex_ref = referenced.contains(&ex_id);
+                let new_ref = referenced.contains(&new_id);
+                let replace = (ex_synth && !new_synth) || (ex_synth == new_synth && !ex_ref && new_ref);
+                if replace {
+                    if !ex_id.is_empty() && !new_id.is_empty() && ex_id != new_id {
+                        remapped.insert(ex_id, new_id);
+                    }
+                    winners[idx] = dev;
+                } else if !ex_id.is_empty() && !new_id.is_empty() && ex_id != new_id {
+                    remapped.insert(new_id, ex_id);
+                }
+            } else {
+                key_to_idx.insert(key, winners.len());
+                winners.push(dev);
+            }
+        }
+
+        if let Some(obj) = root.as_object_mut() {
+            obj.insert("dispositivos".to_string(), serde_json::Value::Array(winners));
+            if !remapped.is_empty() {
+                if let Some(cajas_arr) = obj.get_mut("cajasCatalogo").and_then(|v| v.as_array_mut()) {
+                    for c in cajas_arr.iter_mut() {
+                        if let Some(co) = c.as_object_mut() {
+                            for field in [
+                                "impresora_recibos_id",
+                                "impresora_comandas_id",
+                                "monedero_dispositivo_id",
+                            ] {
+                                if let Some(cur_id) = co.get(field).and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                                    if let Some(target_id) = remapped.get(&cur_id) {
+                                        co.insert(field.to_string(), serde_json::json!(target_id));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn get_peripherals_snapshot(&self) -> serde_json::Value {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = self.read_raw_cached();
+        let root: serde_json::Value = serde_json::from_str(&raw)
+            .unwrap_or_else(|_| serde_json::json!({}));
+        let cajas = root
+            .get("cajasCatalogo")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
+        let dispositivos = root
+            .get("dispositivos")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
+        let pending = root
+            .get("pendingPeripheralSync")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
+        let ver = root.get("lanVersion").and_then(|v| v.as_u64()).unwrap_or(0);
+        serde_json::json!({
+            "success": true,
+            "cajasCatalogo": cajas,
+            "dispositivos": dispositivos,
+            "pendingPeripheralSync": pending,
+            "state_version": ver
+        })
+    }
+
+    fn apply_peripherals_update(&self, payload: serde_json::Value) -> serde_json::Value {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = self.read_raw_cached();
+        let mut root: serde_json::Value = serde_json::from_str(&raw)
+            .unwrap_or_else(|_| serde_json::json!({}));
+
+        let op = payload
+            .get("op")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_uppercase();
+        let dirty_for_cloud = payload
+            .get("dirty_for_cloud")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let updated_at_ms = payload
+            .get("updated_at_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or_else(|| now_millis() as u64);
+
+        let mut mutation_id = payload
+            .get("mutation_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("psync-{}-{}", op.to_lowercase(), updated_at_ms));
+
+        match op.as_str() {
+            "ASSIGN_CAJA" => {
+                if let Some(caja_patch) = payload.get("caja").and_then(|v| v.as_object()) {
+                    let target_id = caja_patch
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if !target_id.is_empty() {
+                        if let Some(obj) = root.as_object_mut() {
+                            let arr = obj
+                                .entry("cajasCatalogo")
+                                .or_insert_with(|| serde_json::json!([]));
+                            if let Some(list) = arr.as_array_mut() {
+                                let mut found = false;
+                                for item in list.iter_mut() {
+                                    if item.get("id").and_then(|v| v.as_str()) == Some(target_id.as_str()) {
+                                        if let Some(io) = item.as_object_mut() {
+                                            for (k, v) in caja_patch {
+                                                io.insert(k.clone(), v.clone());
+                                            }
+                                        }
+                                        found = true;
+                                        break;
+                                    }
+                                }
+                                if !found {
+                                    list.push(serde_json::Value::Object(caja_patch.clone()));
+                                }
+                            }
+                        }
+                        if payload.get("mutation_id").is_none() {
+                            mutation_id = format!("assign-caja-{}", target_id);
+                        }
+                    }
+                }
+            }
+            "UPSERT_DEVICE" => {
+                if let Some(dev_val) = payload.get("dispositivo").cloned() {
+                    let dev_id = dev_val
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let dev_key = Self::canonical_printer_key_rs(&dev_val);
+                    if let Some(obj) = root.as_object_mut() {
+                        let arr = obj
+                            .entry("dispositivos")
+                            .or_insert_with(|| serde_json::json!([]));
+                        if let Some(list) = arr.as_array_mut() {
+                            let mut replaced = false;
+                            for item in list.iter_mut() {
+                                let same_id = !dev_id.is_empty()
+                                    && item.get("id").and_then(|v| v.as_str()) == Some(dev_id.as_str());
+                                let same_key = Self::canonical_printer_key_rs(item) == dev_key;
+                                if same_id || same_key {
+                                    *item = dev_val.clone();
+                                    replaced = true;
+                                    break;
+                                }
+                            }
+                            if !replaced {
+                                list.push(dev_val);
+                            }
+                        }
+                    }
+                    if payload.get("mutation_id").is_none() {
+                        mutation_id = format!("upsert-dev-{}", if dev_id.is_empty() { dev_key } else { dev_id });
+                    }
+                }
+            }
+            "DELETE_DEVICE" => {
+                let target_id = payload
+                    .get("dispositivo_id")
+                    .or_else(|| payload.get("id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !target_id.is_empty() {
+                    if let Some(obj) = root.as_object_mut() {
+                        if let Some(list) = obj.get_mut("dispositivos").and_then(|v| v.as_array_mut()) {
+                            list.retain(|d| {
+                                d.get("id").and_then(|v| v.as_str()) != Some(target_id.as_str())
+                            });
+                        }
+                        if let Some(cajas) = obj.get_mut("cajasCatalogo").and_then(|v| v.as_array_mut()) {
+                            for c in cajas.iter_mut() {
+                                if let Some(co) = c.as_object_mut() {
+                                    for field in [
+                                        "impresora_recibos_id",
+                                        "impresora_comandas_id",
+                                        "monedero_dispositivo_id",
+                                    ] {
+                                        if co.get(field).and_then(|v| v.as_str()) == Some(target_id.as_str()) {
+                                            co.insert(field.to_string(), serde_json::Value::Null);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if payload.get("mutation_id").is_none() {
+                        mutation_id = format!("delete-dev-{}", target_id);
+                    }
+                }
+            }
+            "SYNC_CATALOG" => {
+                if let Some(obj) = root.as_object_mut() {
+                    if let Some(cajas) = payload.get("cajasCatalogo").and_then(|v| v.as_array()) {
+                        obj.insert("cajasCatalogo".to_string(), serde_json::Value::Array(cajas.clone()));
+                    }
+                    if let Some(devs) = payload.get("dispositivos").and_then(|v| v.as_array()) {
+                        obj.insert("dispositivos".to_string(), serde_json::Value::Array(devs.clone()));
+                    }
+                }
+            }
+            "ACK_PERIPHERAL_SYNC" => {
+                let ack_ids: HashSet<String> = payload
+                    .get("acked_ids")
+                    .or_else(|| payload.get("mutation_ids"))
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if let Some(obj) = root.as_object_mut() {
+                    if ack_ids.is_empty() {
+                        obj.insert("pendingPeripheralSync".to_string(), serde_json::json!([]));
+                    } else if let Some(pending) = obj
+                        .get_mut("pendingPeripheralSync")
+                        .and_then(|v| v.as_array_mut())
+                    {
+                        pending.retain(|item| {
+                            let id = item
+                                .get("mutation_id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            !ack_ids.contains(id)
+                        });
+                    }
+                }
+            }
+            _ => {
+                return serde_json::json!({
+                    "success": false,
+                    "error": format!("Operacion /lan/peripherals no soportada: {}", op)
+                });
+            }
+        }
+
+        if op != "ACK_PERIPHERAL_SYNC" {
+            Self::deduplicate_devices_in_root(&mut root);
+        }
+
+        if dirty_for_cloud && op != "ACK_PERIPHERAL_SYNC" {
+            if let Some(obj) = root.as_object_mut() {
+                let pending = obj
+                    .entry("pendingPeripheralSync")
+                    .or_insert_with(|| serde_json::json!([]));
+                if let Some(arr) = pending.as_array_mut() {
+                    let mut entry = payload.clone();
+                    if let Some(eo) = entry.as_object_mut() {
+                        eo.insert("mutation_id".to_string(), serde_json::json!(mutation_id));
+                        eo.insert("updated_at_ms".to_string(), serde_json::json!(updated_at_ms));
+                    }
+                    arr.retain(|it| {
+                        it.get("mutation_id").and_then(|v| v.as_str()) != Some(mutation_id.as_str())
+                    });
+                    arr.push(entry);
+                }
+            }
+        }
+
+        let next_ver = root.get("lanVersion").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+        if let Some(obj) = root.as_object_mut() {
+            obj.insert("lanVersion".to_string(), serde_json::json!(next_ver));
+        }
+
+        if let Ok(serialized) = serde_json::to_string(&root) {
+            self.write_atomic(&serialized);
+        }
+
+        let cajas_out = root
+            .get("cajasCatalogo")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
+        let devs_out = root
+            .get("dispositivos")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
+        let pending_out = root
+            .get("pendingPeripheralSync")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]));
+
+        serde_json::json!({
+            "success": true,
+            "cajasCatalogo": cajas_out,
+            "dispositivos": devs_out,
+            "pendingPeripheralSync": pending_out,
+            "state_version": next_ver
+        })
+    }
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, String, String, String)> {
@@ -8937,6 +9375,16 @@ fn handle_lan_connection(
             store.write_state(&body);
         }
         ("200 OK", r#"{"success":true}"#.to_string())
+    } else if method == "GET" && path == "/lan/peripherals" {
+        ("200 OK", store.get_peripherals_snapshot().to_string())
+    } else if method == "POST" && path == "/lan/peripherals" {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+            let res = store.apply_peripherals_update(val);
+            let ok = res.get("success").and_then(|v| v.as_bool()).unwrap_or(false);
+            (if ok { "200 OK" } else { "400 Bad Request" }, res.to_string())
+        } else {
+            ("400 Bad Request", r#"{"success":false,"error":"JSON invalido"}"#.to_string())
+        }
     } else if method == "POST" && path == "/lan/verify-admin" {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
             let credential = val
@@ -14071,5 +14519,144 @@ mod tests {
         assert_eq!(st_bad, "401 Unauthorized");
         assert_eq!(body_bad["ok"], false);
         assert_eq!(body_bad["code"], "INVALID_CREDENTIALS");
+    }
+
+    #[test]
+    fn test_apply_peripherals_update_and_dirty_sync_protection() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_lan_periph_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&base_dir);
+        let store = LanStore::new(base_dir.join("eliana_pos_lan_state.json"), None);
+
+        let initial_cloud = serde_json::json!({
+            "lanVersion": 1,
+            "cajasCatalogo": [
+                {
+                    "id": "caja-1",
+                    "nombre": "CAJA PRINCIPAL",
+                    "es_principal": true,
+                    "impresora_recibos_id": null,
+                    "impresora_comandas_id": null
+                }
+            ],
+            "dispositivos": [
+                {
+                    "id": "dev-1",
+                    "nombre": "EPSON",
+                    "conexion": "USB_WINDOWS",
+                    "direccion": "usb:EPSON",
+                    "caja_host_usb_id": "caja-1",
+                    "activo": true
+                }
+            ]
+        });
+        store.write_state(&initial_cloud.to_string());
+        let v_before = store.get_peripherals_snapshot()["state_version"].as_u64().unwrap();
+
+        // 1. UPSERT_DEVICE con dirty_for_cloud = true
+        let up_res = store.apply_peripherals_update(serde_json::json!({
+            "op": "UPSERT_DEVICE",
+            "dirty_for_cloud": true,
+            "dispositivo": {
+                "id": "dev-lan-1",
+                "nombre": "Cocina",
+                "conexion": "LAN_9100",
+                "direccion": "192.168.1.200:9100",
+                "activo": true
+            }
+        }));
+        assert_eq!(up_res["success"], true);
+        let v_after_up = up_res["state_version"].as_u64().unwrap();
+        assert!(v_after_up > v_before);
+        assert_eq!(up_res["dispositivos"].as_array().unwrap().len(), 2);
+        assert_eq!(up_res["pendingPeripheralSync"].as_array().unwrap().len(), 1);
+
+        // 2. ASSIGN_CAJA con dirty_for_cloud = true
+        let assign_res = store.apply_peripherals_update(serde_json::json!({
+            "op": "ASSIGN_CAJA",
+            "dirty_for_cloud": true,
+            "caja": {
+                "id": "caja-1",
+                "impresora_recibos_id": "dev-1",
+                "impresora_comandas_id": "dev-lan-1"
+            }
+        }));
+        assert_eq!(assign_res["success"], true);
+        assert!(assign_res["state_version"].as_u64().unwrap() > v_after_up);
+        assert_eq!(assign_res["pendingPeripheralSync"].as_array().unwrap().len(), 2);
+
+        // 3. write_state con snapshot Cloud viejo NO debe pisar cajasCatalogo/dispositivos sucios
+        let stale_cloud = serde_json::json!({
+            "lanVersion": 1,
+            "cajasCatalogo": [
+                {
+                    "id": "caja-1",
+                    "nombre": "CAJA PRINCIPAL",
+                    "impresora_recibos_id": null,
+                    "impresora_comandas_id": null
+                }
+            ],
+            "dispositivos": []
+        });
+        store.write_state(&stale_cloud.to_string());
+        let snap_protected = store.get_peripherals_snapshot();
+        assert_eq!(snap_protected["dispositivos"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            snap_protected["cajasCatalogo"][0]["impresora_comandas_id"],
+            "dev-lan-1"
+        );
+        assert_eq!(snap_protected["pendingPeripheralSync"].as_array().unwrap().len(), 2);
+
+        // 4. DELETE_DEVICE limpia referencias en cajasCatalogo
+        let del_res = store.apply_peripherals_update(serde_json::json!({
+            "op": "DELETE_DEVICE",
+            "dirty_for_cloud": false,
+            "dispositivo_id": "dev-lan-1"
+        }));
+        assert_eq!(del_res["success"], true);
+        assert_eq!(del_res["dispositivos"].as_array().unwrap().len(), 1);
+        assert!(del_res["cajasCatalogo"][0]["impresora_comandas_id"].is_null());
+
+        // 5. ACK_PERIPHERAL_SYNC libera la protección
+        let ack_res = store.apply_peripherals_update(serde_json::json!({
+            "op": "ACK_PERIPHERAL_SYNC"
+        }));
+        assert_eq!(ack_res["success"], true);
+        assert_eq!(ack_res["pendingPeripheralSync"].as_array().unwrap().len(), 0);
+
+        // Ahora un snapshot Cloud nuevo SÍ puede actualizar cajasCatalogo y dispositivos
+        let fresh_cloud = serde_json::json!({
+            "cajasCatalogo": [
+                {
+                    "id": "caja-1",
+                    "nombre": "CAJA PRINCIPAL",
+                    "impresora_recibos_id": "dev-cloud-9",
+                    "impresora_comandas_id": null
+                }
+            ],
+            "dispositivos": [
+                {
+                    "id": "dev-cloud-9",
+                    "nombre": "Cloud Printer",
+                    "conexion": "LAN_9100",
+                    "direccion": "192.168.1.250:9100",
+                    "activo": true
+                }
+            ]
+        });
+        store.write_state(&fresh_cloud.to_string());
+        let snap_after_ack = store.get_peripherals_snapshot();
+        assert_eq!(snap_after_ack["dispositivos"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            snap_after_ack["cajasCatalogo"][0]["impresora_recibos_id"],
+            "dev-cloud-9"
+        );
+
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

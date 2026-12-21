@@ -323,7 +323,7 @@ export default function AdminDispositivosCocinaTab({
     setCajas((curr) => curr.map((item) => (item.id === caja.id ? optimisticCaja : item)));
     setSavingId(`caja-${caja.id}`);
     try {
-      if (!currentCajaId || caja.id === currentCajaId) {
+      if (currentCajaId != null && caja.id === currentCajaId) {
         const assignedRecibo = dispositivos.find((d) => d.id === nextRecibosId);
         if (assignedRecibo?.direccion) {
           syncPrimaryLocalPrinterConfig(assignedRecibo.direccion);
