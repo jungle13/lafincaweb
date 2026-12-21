@@ -1,12 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
+import {
+  ADMIN_ACCESS_HEADER,
+  AUTH_COOKIE_NAME,
+  normalizeSystemRole,
+  verifyAdminAccessToken,
+  verifyAuthToken,
+} from '@/lib/authServer';
 import {
   hasAnyInteractiveAccess,
   resolveEffectivePermissions,
   type CargoPermissions,
 } from '@/lib/rbacPermissions';
 import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
+import { resolveOperarioCredentialsPayload } from '@/lib/posAdminUsersClientsHelpers';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,17 +23,52 @@ function getSupabase() {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
+function extractBearerToken(req: NextRequest): string | null {
+  const authHeader = req.headers.get('authorization') || req.headers.get('Authorization') || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
 async function authorizeManager(req: NextRequest) {
+  const adminToken = req.headers.get(ADMIN_ACCESS_HEADER);
+  if (adminToken) {
+    const adminSession = await verifyAdminAccessToken(adminToken);
+    if (adminSession) {
+      return { session: { username: adminSession.username, role: 'ADMIN' }, role: 'ADMIN' as const };
+    }
+  }
+
   const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-  const authHeader = req.headers.get('authorization');
-  const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  const bearer = extractBearerToken(req);
   const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
-  const token = cookieToken || bearer || elianaHeader;
+  const token = bearer || cookieToken || elianaHeader;
   const session = await verifyAuthToken(token);
   if (!session) return null;
   const role = normalizeSystemRole(session.role, session.username);
   if (role === 'ADMIN' || role === 'GESTOR') return { session, role };
   return null;
+}
+
+function sanitizeOperarioRow(row: Record<string, unknown>) {
+  const rawPosPin = String(row.pos_pin ?? '').trim();
+  const rawPwdSistema = String(row.password_sistema ?? '').trim();
+  const rawPwdPin = String(row.password_pin ?? '').trim();
+  return {
+    id: row.id,
+    username: row.username,
+    nombre_cajero: row.nombre_cajero,
+    rol: row.rol,
+    rol_sistema: row.rol_sistema,
+    cargo_area: row.cargo_area,
+    permisos_override: row.permisos_override ?? null,
+    telefono: row.telefono ?? '',
+    correo: row.correo ?? '',
+    caja_predeterminada: row.caja_predeterminada ?? '',
+    activo: row.activo !== false,
+    created_at: row.created_at ?? null,
+    has_pos_pin: rawPosPin.length >= 4,
+    has_password: rawPwdSistema.length > 0 || rawPwdPin.length > 0,
+  };
 }
 
 function deriveRoleColumns(perms: CargoPermissions): { rol: string; rol_sistema: string } {
@@ -36,13 +78,18 @@ function deriveRoleColumns(perms: CargoPermissions): { rol: string; rol_sistema:
   return { rol: 'CAJERO', rol_sistema: 'SIN_ACCESO' };
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await authorizeManager(req);
+    if (!auth) {
+      return NextResponse.json({ success: false, error: 'No autorizado para consultar operarios.' }, { status: 403 });
+    }
+
     const supabase = getSupabase();
     const [{ data, error }, { data: cargos }] = await Promise.all([
       supabase
         .from('libro_caja_usuarios')
-        .select('id, username, nombre_cajero, rol, rol_sistema, cargo_area, permisos_override, telefono, correo, caja_predeterminada, activo, created_at')
+        .select('id, username, nombre_cajero, rol, rol_sistema, cargo_area, permisos_override, telefono, correo, caja_predeterminada, activo, created_at, pos_pin, password_sistema, password_pin')
         .order('cargo_area', { ascending: true })
         .order('nombre_cajero', { ascending: true }),
       supabase
@@ -53,7 +100,8 @@ export async function GET() {
     ]);
 
     if (error) throw error;
-    return NextResponse.json({ success: true, operarios: data || [], cargos: cargos || [] });
+    const sanitized = (data || []).map((row) => sanitizeOperarioRow(row as unknown as Record<string, unknown>));
+    return NextResponse.json({ success: true, operarios: sanitized, cargos: cargos || [] });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Error consultando operarios';
     return NextResponse.json({ success: false, error: message }, { status: 500 });
@@ -70,7 +118,6 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const username = String(body?.username || '').trim().toLowerCase().replace(/\s+/g, '');
     const nombre_cajero = String(body?.nombre_cajero || '').trim().toUpperCase();
-    const password_pin = String(body?.password_pin || '1234').trim();
     const telefono = String(body?.telefono || '').trim();
     const correo = String(body?.correo || '').trim();
     const cargo_area = String(body?.cargo_area || 'Servicio').trim() || 'Servicio';
@@ -80,8 +127,15 @@ export async function POST(req: NextRequest) {
     if (!username || !nombre_cajero) {
       return NextResponse.json({ success: false, error: 'Usuario y nombre completo son obligatorios.' }, { status: 400 });
     }
-    if (password_pin.length < 4) {
-      return NextResponse.json({ success: false, error: 'La contraseña / PIN debe tener al menos 4 dígitos.' }, { status: 400 });
+
+    const credResult = resolveOperarioCredentialsPayload({
+      password_pin: body?.password_pin,
+      password_sistema: body?.password_sistema,
+      pos_pin: body?.pos_pin,
+      isCreate: true,
+    });
+    if (!credResult.valid) {
+      return NextResponse.json({ success: false, error: credResult.error }, { status: 400 });
     }
 
     const supabase = getSupabase();
@@ -105,9 +159,7 @@ export async function POST(req: NextRequest) {
       .insert({
         username,
         nombre_cajero,
-        password_pin,
-        password_sistema: password_pin,
-        pos_pin: password_pin,
+        ...credResult.fields,
         telefono,
         correo,
         cargo_area: effectiveCargo,
@@ -115,14 +167,17 @@ export async function POST(req: NextRequest) {
         rol: roleCols.rol,
         rol_sistema: roleCols.rol_sistema,
         caja_predeterminada: String(body?.caja_predeterminada || 'CAJA PRINCIPAL').trim(),
-        activo: true,
+        activo: typeof body?.activo === 'boolean' ? body.activo : true,
       })
-      .select('id, username, nombre_cajero, rol, rol_sistema, cargo_area, permisos_override, telefono, correo, caja_predeterminada, activo')
+      .select('id, username, nombre_cajero, rol, rol_sistema, cargo_area, permisos_override, telefono, correo, caja_predeterminada, activo, created_at, pos_pin, password_sistema, password_pin')
       .single();
 
     if (error) throw error;
     await bumpPosCatalogVersion(supabase);
-    return NextResponse.json({ success: true, operario: data });
+    return NextResponse.json({
+      success: true,
+      operario: sanitizeOperarioRow(data as unknown as Record<string, unknown>),
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Error creando operario';
     return NextResponse.json({ success: false, error: message }, { status: 500 });
@@ -157,6 +212,9 @@ export async function PUT(req: NextRequest) {
     if (body?.nombre_cajero !== undefined) updatePayload.nombre_cajero = String(body.nombre_cajero).trim().toUpperCase();
     if (body?.telefono !== undefined) updatePayload.telefono = String(body.telefono).trim();
     if (body?.correo !== undefined) updatePayload.correo = String(body.correo).trim();
+    if (body?.caja_predeterminada !== undefined) {
+      updatePayload.caja_predeterminada = String(body.caja_predeterminada).trim();
+    }
 
     let nextCargo = String(existing.cargo_area || 'Servicio');
     if (body?.cargo_area !== undefined && String(body.cargo_area).trim()) {
@@ -190,15 +248,16 @@ export async function PUT(req: NextRequest) {
     updatePayload.rol = roleCols.rol;
     updatePayload.rol_sistema = roleCols.rol_sistema;
 
-    if (body?.password_pin !== undefined && String(body.password_pin).trim() !== '') {
-      const cleanPin = String(body.password_pin).trim();
-      if (cleanPin.length < 4) {
-        return NextResponse.json({ success: false, error: 'La contraseña / PIN debe tener al menos 4 dígitos.' }, { status: 400 });
-      }
-      updatePayload.password_pin = cleanPin;
-      updatePayload.password_sistema = cleanPin;
-      updatePayload.pos_pin = cleanPin;
+    const credResult = resolveOperarioCredentialsPayload({
+      password_pin: body?.password_pin,
+      password_sistema: body?.password_sistema,
+      pos_pin: body?.pos_pin,
+      isCreate: false,
+    });
+    if (!credResult.valid) {
+      return NextResponse.json({ success: false, error: credResult.error }, { status: 400 });
     }
+    Object.assign(updatePayload, credResult.fields);
 
     if (typeof body?.activo === 'boolean') {
       updatePayload.activo = body.activo;
@@ -208,12 +267,15 @@ export async function PUT(req: NextRequest) {
       .from('libro_caja_usuarios')
       .update(updatePayload)
       .eq('id', id)
-      .select('id, username, nombre_cajero, rol, rol_sistema, cargo_area, permisos_override, telefono, correo, caja_predeterminada, activo')
+      .select('id, username, nombre_cajero, rol, rol_sistema, cargo_area, permisos_override, telefono, correo, caja_predeterminada, activo, created_at, pos_pin, password_sistema, password_pin')
       .single();
 
     if (error) throw error;
     await bumpPosCatalogVersion(supabase);
-    return NextResponse.json({ success: true, operario: data });
+    return NextResponse.json({
+      success: true,
+      operario: sanitizeOperarioRow(data as unknown as Record<string, unknown>),
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Error actualizando operario';
     return NextResponse.json({ success: false, error: message }, { status: 500 });

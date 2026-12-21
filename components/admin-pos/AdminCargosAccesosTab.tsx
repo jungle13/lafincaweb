@@ -18,6 +18,7 @@ interface AdminCargosAccesosTabProps {
   operarios: OperarioItem[];
   onReload: () => Promise<void>;
   notify: (type: 'ok' | 'err', text: string) => void;
+  hideUsersDirectory?: boolean;
 }
 
 const PERMISSION_COLS: Array<{ key: keyof CargoPermissions; label: string; short: string }> = [
@@ -36,6 +37,7 @@ export default function AdminCargosAccesosTab({
   operarios,
   onReload,
   notify,
+  hideUsersDirectory = false,
 }: AdminCargosAccesosTabProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [newCargoName, setNewCargoName] = useState('');
@@ -270,7 +272,8 @@ export default function AdminCargosAccesosTab({
       </div>
 
       {/* Asignación rápida de Cargo y Contraseña por Usuario */}
-      <div className="bg-white border border-[#E4E4E7] overflow-hidden">
+      {!hideUsersDirectory && (
+        <div className="bg-white border border-[#E4E4E7] overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E4E4E7]">
           <h3 className="text-sm font-bold text-[#111111]">Control de Accesos y Claves por Usuario</h3>
           <p className="text-[11px] text-[#52525B] mt-0.5">
@@ -329,6 +332,7 @@ export default function AdminCargosAccesosTab({
           </table>
         </div>
       </div>
+      )}
 
       {pinModalUser && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">

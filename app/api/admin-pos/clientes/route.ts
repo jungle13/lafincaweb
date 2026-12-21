@@ -1,8 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
+import {
+  ADMIN_ACCESS_HEADER,
+  AUTH_COOKIE_NAME,
+  normalizeSystemRole,
+  verifyAdminAccessToken,
+  verifyAuthToken,
+} from '@/lib/authServer';
 import { normalizePhoneDigits, validatePosClienteInput } from '@/lib/posClientesUtils';
 import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
+import {
+  canDeactivateOrDeleteCliente,
+  enrichClientesWithSaldoCartera,
+  filterClientesAdmin,
+  type PosClienteAdminRecord,
+  type SaldoCreditoRpcRow,
+} from '@/lib/posAdminUsersClientsHelpers';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,36 +25,89 @@ function getSupabase() {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
-async function isAdminReq(req: NextRequest): Promise<boolean> {
-  const token = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-  const session = await verifyAuthToken(token);
+function extractBearerToken(req: NextRequest): string | null {
+  const authHeader = req.headers.get('authorization') || req.headers.get('Authorization') || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+async function authorizeManager(req: NextRequest): Promise<boolean> {
+  const adminToken = req.headers.get(ADMIN_ACCESS_HEADER);
+  if (adminToken) {
+    const adminSession = await verifyAdminAccessToken(adminToken);
+    if (adminSession) return true;
+  }
+
+  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
+  const bearer = extractBearerToken(req);
+  const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
+  const session = await verifyAuthToken(bearer || cookieToken || elianaHeader);
   if (!session) return false;
-  return normalizeSystemRole(session.role, session.username) === 'ADMIN';
+  const role = normalizeSystemRole(session.role, session.username);
+  return role === 'ADMIN' || role === 'GESTOR';
+}
+
+async function fetchSaldosCreditosSafe(supabase: ReturnType<typeof getSupabase>): Promise<SaldoCreditoRpcRow[]> {
+  try {
+    const { data, error } = await supabase.rpc('rpc_saldos_creditos_clientes');
+    if (error || !Array.isArray(data)) return [];
+    return data as SaldoCreditoRpcRow[];
+  } catch {
+    return [];
+  }
 }
 
 export async function GET(req: NextRequest) {
   try {
+    if (!(await authorizeManager(req))) {
+      return NextResponse.json({ success: false, error: 'No autorizado para consultar clientes.' }, { status: 403 });
+    }
+
     const supabase = getSupabase();
     const { searchParams } = new URL(req.url);
     const telRaw = String(searchParams.get('telefono') || '').trim();
     const telNorm = telRaw.replace(/\D/g, '');
+    const queryFilter = searchParams.get('q') || '';
+    const estadoFilter = searchParams.get('estado') || '';
 
     if (telNorm.length >= 7) {
-      const { data: match, error: mErr } = await supabase
-        .from('pos_clientes')
-        .select('*')
-        .eq('telefono_normalizado', telNorm)
-        .maybeSingle();
+      const [{ data: match, error: mErr }, saldosRows] = await Promise.all([
+        supabase
+          .from('pos_clientes')
+          .select('*')
+          .eq('telefono_normalizado', telNorm)
+          .maybeSingle(),
+        fetchSaldosCreditosSafe(supabase),
+      ]);
       if (mErr) throw mErr;
-      return NextResponse.json({ success: true, cliente: match || null });
+      const enriched = match
+        ? enrichClientesWithSaldoCartera([match as PosClienteAdminRecord], saldosRows)[0]
+        : null;
+      return NextResponse.json({ success: true, cliente: enriched });
     }
 
-    const { data, error } = await supabase
-      .from('pos_clientes')
-      .select('*')
-      .order('nombre', { ascending: true });
+    const [{ data, error }, saldosRows] = await Promise.all([
+      supabase
+        .from('pos_clientes')
+        .select('*')
+        .order('nombre', { ascending: true }),
+      fetchSaldosCreditosSafe(supabase),
+    ]);
     if (error) throw error;
-    return NextResponse.json({ success: true, clientes: data || [] });
+
+    const enriched = enrichClientesWithSaldoCartera(
+      (data || []) as PosClienteAdminRecord[],
+      saldosRows
+    );
+    const filtered =
+      queryFilter || estadoFilter
+        ? filterClientesAdmin(enriched, {
+            query: queryFilter,
+            statusFilter: estadoFilter || 'TODOS',
+          })
+        : enriched;
+
+    return NextResponse.json({ success: true, clientes: filtered });
   } catch (err: unknown) {
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : 'Error cargando clientes' },
@@ -104,8 +170,8 @@ async function getClientePortfolioSummary(
 
 export async function POST(req: NextRequest) {
   try {
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede crear clientes.' }, { status: 403 });
+    if (!(await authorizeManager(req))) {
+      return NextResponse.json({ success: false, error: 'Solo Administrador o Gestor pueden crear clientes.' }, { status: 403 });
     }
     const body = await req.json();
     const val = validatePosClienteInput({
@@ -164,8 +230,8 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede editar clientes.' }, { status: 403 });
+    if (!(await authorizeManager(req))) {
+      return NextResponse.json({ success: false, error: 'Solo Administrador o Gestor pueden editar clientes.' }, { status: 403 });
     }
     const body = await req.json();
     const id = String(body?.id || '').trim();
@@ -212,7 +278,8 @@ export async function PUT(req: NextRequest) {
     const nextActivo = body?.activo !== undefined ? body.activo !== false : current.activo !== false;
     if (!nextActivo && current.activo !== false) {
       const portfolio = await getClientePortfolioSummary(supabase, current);
-      if (portfolio.saldo > 0) {
+      const guard = canDeactivateOrDeleteCliente(portfolio.saldo);
+      if (!guard.allowed) {
         return NextResponse.json(
           {
             success: false,
@@ -234,6 +301,7 @@ export async function PUT(req: NextRequest) {
         direccion: val.direccion,
         barrio: body?.barrio !== undefined ? String(body.barrio || '').trim() : current.barrio,
         correo: body?.correo !== undefined ? String(body.correo || '').trim() : current.correo,
+        etiqueta: body?.etiqueta !== undefined ? String(body.etiqueta || 'DOMICILIO').trim() || 'DOMICILIO' : current.etiqueta,
         notas: val.notas,
         activo: nextActivo,
         updated_at: new Date().toISOString(),
@@ -254,8 +322,8 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede eliminar clientes.' }, { status: 403 });
+    if (!(await authorizeManager(req))) {
+      return NextResponse.json({ success: false, error: 'Solo Administrador o Gestor pueden eliminar clientes.' }, { status: 403 });
     }
     const { searchParams } = new URL(req.url);
     const id = String(searchParams.get('id') || '').trim();
@@ -272,7 +340,8 @@ export async function DELETE(req: NextRequest) {
     }
 
     const portfolio = await getClientePortfolioSummary(supabase, current);
-    if (portfolio.saldo > 0) {
+    const guard = canDeactivateOrDeleteCliente(portfolio.saldo);
+    if (!guard.allowed) {
       return NextResponse.json(
         {
           success: false,
