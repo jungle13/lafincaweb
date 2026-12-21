@@ -350,28 +350,27 @@ export function formatThermalTicket(
         lines.push(...kvRow('VALOR ANULADO:', `$${Math.round(ticket.total || ticket.subtotal).toLocaleString('es-CO')}`, cols));
         lines.push(...kvRow('TOTAL COBRADO:', '$0 (ANULADO)', cols));
       } else if (isPrecuenta && ticket.canal === 'SALON_MESA' && cfg.habilitaPropinas !== false) {
-        lines.push(...kvRow('TOTAL CONSUMO:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
-        const pctSug =
-          Number(cfg.porcentajePropinaSugerida || 0) > 0
-            ? Number(cfg.porcentajePropinaSugerida)
-            : 10;
-        const baseSug = Math.max(0, Number(ticket.subtotal || 0) - Number(ticket.descuento || 0));
-        const servSug = roundToColombianCash50(baseSug * (pctSug / 100)).rounded;
-        const totalConServ = Math.round(Number(ticket.total || 0)) + servSug;
-        lines.push(
-          ...kvRow(
-            `SERV. VOLUNTARIO SUG. (${pctSug}%):`,
-            `$${servSug.toLocaleString('es-CO')}`,
-            cols
-          )
-        );
-        lines.push(
-          ...kvRow(
-            'TOTAL CON SERVICIO:',
-            `$${totalConServ.toLocaleString('es-CO')}`,
-            cols
-          )
-        );
+        const pctSug = Number(cfg.porcentajePropinaSugerida || 0);
+        if (pctSug > 0) {
+          lines.push(...kvRow('TOTAL CONSUMO:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
+          const baseSug = Math.max(0, Number(ticket.subtotal || 0) - Number(ticket.descuento || 0));
+          const servSug = roundToColombianCash50(baseSug * (pctSug / 100)).rounded;
+          const totalConServ = Math.round(Number(ticket.total || 0)) + servSug;
+          lines.push(
+            ...kvRow(
+              `SERV. VOLUNTARIO SUG. (${pctSug}%):`,
+              `$${servSug.toLocaleString('es-CO')}`,
+              cols
+            )
+          );
+          lines.push(
+            ...kvRow(
+              'TOTAL CON SERVICIO:',
+              `$${totalConServ.toLocaleString('es-CO')}`,
+              cols
+            )
+          );
+        }
         lines.push(...kvRow('TOTAL A PAGAR:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));
       } else {
         lines.push(...kvRow('TOTAL A PAGAR:', `$${Math.round(ticket.total).toLocaleString('es-CO')}`, cols));

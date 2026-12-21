@@ -162,7 +162,7 @@ export const DEFAULT_ELIANA_POS_CONFIG: ElianaPosConfig = {
   habilitaDomicilios: true,
   habilitaComandasCocina: true,
   habilitaPropinas: true,
-  porcentajePropinaSugerida: 10,
+  porcentajePropinaSugerida: 0,
   habilitaPesajeAutomatico: false,
   nombreImpuesto: 'Impoconsumo',
   porcentajeImpuesto: 8,
@@ -238,7 +238,7 @@ export function getPresetForGiro(giro: GiroNegocio): Partial<ElianaPosConfig> {
     habilitaDomicilios: true,
     habilitaComandasCocina: true,
     habilitaPropinas: true,
-    porcentajePropinaSugerida: 10,
+    porcentajePropinaSugerida: 0,
     habilitaPesajeAutomatico: false,
     nombreImpuesto: 'Impoconsumo',
     porcentajeImpuesto: 8,
@@ -272,7 +272,7 @@ export function loadElianaPosConfig(): ElianaPosConfig {
     if (!localStorage.getItem('eliana_migrated_propinas_v1')) {
       if (isOldDefaultRestaurante) {
         habilitaPropinas = true;
-        porcentajePropinaSugerida = 10;
+        porcentajePropinaSugerida = 0;
         needsPersist = true;
       }
       localStorage.setItem('eliana_migrated_propinas_v1', '1');
@@ -280,6 +280,18 @@ export function loadElianaPosConfig(): ElianaPosConfig {
       habilitaPropinas = DEFAULT_ELIANA_POS_CONFIG.habilitaPropinas;
       porcentajePropinaSugerida = DEFAULT_ELIANA_POS_CONFIG.porcentajePropinaSugerida;
       needsPersist = true;
+    }
+
+    // WP-F4-02: limpiar 10% heredado por defecto sin bloquear una configuración explícita posterior.
+    if (!localStorage.getItem('eliana_migrated_zero_default_tip_v1')) {
+      if (
+        Number(porcentajePropinaSugerida) === 10 &&
+        parsed.habilitaPropinasExplicito !== true
+      ) {
+        porcentajePropinaSugerida = 0;
+        needsPersist = true;
+      }
+      localStorage.setItem('eliana_migrated_zero_default_tip_v1', '1');
     }
 
     const cleanIpImp =

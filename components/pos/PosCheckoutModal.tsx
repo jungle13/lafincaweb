@@ -564,6 +564,11 @@ function PosVentaCheckoutInner({
   onConfirmarCobro,
 }: PosCheckoutModalProps) {
   const [propinaValor, setPropinaValor] = useState(0);
+
+  // Blindaje WP-F4-02: la propina inicia estrictamente en 0 al abrir el modal o cambiar de orden.
+  useEffect(() => {
+    setPropinaValor(0);
+  }, [ordenActiva.id]);
   const [descuentoValor, setDescuentoValor] = useState(0);
   const [metodoPago, setMetodoPago] = useState<
     'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO' | 'MIXTO' | 'CONSUMO_INTERNO'
@@ -1947,7 +1952,7 @@ function PosVentaCheckoutInner({
                       : 'Servicio Voluntario (0% Imp.):'}
                   </span>
                   <div className="flex items-center gap-1">
-                    {[0, 0.1, 0.05].map((pct) => {
+                    {[0, 0.05, 0.1].map((pct) => {
                       const valPct = calcularServicioVoluntario(baseCobroActual, pct);
                       const isAct = propinaValor === valPct;
                       return (
@@ -1961,9 +1966,7 @@ function PosVentaCheckoutInner({
                           className={`px-2.5 py-1 rounded border text-[11px] font-bold cursor-pointer ${
                             isAct
                               ? 'bg-blue-600 text-white border-blue-600'
-                              : pct === 0.1
-                                ? 'bg-blue-100/80 hover:bg-blue-100 border-blue-300 text-blue-900'
-                                : 'bg-white hover:bg-zinc-100 border-zinc-300 text-zinc-700'
+                              : 'bg-white hover:bg-zinc-100 border-zinc-300 text-zinc-700'
                           }`}
                         >
                           {pct * 100}%

@@ -50,9 +50,9 @@ describe('WP-09 Servicio Voluntario (Propina 0% / 10% / Manual)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('activa habilitaPropinas y porcentajePropinaSugerida=10 por defecto', () => {
+  it('activa habilitaPropinas y mantiene porcentajePropinaSugerida=0 por defecto (WP-F4-02)', () => {
     expect(DEFAULT_ELIANA_POS_CONFIG.habilitaPropinas).toBe(true);
-    expect(DEFAULT_ELIANA_POS_CONFIG.porcentajePropinaSugerida).toBe(10);
+    expect(DEFAULT_ELIANA_POS_CONFIG.porcentajePropinaSugerida).toBe(0);
   });
 
   it('migra configs antiguos sin preferencia explícita y respeta desactivación explícita', () => {
@@ -67,7 +67,7 @@ describe('WP-09 Servicio Voluntario (Propina 0% / 10% / Manual)', () => {
     );
     const migrated = loadElianaPosConfig();
     expect(migrated.habilitaPropinas).toBe(true);
-    expect(migrated.porcentajePropinaSugerida).toBe(10);
+    expect(migrated.porcentajePropinaSugerida).toBe(0);
 
     // Caso 2: comercio desactiva explícitamente desde ajustes después de migración
     localStorage.setItem(

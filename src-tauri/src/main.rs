@@ -11581,4 +11581,62 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }
+
+    #[test]
+    fn wp_f4_02_lan_store_orders_default_zero_propina() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_wp_f4_02_zero_tip_{}",
+            now_millis()
+        ));
+        let _ = std::fs::create_dir_all(&base_dir);
+        let store = LanStore::new(base_dir.join("lan_state.json"), None);
+        let initial = serde_json::json!({
+            "lanVersion": 1,
+            "ordenes": [],
+            "mesas": [
+                { "id": "m-1", "numero": 1, "nombre": "Mesa 1", "estado": "LIBRE" }
+            ],
+            "sesiones": [],
+            "sesionesHoy": [],
+            "pendingOps": []
+        });
+        store.write_state(&initial.to_string());
+
+        let r_salon = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": "ord-f4-salon",
+            "canal_venta": "SALON_MESA",
+            "mesa_numero": 1,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "Camila",
+            "items": []
+        }));
+        assert_eq!(r_salon["orden"]["propina"].as_f64(), Some(0.0));
+
+        let r_dom = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": "ord-f4-dom",
+            "canal_venta": "DOMICILIO",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "Camila",
+            "cliente_nombre": "Ana",
+            "cliente_telefono": "3001234567",
+            "cliente_direccion": "Calle 1 # 2-3",
+            "costo_domicilio": 5000.0,
+            "items": []
+        }));
+        assert_eq!(r_dom["orden"]["propina"].as_f64(), Some(0.0));
+
+        let r_most = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": "ord-f4-most",
+            "canal_venta": "MOSTRADOR_LLEVAR",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "Camila",
+            "items": []
+        }));
+        assert_eq!(r_most["orden"]["propina"].as_f64(), Some(0.0));
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
 }
