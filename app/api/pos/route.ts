@@ -2152,14 +2152,76 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      const isConsumoInterno = body.metodo_pago === 'CONSUMO_INTERNO';
+      const metodoPagoUp = String(body.metodo_pago || '').trim().toUpperCase();
+      const pagoCredNum = Math.max(0, Number(body.pago_credito || 0));
+      const pagosDetalleCred = Array.isArray(body.pagos_detalle)
+        ? body.pagos_detalle.some(
+            (p: any) =>
+              String(p?.metodo_pago || '').trim().toUpperCase() === 'CREDITO' &&
+              Number(p?.monto_aplicado || 0) > 0
+          )
+        : false;
+      const requiresStrictCreditClient =
+        !isConsumoInterno && (metodoPagoUp === 'CREDITO' || pagoCredNum > 0 || pagosDetalleCred);
+
+      let canonicalClienteId: string | null =
+        typeof body.cliente_id === 'string' && body.cliente_id.trim()
+          ? body.cliente_id.trim()
+          : null;
+      let canonicalClienteNombre: string | undefined =
+        typeof body.cliente_nombre === 'string' ? body.cliente_nombre : undefined;
+      let canonicalClienteTelefono: string | undefined =
+        typeof body.cliente_telefono === 'string' ? body.cliente_telefono : undefined;
+
+      if (requiresStrictCreditClient) {
+        if (!canonicalClienteId) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'CREDIT_REGISTERED_CLIENT_REQUIRED',
+              error: 'Para facturar a crédito debes seleccionar un cliente registrado y activo.',
+            },
+            { status: 400 }
+          );
+        }
+        const { data: cliRow, error: cliErr } = await supabase
+          .from('pos_clientes')
+          .select('id, nombre, telefono, activo')
+          .eq('id', canonicalClienteId)
+          .maybeSingle();
+
+        if (cliErr || !cliRow || cliRow.activo !== true) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'CREDIT_REGISTERED_CLIENT_REQUIRED',
+              error: 'Para facturar a crédito debes seleccionar un cliente registrado y activo.',
+            },
+            { status: 400 }
+          );
+        }
+        canonicalClienteId = String(cliRow.id);
+        canonicalClienteNombre = String(cliRow.nombre || '').trim();
+        canonicalClienteTelefono = String(cliRow.telefono || '').trim();
+      }
+
       const { data: rpcRes, error: rpcErr } = await supabase.rpc('rpc_facturar_orden', {
         p_payload: {
           ...body,
+          cliente_id: canonicalClienteId,
+          ...(requiresStrictCreditClient
+            ? {
+                cliente_nombre: canonicalClienteNombre,
+                cliente_telefono: canonicalClienteTelefono,
+              }
+            : {}),
           fecha: todayStr,
           periodo_id: `per-${todayStr.slice(0, 7)}`,
           caja_nombre: cajaNombre,
           cajero_nombre: cajeroNombre,
         },
+        p_cliente_id: canonicalClienteId,
       });
       if (rpcErr) throw rpcErr;
 
@@ -2202,12 +2264,12 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      const isConsumoInterno = body.metodo_pago === 'CONSUMO_INTERNO';
-      if (!isConsumoInterno && !rpcRes?.already_invoiced) {
+      const isConsumoInternoPost = body.metodo_pago === 'CONSUMO_INTERNO';
+      if (!isConsumoInternoPost && !rpcRes?.already_invoiced) {
         invalidateVentasCache();
         // Recálculo de hoja diaria en segundo plano para responder <150ms en caja
         void recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
-      } else if (isConsumoInterno && !rpcRes?.already_invoiced) {
+      } else if (isConsumoInternoPost && !rpcRes?.already_invoiced) {
         void (async () => {
           try {
             await supabase.rpc('rpc_sync_costeo_diario', { p_fecha: todayStr });

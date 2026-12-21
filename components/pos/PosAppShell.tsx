@@ -1909,8 +1909,8 @@ export default function PosAppShell({
       if (!cleanName || monto <= 0) return;
       const fechaMov = entry.fecha || getColombiaDateStr();
       const nowIso = new Date().toISOString();
-      setCreditosClientes((prev) =>
-        mergeOptimisticCreditCargo(prev, {
+      setCreditosClientes((prev) => {
+        const merged = mergeOptimisticCreditCargo(prev, {
           orden_id: entry.orden_id,
           orden_consecutivo: entry.orden_consecutivo,
           cliente_nombre: cleanName,
@@ -1920,8 +1920,20 @@ export default function PosAppShell({
           caja_nombre: entry.caja_nombre,
           cajero_nombre: entry.cajero_nombre,
           created_at: nowIso,
-        })
-      );
+        });
+        if (!entry.cliente_id) return merged;
+        return merged.map((c) =>
+          c.cliente_nombre.trim().toLowerCase() === cleanName.toLowerCase()
+            ? {
+                ...c,
+                cliente_id: entry.cliente_id,
+                movimientos: (c.movimientos || []).map((m) =>
+                  m.orden_id === entry.orden_id ? { ...m, cliente_id: entry.cliente_id } : m
+                ),
+              }
+            : c
+        );
+      });
       if (!entry.is_offline_or_lan && isOnline && !lanConnected && !isLanHostedWeb) {
         setTimeout(() => {
           void fetchPosStateRef.current?.('full');
@@ -3123,7 +3135,6 @@ export default function PosAppShell({
       if (clientsModuleContext?.returnTo === 'VENTAS' && pendingCheckoutReturnDraft) {
         setActiveTab('VENTAS');
         setClientsModuleContext(null);
-        setPendingCheckoutReturnDraft(null);
         setShowCobroModal(true);
         return;
       }
@@ -5994,6 +6005,17 @@ export default function PosAppShell({
           productos={productos}
           operarios={operarios}
           creditosClientes={creditosClientes}
+          clientes={clientesDomicilioCache}
+          preselectedCreditClient={preselectedCreditClient}
+          checkoutDraft={pendingCheckoutReturnDraft}
+          onNavigateCreateClientForCheckout={({ initialQuery, checkoutDraft }) =>
+            openCreateClientInModule({
+              initialQuery,
+              returnTo: 'VENTAS',
+              checkoutDraft,
+            })
+          }
+          onClearPreselectedCreditClient={() => setPreselectedCreditClient(null)}
           habilitaPropinas={posConfig.habilitaPropinas}
           busyAction={busyAction}
           hasPendingKitchenItems={
@@ -6003,7 +6025,11 @@ export default function PosAppShell({
           pendingKitchenCount={pendingKitchenItems.length}
           isUncommandedModalOpen={showUncommandedComandaModal}
           onRequestSendComandaBeforePay={() => setShowUncommandedComandaModal(true)}
-          onClose={cerrarModalCobro}
+          onClose={() => {
+            setPendingCheckoutReturnDraft(null);
+            setPreselectedCreditClient(null);
+            cerrarModalCobro();
+          }}
           onRegistrarPagoParcial={async (pago) => {
             try {
               const res = await executePosAction('REGISTRAR_PAGO_PARCIAL', {
@@ -6030,7 +6056,11 @@ export default function PosAppShell({
               notify('err', e instanceof Error ? e.message : 'Error eliminando pago parcial');
             }
           }}
-          onConfirmarCobro={handleConfirmarCobro}
+          onConfirmarCobro={async (payload) => {
+            await handleConfirmarCobro(payload);
+            setPendingCheckoutReturnDraft(null);
+            setPreselectedCreditClient(null);
+          }}
         />
       )}
 

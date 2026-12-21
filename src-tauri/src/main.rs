@@ -1977,6 +1977,7 @@ impl LanStore {
                                 "caja_nombre",
                                 "cajero_nombre",
                                 "fecha",
+                                "cliente_id",
                                 "cliente_nombre",
                                 "cliente_telefono",
                                 "area_consumo",
@@ -2996,13 +2997,18 @@ impl LanStore {
             .unwrap_or("CREDITO")
             .trim()
             .to_string();
+        let cliente_id = ord
+            .get("cliente_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let cliente = ord
             .get("cliente_nombre")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim()
             .to_string();
-        if cliente.is_empty() {
+        if cliente.is_empty() && cliente_id.is_none() {
             return;
         }
         let telefono = ord
@@ -3054,6 +3060,7 @@ impl LanStore {
         let new_mov = serde_json::json!({
             "id": mov_id,
             "fecha": fecha,
+            "cliente_id": cliente_id,
             "cliente_nombre": cliente,
             "cliente_telefono": telefono,
             "tipo": "CARGO_CREDITO",
@@ -3074,12 +3081,23 @@ impl LanStore {
                 .or_insert_with(|| serde_json::json!([]));
             if let Some(clientes) = clientes_entry.as_array_mut() {
                 if let Some(cli) = clientes.iter_mut().find(|c| {
+                    if let Some(ref cid) = cliente_id {
+                        if let Some(c_cid) = c.get("cliente_id").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                            return c_cid == cid.as_str();
+                        }
+                    }
                     c.get("cliente_nombre")
                         .and_then(|v| v.as_str())
                         .map(|n| n.trim().eq_ignore_ascii_case(&cliente))
                         .unwrap_or(false)
                 }) {
                     if let Some(c_obj) = cli.as_object_mut() {
+                        if let Some(ref cid) = cliente_id {
+                            c_obj.insert("cliente_id".to_string(), serde_json::json!(cid));
+                        }
+                        if !cliente.is_empty() {
+                            c_obj.insert("cliente_nombre".to_string(), serde_json::json!(cliente));
+                        }
                         let already_present = !ord_id.is_empty()
                             && c_obj
                                 .get("movimientos")
@@ -3113,6 +3131,7 @@ impl LanStore {
                     clientes.insert(
                         0,
                         serde_json::json!({
+                            "cliente_id": cliente_id,
                             "cliente_nombre": cliente,
                             "cliente_telefono": telefono.unwrap_or_default(),
                             "total_cargos": pago_credito,
@@ -7273,6 +7292,97 @@ impl LanStore {
                 .and_then(|v| v.as_object())
                 .cloned()
                 .unwrap_or_default();
+            // WP-F4-06: Regla antifraude estricta para créditos antes de mutar/encolar en pendingOps.
+            let mut canonical_credit_client: Option<(String, String, String)> = None;
+            if action == "FACTURAR_ORDEN" {
+                let req_pago_cred = op_json
+                    .get("pago_credito")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let req_metodo_up = op_json
+                    .get("metodo_pago")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_uppercase();
+                let has_credit_detail = op_json
+                    .get("pagos_detalle")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter().any(|p| {
+                            p.get("metodo_pago")
+                                .and_then(|m| m.as_str())
+                                .map(|s| s.trim().eq_ignore_ascii_case("CREDITO"))
+                                .unwrap_or(false)
+                                && p.get("monto_aplicado").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0
+                        })
+                    })
+                    .unwrap_or(false);
+                let requires_credit_client = req_metodo_up != "CONSUMO_INTERNO"
+                    && (req_pago_cred > 0.0 || req_metodo_up == "CREDITO" || has_credit_detail);
+                if requires_credit_client {
+                    let ord_cli_id = root
+                        .get("ordenes")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| arr.iter().find(|o| o.get("id").and_then(|i| i.as_str()).unwrap_or("") == ord_id))
+                        .and_then(|o| o.get("cliente_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let req_cli_id = op_json
+                        .get("cliente_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let eff_cli_id = if !req_cli_id.is_empty() { req_cli_id } else { ord_cli_id };
+                    if eff_cli_id.is_empty() {
+                        return serde_json::json!({
+                            "success": false,
+                            "code": "CREDIT_REGISTERED_CLIENT_REQUIRED",
+                            "error": "Para facturar a crédito debes seleccionar un cliente registrado y activo."
+                        });
+                    }
+                    let matched_cli = root
+                        .get("clientes")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| {
+                            arr.iter().find(|c| {
+                                c.get("id").and_then(|i| i.as_str()).map(|s| s.trim()) == Some(eff_cli_id.as_str())
+                                    && c.get("activo").and_then(|a| a.as_bool()).unwrap_or(true)
+                            })
+                        })
+                        .cloned();
+                    match matched_cli {
+                        Some(cli_val) => {
+                            let cid = cli_val.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                            let cnom = cli_val.get("nombre").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                            let ctel = cli_val.get("telefono").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                            if cid.is_empty() || cnom.is_empty() {
+                                return serde_json::json!({
+                                    "success": false,
+                                    "code": "CREDIT_REGISTERED_CLIENT_REQUIRED",
+                                    "error": "Para facturar a crédito debes seleccionar un cliente registrado y activo."
+                                });
+                            }
+                            if let Some(op_obj) = op_json.as_object_mut() {
+                                op_obj.insert("cliente_id".to_string(), serde_json::json!(cid.clone()));
+                                op_obj.insert("cliente_nombre".to_string(), serde_json::json!(cnom.clone()));
+                                op_obj.insert("cliente_telefono".to_string(), serde_json::json!(ctel.clone()));
+                            }
+                            canonical_credit_client = Some((cid, cnom, ctel));
+                        }
+                        None => {
+                            return serde_json::json!({
+                                "success": false,
+                                "code": "CREDIT_REGISTERED_CLIENT_REQUIRED",
+                                "error": "Para facturar a crédito debes seleccionar un cliente registrado y activo."
+                            });
+                        }
+                    }
+                }
+            }
             if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
                 if let Some(ord) = ordenes
                     .iter_mut()
@@ -7307,41 +7417,8 @@ impl LanStore {
                                 "error": format!("Esta cuenta está siendo cobrada en {}.", locked_by)
                             });
                         }
-                        let req_pago_cred = op_json
-                            .get("pago_credito")
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(0.0);
-                        let req_metodo_up = op_json
-                            .get("metodo_pago")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim()
-                            .to_ascii_uppercase();
-                        let req_cliente_nom = op_json
-                            .get("cliente_nombre")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim();
-                        let ord_cliente_nom = ord
-                            .get("cliente_nombre")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim();
-                        let eff_cliente_nom = if !req_cliente_nom.is_empty() {
-                            req_cliente_nom
-                        } else {
-                            ord_cliente_nom
-                        };
-                        if (req_pago_cred > 0.0 || req_metodo_up == "CREDITO")
-                            && req_metodo_up != "CONSUMO_INTERNO"
-                            && eff_cliente_nom.is_empty()
-                        {
-                            return serde_json::json!({
-                                "success": false,
-                                "code": "CREDIT_CLIENT_REQUIRED",
-                                "error": "Debes indicar el nombre del cliente para registrar el cargo a crédito."
-                            });
-                        }
+                        // Regla antifraude WP-F4-06 ya validada antes de mutar/encolar.
+                        let _ = &canonical_credit_client;
                         // Transicionar ítems aún en PENDIENTE a ENTREGADO sin encolar comandas
                         if let Some(items) = ord.get_mut("items").and_then(|v| v.as_array_mut()) {
                             for it in items.iter_mut() {
@@ -7409,6 +7486,7 @@ impl LanStore {
                                 "sesion_caja_id",
                                 "caja_id",
                                 "cajero_nombre",
+                                "cliente_id",
                                 "cliente_nombre",
                                 "cliente_telefono",
                                 "area_consumo",
@@ -11694,11 +11772,17 @@ mod tests {
                     "items": [{ "id": "i3", "nombre_producto": "Bebida", "cantidad": 1.0, "precio_unitario": 10000.0, "subtotal": 10000.0, "estado_comanda": "PENDIENTE" }]
                 }
             ],
+            "clientes": [{
+                "id": "11111111-1111-4111-8111-111111111111",
+                "nombre": "Marta Silva",
+                "telefono": "3110009988",
+                "activo": true
+            }],
             "creditosClientes": []
         });
         store.write_state(&initial_state.to_string());
 
-        // Rechaza crédito sin cliente_nombre (no encola op inválida)
+        // Rechaza crédito sin cliente_id registrado (no encola op inválida)
         let bad_res = store.apply_and_queue_action(serde_json::json!({
             "action": "FACTURAR_ORDEN",
             "orden_id": "ord-cred-empty",
@@ -11708,7 +11792,7 @@ mod tests {
             "caja_nombre": "Caja 1"
         }));
         assert_eq!(bad_res["success"], false);
-        assert_eq!(bad_res["code"], "CREDIT_CLIENT_REQUIRED");
+        assert_eq!(bad_res["code"], "CREDIT_REGISTERED_CLIENT_REQUIRED");
 
         // Crédito 1 puro
         let r1 = store.apply_and_queue_action(serde_json::json!({
@@ -11719,6 +11803,7 @@ mod tests {
             "pago_datafono": 0.0,
             "pago_transferencia": 0.0,
             "pago_credito": 40000.0,
+            "cliente_id": "11111111-1111-4111-8111-111111111111",
             "cliente_nombre": "Marta Silva",
             "cliente_telefono": "3110009988",
             "caja_nombre": "Caja 1",
@@ -11736,6 +11821,7 @@ mod tests {
             "pago_datafono": 0.0,
             "pago_transferencia": 0.0,
             "pago_credito": 30000.0,
+            "cliente_id": "11111111-1111-4111-8111-111111111111",
             "cliente_nombre": "Marta Silva",
             "caja_nombre": "Caja 1",
             "sesion_caja_id": "ses-cred-1",
@@ -12292,6 +12378,172 @@ mod tests {
             .unwrap()
             .iter()
             .all(|c| c["id"].as_str() != Some(new_uuid)));
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn test_wp_f4_06_strict_credit_client_and_offline_create_then_invoice() {
+        let base_dir = std::env::temp_dir().join(format!("la_finca_f4_06_strict_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&base_dir);
+        let store = LanStore::new(base_dir.join("lan_state.json"), None);
+
+        let inactive_id = "99999999-9999-4999-8999-999999999999";
+        let initial_state = serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-20",
+            "mesas": [],
+            "sesiones": [{
+                "id": "ses-f406-1",
+                "caja_nombre": "Caja 1",
+                "estado": "ABIERTA",
+                "efectivo_inicial": 50000.0
+            }],
+            "sesionActiva": {
+                "id": "ses-f406-1",
+                "caja_nombre": "Caja 1",
+                "estado": "ABIERTA",
+                "efectivo_inicial": 50000.0
+            },
+            "clientes": [{
+                "id": inactive_id,
+                "nombre": "Cliente Inactivo",
+                "telefono": "3000000000",
+                "activo": false
+            }],
+            "ordenes": [
+                {
+                    "id": "ord-f406-1",
+                    "consecutivo": "OFF-C1-261220-0010",
+                    "fecha": "2026-12-20",
+                    "caja_nombre": "Caja 1",
+                    "canal_venta": "MOSTRADOR_LLEVAR",
+                    "estado": "ABIERTA",
+                    "subtotal_bruto": 30000.0,
+                    "gran_total": 30000.0,
+                    "items": [{ "id": "it1", "nombre_producto": "Almuerzo", "cantidad": 1.0, "precio_unitario": 30000.0, "subtotal": 30000.0, "estado_comanda": "PENDIENTE" }]
+                },
+                {
+                    "id": "ord-f406-2",
+                    "consecutivo": "OFF-C1-261220-0011",
+                    "fecha": "2026-12-20",
+                    "caja_nombre": "Caja 1",
+                    "canal_venta": "MOSTRADOR_LLEVAR",
+                    "estado": "ABIERTA",
+                    "subtotal_bruto": 50000.0,
+                    "gran_total": 50000.0,
+                    "items": [{ "id": "it2", "nombre_producto": "Parrillada", "cantidad": 1.0, "precio_unitario": 50000.0, "subtotal": 50000.0, "estado_comanda": "PENDIENTE" }]
+                }
+            ],
+            "creditosClientes": []
+        });
+        store.write_state(&initial_state.to_string());
+
+        // 1a. Rechaza texto libre sin cliente_id
+        let r_free = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "ord-f406-1",
+            "metodo_pago": "CREDITO",
+            "pago_credito": 30000.0,
+            "cliente_nombre": "Cliente Inventado",
+            "caja_nombre": "Caja 1"
+        }));
+        assert_eq!(r_free["success"], false);
+        assert_eq!(r_free["code"], "CREDIT_REGISTERED_CLIENT_REQUIRED");
+
+        // 1b. Rechaza cliente_id inexistente
+        let r_missing = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "ord-f406-1",
+            "metodo_pago": "CREDITO",
+            "pago_credito": 30000.0,
+            "cliente_id": "88888888-8888-4888-8888-888888888888",
+            "cliente_nombre": "Fantasma",
+            "caja_nombre": "Caja 1"
+        }));
+        assert_eq!(r_missing["success"], false);
+        assert_eq!(r_missing["code"], "CREDIT_REGISTERED_CLIENT_REQUIRED");
+
+        // 1c. Rechaza cliente inactivo
+        let r_inactive = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "ord-f406-1",
+            "metodo_pago": "CREDITO",
+            "pago_credito": 30000.0,
+            "cliente_id": inactive_id,
+            "cliente_nombre": "Cliente Inactivo",
+            "caja_nombre": "Caja 1"
+        }));
+        assert_eq!(r_inactive["success"], false);
+        assert_eq!(r_inactive["code"], "CREDIT_REGISTERED_CLIENT_REQUIRED");
+
+        // Verifica que ninguna op inválida fue encolada
+        let pend_val: serde_json::Value =
+            serde_json::from_str(&store.read_pending_ops()).unwrap();
+        let pend_len = pend_val
+            .get("ops")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or_else(|| pend_val.as_array().map(|a| a.len()).unwrap_or(0));
+        assert_eq!(pend_len, 0);
+
+        // 2. Flujo completo offline: CREAR_CLIENTE_POS -> FACTURAR_ORDEN (CREDITO y MIXTO)
+        let new_cli_id = "77777777-7777-4777-8777-777777777777";
+        let r_cli = store.apply_and_queue_action(serde_json::json!({
+            "action": "CREAR_CLIENTE_POS",
+            "id": new_cli_id,
+            "nombre": "Carlos Offline",
+            "telefono": "3157778899",
+            "direccion": "Calle 10 #20-30"
+        }));
+        assert_eq!(r_cli["success"], true);
+
+        let r_ok1 = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "ord-f406-1",
+            "metodo_pago": "CREDITO",
+            "pago_credito": 30000.0,
+            "cliente_id": new_cli_id,
+            "cliente_nombre": "Nombre Editado Libre",
+            "caja_nombre": "Caja 1",
+            "sesion_caja_id": "ses-f406-1",
+            "cajero_nombre": "ELIANA"
+        }));
+        assert_eq!(r_ok1["success"], true);
+
+        let r_ok2 = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "ord-f406-2",
+            "metodo_pago": "MIXTO",
+            "pago_efectivo": 20000.0,
+            "pago_credito": 30000.0,
+            "cliente_id": new_cli_id,
+            "cliente_nombre": "Carlos Offline",
+            "caja_nombre": "Caja 1",
+            "sesion_caja_id": "ses-f406-1",
+            "cajero_nombre": "ELIANA"
+        }));
+        assert_eq!(r_ok2["success"], true);
+
+        let st: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        assert_eq!(st["creditosClientes"].as_array().unwrap().len(), 1);
+        assert_eq!(st["creditosClientes"][0]["cliente_id"], new_cli_id);
+        assert_eq!(st["creditosClientes"][0]["cliente_nombre"], "Carlos Offline");
+        assert_eq!(st["creditosClientes"][0]["cliente_telefono"], "3157778899");
+        assert_eq!(st["creditosClientes"][0]["saldo"], 60000.0);
+
+        // Sobrevive a write_state + apply_pending_overlay desde snapshot viejo
+        store.write_state(&initial_state.to_string());
+        let st_after: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let entry = st_after["creditosClientes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["cliente_id"].as_str() == Some(new_cli_id))
+            .expect("debe sobrevivir overlay enlazado por cliente_id");
+        assert_eq!(entry["saldo"], 60000.0);
+        assert_eq!(entry["cliente_nombre"], "Carlos Offline");
+        assert_eq!(entry["movimientos"].as_array().unwrap().len(), 2);
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

@@ -1,13 +1,26 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Plus, Trash2, X } from 'lucide-react';
+import { Check, Plus, Trash2, UserPlus, X } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { openCashDrawer } from '@/lib/posHardwareBridge';
+import { normalizePhoneDigits, normalizeSearchText, searchPosClientes, type PosClienteLike } from '@/lib/posClientesUtils';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import { useElianaNavLayer } from '@/components/ui/ElianaModalScope';
-import type { ClienteCreditoResumen, OperarioPos, PosOrden, PosOrdenItem, PosOrdenPago, ProductoVenta } from './types';
+import type { ClienteCreditoResumen, OperarioPos, PosCliente, PosOrden, PosOrdenItem, PosOrdenPago, ProductoVenta } from './types';
+
+export interface CheckoutReturnDraft {
+  ordenId: string;
+  consecutivo?: string | null;
+  metodoPago?: string;
+  mixtoEfectivo?: number;
+  mixtoDatafono?: number;
+  mixtoTransferencia?: number;
+  mixtoCredito?: number;
+  descuentoValor?: number;
+  propinaValor?: number;
+}
 
 export type CheckoutMode = 'VENTA_ORDEN' | 'ABONO_CARTERA';
 export type AbonoPaymentMethod = 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'MIXTO';
@@ -102,6 +115,64 @@ export function validateCreditCheckoutClient(
   return { ok: true, cleanName };
 }
 
+export const STRICT_CREDIT_CLIENT_ERROR =
+  'Selecciona un cliente registrado para habilitar crédito';
+
+/**
+ * Validación antifraude estricta WP-F4-06:
+ * - Si pagoCredito > 0 o metodoPago === 'CREDITO' o existe pago parcial en CREDITO (y no es CONSUMO_INTERNO):
+ *   exige clienteId válido correspondiente a una ficha registrada con activo !== false.
+ * - Las ventas de contado (EFECTIVO, DATAFONO, TRANSFERENCIA, CONSUMO_INTERNO) permiten clienteId = null.
+ */
+export function validateStrictCreditCheckoutClient(params: {
+  metodoPago?: string;
+  pagoCredito: number;
+  hasCreditInRegistered?: boolean;
+  clienteId?: string | null;
+  clientes: ReadonlyArray<PosClienteLike>;
+}): {
+  ok: boolean;
+  code?: 'CREDIT_REGISTERED_CLIENT_REQUIRED';
+  error?: string;
+  cliente: PosClienteLike | null;
+} {
+  const metodoUp = String(params.metodoPago || '').trim().toUpperCase();
+  const isConsumo = metodoUp === 'CONSUMO_INTERNO';
+  const requires =
+    !isConsumo &&
+    (metodoUp === 'CREDITO' ||
+      Number(params.pagoCredito || 0) > 0 ||
+      Boolean(params.hasCreditInRegistered));
+
+  if (!requires) {
+    return { ok: true, cliente: null };
+  }
+
+  const cleanId = String(params.clienteId || '').trim();
+  if (!cleanId) {
+    return {
+      ok: false,
+      code: 'CREDIT_REGISTERED_CLIENT_REQUIRED',
+      error: STRICT_CREDIT_CLIENT_ERROR,
+      cliente: null,
+    };
+  }
+
+  const found = (params.clientes || []).find(
+    (c) => c && String(c.id).trim() === cleanId && c.activo !== false
+  );
+  if (!found) {
+    return {
+      ok: false,
+      code: 'CREDIT_REGISTERED_CLIENT_REQUIRED',
+      error: STRICT_CREDIT_CLIENT_ERROR,
+      cliente: null,
+    };
+  }
+
+  return { ok: true, cliente: found };
+}
+
 interface PosCheckoutModalProps {
   checkoutMode?: CheckoutMode;
   abonoSaldoRestante?: number;
@@ -114,6 +185,14 @@ interface PosCheckoutModalProps {
   productos?: ProductoVenta[];
   operarios: OperarioPos[];
   creditosClientes: ClienteCreditoResumen[];
+  clientes?: PosCliente[];
+  preselectedCreditClient?: PosCliente | null;
+  checkoutDraft?: CheckoutReturnDraft | null;
+  onNavigateCreateClientForCheckout?: (options: {
+    initialQuery?: string;
+    checkoutDraft: CheckoutReturnDraft;
+  }) => void;
+  onClearPreselectedCreditClient?: () => void;
   habilitaPropinas: boolean;
   busyAction: boolean;
   hasPendingKitchenItems?: boolean;
@@ -135,6 +214,7 @@ interface PosCheckoutModalProps {
     pago_credito: number;
     efectivo_recibido: number;
     comision_tarjeta: number;
+    cliente_id?: string | null;
     cliente_nombre: string;
     cliente_telefono: string;
     area_consumo: string;
@@ -552,6 +632,11 @@ function PosVentaCheckoutInner({
   productos = [],
   operarios,
   creditosClientes,
+  clientes = [],
+  preselectedCreditClient = null,
+  checkoutDraft = null,
+  onNavigateCreateClientForCheckout,
+  onClearPreselectedCreditClient,
   habilitaPropinas,
   busyAction,
   hasPendingKitchenItems = false,
@@ -582,12 +667,159 @@ function PosVentaCheckoutInner({
   const [comisionTarjeta, setComisionTarjeta] = useState(0);
   const [pagoNota, setPagoNota] = useState('');
 
+  // Catálogo activo de clientes registrados (WP-F4-06)
+  const activeClientes = useMemo(
+    () => (clientes || []).filter((c) => c && c.activo !== false),
+    [clientes]
+  );
+
   // Estado de Consumo Interno / Crédito
-  const [clienteCreditoNombre, setClienteCreditoNombre] = useState(ordenActiva.cliente_nombre || '');
-  const [clienteCreditoTel, setClienteCreditoTel] = useState(ordenActiva.cliente_telefono || '');
+  const [selectedCreditoClienteId, setSelectedCreditoClienteId] = useState<string | null>(() => {
+    if (preselectedCreditClient && preselectedCreditClient.activo !== false) {
+      return preselectedCreditClient.id;
+    }
+    const ordCid = String(ordenActiva.cliente_id || '').trim();
+    if (ordCid && (clientes || []).some((c) => c.id === ordCid && c.activo !== false)) {
+      return ordCid;
+    }
+    return null;
+  });
+  const [clienteCreditoNombre, setClienteCreditoNombre] = useState(() => {
+    if (preselectedCreditClient && preselectedCreditClient.activo !== false) {
+      return preselectedCreditClient.nombre;
+    }
+    return ordenActiva.cliente_nombre || '';
+  });
+  const [clienteCreditoTel, setClienteCreditoTel] = useState(() => {
+    if (preselectedCreditClient && preselectedCreditClient.activo !== false) {
+      return preselectedCreditClient.telefono || '';
+    }
+    return ordenActiva.cliente_telefono || '';
+  });
+  const [creditComboOpen, setCreditComboOpen] = useState(false);
+  const [creditComboHighlightIdx, setCreditComboHighlightIdx] = useState(0);
   const [creditClientError, setCreditClientError] = useState<string>('');
   const [areaConsumo, setAreaConsumo] = useState<string>('Todos');
   const [consumoNota, setConsumoNota] = useState('');
+
+  // Restaurar borrador si vuelve desde "+ Crear Cliente" (WP-F4-05 / WP-F4-06)
+  useEffect(() => {
+    if (checkoutDraft && checkoutDraft.ordenId === ordenActiva.id) {
+      const m = String(checkoutDraft.metodoPago || '').toUpperCase();
+      if (
+        m === 'EFECTIVO' ||
+        m === 'DATAFONO' ||
+        m === 'TRANSFERENCIA' ||
+        m === 'CREDITO' ||
+        m === 'MIXTO' ||
+        m === 'CONSUMO_INTERNO'
+      ) {
+        setMetodoPago(m);
+      }
+      if (typeof checkoutDraft.mixtoEfectivo === 'number') setPagoConEfectivo(checkoutDraft.mixtoEfectivo);
+      if (typeof checkoutDraft.mixtoDatafono === 'number') setMixDat(checkoutDraft.mixtoDatafono);
+      if (typeof checkoutDraft.mixtoTransferencia === 'number') setMixTrf(checkoutDraft.mixtoTransferencia);
+      if (typeof checkoutDraft.mixtoCredito === 'number') setMixCred(checkoutDraft.mixtoCredito);
+      if (typeof checkoutDraft.descuentoValor === 'number') setDescuentoValor(checkoutDraft.descuentoValor);
+      if (typeof checkoutDraft.propinaValor === 'number') setPropinaValor(checkoutDraft.propinaValor);
+    }
+  }, [checkoutDraft, ordenActiva.id]);
+
+  // Preseleccionar automáticamente el cliente recién creado al retornar al cobro
+  useEffect(() => {
+    if (preselectedCreditClient && preselectedCreditClient.activo !== false) {
+      setSelectedCreditoClienteId(preselectedCreditClient.id);
+      setClienteCreditoNombre(preselectedCreditClient.nombre);
+      setClienteCreditoTel(preselectedCreditClient.telefono || '');
+      setCreditComboOpen(false);
+      setCreditClientError('');
+      onClearPreselectedCreditClient?.();
+    }
+  }, [preselectedCreditClient, onClearPreselectedCreditClient]);
+
+  const selectedCreditoCliente = useMemo(() => {
+    if (!selectedCreditoClienteId) return null;
+    return activeClientes.find((c) => c.id === selectedCreditoClienteId) || null;
+  }, [activeClientes, selectedCreditoClienteId]);
+
+  const creditBalanceByClient = useMemo(() => {
+    const byId = new Map<string, number>();
+    const byPhone = new Map<string, number>();
+    const byName = new Map<string, number>();
+    for (const row of creditosClientes || []) {
+      const saldo = Number(row.saldo || 0);
+      if (row.cliente_id) byId.set(String(row.cliente_id).trim(), saldo);
+      const telNorm = normalizePhoneDigits(row.cliente_telefono);
+      if (telNorm.length >= 7) byPhone.set(telNorm, saldo);
+      const nomNorm = normalizeSearchText(row.cliente_nombre);
+      if (nomNorm) byName.set(nomNorm, saldo);
+    }
+    return { byId, byPhone, byName };
+  }, [creditosClientes]);
+
+  const getClienteSaldoCartera = useCallback(
+    (c: PosCliente): number => {
+      if (creditBalanceByClient.byId.has(c.id)) {
+        return creditBalanceByClient.byId.get(c.id) || 0;
+      }
+      const telNorm = normalizePhoneDigits(c.telefono_normalizado || c.telefono);
+      if (telNorm.length >= 7 && creditBalanceByClient.byPhone.has(telNorm)) {
+        return creditBalanceByClient.byPhone.get(telNorm) || 0;
+      }
+      const nomNorm = normalizeSearchText(c.nombre);
+      if (nomNorm && creditBalanceByClient.byName.has(nomNorm)) {
+        return creditBalanceByClient.byName.get(nomNorm) || 0;
+      }
+      return 0;
+    },
+    [creditBalanceByClient]
+  );
+
+  const filteredCreditClientes = useMemo(
+    () => searchPosClientes(activeClientes, selectedCreditoCliente ? '' : clienteCreditoNombre),
+    [activeClientes, clienteCreditoNombre, selectedCreditoCliente]
+  );
+
+  const handleSelectCreditCliente = useCallback((c: PosCliente) => {
+    setSelectedCreditoClienteId(c.id);
+    setClienteCreditoNombre(c.nombre);
+    setClienteCreditoTel(c.telefono || '');
+    setCreditComboOpen(false);
+    setCreditComboHighlightIdx(0);
+    setCreditClientError('');
+  }, []);
+
+  const handleTriggerCreateClient = useCallback(() => {
+    if (!onNavigateCreateClientForCheckout) return;
+    const initialQuery = selectedCreditoCliente ? '' : clienteCreditoNombre.trim();
+    onNavigateCreateClientForCheckout({
+      initialQuery,
+      checkoutDraft: {
+        ordenId: ordenActiva.id,
+        consecutivo: ordenActiva.consecutivo,
+        metodoPago,
+        mixtoEfectivo: pagoConEfectivo,
+        mixtoDatafono: mixDat,
+        mixtoTransferencia: mixTrf,
+        mixtoCredito: mixCred,
+        descuentoValor,
+        propinaValor,
+      },
+    });
+  }, [
+    onNavigateCreateClientForCheckout,
+    selectedCreditoCliente,
+    clienteCreditoNombre,
+    ordenActiva.id,
+    ordenActiva.consecutivo,
+    metodoPago,
+    pagoConEfectivo,
+    mixDat,
+    mixTrf,
+    mixCred,
+    descuentoValor,
+    propinaValor,
+  ]);
 
   // Pagos registrados (inicializado desde BD) y checkboxes de insumos
   const [pagosRegistrados, setPagosRegistrados] = useState<PosOrdenPago[]>(
@@ -852,8 +1084,18 @@ function PosVentaCheckoutInner({
   );
   const requiresCreditClient =
     metodoPago === 'CREDITO' || (metodoPago === 'MIXTO' && mixCred > 0) || hasCreditInRegistered;
-  const effectiveCreditClientName = (clienteCreditoNombre.trim() || ordenActiva.cliente_nombre || '').trim();
-  const creditClientMissing = requiresCreditClient && effectiveCreditClientName === '';
+  const strictCreditValidation = useMemo(
+    () =>
+      validateStrictCreditCheckoutClient({
+        metodoPago,
+        pagoCredito: metodoPago === 'CREDITO' ? montoACobrarAhora : metodoPago === 'MIXTO' ? mixCred : 0,
+        hasCreditInRegistered,
+        clienteId: selectedCreditoClienteId,
+        clientes: activeClientes,
+      }),
+    [metodoPago, montoACobrarAhora, mixCred, hasCreditInRegistered, selectedCreditoClienteId, activeClientes]
+  );
+  const creditClientMissing = requiresCreditClient && !strictCreditValidation.ok;
 
   useEffect(() => {
     if (!creditClientMissing && creditClientError) {
@@ -866,12 +1108,15 @@ function PosVentaCheckoutInner({
     const partialUsesCredit =
       metodoPago === 'CREDITO' || (metodoPago === 'MIXTO' && mixCred > 0);
     if (partialUsesCredit) {
-      const check = validateCreditCheckoutClient(
-        metodoPago === 'CREDITO' ? montoACobrarAhora : mixCred,
-        clienteCreditoNombre.trim() || ordenActiva.cliente_nombre || ''
-      );
+      const check = validateStrictCreditCheckoutClient({
+        metodoPago,
+        pagoCredito: metodoPago === 'CREDITO' ? montoACobrarAhora : mixCred,
+        clienteId: selectedCreditoClienteId,
+        clientes: activeClientes,
+      });
       if (!check.ok) {
-        setCreditClientError(check.error || 'Indica el nombre del cliente para crédito.');
+        setCreditClientError(check.error || STRICT_CREDIT_CLIENT_ERROR);
+        setCreditComboOpen(true);
         clienteCreditoInputRef.current?.focus();
         return;
       }
@@ -1147,11 +1392,16 @@ function PosVentaCheckoutInner({
       .filter((p) => p.metodo_pago === 'CREDITO')
       .reduce((a, b) => a + Number(b.monto_aplicado || 0), 0);
 
-    const effectiveNombreCredito = clienteCreditoNombre.trim() || ordenActiva.cliente_nombre || '';
     if (sumCred > 0) {
-      const creditCheck = validateCreditCheckoutClient(sumCred, effectiveNombreCredito);
+      const creditCheck = validateStrictCreditCheckoutClient({
+        metodoPago: 'CREDITO',
+        pagoCredito: sumCred,
+        clienteId: selectedCreditoClienteId,
+        clientes: activeClientes,
+      });
       if (!creditCheck.ok) {
-        setCreditClientError(creditCheck.error || 'Indica el nombre del cliente para crédito.');
+        setCreditClientError(creditCheck.error || STRICT_CREDIT_CLIENT_ERROR);
+        setCreditComboOpen(true);
         clienteCreditoInputRef.current?.focus();
         return;
       }
@@ -1172,6 +1422,7 @@ function PosVentaCheckoutInner({
               ? 'CREDITO'
               : 'EFECTIVO';
 
+    const canonCli = sumCred > 0 ? selectedCreditoCliente : null;
     await onConfirmarCobro?.({
       metodo_pago: metodoFinal,
       propina: propinaTotalTicket,
@@ -1182,8 +1433,9 @@ function PosVentaCheckoutInner({
       pago_credito: sumCred,
       efectivo_recibido: sumEf > 0 ? sumEfRec : totalFinalCobro,
       comision_tarjeta: comisionTarjeta,
-      cliente_nombre: clienteCreditoNombre.trim() || ordenActiva.cliente_nombre || '',
-      cliente_telefono: clienteCreditoTel.trim() || ordenActiva.cliente_telefono || '',
+      cliente_id: canonCli?.id || ordenActiva.cliente_id || null,
+      cliente_nombre: canonCli ? canonCli.nombre : clienteCreditoNombre.trim() || ordenActiva.cliente_nombre || '',
+      cliente_telefono: canonCli ? canonCli.telefono || '' : clienteCreditoTel.trim() || ordenActiva.cliente_telefono || '',
       area_consumo: areaConsumo,
       pagos_detalle: todosPagos,
       mantener_mesa_ocupada:
@@ -1217,7 +1469,8 @@ function PosVentaCheckoutInner({
   const handlePrimaryRightAction = useCallback(async () => {
     if (busyAction || submittingRef.current || rightEfInsuficiente || ningunSeleccionado) return;
     if (creditClientMissing) {
-      setCreditClientError('Debes indicar el nombre del cliente para registrar el cargo a crédito.');
+      setCreditClientError(STRICT_CREDIT_CLIENT_ERROR);
+      setCreditComboOpen(true);
       clienteCreditoInputRef.current?.focus();
       return;
     }
@@ -2288,53 +2541,165 @@ function PosVentaCheckoutInner({
                 {requiresCreditClient && (
                   <div
                     className={`rounded-xl p-3 space-y-2 text-xs border ${
-                      creditClientError
-                        ? 'bg-rose-50 border-rose-300'
-                        : 'bg-zinc-50 border-zinc-200'
+                      creditClientMissing || creditClientError
+                        ? 'bg-rose-50/70 border-rose-300'
+                        : 'bg-emerald-50/50 border-emerald-300'
                     }`}
                   >
-                    <div className="font-bold text-zinc-800">
-                      Cliente para Cargo a Crédito <span className="text-rose-600">*</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-bold text-zinc-800">
+                        Cliente Registrado para Crédito <span className="text-rose-600">*</span>
+                      </div>
+                      {onNavigateCreateClientForCheckout && (
+                        <button
+                          type="button"
+                          onClick={handleTriggerCreateClient}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-[11px] font-bold cursor-pointer transition"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          + Crear Cliente
+                        </button>
+                      )}
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
+
+                    <div className="relative">
                       <input
                         ref={clienteCreditoInputRef}
                         type="text"
                         value={clienteCreditoNombre}
+                        onFocus={() => {
+                          setCreditComboOpen(true);
+                          setCreditComboHighlightIdx(0);
+                        }}
+                        onBlur={() => {
+                          setTimeout(() => setCreditComboOpen(false), 160);
+                        }}
                         onChange={(e) => {
                           const val = e.target.value;
                           setClienteCreditoNombre(val);
-                          if (creditClientError && val.trim()) setCreditClientError('');
-                          const matched = creditosClientes.find(
-                            (c) => c.cliente_nombre.trim().toLowerCase() === val.trim().toLowerCase()
-                          );
-                          if (matched?.cliente_telefono && !clienteCreditoTel.trim()) {
-                            setClienteCreditoTel(matched.cliente_telefono);
+                          setSelectedCreditoClienteId(null);
+                          setClienteCreditoTel('');
+                          setCreditComboOpen(true);
+                          setCreditComboHighlightIdx(0);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setCreditComboOpen(true);
+                            setCreditComboHighlightIdx((prev) =>
+                              filteredCreditClientes.length === 0
+                                ? 0
+                                : Math.min(filteredCreditClientes.length - 1, prev + 1)
+                            );
+                          } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setCreditComboHighlightIdx((prev) => Math.max(0, prev - 1));
+                          } else if (e.key === 'Enter' && creditComboOpen) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const target = filteredCreditClientes[creditComboHighlightIdx];
+                            if (target) {
+                              handleSelectCreditCliente(target);
+                            }
+                          } else if (e.key === 'Escape' && creditComboOpen) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setCreditComboOpen(false);
                           }
                         }}
-                        placeholder="Nombre del cliente (obligatorio)"
-                        list="clientes-credito-list-modal"
-                        className={`px-3 py-2 bg-white border rounded-lg font-semibold outline-none ${
-                          creditClientError
+                        placeholder="Buscar por nombre o teléfono..."
+                        aria-autocomplete="list"
+                        aria-expanded={creditComboOpen}
+                        role="combobox"
+                        className={`w-full px-3 py-2 bg-white border rounded-lg font-semibold outline-none ${
+                          creditClientMissing || creditClientError
                             ? 'border-rose-500 ring-1 ring-rose-400'
-                            : 'border-zinc-300 focus:border-blue-600'
+                            : 'border-emerald-500 focus:border-emerald-600'
                         }`}
                       />
-                      <datalist id="clientes-credito-list-modal">
-                        {creditosClientes.map((c) => (
-                          <option key={c.cliente_nombre} value={c.cliente_nombre} />
-                        ))}
-                      </datalist>
-                      <input
-                        type="text"
-                        value={clienteCreditoTel}
-                        onChange={(e) => setClienteCreditoTel(e.target.value)}
-                        placeholder="Teléfono (opcional)"
-                        className="px-3 py-2 bg-white border border-zinc-300 rounded-lg"
-                      />
+
+                      {creditComboOpen && (
+                        <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-white border border-zinc-300 rounded-xl shadow-xl overflow-hidden max-h-56 flex flex-col">
+                          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-zinc-100">
+                            {filteredCreditClientes.length === 0 ? (
+                              <div className="px-3 py-2.5 text-[11px] text-zinc-500">
+                                Sin coincidencias en clientes registrados.
+                              </div>
+                            ) : (
+                              filteredCreditClientes.slice(0, 30).map((c, idx) => {
+                                const saldo = getClienteSaldoCartera(c);
+                                const isHi = idx === creditComboHighlightIdx;
+                                const isSel = c.id === selectedCreditoClienteId;
+                                return (
+                                  <button
+                                    key={c.id}
+                                    type="button"
+                                    onMouseDown={(ev) => {
+                                      ev.preventDefault();
+                                      handleSelectCreditCliente(c);
+                                    }}
+                                    onMouseEnter={() => setCreditComboHighlightIdx(idx)}
+                                    className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer transition ${
+                                      isHi ? 'bg-blue-50' : isSel ? 'bg-emerald-50/70' : 'hover:bg-zinc-50'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-zinc-900 truncate">{c.nombre}</div>
+                                      <div className="text-[10px] text-zinc-500 truncate">
+                                        {c.telefono || 'Sin teléfono'}
+                                        {c.direccion ? ` · ${c.direccion}` : ''}
+                                      </div>
+                                    </div>
+                                    <span
+                                      className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                        saldo > 0
+                                          ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                          : 'bg-emerald-100 text-emerald-700 border border-emerald-200'
+                                      }`}
+                                    >
+                                      {saldo > 0 ? `Saldo ${formatMoney(saldo)}` : 'Paz y salvo'}
+                                    </span>
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                          {onNavigateCreateClientForCheckout && (
+                            <button
+                              type="button"
+                              onMouseDown={(ev) => {
+                                ev.preventDefault();
+                                handleTriggerCreateClient();
+                              }}
+                              className="w-full px-3 py-2 bg-zinc-50 hover:bg-zinc-100 border-t border-zinc-200 text-[11px] font-bold text-blue-700 flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <UserPlus className="w-3.5 h-3.5" />
+                              + Crear Cliente
+                              {!selectedCreditoCliente && clienteCreditoNombre.trim()
+                                ? ` "${clienteCreditoNombre.trim()}"`
+                                : ''}
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    {creditClientError && (
-                      <div className="text-[11px] font-bold text-rose-700">{creditClientError}</div>
+
+                    {selectedCreditoCliente ? (
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-emerald-800 font-semibold">
+                        <span className="truncate">
+                          Seleccionado: <strong>{selectedCreditoCliente.nombre}</strong>
+                          {selectedCreditoCliente.telefono ? ` · ${selectedCreditoCliente.telefono}` : ''}
+                        </span>
+                        <span className="shrink-0">
+                          Saldo: {formatMoney(getClienteSaldoCartera(selectedCreditoCliente))}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] font-bold text-rose-700">
+                        {creditClientError || STRICT_CREDIT_CLIENT_ERROR}
+                      </div>
                     )}
                   </div>
                 )}
@@ -2490,7 +2855,7 @@ function PosVentaCheckoutInner({
             <button
               ref={finalConfirmRef}
               type="button"
-              disabled={busyAction || rightEfInsuficiente || ningunSeleccionado}
+              disabled={busyAction || rightEfInsuficiente || ningunSeleccionado || creditClientMissing}
               onClick={() => void handlePrimaryRightAction()}
               className={`w-full py-3.5 rounded-xl disabled:opacity-45 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer transition ${
                 esSeleccionParcial
@@ -2503,8 +2868,10 @@ function PosVentaCheckoutInner({
               {esSeleccionParcial ? <Plus className="w-4 h-4" /> : <Check className="w-4 h-4" />}
               {ningunSeleccionado
                 ? 'Selecciona al menos 1 insumo a la izquierda'
-                : rightEfInsuficiente
-                  ? `Falta ${formatMoney(faltaDirecto)} en efectivo`
+                : creditClientMissing
+                  ? STRICT_CREDIT_CLIENT_ERROR
+                  : rightEfInsuficiente
+                    ? `Falta ${formatMoney(faltaDirecto)} en efectivo`
                   : esSeleccionParcial
                     ? `Cobro Parcial (${formatMoney(montoACobrarAhora)})`
                     : metodoPago === 'CONSUMO_INTERNO' && pagosRegistrados.length === 0

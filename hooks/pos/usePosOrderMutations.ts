@@ -71,6 +71,7 @@ export interface ConfirmarCobroPayload {
   pago_credito: number;
   efectivo_recibido: number;
   comision_tarjeta: number;
+  cliente_id?: string | null;
   cliente_nombre: string;
   cliente_telefono: string;
   area_consumo: string;
@@ -169,6 +170,7 @@ export interface UsePosOrderMutationsParams {
   onCreditOrderInvoiced?: (entry: {
     orden_id: string;
     orden_consecutivo: string;
+    cliente_id?: string | null;
     cliente_nombre: string;
     cliente_telefono: string;
     monto_credito: number;
@@ -2158,6 +2160,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           pago_transferencia: payload.pago_transferencia,
           pago_credito: payload.pago_credito,
           comision_tarjeta: payload.comision_tarjeta,
+          cliente_id: payload.cliente_id || ordenActiva.cliente_id || null,
           cliente_nombre: payload.cliente_nombre || ordenActiva.cliente_nombre,
           cliente_telefono: payload.cliente_telefono || ordenActiva.cliente_telefono,
           area_consumo: payload.area_consumo,
@@ -2251,6 +2254,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
                   pago_datafono: isConsumo ? 0 : payload.pago_datafono,
                   pago_transferencia: isConsumo ? 0 : payload.pago_transferencia,
                   pago_credito: isConsumo ? 0 : payload.pago_credito,
+                  cliente_id: payload.cliente_id || o.cliente_id || null,
                   cliente_nombre: payload.cliente_nombre || o.cliente_nombre,
                   cliente_telefono: payload.cliente_telefono || o.cliente_telefono,
                   pagos_detalle: isConsumo ? [] : payload.pagos_detalle,
@@ -2263,6 +2267,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           onCreditOrderInvoiced?.({
             orden_id: String(returnedOrden?.id || resolvedOrdenId || closedOrderId),
             orden_consecutivo: closedConsecutivo,
+            cliente_id: payload.cliente_id || ordenActiva.cliente_id || null,
             cliente_nombre: (payload.cliente_nombre || ordenActiva.cliente_nombre || '').trim(),
             cliente_telefono: (payload.cliente_telefono || ordenActiva.cliente_telefono || '').trim(),
             monto_credito: Math.max(0, Math.round(Number(payload.pago_credito || 0))),
