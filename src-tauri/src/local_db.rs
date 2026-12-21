@@ -135,6 +135,18 @@ impl LocalPosDb {
                 updated_at_ms INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_local_clientes_tel_norm ON local_clientes (telefono_normalizado);
+
+            CREATE TABLE IF NOT EXISTS local_insumos (
+                id TEXT PRIMARY KEY,
+                codigo TEXT,
+                nombre TEXT NOT NULL,
+                categoria TEXT,
+                unidad_medida TEXT,
+                activo INTEGER DEFAULT 1,
+                payload_json TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_local_insumos_nombre_lower ON local_insumos (LOWER(nombre));
             "#,
         )
         .map_err(|e| format!("Error inicializando esquema SQLite local: {}", e))?;
@@ -322,9 +334,132 @@ impl LocalPosDb {
                     let _ = tx.execute("DELETE FROM local_clientes", []);
                 }
             }
+
+            if let Some(insumos) = root.get("insumos").and_then(|v| v.as_array()) {
+                let mut seen_ins_ids: Vec<String> = Vec::with_capacity(insumos.len());
+                if let Ok(mut stmt) = tx.prepare(
+                    "INSERT INTO local_insumos (
+                        id, codigo, nombre, categoria, unidad_medida, activo, payload_json, updated_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(id) DO UPDATE SET
+                        codigo = excluded.codigo,
+                        nombre = excluded.nombre,
+                        categoria = excluded.categoria,
+                        unidad_medida = excluded.unidad_medida,
+                        activo = excluded.activo,
+                        payload_json = excluded.payload_json,
+                        updated_at_ms = excluded.updated_at_ms",
+                ) {
+                    for ins in insumos {
+                        let id = ins.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        if id.is_empty() {
+                            continue;
+                        }
+                        seen_ins_ids.push(id.to_string());
+                        let codigo = ins.get("codigo").and_then(|v| v.as_str());
+                        let nombre = ins.get("nombre").and_then(|v| v.as_str()).unwrap_or("");
+                        let categoria = ins.get("categoria").and_then(|v| v.as_str());
+                        let unidad_medida = ins.get("unidad_medida").and_then(|v| v.as_str());
+                        let activo: i64 = if ins.get("activo").and_then(|v| v.as_bool()).unwrap_or(true) {
+                            1
+                        } else {
+                            0
+                        };
+                        let _ = stmt.execute(params![
+                            id,
+                            codigo,
+                            nombre,
+                            categoria,
+                            unidad_medida,
+                            activo,
+                            ins.to_string(),
+                            ts
+                        ]);
+                    }
+                }
+                if !seen_ins_ids.is_empty() {
+                    let placeholders: Vec<String> = (1..=seen_ins_ids.len()).map(|i| format!("?{}", i)).collect();
+                    let sql = format!("DELETE FROM local_insumos WHERE id NOT IN ({})", placeholders.join(","));
+                    let param_refs: Vec<&dyn rusqlite::ToSql> = seen_ins_ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+                    let _ = tx.execute(&sql, param_refs.as_slice());
+                } else {
+                    let _ = tx.execute("DELETE FROM local_insumos", []);
+                }
+            }
+
+            if let Some(movs) = root.get("movimientosEfectivoTurno").and_then(|v| v.as_array()) {
+                if let Ok(mut stmt) = tx.prepare(
+                    "INSERT INTO local_movimientos_caja (
+                        id, fecha, caja_nombre, tipo, clasificacion, categoria, concepto, valor, payload_json, updated_at_ms
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     ON CONFLICT(id) DO UPDATE SET
+                        fecha = excluded.fecha,
+                        caja_nombre = excluded.caja_nombre,
+                        tipo = excluded.tipo,
+                        clasificacion = excluded.clasificacion,
+                        categoria = excluded.categoria,
+                        concepto = excluded.concepto,
+                        valor = excluded.valor,
+                        payload_json = excluded.payload_json,
+                        updated_at_ms = excluded.updated_at_ms",
+                ) {
+                    for m in movs {
+                        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        if id.is_empty() {
+                            continue;
+                        }
+                        let fecha = m.get("fecha").and_then(|v| v.as_str()).unwrap_or("");
+                        let caja_nombre = m.get("caja_nombre").and_then(|v| v.as_str()).unwrap_or("");
+                        let tipo = m.get("tipo").and_then(|v| v.as_str()).unwrap_or("");
+                        let clasificacion = m.get("clasificacion").and_then(|v| v.as_str()).unwrap_or("");
+                        let categoria = m.get("categoria").and_then(|v| v.as_str()).unwrap_or("");
+                        let concepto = m
+                            .get("concepto")
+                            .or_else(|| m.get("movimiento"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let valor = m
+                            .get("valor")
+                            .or_else(|| m.get("monto"))
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        let _ = stmt.execute(params![
+                            id,
+                            fecha,
+                            caja_nombre,
+                            tipo,
+                            clasificacion,
+                            categoria,
+                            concepto,
+                            valor,
+                            m.to_string(),
+                            ts
+                        ]);
+                    }
+                }
+            }
         }
 
         let _ = tx.commit();
+    }
+
+    pub fn list_local_insumos(&self) -> Vec<serde_json::Value> {
+        let Ok(guard) = self.conn.lock() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = guard.prepare(
+            "SELECT payload_json FROM local_insumos WHERE activo = 1 ORDER BY LOWER(nombre) ASC",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0));
+        match rows {
+            Ok(iter) => iter
+                .flatten()
+                .filter_map(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     #[allow(dead_code)]

@@ -160,7 +160,7 @@ BEGIN
         ORDER BY LOWER(TRIM(nombre)), activo DESC, created_at ASC
       ) sub
       WHERE cr.pos_cliente_id IS NULL
-        AND LOWER(TRIM(COALESCE(cr.nombre, ''))) = sub.nombre_norm
+        AND LOWER(TRIM(COALESCE(cr.nombre_contacto, ''))) = sub.nombre_norm
         AND sub.nombre_norm <> ''
     $crm_nom$;
   END IF;

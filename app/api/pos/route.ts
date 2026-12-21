@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 import {
   fetchHierarchyTree,
+  normalizeInsumoKey,
   resolveClassificationForContext,
 } from '@/lib/categoryHierarchyEngine';
 import type { GrupoPosSalida } from '@/types/categorias';
@@ -42,6 +43,63 @@ import {
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
+
+const CATALOGO_INSUMOS_POS_SELECT =
+  'id, codigo, nombre, nombre_normalizado, categoria, categoria_contable_id, subcategoria_id, subcategoria_concepto, unidad_medida, medida_sistema, presentacion_compra, unidades_por_presentacion, tipo_control_inventario, costo_unitario_base, costo_unitario_kg, ultimo_costo_compra, activo';
+
+async function loadSalidasCatalogData(sb: typeof supabase) {
+  const [insumosRes, empleadosRes, categoriasContablesRes, recientesRes, hierarchyRes] =
+    await Promise.all([
+      sb
+        .from('catalogo_insumos')
+        .select(CATALOGO_INSUMOS_POS_SELECT)
+        .eq('activo', true)
+        .order('nombre', { ascending: true }),
+      sb
+        .from('libro_caja_usuarios')
+        .select('id, nombre_cajero, username, cargo_area')
+        .eq('activo', true)
+        .order('nombre_cajero', { ascending: true }),
+      sb
+        .from('contabilidad_categorias')
+        .select('id, nombre, grupo_contable, cuenta_puc_codigo, activa, aplica_pos_caja_menor')
+        .eq('activa', true)
+        .eq('aplica_pos_caja_menor', true)
+        .order('nombre', { ascending: true }),
+      sb
+        .from('libro_caja_registros')
+        .select('clasificacion, categoria, concepto')
+        .eq('tipo_libro', 'CAJA_MENOR')
+        .order('created_at', { ascending: false })
+        .limit(60),
+      fetchHierarchyTree(sb),
+    ]);
+
+  const subcategoriasPos = hierarchyRes.flatOptions.filter((o) => o.visible_en_pos === true);
+
+  const conceptosSet = new Set<string>();
+  const categoriasExtraSet = new Set<string>();
+  for (const r of recientesRes.data || []) {
+    if (r.concepto && String(r.concepto).trim()) conceptosSet.add(String(r.concepto).trim());
+    if (
+      r.clasificacion === 'Gasto Operativo' &&
+      r.categoria &&
+      String(r.categoria).trim() &&
+      r.categoria !== 'Salida Rápida POS'
+    ) {
+      categoriasExtraSet.add(String(r.categoria).trim());
+    }
+  }
+
+  return {
+    insumos: insumosRes.data || [],
+    empleados: empleadosRes.data || [],
+    subcategoriasPos,
+    categoriasContables: categoriasContablesRes.data || [],
+    conceptosGastoRecientes: Array.from(conceptosSet).slice(0, 30),
+    categoriasGastoRecientes: Array.from(categoriasExtraSet).slice(0, 15),
+  };
+}
 
 const logger = createLogger('api.pos');
 
@@ -216,50 +274,10 @@ export async function GET(request: Request) {
     }
 
     if (rawScope === 'salidas_catalog') {
-      const [insumosRes, empleadosRes, recientesRes, hierarchyRes] = await Promise.all([
-        supabase
-          .from('catalogo_insumos')
-          .select('id, codigo, nombre, categoria, subcategoria_id, subcategoria_concepto, unidad_medida, medida_sistema, presentacion_compra, unidades_por_presentacion, tipo_control_inventario, costo_unitario_base, costo_unitario_kg')
-          .eq('activo', true)
-          .order('nombre', { ascending: true }),
-        supabase
-          .from('libro_caja_usuarios')
-          .select('id, nombre_cajero, username, cargo_area')
-          .eq('activo', true)
-          .order('nombre_cajero', { ascending: true }),
-        supabase
-          .from('libro_caja_registros')
-          .select('clasificacion, categoria, concepto')
-          .eq('tipo_libro', 'CAJA_MENOR')
-          .order('created_at', { ascending: false })
-          .limit(60),
-        fetchHierarchyTree(supabase),
-      ]);
-
-      const subcategoriasPos = hierarchyRes.flatOptions.filter((o) => o.visible_en_pos);
-
-      const conceptosSet = new Set<string>();
-      const categoriasExtraSet = new Set<string>();
-      for (const r of recientesRes.data || []) {
-        if (r.concepto && String(r.concepto).trim()) conceptosSet.add(String(r.concepto).trim());
-        if (
-          r.clasificacion === 'Gasto Operativo' &&
-          r.categoria &&
-          String(r.categoria).trim() &&
-          r.categoria !== 'Salida Rápida POS'
-        ) {
-          categoriasExtraSet.add(String(r.categoria).trim());
-        }
-      }
-
+      const salidasData = await loadSalidasCatalogData(supabase);
       return NextResponse.json({
         success: true,
-        insumos: insumosRes.data || [],
-        empleados: empleadosRes.data || [],
-        conceptosGastoRecientes: Array.from(conceptosSet).slice(0, 30),
-        categoriasGastoRecientes: Array.from(categoriasExtraSet).slice(0, 15),
-        categoriasContables: [],
-        subcategoriasPos,
+        ...salidasData,
       });
     }
 
@@ -373,6 +391,7 @@ export async function GET(request: Request) {
     let categoriasRows: any[] | null = null;
     let zonasRows: any[] | null = null;
     let clientesRows: any[] | null = null;
+    let salidasCatalogData: Awaited<ReturnType<typeof loadSalidasCatalogData>> | null = null;
 
     if (scope === 'full') {
       const [
@@ -387,6 +406,7 @@ export async function GET(request: Request) {
         { data: clisData },
         { data: gruposCompData },
         { data: opcionesCompData },
+        salidasLoaded,
       ] = await Promise.all([
         supabase
           .from('productos_venta')
@@ -418,7 +438,9 @@ export async function GET(request: Request) {
           .order('nombre', { ascending: true }),
         supabase.from('pos_producto_grupos').select('*').order('orden', { ascending: true }),
         supabase.from('pos_producto_grupo_opciones').select('*').order('orden', { ascending: true }),
+        loadSalidasCatalogData(supabase),
       ]);
+      salidasCatalogData = salidasLoaded;
       if (errP) throw errP;
 
       const opcionesByGrupo = new Map<string, any[]>();
@@ -875,6 +897,15 @@ export async function GET(request: Request) {
       ...(categoriasRows !== null ? { categorias: categoriasRows } : {}),
       ...(zonasRows !== null ? { zonas: zonasRows } : {}),
       ...(clientesRows !== null ? { clientes: clientesRows } : {}),
+      ...(salidasCatalogData !== null
+        ? {
+            insumos: salidasCatalogData.insumos,
+            subcategoriasPos: salidasCatalogData.subcategoriasPos,
+            categoriasContables: salidasCatalogData.categoriasContables,
+            conceptosGastoRecientes: salidasCatalogData.conceptosGastoRecientes,
+            categoriasGastoRecientes: salidasCatalogData.categoriasGastoRecientes,
+          }
+        : {}),
       cajasAbiertasHoy,
       impresionesRemotasPendientes,
       pedidosCrm,
@@ -2391,24 +2422,72 @@ export async function POST(request: NextRequest) {
 
     // 9.5 Creación rápida de insumo desde el modal F8 de Caja
     if (action === 'CREAR_INSUMO_RAPIDO_POS') {
+      if (isComanderoReq) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'COMANDERO_FORBIDDEN',
+            error: "Acción 'CREAR_INSUMO_RAPIDO_POS' bloqueada: terminal Comandero no autorizada.",
+          },
+          { status: 403 }
+        );
+      }
       const nombre = String(body.nombre || '').trim();
       if (!nombre) {
         return NextResponse.json({ success: false, error: 'El nombre del insumo es obligatorio.' }, { status: 400 });
       }
+      const nombreNorm = normalizeInsumoKey(nombre);
+      const requestedIdRaw = String(body.id || body.insumo_id || body.temp_insumo_id || '').trim();
+      const canonicalId = isValidUuidV4(requestedIdRaw) ? requestedIdRaw.toLowerCase() : null;
       const unidadMedida = String(body.unidad_medida || 'Und').trim() || 'Und';
       const categoria = String(body.categoria || 'Otros Insumos').trim() || 'Otros Insumos';
       const costoUnitario = Math.max(0, Math.round(Number(body.costo_unitario_kg || 0)));
 
-      // Anti-duplicados (case-insensitive)
-      const { data: existingList } = await supabase
-        .from('catalogo_insumos')
-        .select('id, codigo, nombre, categoria, categoria_contable_id, unidad_medida, costo_unitario_kg')
-        .eq('activo', true)
-        .ilike('nombre', nombre)
-        .limit(1);
+      // 1) Idempotencia por UUID v4 del cliente
+      if (canonicalId) {
+        const { data: existingById } = await supabase
+          .from('catalogo_insumos')
+          .select(CATALOGO_INSUMOS_POS_SELECT)
+          .eq('id', canonicalId)
+          .maybeSingle();
+        if (existingById) {
+          return NextResponse.json({
+            success: true,
+            reconciled: true,
+            deduplicated: true,
+            insumo: existingById,
+          });
+        }
+      }
 
-      if (existingList && existingList.length > 0) {
-        return NextResponse.json({ success: true, insumo: existingList[0], deduplicated: true });
+      // 2) Deduplicación por nombre_normalizado (case/accent-insensitive)
+      const findExistingByNormalizedName = async () => {
+        if (nombreNorm) {
+          const { data: byNorm } = await supabase
+            .from('catalogo_insumos')
+            .select(CATALOGO_INSUMOS_POS_SELECT)
+            .eq('activo', true)
+            .eq('nombre_normalizado', nombreNorm)
+            .limit(1);
+          if (byNorm && byNorm.length > 0) return byNorm[0];
+        }
+        const { data: byIlike } = await supabase
+          .from('catalogo_insumos')
+          .select(CATALOGO_INSUMOS_POS_SELECT)
+          .eq('activo', true)
+          .ilike('nombre', nombre)
+          .limit(1);
+        return byIlike && byIlike.length > 0 ? byIlike[0] : null;
+      };
+
+      const existingByName = await findExistingByNormalizedName();
+      if (existingByName) {
+        return NextResponse.json({
+          success: true,
+          reconciled: true,
+          deduplicated: true,
+          insumo: existingByName,
+        });
       }
 
       const { data: catContab } = await supabase
@@ -2418,11 +2497,14 @@ export async function POST(request: NextRequest) {
         .maybeSingle();
 
       const esPeso = ['kg', 'lb', 'gr', 'g', 'kilo', 'libra'].includes(unidadMedida.toLowerCase());
+      const codigoInsert = String(body.codigo || `INS-${Date.now().toString().slice(-6)}`).trim();
       const { data: createdInsumo, error: errIns } = await supabase
         .from('catalogo_insumos')
         .insert({
-          codigo: `INS-${Date.now().toString().slice(-6)}`,
+          ...(canonicalId ? { id: canonicalId } : {}),
+          codigo: codigoInsert,
           nombre,
+          nombre_normalizado: nombreNorm || null,
           categoria: catContab?.nombre || categoria,
           categoria_contable_id: body.categoria_contable_id || catContab?.id || null,
           unidad_medida: unidadMedida,
@@ -2433,10 +2515,42 @@ export async function POST(request: NextRequest) {
           stock_minimo_kg: 1,
           activo: true,
         })
-        .select('id, codigo, nombre, categoria, categoria_contable_id, unidad_medida, costo_unitario_kg')
+        .select(CATALOGO_INSUMOS_POS_SELECT)
         .single();
 
-      if (errIns) throw errIns;
+      if (errIns) {
+        if ((errIns as { code?: string }).code === '23505') {
+          let reconciledInsumo = canonicalId
+            ? (
+                await supabase
+                  .from('catalogo_insumos')
+                  .select(CATALOGO_INSUMOS_POS_SELECT)
+                  .eq('id', canonicalId)
+                  .maybeSingle()
+              ).data
+            : null;
+          if (!reconciledInsumo) {
+            reconciledInsumo = await findExistingByNormalizedName();
+          }
+          if (!reconciledInsumo && codigoInsert) {
+            reconciledInsumo = (
+              await supabase
+                .from('catalogo_insumos')
+                .select(CATALOGO_INSUMOS_POS_SELECT)
+                .eq('codigo', codigoInsert)
+                .maybeSingle()
+            ).data;
+          }
+          if (reconciledInsumo) {
+            return NextResponse.json({
+              success: true,
+              reconciled: true,
+              insumo: reconciledInsumo,
+            });
+          }
+        }
+        throw errIns;
+      }
       return NextResponse.json({ success: true, insumo: createdInsumo });
     }
 
@@ -2456,6 +2570,13 @@ export async function POST(request: NextRequest) {
             unidad_medida: String(it?.unidad_medida || 'Und').trim() || 'Und',
             valor_unitario: valUnit,
             subtotal: sub,
+            presentacion_compra: it?.presentacion_compra
+              ? String(it.presentacion_compra).trim()
+              : null,
+            unidades_por_presentacion:
+              it?.unidades_por_presentacion !== undefined && it?.unidades_por_presentacion !== null
+                ? Number(it.unidades_por_presentacion)
+                : 1,
           };
         })
         .filter((it: any) => it.concepto && it.subtotal > 0);
@@ -2638,7 +2759,15 @@ export async function POST(request: NextRequest) {
         itemsDetalle: itemsDetalle.length > 0 ? itemsDetalle : undefined,
       });
 
+      const consecutivoOffline =
+        typeof body.consecutivo_offline === 'string' ? body.consecutivo_offline.trim() : '';
+      const conceptoPersistido =
+        consecutivoOffline && !conceptoTexto.includes('[REF-OFFLINE:')
+          ? `${conceptoTexto} [REF-OFFLINE: ${consecutivoOffline}]`
+          : conceptoTexto;
+
       const idempKey = typeof body.idempotency_key === 'string' && body.idempotency_key.trim() ? body.idempotency_key.trim() : null;
+      const fromOutboxBatch = body.__from_outbox_batch === true;
       if (idempKey) {
         const { data: existingReg } = await supabase
           .from('libro_caja_registros')
@@ -2656,28 +2785,31 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      // Guardia anti-duplicado temporal (ventana de 15s para evitar doble Enter/clic)
-      const recentWindowIso = new Date(Date.now() - 15000).toISOString();
-      const { data: recentDup } = await supabase
-        .from('libro_caja_registros')
-        .select('*')
-        .eq('fecha', todayStr)
-        .eq('tipo_libro', 'CAJA_MENOR')
-        .eq('caja_nombre', cajaNombre)
-        .eq('valor_pagado', valor)
-        .eq('concepto', conceptoTexto)
-        .gte('created_at', recentWindowIso)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (recentDup) {
-        return NextResponse.json({
-          success: true,
-          deduplicated: true,
-          tipo,
-          monto: Number(recentDup.valor_pagado || valor),
-          recibo: buildReciboFromRow(recentDup),
-        });
+      // Guardia anti-duplicado temporal (ventana de 15s para evitar doble Enter/clic en vivo).
+      // Se desactiva si viene idempotency_key o __from_outbox_batch para no perder 2 salidas offline legítimas.
+      if (!idempKey && !fromOutboxBatch) {
+        const recentWindowIso = new Date(Date.now() - 15000).toISOString();
+        const { data: recentDup } = await supabase
+          .from('libro_caja_registros')
+          .select('*')
+          .eq('fecha', todayStr)
+          .eq('tipo_libro', 'CAJA_MENOR')
+          .eq('caja_nombre', cajaNombre)
+          .eq('valor_pagado', valor)
+          .eq('concepto', conceptoPersistido)
+          .gte('created_at', recentWindowIso)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (recentDup) {
+          return NextResponse.json({
+            success: true,
+            deduplicated: true,
+            tipo,
+            monto: Number(recentDup.valor_pagado || valor),
+            recibo: buildReciboFromRow(recentDup),
+          });
+        }
       }
 
       const { data: rcCode, error: rpcRcErr } = await supabase.rpc('rpc_siguiente_recibo_caja');
@@ -2704,7 +2836,7 @@ export async function POST(request: NextRequest) {
           responsable_caja: cajeroNombre,
           usuario_registro: cajeroNombre,
           clasificacion,
-          concepto: conceptoTexto,
+          concepto: conceptoPersistido,
           categoria,
           categoria_contable_id: catContabRow?.id || null,
           categoria_principal_id: resolvedHier?.categoria_principal_id || null,
@@ -2789,7 +2921,7 @@ export async function POST(request: NextRequest) {
           cajeroNombre,
           clasificacion,
           categoria,
-          concepto: conceptoTexto,
+          concepto: conceptoPersistido,
           beneficiario,
           cantidad,
           unidadMedida,

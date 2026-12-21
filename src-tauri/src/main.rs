@@ -462,7 +462,7 @@ fn generate_uuid_v4() -> String {
 
 impl LanStore {
     fn new(file_path: PathBuf, local_db: Option<local_db::LocalPosDb>) -> Self {
-        let initial_raw = local_db
+        let mut initial_raw = local_db
             .as_ref()
             .and_then(|db| db.load_snapshot())
             .or_else(|| fs::read_to_string(&file_path).ok())
@@ -471,6 +471,25 @@ impl LanStore {
         if let Some(ref db) = local_db {
             if db.load_snapshot().is_none() && initial_raw != DEFAULT_EMPTY_LAN_STATE {
                 db.save_snapshot_and_index(&initial_raw);
+            }
+            // Respaldo en arranque en frío si el snapshot no contiene insumos
+            if let Ok(mut root) = serde_json::from_str::<serde_json::Value>(&initial_raw) {
+                let missing_insumos = root
+                    .get("insumos")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.is_empty())
+                    .unwrap_or(true);
+                if missing_insumos {
+                    let local_ins = db.list_local_insumos();
+                    if !local_ins.is_empty() {
+                        if let Some(obj) = root.as_object_mut() {
+                            obj.insert("insumos".to_string(), serde_json::Value::Array(local_ins));
+                            if let Ok(patched) = serde_json::to_string(&root) {
+                                initial_raw = patched;
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -781,6 +800,11 @@ impl LanStore {
                             "creditosClientes",
                             "movimientosInventario",
                             "empresaConfig",
+                            "insumos",
+                            "subcategoriasPos",
+                            "categoriasContables",
+                            "conceptosGastoRecientes",
+                            "categoriasGastoRecientes",
                         ] {
                             obj.remove(heavy_key);
                         }
@@ -891,6 +915,11 @@ impl LanStore {
                         "dispositivos",
                         "empresaConfig",
                         "catalogVersion",
+                        "insumos",
+                        "subcategoriasPos",
+                        "categoriasContables",
+                        "conceptosGastoRecientes",
+                        "categoriasGastoRecientes",
                     ] {
                         let incoming_missing = !obj.contains_key(key) || obj.get(key).map(|v| v.is_null()).unwrap_or(true);
                         if incoming_missing {
@@ -1270,6 +1299,148 @@ impl LanStore {
             }
         }
         false
+    }
+
+    fn normalize_insumo_name(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let mut prev_space = true;
+        for ch in raw.trim().to_lowercase().chars() {
+            let mapped = match ch {
+                'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
+                'é' | 'è' | 'ë' | 'ê' => 'e',
+                'í' | 'ì' | 'ï' | 'î' => 'i',
+                'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+                'ú' | 'ù' | 'ü' | 'û' => 'u',
+                'ñ' => 'n',
+                _ => ch,
+            };
+            if mapped.is_whitespace() {
+                if !prev_space {
+                    out.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                out.push(mapped);
+                prev_space = false;
+            }
+        }
+        out.trim().to_string()
+    }
+
+    fn apply_insumo_action_on_root(
+        root: &mut serde_json::Value,
+        op: &serde_json::Value,
+        ts_ms: u128,
+        strict_validate: bool,
+    ) -> Result<serde_json::Value, (String, String)> {
+        let nombre = op
+            .get("nombre")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if nombre.is_empty() {
+            return Err((
+                "VALIDATION_ERROR".to_string(),
+                "El nombre del insumo es obligatorio.".to_string(),
+            ));
+        }
+        let nombre_norm = Self::normalize_insumo_name(&nombre);
+        let req_id = op
+            .get("id")
+            .or_else(|| op.get("insumo_id"))
+            .or_else(|| op.get("temp_insumo_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let insumo_id = if is_valid_uuid_v4(req_id) {
+            req_id.to_lowercase()
+        } else if !req_id.is_empty() && !strict_validate {
+            req_id.to_string()
+        } else {
+            generate_uuid_v4()
+        };
+
+        if let Some(arr) = root.get("insumos").and_then(|v| v.as_array()) {
+            // 1) Idempotencia por ID
+            if let Some(existing_by_id) = arr.iter().find(|it| {
+                it.get("id").and_then(|v| v.as_str()).unwrap_or("").trim() == insumo_id
+            }) {
+                return Ok(existing_by_id.clone());
+            }
+            // 2) Deduplicación por nombre normalizado (sin tildes/mayúsculas)
+            if let Some(existing_by_name) = arr.iter().find(|it| {
+                let activo = it.get("activo").and_then(|v| v.as_bool()).unwrap_or(true);
+                if !activo {
+                    return false;
+                }
+                let cand = it
+                    .get("nombre_normalizado")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| it.get("nombre").and_then(|v| v.as_str()).unwrap_or(""));
+                !nombre_norm.is_empty() && Self::normalize_insumo_name(cand) == nombre_norm
+            }) {
+                return Ok(existing_by_name.clone());
+            }
+        }
+
+        let unidad_medida = op
+            .get("unidad_medida")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Und")
+            .to_string();
+        let categoria = op
+            .get("categoria")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Otros Insumos")
+            .to_string();
+        let costo_unitario = op
+            .get("costo_unitario_kg")
+            .and_then(|v| v.as_f64())
+            .map(|n| n.round().max(0.0))
+            .unwrap_or(0.0);
+        let codigo = op
+            .get("codigo")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                let s = ts_ms.to_string();
+                let tail = if s.len() > 6 { &s[s.len() - 6..] } else { &s };
+                format!("INS-{}", tail)
+            });
+
+        let new_insumo = serde_json::json!({
+            "id": insumo_id,
+            "codigo": codigo,
+            "nombre": nombre,
+            "nombre_normalizado": nombre_norm,
+            "categoria": categoria,
+            "categoria_contable_id": op.get("categoria_contable_id").cloned().unwrap_or(serde_json::Value::Null),
+            "subcategoria_id": op.get("subcategoria_id").cloned().unwrap_or(serde_json::Value::Null),
+            "subcategoria_concepto": op.get("subcategoria_concepto").cloned().unwrap_or(serde_json::Value::Null),
+            "unidad_medida": unidad_medida,
+            "costo_unitario_base": costo_unitario,
+            "costo_unitario_kg": costo_unitario,
+            "ultimo_costo_compra": costo_unitario,
+            "activo": true,
+        });
+
+        if let Some(obj) = root.as_object_mut() {
+            let arr = obj
+                .entry("insumos".to_string())
+                .or_insert_with(|| serde_json::json!([]))
+                .as_array_mut();
+            if let Some(list) = arr {
+                list.push(new_insumo.clone());
+            }
+        }
+        Ok(new_insumo)
     }
 
     fn apply_cliente_action_on_root(
@@ -1675,6 +1846,16 @@ impl LanStore {
                 .map(|n| n as u128)
                 .unwrap_or_else(now_millis);
             let _ = Self::apply_cliente_action_on_root(root, action, raw_op, ts_op, false);
+            return;
+        }
+
+        if action == "CREAR_INSUMO_RAPIDO_POS" {
+            let ts_op = raw_op
+                .get("queuedAt")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as u128)
+                .unwrap_or_else(now_millis);
+            let _ = Self::apply_insumo_action_on_root(root, raw_op, ts_op, false);
             return;
         }
 
@@ -3659,18 +3840,82 @@ impl LanStore {
             }
         }
         Self::recompute_consolidado_and_flujo_on_root(root, req_caja_nombre);
-        Some(serde_json::json!({
+        let clasificacion = op_json
+            .get("clasificacion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Gasto Operativo");
+        let items_detalle_opt = op_json
+            .get("items_detalle")
+            .and_then(|v| v.as_array())
+            .filter(|a| !a.is_empty())
+            .cloned();
+        let items_len = items_detalle_opt.as_ref().map(|a| a.len()).unwrap_or(0);
+        let cantidad_val: Option<f64> = if items_len > 1 {
+            items_detalle_opt.as_ref().map(|arr| {
+                arr.iter()
+                    .map(|it| it.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(1.0))
+                    .sum::<f64>()
+            })
+        } else {
+            op_json
+                .get("cantidad")
+                .and_then(|v| v.as_f64())
+                .or_else(|| {
+                    items_detalle_opt
+                        .as_ref()
+                        .and_then(|a| a.first())
+                        .and_then(|it| it.get("cantidad").and_then(|v| v.as_f64()))
+                })
+        };
+        let unidad_medida_val: Option<String> = if items_len > 1 {
+            Some("Varios".to_string())
+        } else {
+            op_json
+                .get("unidad_medida")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    items_detalle_opt
+                        .as_ref()
+                        .and_then(|a| a.first())
+                        .and_then(|it| {
+                            it.get("unidad_medida")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                        })
+                })
+        };
+        let costo_unitario_val: Option<f64> =
+            if clasificacion == "Costo / Insumo" && items_len <= 1 {
+                cantidad_val
+                    .filter(|c| *c > 0.0)
+                    .map(|c| (monto / c).round())
+            } else {
+                None
+            };
+        let mut recibo_json = serde_json::json!({
             "consecutivo": rc_off,
             "fecha": fecha_op,
             "hora": hora_op,
             "cajaNombre": req_caja_nombre,
             "cajeroNombre": cajero,
-            "clasificacion": op_json.get("clasificacion").and_then(|v| v.as_str()).unwrap_or("Gasto Operativo"),
+            "clasificacion": clasificacion,
             "categoria": op_json.get("categoria").and_then(|v| v.as_str()).unwrap_or(""),
             "concepto": concepto,
             "beneficiario": op_json.get("descripcion_beneficiario").and_then(|v| v.as_str()).unwrap_or(""),
+            "cantidad": cantidad_val,
+            "unidadMedida": unidad_medida_val,
+            "costoUnitario": costo_unitario_val,
             "valor": monto
-        }))
+        });
+        if let Some(items_arr) = items_detalle_opt {
+            if let Some(ro) = recibo_json.as_object_mut() {
+                ro.insert("itemsDetalle".to_string(), serde_json::Value::Array(items_arr));
+            }
+        }
+        Some(recibo_json)
     }
 
     fn apply_apertura_cajon_on_root(
@@ -6219,6 +6464,7 @@ impl LanStore {
                     | "CREAR_CLIENTE_POS"
                     | "ACTUALIZAR_CLIENTE_POS"
                     | "ELIMINAR_CLIENTE_POS"
+                    | "CREAR_INSUMO_RAPIDO_POS"
             )
         {
             return serde_json::json!({
@@ -6399,6 +6645,25 @@ impl LanStore {
                         }
                         extra_resp.insert("cliente".to_string(), cli);
                     }
+                }
+                Err((code, msg)) => {
+                    return serde_json::json!({
+                        "success": false,
+                        "code": code,
+                        "error": msg
+                    });
+                }
+            }
+        } else if action == "CREAR_INSUMO_RAPIDO_POS" {
+            match Self::apply_insumo_action_on_root(&mut root, &op_json, ts, true) {
+                Ok(insumo) => {
+                    if let Some(iid) = insumo.get("id").and_then(|v| v.as_str()) {
+                        if let Some(op_obj) = op_json.as_object_mut() {
+                            op_obj.insert("id".to_string(), serde_json::json!(iid));
+                            op_obj.insert("insumo_id".to_string(), serde_json::json!(iid));
+                        }
+                    }
+                    extra_resp.insert("insumo".to_string(), insumo);
                 }
                 Err((code, msg)) => {
                     return serde_json::json!({
@@ -12717,6 +12982,237 @@ mod tests {
             .unwrap()
             .iter()
             .all(|m| m["cliente_id"].as_str() == Some(cli_id)));
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn wp_res_01_local_insumos_write_state_live_and_lite_mode() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_wp_res_01_insumos_{}_{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let db = local_db::LocalPosDb::open(base_dir.join("eliana_pos_local.db")).expect("open sqlite");
+        let store = LanStore::new(base_dir.join("lan_state.json"), Some(db.clone()));
+
+        let full_snap = serde_json::json!({
+            "scope": "full",
+            "mesas": [],
+            "ordenes": [],
+            "productos": [],
+            "insumos": [{
+                "id": "11111111-1111-4111-8111-111111111111",
+                "codigo": "INS-001",
+                "nombre": "Tomate Chonto",
+                "nombre_normalizado": "tomate chonto",
+                "categoria": "Verduras",
+                "unidad_medida": "Kg",
+                "costo_unitario_base": 4500.0,
+                "activo": true
+            }],
+            "subcategoriasPos": [{
+                "subcategoria_id": "sub-1",
+                "subcategoria_nombre": "Verduras y Hortalizas",
+                "visible_en_pos": true
+            }],
+            "categoriasContables": [{
+                "id": "cat-1",
+                "nombre": "Insumos Cocina",
+                "activa": true,
+                "aplica_pos_caja_menor": true
+            }],
+            "conceptosGastoRecientes": ["Compra tomate"],
+            "categoriasGastoRecientes": ["Verduras"],
+            "movimientosEfectivoTurno": [{
+                "id": "mov-seed-1",
+                "fecha": "2026-12-20",
+                "caja_nombre": "Caja 1",
+                "tipo": "SALIDA",
+                "movimiento": "Salida RC-00010",
+                "monto": -15000.0
+            }],
+            "pendingOps": [],
+            "idMap": {},
+            "lanVersion": 1
+        });
+        store.write_state(&full_snap.to_string());
+
+        // 1. Persistencia en SQLite local_insumos
+        let local_ins = db.list_local_insumos();
+        assert_eq!(local_ins.len(), 1);
+        assert_eq!(local_ins[0]["nombre"].as_str(), Some("Tomate Chonto"));
+
+        // 2. Preservación de las 5 claves F8 tras write_state(scope=live)
+        let live_snap = serde_json::json!({
+            "scope": "live",
+            "mesas": [],
+            "ordenes": []
+        });
+        store.write_state(&live_snap.to_string());
+
+        let full_read: serde_json::Value =
+            serde_json::from_str(&store.read_state_for_caja_id_opts_since(None, None, false, None))
+                .unwrap();
+        assert_eq!(full_read["insumos"].as_array().unwrap().len(), 1);
+        assert_eq!(full_read["subcategoriasPos"].as_array().unwrap().len(), 1);
+        assert_eq!(full_read["categoriasContables"].as_array().unwrap().len(), 1);
+        assert_eq!(full_read["conceptosGastoRecientes"].as_array().unwrap().len(), 1);
+        assert_eq!(full_read["categoriasGastoRecientes"].as_array().unwrap().len(), 1);
+
+        // 3. Filtrado en lite_mode=true para comanderas livianas
+        let lite_read: serde_json::Value =
+            serde_json::from_str(&store.read_state_for_caja_id_opts_since(None, None, true, None))
+                .unwrap();
+        for k in [
+            "insumos",
+            "subcategoriasPos",
+            "categoriasContables",
+            "conceptosGastoRecientes",
+            "categoriasGastoRecientes",
+        ] {
+            assert!(lite_read.get(k).is_none(), "clave {} debe excluirse en lite_mode", k);
+        }
+
+        // 4. Respaldo en arranque en frío desde local_insumos si kv_snapshot no trae insumos
+        let empty_ins_snap = serde_json::json!({ "mesas": [], "ordenes": [], "lanVersion": 5 });
+        let cold_db_path = base_dir.join("cold_fallback.db");
+        let cold_db = local_db::LocalPosDb::open(cold_db_path).expect("open cold sqlite");
+        cold_db.save_snapshot_and_index(&full_snap.to_string());
+        let mut without_ins = empty_ins_snap;
+        without_ins.as_object_mut().unwrap().remove("insumos");
+        cold_db.save_snapshot_and_index(&without_ins.to_string());
+        let cold_store = LanStore::new(base_dir.join("cold_lan.json"), Some(cold_db));
+        let cold_state: serde_json::Value = serde_json::from_str(&cold_store.read_state()).unwrap();
+        assert_eq!(cold_state["insumos"].as_array().unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn wp_res_01_crear_insumo_rapido_and_movimiento_efectivo_parity() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "eliana_wp_res_01_actions_{}_{}",
+            std::process::id(),
+            now_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let db = local_db::LocalPosDb::open(base_dir.join("eliana_pos_local.db")).expect("open sqlite");
+        let store = LanStore::new(base_dir.join("lan_state.json"), Some(db.clone()));
+
+        let seed = serde_json::json!({
+            "fecha": "2026-12-20",
+            "mesas": [],
+            "ordenes": [],
+            "insumos": [],
+            "sesiones": [{
+                "id": "ses-res01-1",
+                "fecha": "2026-12-20",
+                "caja_nombre": "Caja 1",
+                "cajero_nombre": "ELIANA",
+                "efectivo_inicial": 200000.0,
+                "estado": "ABIERTA",
+                "numero_turno": 1
+            }],
+            "sesionActiva": {
+                "id": "ses-res01-1",
+                "fecha": "2026-12-20",
+                "caja_nombre": "Caja 1",
+                "cajero_nombre": "ELIANA",
+                "efectivo_inicial": 200000.0,
+                "estado": "ABIERTA",
+                "numero_turno": 1
+            },
+            "pendingOps": [],
+            "idMap": {},
+            "lanVersion": 1
+        });
+        store.write_state(&seed.to_string());
+
+        // 1. Bloqueo COMANDERO_FORBIDDEN
+        let blocked = store.apply_and_queue_action(serde_json::json!({
+            "action": "CREAR_INSUMO_RAPIDO_POS",
+            "rol_terminal": "COMANDERO",
+            "nombre": "Limón Tahití"
+        }));
+        assert_eq!(blocked["success"], false);
+        assert_eq!(blocked["code"].as_str(), Some("COMANDERO_FORBIDDEN"));
+
+        // 2. Creación offline respetando UUID v4
+        let ins_uuid = "22222222-2222-4222-8222-222222222222";
+        let created = store.apply_and_queue_action(serde_json::json!({
+            "action": "CREAR_INSUMO_RAPIDO_POS",
+            "id": ins_uuid,
+            "nombre": "Limón Tahití",
+            "unidad_medida": "Kg",
+            "categoria": "Frutas y Verduras",
+            "costo_unitario_kg": 6000
+        }));
+        assert_eq!(created["success"], true);
+        assert_eq!(created["insumo"]["id"].as_str(), Some(ins_uuid));
+        assert_eq!(db.list_local_insumos().len(), 1);
+
+        // 3. Deduplicación por nombre normalizado (sin tildes ni mayúsculas)
+        let dedup = store.apply_and_queue_action(serde_json::json!({
+            "action": "CREAR_INSUMO_RAPIDO_POS",
+            "id": "33333333-3333-4333-8333-333333333333",
+            "nombre": "  LIMON   TAHITI  ",
+            "unidad_medida": "Kg"
+        }));
+        assert_eq!(dedup["success"], true);
+        assert_eq!(dedup["insumo"]["id"].as_str(), Some(ins_uuid));
+        assert_eq!(db.list_local_insumos().len(), 1);
+
+        // 4. MOVIMIENTO_EFECTIVO_CAJA multi-ítem devuelve itemsDetalle, cantidad, unidadMedida, costoUnitario y propaga RC-OFF-...
+        let sal = store.apply_and_queue_action(serde_json::json!({
+            "action": "MOVIMIENTO_EFECTIVO_CAJA",
+            "tipo": "SALIDA",
+            "fecha": "2026-12-20",
+            "caja_nombre": "Caja 1",
+            "cajero_nombre": "ELIANA",
+            "clasificacion": "Costo / Insumo",
+            "categoria": "Frutas y Verduras",
+            "concepto": "Compra plaza",
+            "monto": 25000,
+            "items_detalle": [
+                {
+                    "concepto": "Limón Tahití",
+                    "insumo_id": ins_uuid,
+                    "cantidad": 2.0,
+                    "unidad_medida": "Kg",
+                    "valor_unitario": 6000,
+                    "subtotal": 12000,
+                    "presentacion_compra": "BULTO",
+                    "unidades_por_presentacion": 10
+                },
+                {
+                    "concepto": "Cebolla Larga",
+                    "insumo_id": null,
+                    "cantidad": 1.0,
+                    "unidad_medida": "Atado",
+                    "valor_unitario": 13000,
+                    "subtotal": 13000
+                }
+            ]
+        }));
+        assert_eq!(sal["success"], true);
+        let recibo = &sal["recibo"];
+        let rc_off = recibo["consecutivo"].as_str().unwrap();
+        assert!(rc_off.starts_with("RC-OFF-261220-"));
+        assert_eq!(recibo["cantidad"].as_f64(), Some(3.0));
+        assert_eq!(recibo["unidadMedida"].as_str(), Some("Varios"));
+        assert!(recibo["costoUnitario"].is_null());
+        assert_eq!(recibo["itemsDetalle"].as_array().unwrap().len(), 2);
+
+        let st: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let queued_sal = st["pendingOps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["action"].as_str() == Some("MOVIMIENTO_EFECTIVO_CAJA"))
+            .expect("debe encolar MOVIMIENTO_EFECTIVO_CAJA");
+        assert_eq!(queued_sal["consecutivo_offline"].as_str(), Some(rc_off));
 
         let _ = std::fs::remove_dir_all(&base_dir);
     }

@@ -395,6 +395,48 @@ export interface SalidaCajaItemDetalle {
   unidades_por_presentacion?: number;
 }
 
+export interface CatalogoInsumoPos {
+  id: string;
+  codigo?: string | null;
+  nombre: string;
+  nombre_normalizado?: string | null;
+  categoria?: string | null;
+  categoria_contable_id?: string | null;
+  subcategoria_id?: string | null;
+  subcategoria_concepto?: string | null;
+  unidad_medida?: string | null;
+  medida_sistema?: string | null;
+  presentacion_compra?: string | null;
+  unidades_por_presentacion?: number | null;
+  tipo_control_inventario?: string | null;
+  costo_unitario_base?: number | null;
+  costo_unitario_kg?: number | null;
+  ultimo_costo_compra?: number | null;
+  activo?: boolean;
+}
+
+export interface ContabilidadCategoriaPos {
+  id: string;
+  nombre: string;
+  grupo_contable?: string | null;
+  cuenta_puc_codigo?: string | null;
+  activa?: boolean;
+  aplica_pos_caja_menor?: boolean;
+}
+
+export interface SubcategoriaPosOption {
+  subcategoria_id: string;
+  subcategoria_nombre: string;
+  subcategoria_norm?: string;
+  display_label?: string;
+  activa?: boolean;
+  visible_en_pos?: boolean;
+  grupo_pos_salida?: string | null;
+  categoria_principal_id?: string | null;
+  categoria_principal_nombre?: string | null;
+  codigo_puc?: string | null;
+}
+
 export interface CorteDepartamento {
   categoria: string;
   cantidad: number;
