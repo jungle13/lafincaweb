@@ -1,11 +1,12 @@
 {
-  "appVersion": "2.3.5",
+  "appVersion": "2.4.0",
   "androidApkUrl": "https://lafincaweb.vercel.app/api/pos/download-apk",
-  "publishedAt": "2026-12-15",
+  "publishedAt": "2026-12-22",
   "releaseNotes": [
-    "Asignación libre de impresora de recibos/prefacturas y comandas para Comanderas de Salón sin revert",
-    "Corrección de impresión LAN (:4545/lan/print) para colas USB de Windows y fallback automático en nube",
-    "Actualización firmada v2.3.5 para Escritorio Windows (NSIS/MSI) y Comanderas"
+    "Núcleo único y paridad total Caja Principal = Caja Auxiliar con bus LAN-First (:4545) y fallback automático",
+    "Aislamiento estricto por mesero en Comanderas (PC y Android) con modo Solo Lectura y botón Cerrar vista",
+    "Menú del Día en 1 sola fila con tags, exclusión garantizada de MENU-DIA en Grupos y limpieza de chips bajo TODAS",
+    "Auto-creación de tickets sellando mesero en Comandera, sync transparente y resolución de turno previo"
   ],
   "modules": {
     "POS": {
@@ -18,10 +19,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.3.5",
-      "updatedAt": "2026-12-15",
+      "version": "2.4.0",
+      "updatedAt": "2026-12-22",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
-      "changelog": "Asignación de impresoras en comanderas sin revert, impresión LAN/USB :4545 y actualización v2.3.5."
+      "changelog": "Paridad total Caja Principal = Auxiliar, aislamiento estricto Comanderas, Menú del Día en 1 fila con tags y auto-healing LAN/Cloud v2.4.0."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",
