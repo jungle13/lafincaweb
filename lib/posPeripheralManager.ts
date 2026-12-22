@@ -110,34 +110,36 @@ export function resolvePrinterForAction(params: {
         null;
     }
   } else if (purpose === 'PRECUENTA') {
+    const isKitchenOnly = (d: PosDispositivo | null | undefined) =>
+      Boolean(d && d.rol_uso === 'COMANDAS_COCINA');
+
     if (currentCaja?.impresora_recibos_id) {
-      chosen = activePrinters.find((d) => d.id === currentCaja.impresora_recibos_id) || null;
-    }
-    if (!chosen && currentCaja?.impresora_comandas_id) {
-      chosen = activePrinters.find((d) => d.id === currentCaja.impresora_comandas_id) || null;
+      const cand = activePrinters.find((d) => d.id === currentCaja.impresora_recibos_id) || null;
+      if (cand && !isKitchenOnly(cand)) {
+        chosen = cand;
+      }
     }
     if (!chosen && currentCaja?.id) {
       chosen =
         activePrinters.find(
           (d) =>
             d.caja_asignada_id === currentCaja.id &&
-            (d.rol_uso === 'RECIBOS_CAJA' || d.rol_uso === 'AMBOS' || d.rol_uso === 'COMANDAS_COCINA' || d.rol_uso === 'SIN_ASIGNAR')
+            (d.rol_uso === 'RECIBOS_CAJA' || d.rol_uso === 'AMBOS')
         ) || null;
     }
     if (!chosen) {
       const principal = cajasCatalogo.find((c) => c.es_principal);
       if (principal?.impresora_recibos_id) {
-        chosen = activePrinters.find((d) => d.id === principal.impresora_recibos_id) || null;
-      }
-      if (!chosen && principal?.impresora_comandas_id) {
-        chosen = activePrinters.find((d) => d.id === principal.impresora_comandas_id) || null;
+        const cand = activePrinters.find((d) => d.id === principal.impresora_recibos_id) || null;
+        if (cand && !isKitchenOnly(cand)) {
+          chosen = cand;
+        }
       }
     }
     if (!chosen) {
       chosen =
         activePrinters.find((d) => d.rol_uso === 'RECIBOS_CAJA' || d.rol_uso === 'AMBOS') ||
-        activePrinters.find((d) => d.rol_uso === 'COMANDAS_COCINA') ||
-        activePrinters.find((d) => isUsbSpoolTarget(d.direccion)) ||
+        activePrinters.find((d) => !isKitchenOnly(d) && isUsbSpoolTarget(d.direccion)) ||
         null;
     }
   } else {

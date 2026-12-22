@@ -794,9 +794,25 @@ export async function printComandaSmart(
   printerIp = '',
   ordenId?: string,
   estacion = 'COCINA',
-  options?: { lanOnly?: boolean; overrideHostIp?: string; jobKey?: string }
+  options?: {
+    lanOnly?: boolean;
+    overrideHostIp?: string;
+    jobKey?: string;
+    ticketKind?: 'COMANDA' | 'PRECUENTA';
+    title?: string;
+    consecutivo?: string;
+  }
 ): Promise<{ success: boolean; error?: string }> {
   if (!content.trim()) return { success: true };
+
+  const effectiveKind: 'COMANDA' | 'PRECUENTA' =
+    options?.ticketKind ||
+    (String(estacion || '').trim().toUpperCase() === 'PRECUENTA' ? 'PRECUENTA' : 'COMANDA');
+  const effectiveEstacion = effectiveKind === 'PRECUENTA' ? 'PRECUENTA' : estacion || 'COCINA';
+  const effectiveTitle =
+    options?.title || (effectiveKind === 'PRECUENTA' ? 'PRECUENTA' : 'COMANDA COCINA');
+  const effectiveConsecutivo =
+    options?.consecutivo || (ordenId ? `ORD-${String(ordenId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase()}` : 'TICKET');
 
   const jobKey =
     (options?.jobKey && options.jobKey.trim()) ||
@@ -812,7 +828,14 @@ export async function printComandaSmart(
         {
           method: 'POST',
           headers: buildLanHeaders(cfg.lanKey, true),
-          body: JSON.stringify({ printerIp, content, job_key: jobKey }),
+          body: JSON.stringify({
+            printerIp,
+            content,
+            job_key: jobKey,
+            ticket_type: effectiveKind,
+            title: effectiveTitle,
+            consecutivo: effectiveConsecutivo,
+          }),
         },
         3200
       );
@@ -844,7 +867,7 @@ export async function printComandaSmart(
           body: JSON.stringify({
             action: 'ENCOLAR_IMPRESION_COMANDA',
             orden_id: ordenId || null,
-            estacion,
+            estacion: effectiveEstacion,
             printer_ip: printerIp || null,
             contenido_escpos: content,
             job_key: jobKey,

@@ -79,7 +79,8 @@ import {
   exportLocalBackupNow,
   openCashDrawer,
   printThermalTicket,
-  printRawEscPosRemote,
+  classifyRemotePrintJob,
+  executeClaimedRemotePrintJob,
   syncLanNodeConfigToRust,
   type ThermalTicketData,
   useBarcodeScanner,
@@ -1273,9 +1274,23 @@ export default function PosAppShell({
                 for (const job of data.impresionesRemotasPendientes) {
                   if (!job?.id || printedRemoteIdsRef.current.has(job.id)) continue;
                   printedRemoteIdsRef.current.add(job.id);
-                  const prnRes = await printRawEscPosRemote(
-                    String(job.contenido_escpos || ''),
-                    job.printer_ip || undefined
+                  const prnRes = await executeClaimedRemotePrintJob(
+                    {
+                      id: job.id,
+                      orden_id: job.orden_id ?? null,
+                      estacion: job.estacion ?? null,
+                      printer_ip: job.printer_ip ?? null,
+                      contenido_escpos: String(job.contenido_escpos || ''),
+                    },
+                    {
+                      cajasCatalogo: Array.isArray(data.cajasCatalogo)
+                        ? (data.cajasCatalogo as PosCaja[])
+                        : undefined,
+                      dispositivos: Array.isArray(data.dispositivos)
+                        ? (data.dispositivos as PosDispositivo[])
+                        : undefined,
+                      fallbackConfig: cur.posConfig,
+                    }
                   );
                   if (prnRes.ok) {
                     printedIds.push(job.id);

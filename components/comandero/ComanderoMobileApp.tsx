@@ -2122,6 +2122,10 @@ export default function ComanderoMobileApp() {
     const nextPrintSeq = prevPrintSeq + 1;
     const precuentaJobKey = `precuenta:${resolvedOrdId}:${nextPrintSeq}`;
 
+    const precuentaConsecutivo = mesaNum
+      ? `MESA-${mesaNum}`
+      : `ORD-${String(resolvedOrdId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase()}`;
+
     let precuentaTicketText = '';
     let precuentaPrinterAddr = '';
     let lanPrintPromise: Promise<{ success: boolean; error?: string }> | null = null;
@@ -2158,6 +2162,9 @@ export default function ComanderoMobileApp() {
         {
           lanOnly: true,
           jobKey: precuentaJobKey,
+          ticketKind: 'PRECUENTA',
+          title: 'PRECUENTA',
+          consecutivo: precuentaConsecutivo,
           ...(resolvedPrinter.targetLanHost ? { overrideHostIp: resolvedPrinter.targetLanHost } : {}),
         }
       ).catch(() => ({ success: false, error: 'LAN print error' }));
@@ -2168,9 +2175,12 @@ export default function ComanderoMobileApp() {
         orderKey: targetOrderId,
         actionName: 'IMPRIMIR_PRECUENTA',
         execute: async ({ resolvedOrderId }) => {
+          const lanPrintRes = lanPrintPromise ? await lanPrintPromise : null;
+          const alreadyPrintedViaLan = Boolean(lanPrintRes?.success);
           const res = await sendComanderoOpSmart(lanConfig, 'IMPRIMIR_PRECUENTA', {
             orden_id: resolvedOrderId,
             cajero_nombre: activeWaiter?.nombre_cajero,
+            ...(alreadyPrintedViaLan ? { skip_queue_print: true } : {}),
           });
           if (!res.success) {
             throw buildComanderoOpError(res);
@@ -2178,18 +2188,20 @@ export default function ComanderoMobileApp() {
           if (typeof res.lanVersion === 'number') {
             intentStore.observeLanVersion(res.lanVersion, true);
           }
-          if (lanPrintPromise && precuentaTicketText) {
-            const lanPrintRes = await lanPrintPromise;
-            if (!lanPrintRes.success && !('content' in res && res.content)) {
-              await printComandaSmart(
-                lanConfig,
-                precuentaTicketText,
-                precuentaPrinterAddr,
-                resolvedOrderId,
-                'PRECUENTA',
-                { jobKey: precuentaJobKey }
-              ).catch(() => {});
-            }
+          if (lanPrintRes && !lanPrintRes.success && precuentaTicketText && !('content' in res && res.content)) {
+            await printComandaSmart(
+              lanConfig,
+              precuentaTicketText,
+              precuentaPrinterAddr,
+              resolvedOrderId,
+              'PRECUENTA',
+              {
+                jobKey: precuentaJobKey,
+                ticketKind: 'PRECUENTA',
+                title: 'PRECUENTA',
+                consecutivo: precuentaConsecutivo,
+              }
+            ).catch(() => {});
           }
           return res;
         },

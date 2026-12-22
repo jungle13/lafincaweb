@@ -10083,15 +10083,6 @@ fn handle_lan_connection(
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let printer_ip = if raw_printer.is_empty() || raw_printer == "127.0.0.1:9100" {
-                if !cfg.default_printer_ip.trim().is_empty() {
-                    cfg.default_printer_ip.clone()
-                } else {
-                    "127.0.0.1:9100".to_string()
-                }
-            } else {
-                raw_printer
-            };
             let content = val
                 .get("content")
                 .and_then(|v| v.as_str())
@@ -10103,6 +10094,26 @@ fn handle_lan_connection(
                 .unwrap_or("")
                 .trim()
                 .to_string();
+            let ticket_type_opt = val.get("ticket_type").and_then(|v| v.as_str());
+            let title_opt = val.get("title").and_then(|v| v.as_str());
+            let consecutivo_opt = val.get("consecutivo").and_then(|v| v.as_str());
+
+            let classification = classify_lan_print_job(
+                ticket_type_opt,
+                title_opt,
+                consecutivo_opt,
+                &content,
+            );
+            let raw_state = store.read_raw_cached();
+            let state_root: serde_json::Value =
+                serde_json::from_str(&raw_state).unwrap_or_default();
+            let printer_ip = resolve_lan_print_target_printer(
+                &classification.ticket_type,
+                &raw_printer,
+                &cfg.default_printer_ip,
+                &state_root,
+            );
+
             if !is_allowed_lan_printer_target(&printer_ip) {
                 (
                     "403 Forbidden",
@@ -10111,13 +10122,29 @@ fn handle_lan_connection(
             } else if claim_lan_print_job_key(&job_key) {
                 (
                     "200 OK",
-                    serde_json::json!({ "success": true, "deduplicated": true }).to_string(),
+                    serde_json::json!({
+                        "success": true,
+                        "deduplicated": true,
+                        "ticket_type": classification.ticket_type,
+                        "title": classification.title,
+                        "pdf_subdir": classification.pdf_subdir,
+                        "file_prefix": classification.file_prefix,
+                    })
+                    .to_string(),
                 )
             } else {
                 match print_escpos_ticket(printer_ip, content) {
                     Ok(msg) => (
                         "200 OK",
-                        serde_json::json!({ "success": true, "message": msg }).to_string(),
+                        serde_json::json!({
+                            "success": true,
+                            "message": msg,
+                            "ticket_type": classification.ticket_type,
+                            "title": classification.title,
+                            "pdf_subdir": classification.pdf_subdir,
+                            "file_prefix": classification.file_prefix,
+                        })
+                        .to_string(),
                     ),
                     Err(err) => {
                         release_lan_print_job_key(&job_key);
@@ -10513,6 +10540,207 @@ async fn install_and_restart_update(
 
     shift_state.0.store(false, Ordering::SeqCst);
     app.restart();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LanPrintClassification {
+    ticket_type: String,
+    title: String,
+    pdf_subdir: String,
+    file_prefix: String,
+    consecutivo: String,
+}
+
+fn normalize_ticket_text_ascii_upper(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let mapped = match ch {
+            'á' | 'à' | 'ä' | 'â' | 'Á' | 'À' | 'Ä' | 'Â' => 'A',
+            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'E',
+            'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'I',
+            'ó' | 'ò' | 'ö' | 'ô' | 'Ó' | 'Ò' | 'Ö' | 'Ô' => 'O',
+            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'U',
+            'ñ' | 'Ñ' => 'N',
+            other => other.to_ascii_uppercase(),
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+fn extract_lan_print_consecutivo(content: &str, consecutivo_opt: Option<&str>, fallback: &str) -> String {
+    if let Some(raw) = consecutivo_opt {
+        let clean = sanitize_fs_segment(raw.trim());
+        if !clean.is_empty() && clean.to_uppercase() != "REMOTA-4G" && clean.to_uppercase() != "COMANDA" {
+            return clean;
+        }
+    }
+    let norm = normalize_ticket_text_ascii_upper(content);
+    for line in norm.lines() {
+        if let Some(idx) = line.find("MESA") {
+            let tail: String = line[idx + 4..]
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !tail.is_empty() {
+                return format!("MESA-{}", tail);
+            }
+        }
+    }
+    fallback.to_string()
+}
+
+fn classify_lan_print_job(
+    ticket_type_opt: Option<&str>,
+    title_opt: Option<&str>,
+    consecutivo_opt: Option<&str>,
+    content: &str,
+) -> LanPrintClassification {
+    let type_up = normalize_ticket_text_ascii_upper(ticket_type_opt.unwrap_or("")).trim().to_string();
+    let title_up = normalize_ticket_text_ascii_upper(title_opt.unwrap_or("")).trim().to_string();
+    let header_lines: Vec<&str> = content
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .take(12)
+        .collect();
+    let header_up = normalize_ticket_text_ascii_upper(&header_lines.join("\n"));
+    let full_up = normalize_ticket_text_ascii_upper(content);
+
+    let has_precuenta_type =
+        type_up == "PRECUENTA" || type_up == "PRE-CUENTA" || type_up == "PREFACTURA";
+    let has_precuenta_title =
+        title_up.contains("PRECUENTA") || title_up.contains("PRE-CUENTA") || title_up.contains("PREFACTURA");
+    let has_comanda_header = header_up.contains("COMANDA");
+    let has_precuenta_content = header_up.contains("PRECUENTA")
+        || header_up.contains("PRE-CUENTA")
+        || header_up.contains("PREFACTURA")
+        || (full_up.contains("TOTAL A PAGAR") && !has_comanda_header)
+        || (full_up.contains("PROPINA SUGERIDA") && !has_comanda_header);
+
+    if has_precuenta_type || has_precuenta_title || (!has_comanda_header && has_precuenta_content) {
+        return LanPrintClassification {
+            ticket_type: "PRECUENTA".to_string(),
+            title: "PRECUENTA".to_string(),
+            pdf_subdir: resolve_printable_pdf_subdir("Precuentas"),
+            file_prefix: "PRECUENTA_".to_string(),
+            consecutivo: extract_lan_print_consecutivo(content, consecutivo_opt, "TICKET"),
+        };
+    }
+
+    if type_up == "PRUEBA_TERMINAL"
+        || header_up.contains("PRUEBA DE IMPRESION")
+        || header_up.contains("PRUEBA DE CONEXION")
+    {
+        return LanPrintClassification {
+            ticket_type: "PRUEBA_TERMINAL".to_string(),
+            title: "PRUEBA DE CONEXION".to_string(),
+            pdf_subdir: resolve_printable_pdf_subdir("Cierres_y_Tickets"),
+            file_prefix: "PRUEBA_".to_string(),
+            consecutivo: extract_lan_print_consecutivo(content, consecutivo_opt, "TEST"),
+        };
+    }
+
+    LanPrintClassification {
+        ticket_type: "COMANDA".to_string(),
+        title: "COMANDA COCINA".to_string(),
+        pdf_subdir: resolve_printable_pdf_subdir("Comandas"),
+        file_prefix: "COMANDA_".to_string(),
+        consecutivo: extract_lan_print_consecutivo(content, consecutivo_opt, "COMANDA"),
+    }
+}
+
+fn resolve_lan_print_target_printer(
+    ticket_type: &str,
+    raw_printer: &str,
+    default_printer_ip: &str,
+    state_root: &serde_json::Value,
+) -> String {
+    let raw_trimmed = raw_printer.trim();
+    let default_target = if !default_printer_ip.trim().is_empty() {
+        default_printer_ip.trim().to_string()
+    } else {
+        "127.0.0.1:9100".to_string()
+    };
+
+    if ticket_type == "PRECUENTA" {
+        let dispositivos = state_root
+            .get("dispositivos")
+            .and_then(|v| v.as_array());
+        let is_kitchen_only = |addr: &str| -> bool {
+            if addr.is_empty() {
+                return false;
+            }
+            if let Some(list) = dispositivos {
+                let matches: Vec<&serde_json::Value> = list
+                    .iter()
+                    .filter(|d| {
+                        d.get("activo").and_then(|v| v.as_bool()).unwrap_or(true)
+                            && d.get("direccion").and_then(|v| v.as_str()).map(|s| s.trim()) == Some(addr)
+                    })
+                    .collect();
+                if !matches.is_empty()
+                    && matches.iter().all(|d| {
+                        d.get("rol_uso").and_then(|v| v.as_str()).unwrap_or("") == "COMANDAS_COCINA"
+                    })
+                {
+                    return true;
+                }
+            }
+            false
+        };
+
+        if raw_trimmed.is_empty() || raw_trimmed == "127.0.0.1:9100" || is_kitchen_only(raw_trimmed) {
+            if let Some(list) = dispositivos {
+                // Priorizar impresora de recibos de Caja Principal
+                if let Some(principal_rec_id) = state_root
+                    .get("cajasCatalogo")
+                    .and_then(|v| v.as_array())
+                    .and_then(|cajas| {
+                        cajas.iter().find(|c| {
+                            c.get("es_principal").and_then(|v| v.as_bool()).unwrap_or(false)
+                        })
+                    })
+                    .and_then(|c| c.get("impresora_recibos_id"))
+                    .and_then(|v| v.as_str())
+                {
+                    if let Some(disp) = list.iter().find(|d| {
+                        d.get("id").and_then(|v| v.as_str()) == Some(principal_rec_id)
+                            && d.get("activo").and_then(|v| v.as_bool()).unwrap_or(true)
+                            && d.get("rol_uso").and_then(|v| v.as_str()).unwrap_or("") != "COMANDAS_COCINA"
+                    }) {
+                        if let Some(dir) = disp.get("direccion").and_then(|v| v.as_str()) {
+                            let d_trim = dir.trim();
+                            if !d_trim.is_empty() {
+                                return d_trim.to_string();
+                            }
+                        }
+                    }
+                }
+                // Fallback a cualquier impresora activa RECIBOS_CAJA o AMBOS
+                if let Some(disp) = list.iter().find(|d| {
+                    let activo = d.get("activo").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let rol = d.get("rol_uso").and_then(|v| v.as_str()).unwrap_or("");
+                    activo && (rol == "RECIBOS_CAJA" || rol == "AMBOS")
+                }) {
+                    if let Some(dir) = disp.get("direccion").and_then(|v| v.as_str()) {
+                        let d_trim = dir.trim();
+                        if !d_trim.is_empty() {
+                            return d_trim.to_string();
+                        }
+                    }
+                }
+            }
+            return default_target;
+        }
+    }
+
+    if raw_trimmed.is_empty() || raw_trimmed == "127.0.0.1:9100" {
+        default_target
+    } else {
+        raw_trimmed.to_string()
+    }
 }
 
 fn resolve_printable_pdf_subdir(categoria_carpeta: &str) -> String {
@@ -11211,6 +11439,87 @@ mod tests {
     fn test_encode_cp850_spanish_chars() {
         let encoded = encode_cp850("ñÑáéíóú¿");
         assert_eq!(encoded, vec![0xA4, 0xA5, 0xA0, 0x82, 0xA1, 0xA2, 0xA3, 0xA8]);
+    }
+
+    #[test]
+    fn test_classify_lan_print_precuenta_routes_to_precuentas_folder() {
+        let cls = classify_lan_print_job(
+            Some("PRECUENTA"),
+            Some("PRECUENTA"),
+            Some("MESA-4"),
+            "CHOCLOS Y ASADOS LA FINCA\nMESA 4\nTOTAL A PAGAR: $45.000",
+        );
+        assert_eq!(cls.ticket_type, "PRECUENTA");
+        assert_eq!(cls.title, "PRECUENTA");
+        assert_eq!(cls.pdf_subdir, "Precuentas");
+        assert_eq!(cls.file_prefix, "PRECUENTA_");
+        assert_eq!(cls.consecutivo, "MESA-4");
+        assert_ne!(cls.pdf_subdir, "Comandas");
+        assert!(!cls.title.contains("COMANDA"));
+
+        // Incluso sin ticket_type (cliente legacy), el encabezado detecta PRECUENTA
+        let cls_legacy = classify_lan_print_job(
+            None,
+            None,
+            None,
+            "PRECUENTA\nMesa: 7\nPROPINA SUGERIDA: $4.500\nTOTAL A PAGAR: $49.500",
+        );
+        assert_eq!(cls_legacy.ticket_type, "PRECUENTA");
+        assert_eq!(cls_legacy.pdf_subdir, "Precuentas");
+        assert_eq!(cls_legacy.file_prefix, "PRECUENTA_");
+        assert_eq!(cls_legacy.consecutivo, "MESA-7");
+
+        // Una comanda real sigue enrutándose a Comandas
+        let cls_cmd = classify_lan_print_job(
+            Some("COMANDA"),
+            None,
+            None,
+            "COMANDA COCINA\nMESA 2\n1x CHOCLO CON QUESO",
+        );
+        assert_eq!(cls_cmd.ticket_type, "COMANDA");
+        assert_eq!(cls_cmd.pdf_subdir, "Comandas");
+        assert_eq!(cls_cmd.file_prefix, "COMANDA_");
+    }
+
+    #[test]
+    fn test_resolve_lan_print_target_printer_avoids_kitchen_for_precuenta() {
+        let state = serde_json::json!({
+            "cajasCatalogo": [
+                {
+                    "id": "caja-1",
+                    "es_principal": true,
+                    "impresora_recibos_id": "imp-caja",
+                    "impresora_comandas_id": "imp-cocina"
+                }
+            ],
+            "dispositivos": [
+                {
+                    "id": "imp-caja",
+                    "activo": true,
+                    "rol_uso": "RECIBOS_CAJA",
+                    "direccion": "192.168.1.50:9100"
+                },
+                {
+                    "id": "imp-cocina",
+                    "activo": true,
+                    "rol_uso": "COMANDAS_COCINA",
+                    "direccion": "192.168.1.60:9100"
+                }
+            ]
+        });
+
+        let resolved_empty =
+            resolve_lan_print_target_printer("PRECUENTA", "", "192.168.1.50:9100", &state);
+        assert_eq!(resolved_empty, "192.168.1.50:9100");
+
+        let resolved_kitchen = resolve_lan_print_target_printer(
+            "PRECUENTA",
+            "192.168.1.60:9100",
+            "192.168.1.50:9100",
+            &state,
+        );
+        assert_eq!(resolved_kitchen, "192.168.1.50:9100");
+        assert_ne!(resolved_kitchen, "192.168.1.60:9100");
     }
 
     #[test]

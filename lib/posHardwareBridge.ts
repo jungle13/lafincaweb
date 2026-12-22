@@ -621,7 +621,17 @@ export function inferPdfCategoryFromTitle(title: string): PrintablePdfCategory {
     return 'Abonos';
   }
 
-  // 2. Comandas (cocina, barra, remota y anulaciones de comanda)
+  // 2. Precuentas y órdenes de despacho contraentrega (precedencia sobre Comandas/Cocina/Bar)
+  if (
+    up.includes('PRECUENTA') ||
+    up.includes('PRE-CUENTA') ||
+    up.includes('PREFACTURA') ||
+    up.includes('ORDEN DE DESPACHO')
+  ) {
+    return 'Precuentas';
+  }
+
+  // 3. Comandas (cocina, barra, remota y anulaciones de comanda)
   if (
     up.includes('ANULACION DE COMANDA') ||
     up.includes('COMANDA REMOTA') ||
@@ -633,16 +643,6 @@ export function inferPdfCategoryFromTitle(title: string): PrintablePdfCategory {
     /\bBAR\b/.test(up)
   ) {
     return 'Comandas';
-  }
-
-  // 3. Precuentas y órdenes de despacho contraentrega
-  if (
-    up.includes('PRECUENTA') ||
-    up.includes('PRE-CUENTA') ||
-    up.includes('PREFACTURA') ||
-    up.includes('ORDEN DE DESPACHO')
-  ) {
-    return 'Precuentas';
   }
 
   // 4. Comprobantes de pago, documento equivalente, consumo interno y tickets cancelados
@@ -962,8 +962,12 @@ export async function sendRawTicketOutput(
     const isLocalUsb = options?.isLocalToCurrentTerminal === true;
     const isUsbTarget = /^(usb|win|spool):/i.test(printerIp);
     const isDirectTcp = !isUsbTarget && /^(\d{1,3}\.){3}\d{1,3}(:\d+)?$/.test(printerIp.trim());
-    const estacionCloud =
-      upTitle.includes('PRECUENTA') || upTitle.includes('PREFACTURA') ? 'CAJA' : 'COCINA';
+    const isPrecuentaTicket =
+      pdfMeta?.categoria === 'Precuentas' ||
+      upTitle.includes('PRECUENTA') ||
+      upTitle.includes('PRE-CUENTA') ||
+      upTitle.includes('PREFACTURA');
+    const estacionCloud = isPrecuentaTicket ? 'PRECUENTA' : 'COCINA';
 
     const tryCloudQueueFallback = async (prevErr?: string) => {
       try {
@@ -1036,7 +1040,13 @@ export async function sendRawTicketOutput(
       (!isLocalUsb && isComandero && cfg.imprimirComandasPorPrincipal !== false ? cfg.ipCajaPrincipal : '');
     let lanError: string | undefined;
     if (remoteHost) {
-      const remoteRes = await lanRemotePrint(remoteHost, { printerIp, content: rawText });
+      const remoteRes = await lanRemotePrint(remoteHost, {
+        printerIp,
+        content: rawText,
+        ticket_type: isPrecuentaTicket ? 'PRECUENTA' : 'COMANDA',
+        title,
+        consecutivo: pdfMeta?.consecutivo,
+      });
       if (remoteRes.ok) return { ok: true, mode: isTauriDesktop() ? 'tauri' : 'browser' };
       lanError = remoteRes.error;
       if (isComandero) {
@@ -1149,14 +1159,181 @@ export async function printThermalTicket(
   );
 }
 
+export type RemotePrintJobKind = 'PRECUENTA' | 'COMANDA' | 'PRUEBA_TERMINAL';
+
+export interface RemotePrintJobDescriptor {
+  id?: string;
+  orden_id?: string | null;
+  estacion?: string | null;
+  printer_ip?: string | null;
+  contenido_escpos: string;
+  printerIpOverride?: string;
+}
+
+export interface ClassifiedRemotePrintJob {
+  kind: RemotePrintJobKind;
+  title: 'PRECUENTA' | 'COMANDA COCINA' | 'PRUEBA DE CONEXION';
+  categoriaPdf: 'Precuentas' | 'Comandas' | 'Otros';
+  consecutivo: string;
+}
+
+function normalizeTicketScanText(raw: string): string {
+  return (raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+}
+
+function extractRemoteTicketConsecutivo(
+  rawText: string,
+  ordenId?: string | null,
+  fallback = 'TICKET'
+): string {
+  const norm = normalizeTicketScanText(rawText);
+  const mesaMatch = norm.match(/\bMESA\s*[:#-]?\s*(\d{1,3})\b/);
+  if (mesaMatch?.[1]) return `MESA-${mesaMatch[1]}`;
+
+  const ordMatch = norm.match(/\bORD(?:EN)?[-_\s#]*([A-Z0-9]{4,16})\b/);
+  if (ordMatch?.[1]) return `ORD-${ordMatch[1]}`;
+
+  const cleanOrdId = String(ordenId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9]/g, '');
+  if (cleanOrdId) return `ORD-${cleanOrdId.slice(0, 8).toUpperCase()}`;
+
+  return fallback;
+}
+
+export function classifyRemotePrintJob(
+  job: RemotePrintJobDescriptor
+): ClassifiedRemotePrintJob {
+  const estacionUp = normalizeTicketScanText(String(job.estacion || '')).trim();
+  const contentLines = String(job.contenido_escpos || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 12);
+  const headerUp = normalizeTicketScanText(contentLines.join('\n'));
+  const fullUp = normalizeTicketScanText(String(job.contenido_escpos || ''));
+
+  const hasPrecuentaEstacion =
+    estacionUp === 'PRECUENTA' ||
+    estacionUp === 'PRE-CUENTA' ||
+    estacionUp === 'PREFACTURA';
+  const hasComandaHeader = /\bCOMANDA\b/.test(headerUp);
+  const hasPrecuentaContent =
+    /\bPRE-?CUENTA\b/.test(headerUp) ||
+    /\bPREFACTURA\b/.test(headerUp) ||
+    (/\bTOTAL\s+A\s+PAGAR\b/.test(fullUp) && !hasComandaHeader) ||
+    (/\bPROPINA\s+SUGERIDA\b/.test(fullUp) && !hasComandaHeader);
+
+  if (hasPrecuentaEstacion || (!hasComandaHeader && hasPrecuentaContent)) {
+    return {
+      kind: 'PRECUENTA',
+      title: 'PRECUENTA',
+      categoriaPdf: 'Precuentas',
+      consecutivo: extractRemoteTicketConsecutivo(job.contenido_escpos, job.orden_id, 'TICKET'),
+    };
+  }
+
+  if (
+    estacionUp === 'PRUEBA_TERMINAL' ||
+    headerUp.includes('PRUEBA DE IMPRESION') ||
+    headerUp.includes('PRUEBA DE CONEXION')
+  ) {
+    return {
+      kind: 'PRUEBA_TERMINAL',
+      title: 'PRUEBA DE CONEXION',
+      categoriaPdf: 'Otros',
+      consecutivo: extractRemoteTicketConsecutivo(job.contenido_escpos, job.orden_id, 'TEST'),
+    };
+  }
+
+  return {
+    kind: 'COMANDA',
+    title: 'COMANDA COCINA',
+    categoriaPdf: 'Comandas',
+    consecutivo: extractRemoteTicketConsecutivo(job.contenido_escpos, job.orden_id, 'COMANDA'),
+  };
+}
+
+export interface ExecuteClaimedRemotePrintContext {
+  cajasCatalogo?: import('@/components/pos/types').PosCaja[];
+  dispositivos?: import('@/components/pos/types').PosDispositivo[];
+  fallbackConfig?: ElianaPosConfig;
+}
+
+export async function executeClaimedRemotePrintJob(
+  job: RemotePrintJobDescriptor,
+  ctx?: ExecuteClaimedRemotePrintContext
+): Promise<{ ok: boolean; error?: string; classified: ClassifiedRemotePrintJob }> {
+  const cfg = ctx?.fallbackConfig || loadElianaPosConfig();
+  const classified = classifyRemotePrintJob(job);
+
+  let targetPrinter = (job.printerIpOverride || job.printer_ip || '').trim() || undefined;
+
+  if (classified.kind === 'PRECUENTA') {
+    const cajasCatalogo = ctx?.cajasCatalogo || [];
+    const dispositivos = ctx?.dispositivos || [];
+    const principalCaja = cajasCatalogo.find((c) => c.es_principal) || null;
+    try {
+      const { resolvePrinterForAction } = await import('@/lib/posPeripheralManager');
+      const resolved = resolvePrinterForAction({
+        purpose: 'PRECUENTA',
+        currentCaja: principalCaja,
+        cajasCatalogo,
+        dispositivos,
+        fallbackConfig: cfg,
+      });
+      if (resolved.direccion && resolved.direccion.trim()) {
+        targetPrinter = resolved.direccion.trim();
+      } else if (!targetPrinter) {
+        targetPrinter = cfg.ipImpresora || undefined;
+      }
+    } catch {
+      targetPrinter = targetPrinter || cfg.ipImpresora || undefined;
+    }
+    // Blindaje adicional: nunca enviar una PRECUENTA a la IP exclusiva de cocina
+    const cocinaStationIp = String(
+      cfg.impresorasEstaciones?.COCINA_PARRILLA || cfg.impresorasEstaciones?.COCINA || ''
+    ).trim();
+    if (
+      targetPrinter &&
+      cocinaStationIp &&
+      targetPrinter === cocinaStationIp &&
+      cfg.ipImpresora &&
+      cfg.ipImpresora !== cocinaStationIp
+    ) {
+      targetPrinter = cfg.ipImpresora;
+    }
+  }
+
+  const pdfCategoria: PrintablePdfCategory =
+    classified.categoriaPdf === 'Otros' ? 'Cierres_y_Tickets' : classified.categoriaPdf;
+
+  const res = await sendRawTicketOutput(
+    classified.title,
+    String(job.contenido_escpos || ''),
+    cfg,
+    targetPrinter,
+    {
+      categoria: pdfCategoria,
+      consecutivo: classified.consecutivo,
+      prefix: classified.kind === 'PRECUENTA' ? 'PRECUENTA' : undefined,
+    }
+  );
+  return { ok: res.ok, error: res.error, classified };
+}
+
 export async function printRawEscPosRemote(
   rawText: string,
-  printerIpOverride?: string
+  printerIpOverride?: string,
+  estacion?: string | null
 ): Promise<{ ok: boolean; error?: string }> {
-  const cfg = loadElianaPosConfig();
-  const res = await sendRawTicketOutput('COMANDA REMOTA 4G', rawText, cfg, printerIpOverride, {
-    categoria: 'Comandas',
-    consecutivo: 'REMOTA-4G',
+  const res = await executeClaimedRemotePrintJob({
+    contenido_escpos: rawText,
+    printerIpOverride,
+    estacion,
   });
   return { ok: res.ok, error: res.error };
 }
@@ -1397,7 +1574,14 @@ export async function lanPostAction<T = Record<string, unknown>>(
 
 export async function lanRemotePrint(
   ipCajaPrincipal: string,
-  payload: { printerIp: string; content: string }
+  payload: {
+    printerIp: string;
+    content: string;
+    job_key?: string;
+    ticket_type?: 'PRECUENTA' | 'COMANDA' | 'PRUEBA_TERMINAL';
+    title?: string;
+    consecutivo?: string;
+  }
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/print`, {

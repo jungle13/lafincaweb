@@ -3,8 +3,8 @@
 import React, { useId } from 'react';
 
 export interface ElianaBrandLogoProps {
-  /** 'auto' | 'pos' | 'web' (conservado por compatibilidad; el isotipo oficial siempre integra ELIANA POS). */
-  variant?: 'auto' | 'pos' | 'web';
+  /** 'auto' | 'pos' | 'web' | 'horizontal' (conservado por compatibilidad; el isotipo oficial siempre integra ELIANA POS). */
+  variant?: 'auto' | 'pos' | 'web' | 'horizontal';
   /** 'full' = isotipo + wordmark ELIANA POS; 'isotipo' = solo símbolo. */
   mode?: 'full' | 'isotipo';
   /** 'light' = fondo claro (texto oscuro #0e244d + #1f5bd5); 'dark' = fondo oscuro (texto blanco #fff). */

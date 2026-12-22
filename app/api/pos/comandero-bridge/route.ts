@@ -481,20 +481,21 @@ export async function POST(req: NextRequest) {
         purpose === 'PRECUENTA'
           ? [
               terminal!.impresora_recibos_id,
-              terminal!.impresora_comandas_id,
               (ctx.principalRow as { impresora_recibos_id?: string | null } | null)?.impresora_recibos_id,
-              (ctx.principalRow as { impresora_comandas_id?: string | null } | null)?.impresora_comandas_id,
             ]
           : [terminal!.impresora_comandas_id, terminal!.impresora_recibos_id];
       for (const dispId of candidateIds) {
         if (!dispId) continue;
         const { data: disp } = await supabase
           .from('pos_dispositivos')
-          .select('nombre, direccion')
+          .select('nombre, direccion, rol_uso')
           .eq('id', dispId)
           .eq('activo', true)
           .maybeSingle();
-        if (disp?.direccion) {
+        if (
+          disp?.direccion &&
+          (purpose !== 'PRECUENTA' || String(disp.rol_uso || '') !== 'COMANDAS_COCINA')
+        ) {
           return { printerIp: String(disp.direccion), printerName: String(disp.nombre || 'Impresora Asignada') };
         }
       }
@@ -502,7 +503,7 @@ export async function POST(req: NextRequest) {
         .from('pos_dispositivos')
         .select('nombre, direccion')
         .eq('activo', true)
-        .in('rol_uso', purpose === 'PRECUENTA' ? ['RECIBOS_CAJA', 'AMBOS', 'COMANDAS_COCINA'] : ['COMANDAS_COCINA', 'AMBOS'])
+        .in('rol_uso', purpose === 'PRECUENTA' ? ['RECIBOS_CAJA', 'AMBOS'] : ['COMANDAS_COCINA', 'AMBOS'])
         .limit(1)
         .maybeSingle();
       return {
@@ -1041,20 +1042,23 @@ export async function POST(req: NextRequest) {
         total: Math.max(0, Number(ord.subtotal_bruto || 0) - Number(ord.descuento || 0) + Number(ord.costo_domicilio || 0)),
         footer: `Solicitada desde ${cajaNombre}`,
       }, empCfg);
-      const jobKey = `precuenta-${terminal!.id}-${orden_id}-${nextCount}`;
-      await supabase.from('pos_cola_impresion').upsert(
-        {
-          fecha: todayStr,
-          orden_id,
-          estacion: 'PRECUENTA',
-          printer_ip: printerIp || null,
-          contenido_escpos: ticketContent,
-          job_key: jobKey,
-          creado_por: `${cajeroNombre} (${cajaNombre})`,
-          estado: 'PENDIENTE',
-        },
-        { onConflict: 'job_key', ignoreDuplicates: true }
-      );
+      const skipQueuePrint = Boolean(body.skip_queue_print || body.skipQueuePrint);
+      if (!skipQueuePrint) {
+        const jobKey = `precuenta-${terminal!.id}-${orden_id}-${nextCount}`;
+        await supabase.from('pos_cola_impresion').upsert(
+          {
+            fecha: todayStr,
+            orden_id,
+            estacion: 'PRECUENTA',
+            printer_ip: printerIp || null,
+            contenido_escpos: ticketContent,
+            job_key: jobKey,
+            creado_por: `${cajeroNombre} (${cajaNombre})`,
+            estado: 'PENDIENTE',
+          },
+          { onConflict: 'job_key', ignoreDuplicates: true }
+        );
+      }
 
       return NextResponse.json({
         success: true,

@@ -3,7 +3,7 @@ import ReactDOM from 'react-dom/client';
 import './desktop.css';
 import localManifestJson from '@/config/pos-release-manifest.json';
 import PosAppShell from '@/components/pos/PosAppShell';
-import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import ElianaLoginSurface from '@/components/auth/ElianaLoginSurface';
 import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScreen';
 import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
 import ElianaDesktopHub from '@/components/pos/ElianaDesktopHub';
@@ -56,7 +56,8 @@ import {
   minimizeDesktopApp,
   openExternalBrowser,
   openSuiteModuleWindow,
-  printRawEscPosRemote,
+  classifyRemotePrintJob,
+  executeClaimedRemotePrintJob,
   syncLanNodeConfigToRust,
   type DesktopUpdateProgress,
 } from '@/lib/posHardwareBridge';
@@ -369,11 +370,31 @@ function DesktopAuthGate() {
         for (const job of pendingPrints) {
           if (!job?.id || processedRemotePrintIds.has(job.id)) continue;
           processedRemotePrintIds.add(job.id);
-          const printerTarget = String(job.printer_ip || posConfig.ipImpresora || '').trim();
           const content = String(job.contenido_escpos || '');
-          if (printerTarget && content) {
-            enqueueThermalPrintJob(`COMANDA-${String(job.id).slice(0, 6)}`, () =>
-              printRawEscPosRemote(content, printerTarget)
+          const classified = classifyRemotePrintJob({
+            id: job.id,
+            orden_id: job.orden_id ?? null,
+            estacion: job.estacion ?? null,
+            printer_ip: job.printer_ip ?? null,
+            contenido_escpos: content,
+          });
+          const jobPrefix = classified.kind === 'PRECUENTA' ? 'PRECUENTA' : classified.kind === 'PRUEBA_TERMINAL' ? 'PRUEBA' : 'COMANDA';
+          if (content) {
+            enqueueThermalPrintJob(`${jobPrefix}-${String(job.id).slice(0, 6)}`, () =>
+              executeClaimedRemotePrintJob(
+                {
+                  id: job.id,
+                  orden_id: job.orden_id ?? null,
+                  estacion: job.estacion ?? null,
+                  printer_ip: job.printer_ip ?? null,
+                  contenido_escpos: content,
+                },
+                {
+                  cajasCatalogo: Array.isArray(data?.cajasCatalogo) ? data.cajasCatalogo : undefined,
+                  dispositivos: Array.isArray(data?.dispositivos) ? data.dispositivos : undefined,
+                  fallbackConfig: posConfig,
+                }
+              )
             );
           }
           void posFetch('/api/pos', {
@@ -705,106 +726,71 @@ function DesktopAuthGate() {
   }
 
   return (
-    <div className="min-h-screen bg-white flex items-center justify-center p-4 relative">
-      <div className="fixed top-3 left-3 flex items-center gap-2">
-        <span className="px-2.5 py-1.5 bg-zinc-50 border border-zinc-200 font-mono text-[10px] font-bold uppercase tracking-wider text-zinc-800">
-          {terminalBinding.cajaNombre} ({terminalBinding.esPrincipal ? 'Principal' : 'Auxiliar'})
-        </span>
-        {binaryUpdateAvailable && (
+    <ElianaLoginSurface
+      username={username}
+      password={password}
+      onUsernameChange={setUsername}
+      onPasswordChange={setPassword}
+      onSubmit={handleLogin}
+      loading={submitting}
+      error={errorMsg || undefined}
+      terminalBadge={`${terminalBinding.cajaNombre} (${terminalBinding.esPrincipal ? 'Principal' : 'Auxiliar'})`}
+      usernamePlaceholder="Ej: admin, eliana, arturo"
+      passwordPlaceholder="••••"
+      submitLabel="Ingresar al Sistema"
+      topLeftSlot={
+        <>
+          <span className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E2E8F0] font-mono text-[10px] font-bold uppercase tracking-wider text-slate-700 shadow-xs">
+            {terminalBinding.cajaNombre} ({terminalBinding.esPrincipal ? 'Principal' : 'Auxiliar'})
+          </span>
+          {binaryUpdateAvailable && (
+            <button
+              type="button"
+              disabled={installingUpdate}
+              onClick={() => void handleInstallAndRestart()}
+              className="px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 disabled:opacity-70 text-white font-mono text-[10px] font-bold uppercase tracking-wider cursor-pointer shadow-xs"
+            >
+              {installingUpdate
+                ? 'Actualizando...'
+                : `Actualizar a v${binaryUpdateVersion || hubState.targetVersion}`}
+            </button>
+          )}
+        </>
+      }
+      windowControlsSlot={
+        <>
           <button
             type="button"
-            disabled={installingUpdate}
-            onClick={() => void handleInstallAndRestart()}
-            className="px-2.5 py-1.5 bg-[#1D4ED8] hover:bg-blue-700 disabled:opacity-70 text-white font-mono text-[10px] font-bold uppercase tracking-wider cursor-pointer"
+            onClick={() => void minimizeDesktopApp()}
+            className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 font-mono text-[10px] uppercase tracking-wider cursor-pointer shadow-xs"
           >
-            {installingUpdate
-              ? 'Actualizando...'
-              : `Actualizar a v${binaryUpdateVersion || hubState.targetVersion}`}
+            Minimizar
           </button>
-        )}
-      </div>
-      <div className="fixed top-3 right-3 flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => void minimizeDesktopApp()}
-          className="px-2.5 py-1.5 bg-white border border-[#E4E4E7] hover:bg-zinc-100 text-[#111111] font-mono text-[10px] uppercase tracking-wider cursor-pointer"
-        >
-          Minimizar
-        </button>
-        <button
-          type="button"
-          onClick={() => void closeDesktopApp()}
-          className="px-2.5 py-1.5 bg-white border border-red-300 hover:bg-red-50 text-red-700 font-mono text-[10px] uppercase tracking-wider cursor-pointer"
-        >
-          Cerrar App
-        </button>
-      </div>
-      <div className="bg-white border border-[#E4E4E7] max-w-sm w-full p-6 space-y-4">
-        <div className="text-center space-y-2">
-          <div className="flex items-center justify-center">
-            <ElianaBrandLogo theme="light" size="md" />
-          </div>
-          <p className="text-xs text-[#52525B]">
-            Terminal de Escritorio Autónoma (Online &amp; Red Local LAN)
-          </p>
-        </div>
-
-        {errorMsg && (
-          <div className="p-2.5 bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
-            {errorMsg}
-          </div>
-        )}
-
-        <form onSubmit={handleLogin} className="space-y-3">
-          <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider font-bold text-[#52525B] mb-1">
-              Usuario
-            </label>
-            <input
-              autoFocus
-              type="text"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="Ej: admin, eliana, arturo"
-              className="w-full px-3 py-2.5 border border-[#E4E4E7] text-sm outline-none focus:border-[#111111]"
-            />
-          </div>
-          <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider font-bold text-[#52525B] mb-1">
-              Contraseña
-            </label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="••••"
-              className="w-full px-3 py-2.5 border border-[#E4E4E7] text-sm outline-none focus:border-[#111111]"
-            />
-          </div>
           <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-3 bg-[#111111] hover:bg-[#27272A] disabled:opacity-60 text-white font-mono font-bold text-xs uppercase tracking-wider cursor-pointer"
+            type="button"
+            onClick={() => void closeDesktopApp()}
+            className="px-2.5 py-1.5 rounded-lg bg-white border border-red-200 hover:bg-red-50 text-red-700 font-mono text-[10px] uppercase tracking-wider cursor-pointer shadow-xs"
           >
-            {submitting ? 'Verificando...' : 'Ingresar a ELIANA'}
+            Cerrar
           </button>
-        </form>
-
-        <div className="pt-2 border-t border-[#E4E4E7] text-center">
+        </>
+      }
+      footerSlot={
+        <div className="space-y-2 text-center">
           <button
             type="button"
             onClick={() => setShowServerCfg((v) => !v)}
-            className="font-mono text-[10px] text-[#52525B] hover:text-[#111111] cursor-pointer"
+            className="font-mono text-[11px] text-slate-500 hover:text-slate-800 cursor-pointer transition"
           >
             Servidor nube: {serverUrl}
           </button>
           {showServerCfg && (
-            <div className="mt-2 flex gap-1.5">
+            <div className="flex gap-1.5 pt-1">
               <input
                 type="text"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
-                className="flex-1 px-2.5 py-1.5 border border-[#E4E4E7] text-[11px] font-mono"
+                className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-[11px] font-mono text-slate-800 outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-blue-600/20"
               />
               <button
                 type="button"
@@ -820,15 +806,15 @@ function DesktopAuthGate() {
                   }
                   setShowServerCfg(false);
                 }}
-                className="px-3 py-1.5 bg-[#1D4ED8] text-white font-mono text-[10px] font-bold uppercase cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white font-mono text-[10px] font-bold uppercase cursor-pointer"
               >
                 Guardar
               </button>
             </div>
           )}
         </div>
-      </div>
-    </div>
+      }
+    />
   );
 }
 
