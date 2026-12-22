@@ -164,6 +164,7 @@ import {
   getPosCatalogVersionCached,
   setPosCatalogCache,
 } from '@/lib/posCatalogCache';
+import { readCajaTicketVisibilityMap } from '@/lib/posCajaVisibilityStore';
 
 async function getCajasYDispositivosCached() {
   const cached = getPosCatalogCache();
@@ -176,7 +177,7 @@ async function getCajasYDispositivosCached() {
   let cajasCatalogo: Array<Record<string, unknown>> = [];
   let dispositivos: Array<Record<string, unknown>> = [];
   try {
-    const [{ data: cajasData }, { data: dispData }] = await Promise.all([
+    const [{ data: cajasData }, { data: dispData }, visibilityMap] = await Promise.all([
       supabase
         .from('pos_cajas')
         .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, activa, password_caja, ultima_conexion_at, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
@@ -189,6 +190,7 @@ async function getCajasYDispositivosCached() {
         .eq('activo', true)
         .order('tipo', { ascending: true })
         .order('nombre', { ascending: true }),
+      readCajaTicketVisibilityMap(supabase),
     ]);
     dispositivos = (dispData as Array<Record<string, unknown>>) || [];
     cajasCatalogo = (cajasData || []).map((c: any) => ({
@@ -203,6 +205,7 @@ async function getCajasYDispositivosCached() {
       impresora_recibos_id: c.impresora_recibos_id || null,
       impresora_comandas_id: c.impresora_comandas_id || null,
       monedero_dispositivo_id: c.monedero_dispositivo_id || null,
+      ticket_visibility_filter: visibilityMap.get(String(c.id)) ?? null,
       ...(c.password_caja
         ? {
             password_hash: createHash('sha256')
@@ -1015,6 +1018,7 @@ export async function GET(request: Request) {
               c.impresora_comandas_id ?? '',
               c.monedero_dispositivo_id ?? '',
               c.activa === false ? '0' : '1',
+              JSON.stringify(c.ticket_visibility_filter ?? null),
             ].join('|')
           )
         : [];

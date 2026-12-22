@@ -539,6 +539,9 @@ export async function POST(req: NextRequest) {
           caja_id: terminal!.id,
           rol_terminal: 'COMANDERO',
           cajero_nombre: cajeroNombre,
+          comandera_origen_id: String(body.comandera_origen_id || terminal!.id || '').trim() || null,
+          comandera_origen_nombre: String(body.comandera_origen_nombre || cajaNombre || '').trim() || null,
+          creado_por_usuario: String(body.creado_por_usuario || body.mesero_nombre || cajeroNombre || '').trim() || null,
         },
       });
       if (rpcErr) {

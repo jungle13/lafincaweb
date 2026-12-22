@@ -79,6 +79,7 @@ export interface EffectivePosPermissions {
 
   // Visibilidad de tickets y sesion:
   ticketVisibilityScope: 'ALL_OPEN_ORDERS' | 'OWNED_PLUS_EXPLICIT_PREVIEW';
+  canConfigureTicketVisibilityFilter: boolean;
   requiresWaiterPinPerSession: boolean;
   primaryLogoutShortcut: 'ALT+L' | 'F4';
   canUnbindOrExitTerminalFromHeader: boolean;
@@ -210,6 +211,7 @@ export function resolveEffectivePosPermissions(
     ticketVisibilityScope: isCashRegister
       ? 'ALL_OPEN_ORDERS'
       : 'OWNED_PLUS_EXPLICIT_PREVIEW',
+    canConfigureTicketVisibilityFilter: isCashRegister,
     requiresWaiterPinPerSession: isComandero,
     primaryLogoutShortcut: isComandero ? 'F4' : 'ALT+L',
     canUnbindOrExitTerminalFromHeader: isCashRegister,

@@ -103,8 +103,10 @@ export interface UsePosOrderMutationsParams {
   setOrdenActivaId: React.Dispatch<React.SetStateAction<string | null>>;
   selectedItemId: string | null;
   setSelectedItemId: React.Dispatch<React.SetStateAction<string | null>>;
+  cajaId?: string | null;
   cajaNombre: string;
   cajeroNombre: string;
+  onSessionOrderCreated?: (orderId: string) => void;
   isComanderoMode: boolean;
   isForeignComanderoOrder: boolean;
   canMutateActiveTicket?: boolean;
@@ -218,8 +220,10 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     setOrdenActivaId,
     selectedItemId,
     setSelectedItemId,
+    cajaId,
     cajaNombre,
     cajeroNombre,
+    onSessionOrderCreated,
     isComanderoMode,
     isForeignComanderoOrder,
     canMutateActiveTicket,
@@ -496,6 +500,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       setOrdenes((prevOrdenes) => {
         const opt = createOptimisticOrderBase({
           id: newUuid,
+          cajaId: cajaId ?? null,
           cajaNombre,
           cajeroNombre,
           meseroNombre: cajeroNombre,
@@ -543,6 +548,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
 
       const optForIntent = createOptimisticOrderBase({
         id: newUuid,
+        cajaId: cajaId ?? null,
         cajaNombre,
         cajeroNombre,
         meseroNombre: cajeroNombre,
@@ -550,6 +556,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         mesaNumero: mesa.numero,
       });
       intentStoreRef?.current?.recordPendingCreatedOrder(optForIntent);
+      onSessionOrderCreated?.(optForIntent.id);
       intentStoreRef?.current?.recordMesaPatch(mesa.numero, {
         estado: 'OCUPADA',
         orden_activa_id: newUuid,
@@ -622,6 +629,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       isComanderoMode && activeWaiter?.id ? String(activeWaiter.id).trim() : undefined;
     const baseNuevaOrd = createOptimisticOrderBase({
       id: newUuid,
+      cajaId: cajaId ?? null,
       cajaNombre,
       cajeroNombre: sealedWaiterName || cajeroNombre,
       canalVenta: 'MOSTRADOR_LLEVAR',
@@ -641,6 +649,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     focusCapture();
     creatingTicketLockRef.current = false;
     intentStoreRef?.current?.recordPendingCreatedOrder(nuevaOrd);
+    onSessionOrderCreated?.(nuevaOrd.id);
 
     void enqueueOrderMutation(
       newUuid,
@@ -766,6 +775,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         setOrdenActivaId(newOrdUuid);
         const baseOptimisticOrder = createOptimisticOrderBase({
           id: newOrdUuid,
+          cajaId: cajaId ?? null,
           cajaNombre,
           cajeroNombre: sealedWaiterName || cajeroNombre,
           canalVenta: targetCanal,
@@ -789,6 +799,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         optimisticOrder.consecutivo = 'Abriendo...';
         setOrdenes((prev) => [optimisticOrder, ...prev]);
         intentStoreRef?.current?.recordPendingCreatedOrder(optimisticOrder);
+        onSessionOrderCreated?.(optimisticOrder.id);
       } else {
         const existingId = targetOrdenId;
         const currentOrder = latestOrdenesRef.current.find((o) => o.id === existingId);
@@ -992,6 +1003,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         setOrdenActivaId(newOrdUuid);
         const baseOptimisticOrder = createOptimisticOrderBase({
           id: newOrdUuid,
+          cajaId: cajaId ?? null,
           cajaNombre,
           cajeroNombre: sealedWaiterName || cajeroNombre,
           canalVenta: targetCanal,
@@ -1013,6 +1025,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         optimisticOrder.consecutivo = 'Abriendo...';
         setOrdenes((prev) => [optimisticOrder, ...prev]);
         intentStoreRef?.current?.recordPendingCreatedOrder(optimisticOrder);
+        onSessionOrderCreated?.(optimisticOrder.id);
       } else if (prepared.length === 1 && opts?.consolidateIfComplete) {
         const existingId = targetOrdenId;
         const single = prepared[0];
@@ -1473,6 +1486,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         setOrdenActivaId(targetOrdenId);
         const optOrd = createOptimisticOrderBase({
           id: targetOrdenId,
+          cajaId: cajaId ?? null,
           cajaNombre,
           cajeroNombre,
           canalVenta: targetCanal,
@@ -1489,6 +1503,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         optOrd.consecutivo = 'Abriendo...';
         setOrdenes((prev) => [optOrd, ...prev]);
         intentStoreRef?.current?.recordPendingCreatedOrder(optOrd);
+        onSessionOrderCreated?.(optOrd.id);
       } else {
         const addedItem: PosOrdenItem = {
           ...itemBase,
@@ -1609,6 +1624,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       setOrdenActivaId(targetOrdenId);
       const optOrd = createOptimisticOrderBase({
         id: targetOrdenId,
+        cajaId: cajaId ?? null,
         cajaNombre,
         cajeroNombre,
         canalVenta: targetCanal,
@@ -1625,6 +1641,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       optOrd.consecutivo = 'Abriendo...';
       setOrdenes((prev) => [optOrd, ...prev]);
       intentStoreRef?.current?.recordPendingCreatedOrder(optOrd);
+      onSessionOrderCreated?.(optOrd.id);
     } else {
       intentStoreRef?.current?.recordPendingCreatedItem(targetOrdenId, {
         ...itemBase,
@@ -3323,6 +3340,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         const newUuid = generatePosUuid();
         const domOrd = createOptimisticOrderBase({
           id: newUuid,
+          cajaId: cajaId ?? null,
           cajaNombre,
           cajeroNombre,
           canalVenta: 'DOMICILIO',
@@ -3334,6 +3352,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         });
         activeOrdenIdSyncRef.current = newUuid;
         intentStoreRef?.current?.recordPendingCreatedOrder(domOrd);
+        onSessionOrderCreated?.(domOrd.id);
         setOrdenes((prev) => [domOrd, ...prev]);
         setOrdenActivaId(newUuid);
         setActiveTab('VENTAS');

@@ -1,4 +1,5 @@
 import type { CargoPermissions, PosCargoRecord } from '@/lib/rbacPermissions';
+import type { CashierTicketVisibilityFilter } from '@/lib/posCashierTicketFilter';
 
 export type PosTab = 'VENTAS' | 'MESAS' | 'DOMICILIOS' | 'CRM_PEDIDOS' | 'CLIENTES' | 'CARTERA' | 'COCINA' | 'PRODUCTOS' | 'INVENTARIO' | 'VENTAS_DIA' | 'CORTE';
 
@@ -152,14 +153,19 @@ export interface PosCaja {
   impresora_recibos_id?: string | null;
   impresora_comandas_id?: string | null;
   monedero_dispositivo_id?: string | null;
+  ticket_visibility_filter?: CashierTicketVisibilityFilter | null;
 }
 
 export interface PosOrden {
   id: string;
   consecutivo: string;
   fecha: string;
+  caja_id?: string | null;
   caja_nombre: string;
   sesion_caja_id?: string | null;
+  comandera_origen_id?: string | null;
+  comandera_origen_nombre?: string | null;
+  creado_por_usuario?: string | null;
   cajero_nombre: string;
   mesero_nombre: string | null;
   canal_venta: 'SALON_MESA' | 'DOMICILIO' | 'MOSTRADOR_LLEVAR';

@@ -25,6 +25,14 @@ import type { PosCargoRecord } from '@/lib/rbacPermissions';
 import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 import { type AdminPosTab, resolveAdminPosTabFromSearch } from '@/lib/adminPosTabResolver';
 import { posFetch } from '@/lib/posApiClient';
+import {
+  CASHIER_FILTER_CHANNELS,
+  DEFAULT_CASHIER_TICKET_FILTER,
+  normalizeCashierFilterKey,
+  sanitizeCashierTicketFilter,
+  type CashierFilterChannelKey,
+  type CashierTicketVisibilityFilter,
+} from '@/lib/posCashierTicketFilter';
 
 interface CajaAdmin {
   id: string;
@@ -37,6 +45,7 @@ interface CajaAdmin {
   activa: boolean;
   vinculada?: boolean;
   turno_abierto?: boolean;
+  ticket_visibility_filter?: CashierTicketVisibilityFilter | null;
 }
 
 interface Operario {
@@ -355,7 +364,15 @@ export default function AdminPosPage() {
                             )}
                             <button
                               type="button"
-                              onClick={() => setModalCaja({ ...c, password_caja: '' })}
+                              onClick={() =>
+                                setModalCaja({
+                                  ...c,
+                                  password_caja: '',
+                                  ticket_visibility_filter: sanitizeCashierTicketFilter(
+                                    c.ticket_visibility_filter ?? DEFAULT_CASHIER_TICKET_FILTER
+                                  ),
+                                })
+                              }
                               className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
                             >
                               <Pencil className="w-3.5 h-3.5" />
@@ -562,12 +579,13 @@ export default function AdminPosPage() {
                 setBusy(false);
               }
             }}
-            className="bg-white rounded-2xl border border-slate-200 max-w-sm w-full p-5 space-y-3 shadow-xl text-xs"
+            className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full max-h-[90vh] flex flex-col shadow-xl text-xs overflow-hidden"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 shrink-0">
               <h3 className="font-bold text-sm text-slate-900">{modalCaja.id ? 'Editar Caja' : 'Nueva Caja'}</h3>
               <button type="button" onClick={() => setModalCaja(null)} className="p-1 text-slate-400 cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3">
             <input
               required
               placeholder="Nombre (Ej: CAJA PRINCIPAL, CAJA DOMICILIOS)"
@@ -602,17 +620,176 @@ export default function AdminPosPage() {
               </select>
             </div>
             {modalCaja.tipo_terminal !== 'COMANDERO_SALON' && (
-              <label className="flex items-center gap-2 pt-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(modalCaja.es_principal)}
-                  onChange={(e) => setModalCaja({ ...modalCaja, es_principal: e.target.checked })}
-                  className="w-4 h-4 rounded"
-                />
-                <span className="font-semibold text-slate-700">Marcar como Caja Principal</span>
-              </label>
+              <>
+                <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(modalCaja.es_principal)}
+                    onChange={(e) => setModalCaja({ ...modalCaja, es_principal: e.target.checked })}
+                    className="w-4 h-4 rounded"
+                  />
+                  <span className="font-semibold text-slate-700">Marcar como Caja Principal</span>
+                </label>
+
+                {/* Filtro visual predeterminado de tickets */}
+                {(() => {
+                  const preset = sanitizeCashierTicketFilter(
+                    modalCaja.ticket_visibility_filter ?? DEFAULT_CASHIER_TICKET_FILTER
+                  );
+                  const updatePreset = (next: CashierTicketVisibilityFilter) =>
+                    setModalCaja({ ...modalCaja, ticket_visibility_filter: next });
+                  const toggleCh = (ch: CashierFilterChannelKey) => {
+                    const exists = preset.channels.includes(ch);
+                    updatePreset({
+                      ...preset,
+                      channels: exists
+                        ? preset.channels.filter((c) => c !== ch)
+                        : [...preset.channels, ch],
+                    });
+                  };
+                  const toggleTerm = (idOrName: string) => {
+                    const norm = normalizeCashierFilterKey(idOrName);
+                    if (!norm) return;
+                    const exists = preset.terminalKeys.includes(norm);
+                    updatePreset({
+                      ...preset,
+                      terminalKeys: exists
+                        ? preset.terminalKeys.filter((k) => k !== norm)
+                        : [...preset.terminalKeys, norm],
+                    });
+                  };
+                  const toggleOp = (uname: string) => {
+                    const norm = normalizeCashierFilterKey(uname);
+                    if (!norm) return;
+                    const exists = preset.userKeys.includes(norm);
+                    updatePreset({
+                      ...preset,
+                      userKeys: exists
+                        ? preset.userKeys.filter((k) => k !== norm)
+                        : [...preset.userKeys, norm],
+                    });
+                  };
+
+                  return (
+                    <div className="mt-2 p-3 rounded-xl border border-slate-200 bg-slate-50/80 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-800 text-[11px] uppercase tracking-wide">
+                          Filtro visual predeterminado de tickets
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updatePreset(DEFAULT_CASHIER_TICKET_FILTER)}
+                          className="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                        >
+                          Limpiar (Ver todos)
+                        </button>
+                      </div>
+
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-semibold text-slate-600 block">
+                          Canales {preset.channels.length === 0 ? '(Todos)' : `(${preset.channels.length})`}
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {CASHIER_FILTER_CHANNELS.map((ch) => {
+                            const active = preset.channels.includes(ch.key);
+                            return (
+                              <button
+                                key={ch.key}
+                                type="button"
+                                onClick={() => toggleCh(ch.key)}
+                                className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                  active
+                                    ? 'bg-blue-600 text-white border-blue-600'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {ch.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-semibold text-slate-600 block">
+                          Terminales origen {preset.terminalKeys.length === 0 ? '(Todas)' : `(${preset.terminalKeys.length})`}
+                        </span>
+                        <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                          {cajas.map((term) => {
+                            const normId = normalizeCashierFilterKey(term.id);
+                            const normName = normalizeCashierFilterKey(term.nombre);
+                            const active =
+                              preset.terminalKeys.includes(normId) ||
+                              preset.terminalKeys.includes(normName);
+                            return (
+                              <button
+                                key={term.id}
+                                type="button"
+                                onClick={() => toggleTerm(term.id)}
+                                className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                  active
+                                    ? 'bg-slate-900 text-white border-slate-900'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {term.nombre}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-semibold text-slate-600 block">
+                          Usuarios / Meseros {preset.userKeys.length === 0 ? '(Todos)' : `(${preset.userKeys.length})`}
+                        </span>
+                        <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                          {operarios
+                            .filter((o) => o.activo)
+                            .map((op) => {
+                              const normU = normalizeCashierFilterKey(op.username || op.nombre_cajero);
+                              const active = preset.userKeys.includes(normU);
+                              return (
+                                <button
+                                  key={op.id}
+                                  type="button"
+                                  onClick={() => toggleOp(op.username || op.nombre_cajero)}
+                                  className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                    active
+                                      ? 'bg-emerald-600 text-white border-emerald-600'
+                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {op.nombre_cajero}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      </div>
+
+                      <label className="flex items-center gap-2 cursor-pointer select-none pt-1">
+                        <input
+                          type="checkbox"
+                          checked={preset.alwaysShowNewLocalTickets}
+                          onChange={(e) =>
+                            updatePreset({
+                              ...preset,
+                              alwaysShowNewLocalTickets: e.target.checked,
+                            })
+                          }
+                          className="w-3.5 h-3.5 accent-blue-600"
+                        />
+                        <span className="text-[11px] font-semibold text-slate-700">
+                          Mostrar siempre tickets nuevos creados en esta caja
+                        </span>
+                      </label>
+                    </div>
+                  );
+                })()}
+              </>
             )}
-            <div className="flex justify-end gap-2 pt-2">
+            </div>
+            <div className="flex justify-end gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50 shrink-0">
               <button type="button" onClick={() => setModalCaja(null)} className="px-4 py-2 rounded-xl text-slate-600 cursor-pointer">Cancelar</button>
               <button type="submit" disabled={busy} className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-slate-900 text-white font-semibold cursor-pointer"><Check className="w-3.5 h-3.5" /> Guardar</button>
             </div>

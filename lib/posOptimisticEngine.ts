@@ -67,7 +67,11 @@ export function recalculateOrderTotals(ord: PosOrden): PosOrden & { impoconsumo:
 
 export function createOptimisticOrderBase(params: {
   id?: string;
+  cajaId?: string | null;
   cajaNombre: string;
+  comanderaOrigenId?: string | null;
+  comanderaOrigenNombre?: string | null;
+  creadoPorUsuario?: string | null;
   cajeroNombre: string;
   meseroNombre?: string | null;
   canalVenta: 'SALON_MESA' | 'DOMICILIO' | 'MOSTRADOR_LLEVAR';
@@ -92,7 +96,11 @@ export function createOptimisticOrderBase(params: {
     id,
     consecutivo,
     fecha: nowIso.slice(0, 10),
+    caja_id: params.cajaId ?? null,
     caja_nombre: params.cajaNombre,
+    comandera_origen_id: params.comanderaOrigenId ?? params.cajaId ?? null,
+    comandera_origen_nombre: params.comanderaOrigenNombre ?? params.cajaNombre,
+    creado_por_usuario: params.creadoPorUsuario ?? params.meseroNombre ?? params.cajeroNombre,
     cajero_nombre: params.cajeroNombre,
     mesero_nombre: params.meseroNombre ?? null,
     canal_venta: params.canalVenta,

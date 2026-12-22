@@ -13,6 +13,7 @@ import {
   CreditCard,
   Delete,
   DollarSign,
+  Eye,
   Flame,
   History,
   Keyboard,
@@ -204,6 +205,15 @@ import PosCreditsPortfolioView, { buildAbonoCarteraThermalPayload, mergeOptimist
 import { normalizePhoneDigits } from '@/lib/posClientesUtils';
 import PosSalesHistoryView, { getBilledTicketItems } from '@/components/pos/PosSalesHistoryView';
 import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
+import PosTicketVisibilityModal from '@/components/pos/PosTicketVisibilityModal';
+import {
+  buildCashierTicketFilterStorageKey,
+  DEFAULT_CASHIER_TICKET_FILTER,
+  filterOrdersForCashierDisplay,
+  resolveEffectiveCashierTicketFilter,
+  sanitizeCashierTicketFilter,
+  type CashierTicketVisibilityFilter,
+} from '@/lib/posCashierTicketFilter';
 import PosProductsModule from '@/components/pos/PosProductsModule';
 import PosCashFlowModal, {
   type CategoriaContablePos,
@@ -628,6 +638,17 @@ export default function PosAppShell({
     }
   }, [showCreditosModal]);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showTicketVisibilityModal, setShowTicketVisibilityModal] = useState(false);
+  const [sessionCreatedOrderIds, setSessionCreatedOrderIds] = useState<Set<string>>(() => new Set());
+  const markSessionCreatedOrderId = useCallback((orderId: string) => {
+    if (!orderId) return;
+    setSessionCreatedOrderIds((prev) => {
+      if (prev.has(orderId)) return prev;
+      const next = new Set(prev);
+      next.add(orderId);
+      return next;
+    });
+  }, []);
   const [isSettingsAdminAuthorized, setIsSettingsAdminAuthorized] = useState(false);
   const closeSettingsModal = useCallback(() => {
     setShowSettingsModal(false);
@@ -2659,7 +2680,101 @@ export default function PosAppShell({
     return ['Todas', ...fromMesas];
   }, [zonasReales, mesas]);
 
-  const ordenesAbiertasStrip = ticketVisibility.visibleStripOrders;
+  const cashierFilterStorageKey = useMemo(
+    () => buildCashierTicketFilterStorageKey(boundCaja?.id, user?.username || cajeroNombre),
+    [boundCaja?.id, user?.username, cajeroNombre]
+  );
+  const [manualCashierFilter, setManualCashierFilter] =
+    useState<CashierTicketVisibilityFilter | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(cashierFilterStorageKey);
+      if (!raw) {
+        setManualCashierFilter(null);
+        return;
+      }
+      setManualCashierFilter(sanitizeCashierTicketFilter(JSON.parse(raw)));
+    } catch {
+      setManualCashierFilter(null);
+    }
+  }, [cashierFilterStorageKey]);
+
+  const handleApplyManualCashierFilter = useCallback(
+    (nextFilter: CashierTicketVisibilityFilter) => {
+      const sanitized = sanitizeCashierTicketFilter(nextFilter);
+      setManualCashierFilter(sanitized);
+      try {
+        localStorage.setItem(cashierFilterStorageKey, JSON.stringify(sanitized));
+      } catch {
+        // Ignorar cuota de almacenamiento llena
+      }
+    },
+    [cashierFilterStorageKey]
+  );
+
+  const handleRestoreCajaDefaultFilter = useCallback(() => {
+    setManualCashierFilter(null);
+    try {
+      localStorage.removeItem(cashierFilterStorageKey);
+    } catch {
+      // Ignorar
+    }
+  }, [cashierFilterStorageKey]);
+
+  const resolvedCashierFilter = useMemo(
+    () =>
+      resolveEffectiveCashierTicketFilter({
+        manualSessionFilter: !isComanderoMode ? manualCashierFilter : null,
+        cajaWebPreset: !isComanderoMode ? boundCaja?.ticket_visibility_filter ?? null : null,
+      }),
+    [isComanderoMode, manualCashierFilter, boundCaja?.ticket_visibility_filter]
+  );
+
+  const cashierDisplayResult = useMemo(() => {
+    if (isComanderoMode) {
+      return {
+        visibleOrders: ticketVisibility.visibleStripOrders,
+        totalOpenCount: ticketVisibility.visibleStripOrders.length,
+        visibleCount: ticketVisibility.visibleStripOrders.length,
+        hiddenCount: 0,
+      };
+    }
+    return filterOrdersForCashierDisplay({
+      openOrders: ticketVisibility.visibleStripOrders,
+      filter: resolvedCashierFilter.effectiveFilter,
+      currentCajaId: boundCaja?.id ?? null,
+      currentCajaNombre: cajaNombre,
+      sessionCreatedOrderIds,
+      resolveCanonicalOrderId: (id) =>
+        intentStoreRef.current?.resolveCanonicalOrderId(id) ?? id,
+      cajasCatalogo,
+      operarios,
+    });
+  }, [
+    isComanderoMode,
+    ticketVisibility.visibleStripOrders,
+    resolvedCashierFilter.effectiveFilter,
+    boundCaja?.id,
+    cajaNombre,
+    sessionCreatedOrderIds,
+    cajasCatalogo,
+    operarios,
+  ]);
+
+  const ordenesAbiertasStrip = cashierDisplayResult.visibleOrders;
+
+  const filteredHiddenOrderIds = useMemo(() => {
+    if (isComanderoMode || cashierDisplayResult.hiddenCount === 0) {
+      return new Set<string>();
+    }
+    const visibleIds = new Set(cashierDisplayResult.visibleOrders.map((o) => o.id));
+    const hidden = new Set<string>();
+    for (const o of ordenesAbiertas) {
+      if (!visibleIds.has(o.id)) hidden.add(o.id);
+    }
+    return hidden;
+  }, [isComanderoMode, cashierDisplayResult, ordenesAbiertas]);
 
   const ordenByIdMap = useMemo(() => {
     const m = new Map<string, PosOrden>();
@@ -2983,8 +3098,10 @@ export default function PosAppShell({
     setOrdenActivaId,
     selectedItemId,
     setSelectedItemId,
+    cajaId: boundCaja?.id ?? null,
     cajaNombre,
     cajeroNombre,
+    onSessionOrderCreated: markSessionCreatedOrderId,
     isComanderoMode,
     isForeignComanderoOrder,
     canMutateActiveTicket: perms.canMutateActiveTicket,
@@ -4625,7 +4742,25 @@ export default function PosAppShell({
             }}
           />
         )}
-        {showSettingsModal && (
+        {showTicketVisibilityModal && perms.canConfigureTicketVisibilityFilter && (
+        <PosTicketVisibilityModal
+          open={showTicketVisibilityModal}
+          onClose={() => setShowTicketVisibilityModal(false)}
+          effectiveFilter={resolvedCashierFilter.effectiveFilter}
+          filterSource={resolvedCashierFilter.source}
+          hasCajaWebPreset={Boolean(boundCaja?.ticket_visibility_filter)}
+          cajaNombre={cajaNombre}
+          currentUsername={user?.username || cajeroNombre}
+          cajasCatalogo={cajasCatalogo}
+          operarios={operarios}
+          totalOpenCount={cashierDisplayResult.totalOpenCount}
+          visibleCount={cashierDisplayResult.visibleCount}
+          onApplyManualFilter={handleApplyManualCashierFilter}
+          onRestoreCajaDefault={handleRestoreCajaDefaultFilter}
+        />
+      )}
+
+      {showSettingsModal && (
           <PosTerminalSettingsModal
             config={posConfig}
             canAccessSupportDiagnostics={isSettingsAdminAuthorized || canAccessSupportDiagnostics}
@@ -5235,6 +5370,33 @@ export default function PosAppShell({
             </button>
           ) : null}
 
+          {perms.canConfigureTicketVisibilityFilter && (
+            <button
+              type="button"
+              data-testid="pos-cashier-eye-filter-btn"
+              onClick={() => setShowTicketVisibilityModal(true)}
+              title={
+                resolvedCashierFilter.isFilteringActive
+                  ? `Filtro visual activo: ${resolvedCashierFilter.activeAxesSummary.join(' · ')}`
+                  : 'Filtrar vista de tickets abiertos (solo visual)'
+              }
+              className={`px-2.5 h-8 rounded-lg border font-bold flex items-center gap-1.5 cursor-pointer transition shrink-0 ${
+                resolvedCashierFilter.isFilteringActive
+                  ? 'bg-blue-600 hover:bg-blue-700 border-blue-700 text-white shadow-xs'
+                  : 'bg-white hover:bg-zinc-100 border-zinc-300 text-zinc-800'
+              }`}
+            >
+              <Eye className="w-4 h-4" />
+              {resolvedCashierFilter.isFilteringActive ? (
+                <span className="text-[11px] whitespace-nowrap">
+                  Vista filtrada · {cashierDisplayResult.visibleCount} de {cashierDisplayResult.totalOpenCount}
+                </span>
+              ) : (
+                <span className="hidden xl:inline text-xs">Vista</span>
+              )}
+            </button>
+          )}
+
           {isStandaloneDesktop && hasPendingUpdate && onInstallAndRestart && (
             <button
               type="button"
@@ -5666,6 +5828,28 @@ export default function PosAppShell({
           </div>
 
           <div ref={ticketStripRef} className="bg-zinc-200/80 border-b border-zinc-300 px-3 pt-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0">
+            {perms.canConfigureTicketVisibilityFilter &&
+              cashierDisplayResult.visibleCount === 0 &&
+              cashierDisplayResult.totalOpenCount > 0 && (
+                <div className="mb-1.5 px-3 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold flex items-center gap-2 shrink-0">
+                  <span>
+                    Hay {cashierDisplayResult.totalOpenCount} tickets abiertos ocultos por tu filtro visual.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleApplyManualCashierFilter({
+                        ...DEFAULT_CASHIER_TICKET_FILTER,
+                        alwaysShowNewLocalTickets:
+                          resolvedCashierFilter.effectiveFilter.alwaysShowNewLocalTickets,
+                      })
+                    }
+                    className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    Mostrar todos ({cashierDisplayResult.totalOpenCount})
+                  </button>
+                </div>
+              )}
             {ordenesAbiertasStrip.map((ord) => {
               const isSelected = ordenActiva?.id === ord.id;
               const canalTabColor =
@@ -6933,6 +7117,11 @@ export default function PosAppShell({
                   </div>
                   <div className="flex items-center justify-between gap-1 mt-0.5">
                     <span className="font-mono text-[10px] text-zinc-500">{m.zona}</span>
+                    {!isComanderoMode && m.orden_activa_id && filteredHiddenOrderIds.has(m.orden_activa_id) && (
+                      <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-700 text-[9px] font-bold">
+                        Oculto en vista
+                      </span>
+                    )}
                     {isUnited && (
                       <span className="font-mono text-[9.5px] font-bold px-1.5 py-0.5 bg-sky-50 border border-sky-300 text-sky-900 uppercase">
                         UNIDA · M{unitedNums.join('+')}
@@ -7257,6 +7446,7 @@ export default function PosAppShell({
               if (res?.orden?.id) {
                 const newOrd = { ...(res.orden as PosOrden), items: (res.items as PosOrdenItem[]) || [] };
                 intentStoreRef.current?.recordPendingCreatedOrder(newOrd);
+                markSessionCreatedOrderId(newOrd.id);
                 intentStoreRef.current?.registerIdAlias(`crm:${ped.id}`, newOrd.id, 'ORDER');
                 setOrdenes((prev) => {
                   const exists = prev.some((o) => o.id === newOrd.id);
@@ -8549,6 +8739,24 @@ export default function PosAppShell({
       )}
 
       {/* La vista completa de Cartera reemplaza el modal pequeño PosCreditsModal (WP-F3-07) */}
+
+      {showTicketVisibilityModal && perms.canConfigureTicketVisibilityFilter && (
+        <PosTicketVisibilityModal
+          open={showTicketVisibilityModal}
+          onClose={() => setShowTicketVisibilityModal(false)}
+          effectiveFilter={resolvedCashierFilter.effectiveFilter}
+          filterSource={resolvedCashierFilter.source}
+          hasCajaWebPreset={Boolean(boundCaja?.ticket_visibility_filter)}
+          cajaNombre={cajaNombre}
+          currentUsername={user?.username || cajeroNombre}
+          cajasCatalogo={cajasCatalogo}
+          operarios={operarios}
+          totalOpenCount={cashierDisplayResult.totalOpenCount}
+          visibleCount={cashierDisplayResult.visibleCount}
+          onApplyManualFilter={handleApplyManualCashierFilter}
+          onRestoreCajaDefault={handleRestoreCajaDefaultFilter}
+        />
+      )}
 
       {showSettingsModal && (
         <PosTerminalSettingsModal

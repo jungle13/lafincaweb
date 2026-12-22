@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { createHash } from 'crypto';
 import { checkRateLimit } from '@/lib/authServer';
 import { generateDeviceToken, hashDeviceToken } from '@/lib/comanderoBridgeSecurity';
+import { readCajaTicketVisibilityMap } from '@/lib/posCajaVisibilityStore';
 
 function hashCajaPassword(cajaId: string, password: string): string {
   return createHash('sha256').update(`caja:${cajaId}:${password.trim()}`).digest('hex');
@@ -42,7 +43,10 @@ export async function GET(req: NextRequest) {
     const ipLocal = String(searchParams.get('ip') || '').trim();
     const includeComanderos = searchParams.get('include_comanderos') === '1';
     const supabase = getSupabase();
-    const principalInfo = await fetchPrincipalInfo(supabase);
+    const [principalInfo, visibilityMap] = await Promise.all([
+      fetchPrincipalInfo(supabase),
+      readCajaTicketVisibilityMap(supabase),
+    ]);
 
     let resolvedBoundCaja: Record<string, unknown> | null = null;
     let issuedDeviceToken: string | undefined;
@@ -74,6 +78,7 @@ export async function GET(req: NextRequest) {
           password_hash: password_caja
             ? hashCajaPassword(String(boundCaja.id), String(password_caja))
             : undefined,
+          ticket_visibility_filter: visibilityMap.get(String(boundCaja.id)) ?? null,
         };
       }
     }
@@ -97,6 +102,7 @@ export async function GET(req: NextRequest) {
         password_hash: password_caja
           ? hashCajaPassword(String(c.id), String(password_caja))
           : undefined,
+        ticket_visibility_filter: visibilityMap.get(String(c.id)) ?? null,
       };
     });
 

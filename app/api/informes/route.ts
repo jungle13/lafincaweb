@@ -148,6 +148,7 @@ export async function GET(req: NextRequest) {
       supabase
         .from('pos_plantillas_informes')
         .select('*')
+        .neq('tipo_base', 'SYS_CAJA_TICKET_VISIBILITY')
         .order('es_favorita', { ascending: false })
         .order('created_at', { ascending: false }),
       supabase

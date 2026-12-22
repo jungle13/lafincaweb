@@ -7,6 +7,10 @@ import {
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import { generatePairingCode } from '@/lib/comanderoBridgeSecurity';
 import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
+import {
+  readCajaTicketVisibilityMap,
+  upsertCajaTicketVisibility,
+} from '@/lib/posCajaVisibilityStore';
 
 export const dynamic = 'force-dynamic';
 
@@ -39,7 +43,7 @@ export async function GET() {
   try {
     const supabase = getSupabase();
     const todayStr = getColombiaDateStr();
-    const [{ data: cajas, error }, { data: sesionesHoy }] = await Promise.all([
+    const [{ data: cajas, error }, { data: sesionesHoy }, visibilityMap] = await Promise.all([
       supabase
         .from('pos_cajas')
         .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, pairing_code, allow_cloud_mobile, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id, created_at')
@@ -50,6 +54,7 @@ export async function GET() {
         .select('caja_nombre, estado')
         .eq('fecha', todayStr)
         .eq('estado', 'ABIERTA'),
+      readCajaTicketVisibilityMap(supabase),
     ]);
     if (error) throw error;
 
@@ -61,6 +66,7 @@ export async function GET() {
       ...c,
       vinculada: Boolean(c.device_id),
       turno_abierto: abiertasSet.has(String(c.nombre || '').toUpperCase()),
+      ticket_visibility_filter: visibilityMap.get(String(c.id || '')) ?? null,
     }));
 
     return NextResponse.json({ success: true, cajas: enriched });
@@ -108,8 +114,20 @@ export async function POST(req: NextRequest) {
       .single();
     if (error) throw error;
 
+    let savedFilter = null;
+    if (tipo_terminal !== 'COMANDERO_SALON' && body?.ticket_visibility_filter !== undefined) {
+      savedFilter = await upsertCajaTicketVisibility(supabase, {
+        cajaId: String(data.id),
+        filter: body.ticket_visibility_filter,
+        updatedBy: auth.session?.username || 'admin',
+      });
+    }
+
     await bumpPosCatalogVersion(supabase);
-    return NextResponse.json({ success: true, caja: data });
+    return NextResponse.json({
+      success: true,
+      caja: { ...data, ticket_visibility_filter: savedFilter },
+    });
   } catch (err: unknown) {
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : 'Error creando caja' },
@@ -188,6 +206,31 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ success: true, caja: data });
     }
 
+    if (body?.action === 'SAVE_TICKET_VISIBILITY_FILTER') {
+      const { data: currentRow, error: errCur } = await supabase
+        .from('pos_cajas')
+        .select('id, tipo_terminal')
+        .eq('id', id)
+        .single();
+      if (errCur || !currentRow) {
+        return NextResponse.json({ success: false, error: 'Terminal no encontrada.' }, { status: 404 });
+      }
+      if (currentRow.tipo_terminal === 'COMANDERO_SALON') {
+        return NextResponse.json(
+          { success: false, error: 'Los Comanderos mantienen aislamiento estricto por mesero.' },
+          { status: 400 }
+        );
+      }
+      const resolvedAdmin = await resolveVerifiedRequestSession(req);
+      const savedFilter = await upsertCajaTicketVisibility(supabase, {
+        cajaId: id,
+        filter: body?.ticket_visibility_filter,
+        updatedBy: resolvedAdmin.session?.username || 'admin',
+      });
+      await bumpPosCatalogVersion(supabase);
+      return NextResponse.json({ success: true, ticket_visibility_filter: savedFilter });
+    }
+
     const nombre = String(body?.nombre || '').trim().toUpperCase();
     const es_principal = Boolean(body?.es_principal);
     const tipo_terminal = es_principal
@@ -218,8 +261,25 @@ export async function PUT(req: NextRequest) {
       .select('id, nombre, es_principal, tipo_terminal, device_id, ip_local, ultima_conexion_at, activa, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id')
       .single();
     if (error) throw error;
+
+    let savedFilter = null;
+    if (tipo_terminal !== 'COMANDERO_SALON' && body?.ticket_visibility_filter !== undefined) {
+      const resolvedAdmin = await resolveVerifiedRequestSession(req);
+      savedFilter = await upsertCajaTicketVisibility(supabase, {
+        cajaId: id,
+        filter: body.ticket_visibility_filter,
+        updatedBy: resolvedAdmin.session?.username || 'admin',
+      });
+    }
+
     await bumpPosCatalogVersion(supabase);
-    return NextResponse.json({ success: true, caja: data });
+    return NextResponse.json({
+      success: true,
+      caja: {
+        ...data,
+        ...(savedFilter !== null ? { ticket_visibility_filter: savedFilter } : {}),
+      },
+    });
   } catch (err: unknown) {
     const errMsg =
       err instanceof Error
