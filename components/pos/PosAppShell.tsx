@@ -90,6 +90,10 @@ import {
 } from '@/lib/posPeripheralManager';
 import { deduplicatePrintersAndRemapCajas } from '@/lib/posPrinterDeduplicator';
 import {
+  normalizePosActionAlias,
+  resolveTerminalBusStrategy,
+} from '@/lib/posLanRouting';
+import {
   applyOptimisticManualTableState,
   mergePosSnapshotPreservingCatalogs,
   reconcileServerOrdersWithTombstonesAndInFlight,
@@ -720,6 +724,14 @@ export default function PosAppShell({
     empresaConfigRef.current = loadCachedEmpresaConfig();
   }
 
+  const usesPrimaryLanBusFirst =
+    !isLanHostedWeb &&
+    (posConfig.rolTerminal === 'SECUNDARIA' || isComanderoMode) &&
+    Boolean(effectiveLanHost && effectiveLanHost.trim());
+  const [lanHostReachable, setLanHostReachable] = useState(false);
+  const lanHostReachableRef = useRef(false);
+  lanHostReachableRef.current = lanHostReachable;
+
   const posRuntimeRef = useRef({
     posConfig,
     ipLocal,
@@ -728,6 +740,7 @@ export default function PosAppShell({
     effectiveLanHost,
     isLanHostedWeb,
     cajeroNombre,
+    usesPrimaryLanBusFirst,
   });
   posRuntimeRef.current = {
     posConfig,
@@ -737,6 +750,7 @@ export default function PosAppShell({
     effectiveLanHost,
     isLanHostedWeb,
     cajeroNombre,
+    usesPrimaryLanBusFirst,
   };
 
   useEffect(() => {
@@ -1005,7 +1019,32 @@ export default function PosAppShell({
         const shouldReadLocalLan =
           cur.posConfig.rolTerminal === 'PRINCIPAL' ||
           (isTauriDesktop() && cur.effectiveLanHost === '127.0.0.1:4545');
+        const shouldReadPrimaryLanBus =
+          cur.usesPrimaryLanBusFirst &&
+          lanHostReachableRef.current &&
+          scope !== 'full';
         try {
+          if (shouldReadPrimaryLanBus) {
+            const lanPrimaryData = await lanGetState(
+              cur.effectiveLanHost,
+              cur.cajaNombre,
+              undefined,
+              fechaHoy
+            );
+            if (lanPrimaryData) {
+              setLanHostReachable(true);
+              lanHostReachableRef.current = true;
+              applyPosPayload(lanPrimaryData, fetchStartedAtMs, {
+                persistSnapshot: true,
+                scope: 'lan',
+                fetchSeq: myFetchSeq,
+              });
+              setLanConnected(true);
+              return;
+            }
+            setLanHostReachable(false);
+            lanHostReachableRef.current = false;
+          }
           const res = await posFetch(
             `/api/pos?fecha=${fechaHoy}&caja=${encodeURIComponent(cur.cajaNombre)}&scope=${scope}${
               cur.deviceId ? `&device_id=${encodeURIComponent(cur.deviceId)}` : ''
@@ -1233,11 +1272,32 @@ export default function PosAppShell({
   }, [activeTab, isOnline, lanConnected, isLanHostedWeb, fetchPosState]);
 
   // Suscripción Long-Poll instantánea en LAN (<25ms) + respaldo periódico desacoplado
+  // Mantiene lanWaitChange siempre activo en CAJA_AUXILIAR y COMANDERO_PC cuando :4545 está configurado
   useEffect(() => {
-    if (!lanConnected && !isLanHostedWeb && isOnline) return;
+    const keepLanLongPollActive =
+      isLanHostedWeb ||
+      usesPrimaryLanBusFirst ||
+      lanConnected ||
+      !isOnline;
+    if (!keepLanLongPollActive || !effectiveLanHost) return;
     const ctrl = new AbortController();
     let active = true;
+    const probeInitialLan = async () => {
+      if (!usesPrimaryLanBusFirst) return;
+      const initialLan = await lanGetState(effectiveLanHost, cajaNombre);
+      if (!active || ctrl.signal.aborted) return;
+      if (initialLan) {
+        setLanHostReachable(true);
+        lanHostReachableRef.current = true;
+        applyPosPayload(initialLan, Date.now(), { persistSnapshot: true, scope: 'lan' });
+        setLanConnected(true);
+      } else {
+        setLanHostReachable(false);
+        lanHostReachableRef.current = false;
+      }
+    };
     const loop = async () => {
+      await probeInitialLan();
       while (active && !ctrl.signal.aborted) {
         const res = await lanWaitChange(
           effectiveLanHost,
@@ -1248,9 +1308,18 @@ export default function PosAppShell({
         );
         if (!active || ctrl.signal.aborted) break;
         if (res && !res.unchanged) {
+          setLanHostReachable(true);
+          lanHostReachableRef.current = true;
           applyPosPayload(res);
           setLanConnected(true);
+        } else if (res && res.unchanged) {
+          setLanHostReachable(true);
+          lanHostReachableRef.current = true;
         } else if (!res) {
+          if (usesPrimaryLanBusFirst) {
+            setLanHostReachable(false);
+            lanHostReachableRef.current = false;
+          }
           await new Promise((r) => setTimeout(r, 1500));
         }
       }
@@ -1260,7 +1329,7 @@ export default function PosAppShell({
       active = false;
       ctrl.abort();
     };
-  }, [isOnline, lanConnected, isLanHostedWeb, effectiveLanHost, cajaNombre, applyPosPayload]);
+  }, [isOnline, lanConnected, isLanHostedWeb, usesPrimaryLanBusFirst, effectiveLanHost, cajaNombre, applyPosPayload]);
 
   useEffect(() => {
     const intervalMs =
@@ -1313,6 +1382,9 @@ export default function PosAppShell({
     (patch: Record<string, unknown>) => {
       const shouldMirror =
         posConfig.rolTerminal === 'PRINCIPAL' ||
+        (posConfig.rolTerminal === 'SECUNDARIA' &&
+          Boolean(effectiveLanHost) &&
+          lanHostReachableRef.current) ||
         (isTauriDesktop() && effectiveLanHost === '127.0.0.1:4545');
       if (!shouldMirror) return;
       persistSnapshotPreservingCatalogs(patch);
@@ -1463,19 +1535,18 @@ export default function PosAppShell({
           fullPayload.supervisor_pin = pin.trim();
         };
 
-        if (
-          !navigator.onLine ||
-          !isOnline ||
-          lanConnected ||
-          isLanHostedWeb ||
-          getPosCloudCircuitState().isOpen
-        ) {
-          await ensureSupervisorPinOffline();
-          return await runLanFallback();
-        }
+        const normalizedAction = normalizePosActionAlias(action);
+        const busStrategy = resolveTerminalBusStrategy({
+          usesPrimaryLanBusFirst,
+          lanHostReachable: lanHostReachableRef.current,
+          isCloudOnline:
+            navigator.onLine && isOnline && !getPosCloudCircuitState().isOpen,
+          action: normalizedAction,
+        });
 
         const isCloseAction =
-          action === 'CIERRE_PARCIAL_TURNO' || action === 'CIERRE_TOTAL_CAJA';
+          normalizedAction === 'CIERRE_PARCIAL_TURNO' ||
+          normalizedAction === 'CIERRE_TOTAL_CAJA';
         const sendReq = async (bodyObj: Record<string, unknown>) => {
           const res = await posFetch('/api/pos', {
             method: 'POST',
@@ -1502,6 +1573,41 @@ export default function PosAppShell({
           }
           return { status: res.status, data: parsed.data };
         };
+
+        // Bus LAN-First en CAJA_AUXILIAR y COMANDERO_PC: enrutar mutaciones operativas por :4545
+        // incluso cuando isCloudOnline === true (con fallback transparente a /api/pos si :4545 falla).
+        if (busStrategy === 'LAN_PRIMARY_4545' && !isLanHostedWeb) {
+          await ensureSupervisorPinOffline();
+          const lanPrimaryRes = await lanPostAction(effectiveLanHost, fullPayload);
+          if (lanPrimaryRes && lanPrimaryRes.success === false) {
+            throw new Error(
+              String(lanPrimaryRes.error || 'Operación rechazada por Caja Principal LAN.')
+            );
+          }
+          if (lanPrimaryRes?.success) {
+            setLanHostReachable(true);
+            lanHostReachableRef.current = true;
+            setLanConnected(true);
+            if (shouldReconcileLanStateAfterMutation(inFlightPosMutationsRef.current)) {
+              const lanFetchStartedAtMs = Date.now();
+              const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
+              if (freshLan) {
+                applyPosPayload(freshLan, lanFetchStartedAtMs, { persistSnapshot: true });
+              }
+            }
+            return { ...lanPrimaryRes, success: true, lan: true };
+          }
+          setLanHostReachable(false);
+          lanHostReachableRef.current = false;
+          // Fallback transparente a nube si :4545 dejó de responder
+        } else if (
+          busStrategy === 'LOCAL_OFFLINE_QUEUE' ||
+          isLanHostedWeb ||
+          (lanConnected && !usesPrimaryLanBusFirst)
+        ) {
+          await ensureSupervisorPinOffline();
+          return await runLanFallback();
+        }
 
         try {
           let reqRes = await sendReq(fullPayload);
@@ -1548,6 +1654,7 @@ export default function PosAppShell({
       isOnline,
       lanConnected,
       isLanHostedWeb,
+      usesPrimaryLanBusFirst,
       posConfig,
       effectiveLanHost,
       offlineQueue,

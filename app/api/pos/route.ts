@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { normalizePosActionAlias } from '@/lib/posLanRouting';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 import {
   fetchHierarchyTree,
@@ -1316,7 +1317,11 @@ async function ensureOutboxSessionReconciled(
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { action } = body;
+    const rawAction = String(body?.action || '').trim().toUpperCase();
+    const action = normalizePosActionAlias(rawAction);
+    if (action === 'PROBAR_IMPRESION_TERMINAL') {
+      return NextResponse.json({ success: true, ignoredOutboxAction: true });
+    }
     const todayStr = body.fecha || getColombiaDateStr();
     const cajaNombre = body.caja_nombre || 'Caja 1';
     const cajeroNombre = body.cajero_nombre || 'CAJERO';
@@ -2619,17 +2624,47 @@ export async function POST(request: NextRequest) {
     // 6. Actualizar estado de domicilio
     if (action === 'ACTUALIZAR_ESTADO_DOMICILIO') {
       const { orden_id, estado_domicilio, domiciliario_nombre } = body;
+      const cleanOrdenId = String(orden_id || '').trim();
+      const nextEstadoDom = String(estado_domicilio || '').trim().toUpperCase();
+      if (!cleanOrdenId || !nextEstadoDom) {
+        return NextResponse.json(
+          { success: false, error: 'orden_id y estado_domicilio son requeridos.' },
+          { status: 400 }
+        );
+      }
       const { data, error } = await supabase
         .from('pos_ordenes')
         .update({
-          estado_domicilio,
+          estado_domicilio: nextEstadoDom,
           ...(domiciliario_nombre ? { domiciliario_nombre } : {}),
           updated_at: new Date().toISOString(),
         })
-        .eq('id', orden_id)
+        .eq('id', cleanOrdenId)
         .select('*')
         .single();
       if (error) throw error;
+      if (
+        nextEstadoDom === 'EN_PREPARACION' ||
+        nextEstadoDom === 'EN_RUTA' ||
+        nextEstadoDom === 'ENTREGADO'
+      ) {
+        const crmEstadoMap: Record<string, string> = {
+          EN_PREPARACION: 'COMANDADO_COCINA',
+          EN_RUTA: 'DESPACHADO',
+          ENTREGADO: 'ENTREGADO',
+        };
+        const nowIso = new Date().toISOString();
+        void syncCrmOrderLifecycle(
+          cleanOrdenId,
+          {
+            estado_operativo: crmEstadoMap[nextEstadoDom],
+            ...(nextEstadoDom === 'EN_RUTA' ? { despachado_at: nowIso } : {}),
+            ...(nextEstadoDom === 'ENTREGADO' ? { entregado_at: nowIso } : {}),
+          },
+          `Estado de domicilio actualizado a ${nextEstadoDom} desde ${cajaNombre} por ${cajeroNombre}.`,
+          cajeroNombre
+        );
+      }
       return NextResponse.json({ success: true, orden: data });
     }
 
@@ -4380,6 +4415,20 @@ export async function POST(request: NextRequest) {
 
       if (updErr) throw updErr;
 
+      const mergeAndRemoveItemId = String(body.merge_and_remove_item_id || '').trim();
+      if (mergeAndRemoveItemId && mergeAndRemoveItemId !== String(targetItem.id)) {
+        await supabase
+          .from('pos_orden_items')
+          .update({
+            estado_comanda: 'ANULADO',
+            anulado_por: cajeroNombre,
+            motivo_anulacion: 'Consolidación atómica de grupo',
+          })
+          .eq('id', mergeAndRemoveItemId)
+          .eq('orden_id', String(orden_id))
+          .eq('estado_comanda', 'PENDIENTE');
+      }
+
       const updated = await recalcularTotalesOrden(String(orden_id));
       return NextResponse.json({ success: true, item_id: targetItem.id, ...(updated || {}) });
     }
@@ -5847,7 +5896,12 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'CONFIRMAR_IMPRESION_REMOTA') {
-      const ids = Array.isArray(body.ids) ? body.ids.filter((id: unknown) => typeof id === 'string') : [];
+      const singularId =
+        typeof body.id === 'string' && body.id.trim() ? [body.id.trim()] : [];
+      const arrIds = Array.isArray(body.ids)
+        ? body.ids.filter((id: unknown) => typeof id === 'string' && id.trim())
+        : [];
+      const ids = Array.from(new Set([...arrIds, ...singularId]));
       if (ids.length > 0) {
         await supabase
           .from('pos_cola_impresion')
@@ -5888,8 +5942,10 @@ export async function POST(request: NextRequest) {
         processedCount += 1;
         if (!rawOp || typeof rawOp !== 'object' || !rawOp.action) continue;
         const opId = String(rawOp.op_id || '');
+        const normalizedOpAction = normalizePosActionAlias(String(rawOp.action || ''));
         const resolvedOp: Record<string, unknown> = {
           ...rawOp,
+          action: normalizedOpAction,
           __from_outbox_batch: true,
         };
 

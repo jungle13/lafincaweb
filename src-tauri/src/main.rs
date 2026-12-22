@@ -6223,23 +6223,17 @@ impl LanStore {
                     if it.get("estado_comanda").and_then(|s| s.as_str()).unwrap_or("") != "PENDIENTE" {
                         return false;
                     }
-                    it.get("componentes_compuesto")
-                        .and_then(|c| c.as_array())
-                        .map(|comps| {
-                            comps.iter().any(|c| {
-                                c.get("grupo").and_then(|g| g.as_str()) == Some("__GROUP_META__")
-                                    && c.get("group_instance_id")
-                                        .and_then(|id| id.as_str())
-                                        .unwrap_or("")
-                                        .trim()
-                                        == gid
-                            })
-                        })
-                        .unwrap_or(false)
+                    Self::item_group_instance_id(it).as_deref() == Some(gid)
                 })
             });
 
             if let Some(idx) = target_idx {
+                let target_real_id = items[idx]
+                    .get("id")
+                    .and_then(|i| i.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
                 if let Some(it_obj) = items[idx].as_object_mut() {
                     if let Some(prod_id) = op_json.get("producto_id").filter(|v| !v.is_null()) {
                         it_obj.insert("producto_id".to_string(), prod_id.clone());
@@ -6284,6 +6278,46 @@ impl LanStore {
                     it_obj.insert("tarifa_impuesto".to_string(), serde_json::json!(tarifa));
                     it_obj.insert("impuesto_valor".to_string(), serde_json::json!(nuevo_impuesto));
                     modified = true;
+                }
+
+                let raw_merge_remove_id = op_json
+                    .get("merge_and_remove_item_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !raw_merge_remove_id.is_empty() {
+                    let resolved_remove_id = id_map
+                        .and_then(|m| m.get(raw_merge_remove_id))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(raw_merge_remove_id);
+                    if resolved_remove_id != target_real_id {
+                        for dup_it in items.iter_mut() {
+                            let dup_id = dup_it
+                                .get("id")
+                                .and_then(|i| i.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            let is_pend = dup_it
+                                .get("estado_comanda")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("")
+                                == "PENDIENTE";
+                            if dup_id == resolved_remove_id && is_pend {
+                                if let Some(d_obj) = dup_it.as_object_mut() {
+                                    d_obj.insert(
+                                        "estado_comanda".to_string(),
+                                        serde_json::json!("ANULADO"),
+                                    );
+                                    d_obj.insert(
+                                        "motivo_anulacion".to_string(),
+                                        serde_json::json!("Consolidación atómica de grupo"),
+                                    );
+                                }
+                                modified = true;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -6937,11 +6971,38 @@ impl LanStore {
         let seq = self.next_persistent_seq("off_op_seq");
         let ts = now_millis();
         let op_id = format!("off-op-{}-{}", ts, seq);
-        let action = op_json
+        let raw_action = op_json
             .get("action")
             .and_then(|v| v.as_str())
             .unwrap_or("")
-            .to_string();
+            .trim()
+            .to_uppercase();
+        let action = match raw_action.as_str() {
+            "AVANZAR_KDS_COCINA" => "ACTUALIZAR_ESTADO_COCINA".to_string(),
+            "MARCAR_IMPRESION_REMOTA" => "CONFIRMAR_IMPRESION_REMOTA".to_string(),
+            "ESTADO_MANUAL_MESA" => "CAMBIAR_ESTADO_MANUAL_MESA".to_string(),
+            _ => raw_action.clone(),
+        };
+        if let Some(op_obj) = op_json.as_object_mut() {
+            op_obj.insert("action".to_string(), serde_json::json!(action));
+        }
+
+        // Acciones efímeras que NO deben entrar a sync_outbox ni pendingOps
+        if matches!(
+            action.as_str(),
+            "PROBAR_IMPRESION_TERMINAL"
+                | "ENCOLAR_IMPRESION_COMANDA"
+                | "CONFIRMAR_IMPRESION_REMOTA"
+                | "MARCAR_IMPRESION_REMOTA"
+        ) {
+            return serde_json::json!({
+                "success": true,
+                "lanQueued": false,
+                "ephemeral": true,
+                "action": action
+            });
+        }
+
         let req_caja_nombre = op_json
             .get("caja_nombre")
             .and_then(|v| v.as_str())
@@ -6986,6 +7047,63 @@ impl LanStore {
                 "success": false,
                 "code": "COMANDERO_FORBIDDEN",
                 "error": format!("Acción '{}' bloqueada: terminal Comandero no autorizada.", action)
+            });
+        }
+
+        // Whitelist estricta: impedir envenenamiento de sync_outbox con acciones desconocidas
+        if !matches!(
+            action.as_str(),
+            "ABRIR_O_AGREGAR_ORDEN"
+                | "ACTUALIZAR_ITEM_PRECIO_CANTIDAD"
+                | "ACTUALIZAR_CANTIDAD"
+                | "ACTUALIZAR_ITEM_GRUPO_ORDEN"
+                | "ACTUALIZAR_NOTA_ITEM"
+                | "ACTUALIZAR_NOTA_ORDEN"
+                | "ANULAR_ITEM_ORDEN"
+                | "ELIMINAR_ITEM_PENDIENTE"
+                | "ANULAR_ORDEN_COMPLETA"
+                | "ANULAR_ORDEN"
+                | "ASIGNAR_MESERO_ORDEN"
+                | "ASIGNAR_CLIENTE_ORDEN"
+                | "ASIGNAR_DOMICILIARIO_ORDEN"
+                | "ACTUALIZAR_DATOS_DOMICILIO"
+                | "ACTUALIZAR_ESTADO_DOMICILIO"
+                | "DESPACHAR_DOMICILIO_CONTRAENTREGA"
+                | "BLOQUEAR_ORDEN_COBRO"
+                | "LIBERAR_ORDEN_COBRO"
+                | "APLICAR_RECARGO_MENU_DIA"
+                | "ENVIAR_COMANDA"
+                | "IMPRIMIR_PRECUENTA"
+                | "ACTUALIZAR_ESTADO_COCINA"
+                | "CAMBIAR_CANAL_ORDEN"
+                | "CAMBIAR_ESTADO_MANUAL_MESA"
+                | "UNIR_MESAS"
+                | "UNIR_MESA_CONTIGUA"
+                | "SEPARAR_MESA_CONTIGUA"
+                | "REGISTRAR_PAGO_PARCIAL"
+                | "ELIMINAR_PAGO_PARCIAL"
+                | "FACTURAR_ORDEN"
+                | "ANULAR_TICKET_FACTURADO"
+                | "DEVOLVER_ITEM_FACTURADO"
+                | "DEVOLVER_TICKET_COMPLETO"
+                | "ABRIR_TURNO_CAJA"
+                | "CIERRE_PARCIAL_TURNO"
+                | "CIERRE_TOTAL_CAJA"
+                | "CERRAR_TURNO_CAJA"
+                | "REABRIR_JORNADA_ADMIN"
+                | "REGISTRAR_APERTURA_CAJON_SIN_VENTA"
+                | "MOVIMIENTO_EFECTIVO_CAJA"
+                | "REGISTRAR_ABONO_CREDITO"
+                | "CREAR_CLIENTE_POS"
+                | "ACTUALIZAR_CLIENTE_POS"
+                | "ELIMINAR_CLIENTE_POS"
+                | "CREAR_INSUMO_RAPIDO_POS"
+                | "VINCULAR_TERMINAL_LAN"
+        ) {
+            return serde_json::json!({
+                "success": false,
+                "code": "UNKNOWN_POS_ACTION",
+                "error": "Acción POS no reconocida en LAN"
             });
         }
 
@@ -7498,6 +7616,34 @@ impl LanStore {
                     op_obj.insert("temp_orden_id".to_string(), serde_json::json!(target_id));
                 }
             }
+            let items_array: Vec<serde_json::Value> = result_orden
+                .get("items")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|it| {
+                            let mut cloned = it.clone();
+                            if let Some(obj) = cloned.as_object_mut() {
+                                if obj.get("group_instance_id").is_none() {
+                                    if let Some(gid) = Self::item_group_instance_id(it) {
+                                        obj.insert(
+                                            "group_instance_id".to_string(),
+                                            serde_json::json!(gid),
+                                        );
+                                    }
+                                }
+                                if obj.get("componentes_json").is_none() {
+                                    if let Some(comps) = obj.get("componentes_compuesto").cloned() {
+                                        obj.insert("componentes_json".to_string(), comps);
+                                    }
+                                }
+                            }
+                            cloned
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            extra_resp.insert("items".to_string(), serde_json::Value::Array(items_array));
             extra_resp.insert("orden".to_string(), result_orden);
         } else if action == "ENVIAR_COMANDA" {
             let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
@@ -7822,7 +7968,12 @@ impl LanStore {
                 extra_resp.insert("deduplicated".to_string(), serde_json::json!(true));
             }
         } else if action == "ACTUALIZAR_ITEM_GRUPO_ORDEN" {
-            Self::apply_update_group_item_on_root(&mut root, &op_json, None);
+            let persisted_id_map = root
+                .get("idMap")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            Self::apply_update_group_item_on_root(&mut root, &op_json, Some(&persisted_id_map));
         } else if action == "ASIGNAR_MESERO_ORDEN" || action == "ASIGNAR_DOMICILIARIO_ORDEN" || action == "ASIGNAR_CLIENTE_ORDEN" || action == "ACTUALIZAR_ESTADO_DOMICILIO" {
             let ord_id = op_json.get("orden_id").and_then(|v| v.as_str()).unwrap_or("");
             let mut mesa_num_for_waiter: Option<i64> = None;
@@ -7872,23 +8023,6 @@ impl LanStore {
                                     mo.insert("mesero_actual".to_string(), wn.clone());
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        } else if action == "CAMBIAR_ESTADO_MANUAL_MESA" {
-            let mesa_num = op_json.get("mesa_numero").and_then(|v| v.as_i64());
-            let mesa_id = op_json.get("mesa_id").and_then(|v| v.as_str()).unwrap_or("");
-            let estado_manual = op_json.get("estado_manual").cloned().unwrap_or(serde_json::Value::Null);
-            let motivo_estado = op_json.get("motivo_estado").cloned().unwrap_or(serde_json::Value::Null);
-            if let Some(mesas) = root.get_mut("mesas").and_then(|v| v.as_array_mut()) {
-                for m in mesas.iter_mut() {
-                    let match_num = mesa_num.is_some() && m.get("numero").and_then(|n| n.as_i64()) == mesa_num;
-                    let match_id = !mesa_id.is_empty() && m.get("id").and_then(|i| i.as_str()).unwrap_or("") == mesa_id;
-                    if match_num || match_id {
-                        if let Some(m_obj) = m.as_object_mut() {
-                            m_obj.insert("estado_manual".to_string(), estado_manual.clone());
-                            m_obj.insert("motivo_estado".to_string(), motivo_estado.clone());
                         }
                     }
                 }
@@ -8564,6 +8698,7 @@ impl LanStore {
                 .to_uppercase();
             let motivo = op_json
                 .get("motivo")
+                .or_else(|| op_json.get("motivo_estado"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim()
@@ -15226,5 +15361,227 @@ mod tests {
         );
         assert!(open_res.is_ok());
         assert_eq!(open_res.unwrap()["id"], "ses-hoy");
+    }
+
+    #[test]
+    fn lan_abrir_o_agregar_returns_items_array() {
+        let tmp_dir = std::env::temp_dir().join(format!("la_finca_par01_items_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let tmp_json = tmp_dir.join("lan_state.json");
+        let store = LanStore::new(tmp_json, None);
+
+        let resp = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": "11111111-1111-4111-8111-111111111111",
+            "canal_venta": "SALON_MESA",
+            "mesa_numero": 4,
+            "cajero_nombre": "Eliana",
+            "items": [
+                {
+                    "id": "tmp-item-1",
+                    "producto_id": "prod-1",
+                    "nombre_producto": "Almuerzo Ejecutivo",
+                    "cantidad": 1,
+                    "precio_unitario": 18000,
+                    "componentes_compuesto": [
+                        { "grupo": "__GROUP_META__", "group_instance_id": "grp-inst-1" }
+                    ]
+                }
+            ]
+        }));
+
+        assert_eq!(resp["success"], true);
+        let items = resp["items"].as_array().expect("items array must be returned");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "tmp-item-1");
+        assert_eq!(items[0]["producto_id"], "prod-1");
+        assert_eq!(items[0]["group_instance_id"], "grp-inst-1");
+        assert!(items[0]["componentes_json"].is_array());
+        assert_eq!(items[0]["estado_comanda"], "PENDIENTE");
+        assert_eq!(items[0]["cantidad"], 1.0);
+        assert_eq!(items[0]["precio_unitario"], 18000.0);
+        assert_eq!(items[0]["subtotal"], 18000.0);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn lan_update_group_item_resolves_id_map_and_atomic_merge() {
+        let tmp_dir = std::env::temp_dir().join(format!("la_finca_par01_merge_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let tmp_json = tmp_dir.join("lan_state.json");
+        let initial = serde_json::json!({
+            "lanVersion": 1,
+            "idMap": {
+                "temp-ord-1": "real-ord-1",
+                "temp-dup-2": "real-dup-2"
+            },
+            "productos": [
+                { "id": "prod-grp", "tarifa_impoconsumo": 8 }
+            ],
+            "ordenes": [
+                {
+                    "id": "real-ord-1",
+                    "estado": "ABIERTA",
+                    "costo_domicilio": 0,
+                    "descuento": 0,
+                    "propina": 0,
+                    "items": [
+                        {
+                            "id": "real-item-1",
+                            "producto_id": "prod-grp",
+                            "cantidad": 1,
+                            "precio_unitario": 15000,
+                            "subtotal": 15000,
+                            "estado_comanda": "PENDIENTE",
+                            "componentes_compuesto": [
+                                { "grupo": "__GROUP_META__", "opcion": "{\"group_instance_id\":\"grp-abc\"}" }
+                            ]
+                        },
+                        {
+                            "id": "real-dup-2",
+                            "producto_id": "prod-grp",
+                            "cantidad": 1,
+                            "precio_unitario": 15000,
+                            "subtotal": 15000,
+                            "estado_comanda": "PENDIENTE",
+                            "componentes_compuesto": [
+                                { "grupo": "__GROUP_META__", "opcion": "{\"group_instance_id\":\"grp-dup\"}" }
+                            ]
+                        }
+                    ]
+                }
+            ]
+        });
+        std::fs::write(&tmp_json, initial.to_string()).unwrap();
+        let store = LanStore::new(tmp_json, None);
+
+        let resp = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_ITEM_GRUPO_ORDEN",
+            "orden_id": "temp-ord-1",
+            "group_instance_id": "grp-abc",
+            "producto_id": "prod-grp",
+            "cantidad": 2,
+            "precio_unitario": 15000,
+            "merge_and_remove_item_id": "temp-dup-2",
+            "componentes_compuesto": [
+                { "grupo": "__GROUP_META__", "group_instance_id": "grp-abc" }
+            ]
+        }));
+        assert_eq!(resp["success"], true);
+
+        let state: serde_json::Value =
+            serde_json::from_str(&store.read_raw_cached()).unwrap();
+        let ord = &state["ordenes"][0];
+        let items = ord["items"].as_array().unwrap();
+        assert_eq!(items[0]["cantidad"], 2.0);
+        assert_eq!(items[0]["subtotal"], 30000.0);
+        assert_eq!(items[0]["estado_comanda"], "PENDIENTE");
+        assert_eq!(items[1]["estado_comanda"], "ANULADO");
+        assert_eq!(ord["gran_total"], 30000.0);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn lan_cambiar_estado_manual_mesa_uses_complete_handler() {
+        let tmp_dir = std::env::temp_dir().join(format!("la_finca_par01_mesa_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let tmp_json = tmp_dir.join("lan_state.json");
+        let initial = serde_json::json!({
+            "lanVersion": 1,
+            "mesas": [
+                {
+                    "id": "mesa-7",
+                    "numero": 7,
+                    "estado": "OCUPADA",
+                    "orden_activa_id": null,
+                    "mesero_actual": "Lucero",
+                    "estado_manual": "RESERVADA",
+                    "motivo_estado": "Cliente VIP"
+                }
+            ]
+        });
+        std::fs::write(&tmp_json, initial.to_string()).unwrap();
+        let store = LanStore::new(tmp_json, None);
+
+        // Primero probar alias ESTADO_MANUAL_MESA con motivo_estado
+        let r_set = store.apply_and_queue_action(serde_json::json!({
+            "action": "ESTADO_MANUAL_MESA",
+            "mesa_numero": 7,
+            "estado_manual": "MANTENIMIENTO",
+            "motivo_estado": "Limpieza"
+        }));
+        assert_eq!(r_set["success"], true);
+        assert_eq!(r_set["mesa"]["estado_manual"], "MANTENIMIENTO");
+        assert_eq!(r_set["mesa"]["motivo_estado"], "Limpieza");
+
+        // Luego liberar usando CAMBIAR_ESTADO_MANUAL_MESA
+        let r_free = store.apply_and_queue_action(serde_json::json!({
+            "action": "CAMBIAR_ESTADO_MANUAL_MESA",
+            "mesa_id": "mesa-7",
+            "estado_manual": "LIBRE",
+            "motivo": ""
+        }));
+        assert_eq!(r_free["success"], true);
+        assert_eq!(r_free["mesa"]["estado"], "LIBRE");
+        assert!(r_free["mesa"]["estado_manual"].is_null());
+        assert!(r_free["mesa"]["mesero_actual"].is_null());
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn lan_action_whitelist_blocks_unknown_and_skips_ephemeral_outbox() {
+        let tmp_dir = std::env::temp_dir().join(format!("la_finca_par01_wl_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let tmp_json = tmp_dir.join("lan_state.json");
+        let tmp_db = tmp_dir.join("lan.db");
+        let db = local_db::LocalPosDb::open(tmp_db).unwrap();
+        let store = LanStore::new(tmp_json, Some(db));
+
+        // Acción desconocida -> rechazada sin entrar a sync_outbox
+        let unk = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACCION_FANTASMA_NO_EXISTE"
+        }));
+        assert_eq!(unk["success"], false);
+        assert_eq!(unk["code"], "UNKNOWN_POS_ACTION");
+
+        // Acción efímera -> success sin entrar a sync_outbox
+        let eph = store.apply_and_queue_action(serde_json::json!({
+            "action": "PROBAR_IMPRESION_TERMINAL"
+        }));
+        assert_eq!(eph["success"], true);
+        assert_eq!(eph["lanQueued"], false);
+        assert_eq!(eph["ephemeral"], true);
+
+        // Alias KDS -> normalizado a ACTUALIZAR_ESTADO_COCINA en sync_outbox
+        let kds = store.apply_and_queue_action(serde_json::json!({
+            "action": "AVANZAR_KDS_COCINA",
+            "orden_id": "ord-kds-1",
+            "estado_cocina": "PREPARANDO"
+        }));
+        assert_eq!(kds["success"], true);
+        assert_eq!(kds["lanQueued"], true);
+
+        // Acciones legítimas pasan la whitelist
+        let dom = store.apply_and_queue_action(serde_json::json!({
+            "action": "ACTUALIZAR_ESTADO_DOMICILIO",
+            "orden_id": "ord-dom-1",
+            "estado_domicilio": "EN_RUTA"
+        }));
+        assert_eq!(dom["success"], true);
+
+        let fac = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_ORDEN",
+            "orden_id": "ord-fac-1"
+        }));
+        assert_eq!(fac["success"], true);
+
+        let pending: serde_json::Value =
+            serde_json::from_str(&store.read_pending_ops()).unwrap();
+        let ops = pending["pendingOps"].as_array().unwrap();
+        assert_eq!(ops.len(), 3);
+        assert_eq!(ops[0]["action"], "ACTUALIZAR_ESTADO_COCINA");
+        assert_eq!(ops[1]["action"], "ACTUALIZAR_ESTADO_DOMICILIO");
+        assert_eq!(ops[2]["action"], "FACTURAR_ORDEN");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

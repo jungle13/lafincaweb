@@ -368,7 +368,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const action = String(body?.action || '').trim();
+    const rawAction = String(body?.action || '').trim();
+    const action = rawAction === 'ACTUALIZAR_ESTADO_COCINA' ? 'AVANZAR_KDS_COCINA' : rawAction;
     if (
       action !== 'ENCOLAR_IMPRESION_COMANDA' &&
       action !== 'AVANZAR_KDS_COCINA' &&
@@ -690,6 +691,20 @@ export async function POST(req: NextRequest) {
         .eq('id', String(targetItem.id));
 
       if (updErr) throw updErr;
+
+      const mergeAndRemoveItemId = String(body.merge_and_remove_item_id || '').trim();
+      if (mergeAndRemoveItemId && mergeAndRemoveItemId !== String(targetItem.id)) {
+        await supabase
+          .from('pos_orden_items')
+          .update({
+            estado_comanda: 'ANULADO',
+            anulado_por: cajeroNombre,
+            motivo_anulacion: 'Consolidación atómica de grupo',
+          })
+          .eq('id', mergeAndRemoveItemId)
+          .eq('orden_id', String(orden_id))
+          .eq('estado_comanda', 'PENDIENTE');
+      }
 
       await recalcularOrdenBridge(String(orden_id));
       return NextResponse.json({ success: true, item_id: targetItem.id });
@@ -1127,9 +1142,14 @@ export async function POST(req: NextRequest) {
           { status: 403 }
         );
       }
+      const rawNotaGeneral = String(body.nota_general ?? body.nota_comanda_general ?? '')
+        .replace(/\r\n/g, ' ')
+        .replace(/[\r\n]+/g, ' ')
+        .trim()
+        .slice(0, 280);
       const { data: rpcData, error: rpcErr } = await supabase.rpc('rpc_pos_enviar_comanda', {
         p_orden_id: orden_id,
-        p_nota_general: '',
+        p_nota_general: rawNotaGeneral,
       });
       if (rpcErr) {
         return NextResponse.json({ success: false, error: rpcErr.message || 'Error enviando comanda' }, { status: 400 });
