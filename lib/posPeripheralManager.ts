@@ -637,11 +637,15 @@ export async function reconcilePendingPeripheralSyncWithCloud(
 export async function autoDiscoverAndRegisterPeripherals(params: {
   cajaId?: string | null;
   rolTerminal: 'PRINCIPAL' | 'SECUNDARIA' | 'COMANDERO';
+  isSettingsAdminAuthorized?: boolean;
 }): Promise<PosDispositivo[]> {
-  if (!isTauriDesktop() || params.rolTerminal === 'COMANDERO') return [];
+  if (!isTauriDesktop()) return [];
+  const canScanLan =
+    params.rolTerminal !== 'COMANDERO' || params.isSettingsAdminAuthorized === true;
+  if (params.rolTerminal === 'COMANDERO' && !canScanLan) return [];
   try {
     const [lanAddrs, winDetails, diag] = await Promise.all([
-      params.rolTerminal === 'PRINCIPAL' ? scanLanPrinters() : Promise.resolve([]),
+      canScanLan ? scanLanPrinters() : Promise.resolve([]),
       listWindowsPrintersDetailed(),
       getDesktopDiagnostics(),
     ]);

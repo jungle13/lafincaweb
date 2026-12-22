@@ -78,9 +78,8 @@ export function canCancelCommandedWithAudit(params: {
   if (rol === 'COMANDERO') return false;
   const politica = normalizePoliticaAnulacion(params.politicaAnulacionComandados);
   if (politica !== 'CAJA_CON_AUDITORIA') return false;
-  if (rol === 'PRINCIPAL') return true;
-  if (rol === 'SECUNDARIA') return params.permitirAnulacionAuditoriaEnSecundaria === true;
-  return false;
+  // Paridad total WP-PAR-02: CAJA_PRINCIPAL y CAJA_AUXILIAR (SECUNDARIA) comparten la misma capacidad.
+  return rol === 'PRINCIPAL' || rol === 'SECUNDARIA' || rol === 'AUXILIAR';
 }
 
 export interface ElianaPosConfig {

@@ -99,6 +99,7 @@ export interface UsePosOrderMutationsParams {
   cajeroNombre: string;
   isComanderoMode: boolean;
   isForeignComanderoOrder: boolean;
+  activeWaiter?: { id?: string | null; nombre_cajero?: string | null } | null;
   busyAction: boolean;
   setBusyAction: React.Dispatch<React.SetStateAction<boolean>>;
   setMandatoryWaitLabel: React.Dispatch<React.SetStateAction<string | null>>;
@@ -209,6 +210,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     cajeroNombre,
     isComanderoMode,
     isForeignComanderoOrder,
+    activeWaiter,
     busyAction,
     setBusyAction,
     setMandatoryWaitLabel,
@@ -425,12 +427,25 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     if (creatingTicketLockRef.current) return;
     creatingTicketLockRef.current = true;
     const newUuid = generatePosUuid();
-    const nuevaOrd = createOptimisticOrderBase({
+    const sealedWaiterName =
+      isComanderoMode && activeWaiter?.nombre_cajero
+        ? String(activeWaiter.nombre_cajero).trim()
+        : undefined;
+    const sealedWaiterId =
+      isComanderoMode && activeWaiter?.id ? String(activeWaiter.id).trim() : undefined;
+    const baseNuevaOrd = createOptimisticOrderBase({
       id: newUuid,
       cajaNombre,
-      cajeroNombre,
+      cajeroNombre: sealedWaiterName || cajeroNombre,
       canalVenta: 'MOSTRADOR_LLEVAR',
     });
+    const nuevaOrd: PosOrden = sealedWaiterName
+      ? {
+          ...baseNuevaOrd,
+          mesero_nombre: sealedWaiterName,
+          ...(sealedWaiterId ? { mesero_id: sealedWaiterId } : {}),
+        }
+      : baseNuevaOrd;
 
     activeOrdenIdSyncRef.current = newUuid;
     setOrdenes((prev) => [nuevaOrd, ...prev]);
@@ -444,6 +459,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         const res = await executePosAction('ABRIR_O_AGREGAR_ORDEN', {
           orden_id: newUuid,
           canal_venta: 'MOSTRADOR_LLEVAR',
+          ...(sealedWaiterName ? { mesero_nombre: sealedWaiterName } : {}),
+          ...(sealedWaiterId ? { mesero_id: sealedWaiterId } : {}),
           items: [],
         });
         const resOrden = res.orden as PosOrden | undefined;

@@ -374,14 +374,14 @@ export default function PosTerminalSettingsModal({
                 ))}
               </div>
 
-              {/* Política Antifraude de Anulación de Comandados (WP-F3-06) */}
+              {/* Política Antifraude de Anulación de Comandados (WP-F3-06 / WP-PAR-02) */}
               <div className="p-3 border border-amber-200 bg-amber-50/60 space-y-2.5">
                 <div>
                   <label className="font-bold text-zinc-900 block">
                     Política de Anulación de Ítems y Tickets Comandados
                   </label>
                   <p className="text-[11px] text-zinc-600 mt-0.5">
-                    Define si Caja Principal puede anular comandas con motivo tipificado e impresión obligatoria sin pedir PIN de supervisor. Las Comanderas siempre permanecen bloqueadas.
+                    Define si las Cajas de facturación (Principal y Auxiliar) pueden anular comandas con motivo tipificado e impresión obligatoria sin pedir PIN de supervisor. Las Comanderas siempre permanecen bloqueadas.
                   </p>
                 </div>
                 <select
@@ -395,26 +395,16 @@ export default function PosTerminalSettingsModal({
                   className="w-full px-2.5 py-2 border border-zinc-300 bg-white font-semibold text-xs text-zinc-900"
                 >
                   <option value="CAJA_CON_AUDITORIA">
-                    Caja Principal con Auditoría sin PIN (Recomendado — motivo tipificado + tirilla + revisión admin)
+                    Cajas con Auditoría sin PIN (Recomendado — motivo tipificado + tirilla + revisión admin)
                   </option>
                   <option value="ESTRICTO_PIN">
                     Estricto con PIN Supervisor (Exige clave administrativa en toda anulación comandada)
                   </option>
                 </select>
                 {normalizePoliticaAnulacion(draft.politicaAnulacionComandados) === 'CAJA_CON_AUDITORIA' && (
-                  <label className="flex items-center gap-2 p-2 bg-white border border-amber-200 cursor-pointer text-[11px] font-semibold text-zinc-800">
-                    <input
-                      type="checkbox"
-                      checked={draft.permitirAnulacionAuditoriaEnSecundaria === true}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          permitirAnulacionAuditoriaEnSecundaria: e.target.checked,
-                        })
-                      }
-                    />
-                    <span>Permitir también en Cajas Secundarias de Facturación</span>
-                  </label>
+                  <p className="text-[11px] text-amber-900 bg-white border border-amber-200 px-2.5 py-1.5 font-medium">
+                    Aplica de forma idéntica en Caja Principal y Cajas Auxiliares.
+                  </p>
                 )}
               </div>
 

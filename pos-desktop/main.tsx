@@ -42,6 +42,10 @@ import {
   type ElianaPosConfig,
 } from '@/lib/posConfig';
 import {
+  derivePosTerminalKind,
+  resolveEffectivePosPermissions,
+} from '@/lib/posTerminalCapabilities';
+import {
   checkDesktopBinaryUpdate,
   closeDesktopApp,
   enqueueThermalPrintJob,
@@ -360,7 +364,7 @@ function DesktopAuthGate() {
           void posFetch('/api/pos', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'MARCAR_IMPRESION_REMOTA', id: job.id }),
+            body: JSON.stringify({ action: 'CONFIRMAR_IMPRESION_REMOTA', ids: [job.id] }),
             timeoutMs: 3500,
           }).catch(() => {});
         }
@@ -462,6 +466,27 @@ function DesktopAuthGate() {
         const loadedCfg = loadElianaPosConfig();
         setPosConfig(loadedCfg);
         const loggedUser = getCachedOfflineSession();
+        const loginTerminalKind = derivePosTerminalKind({
+          rolTerminal: terminalBinding?.rolTerminal || loadedCfg.rolTerminal,
+          isAndroidApk: false,
+        });
+        const loginPerms = resolveEffectivePosPermissions({
+          terminalKind: loginTerminalKind,
+          actor: loggedUser
+            ? {
+                username: loggedUser.username,
+                name: loggedUser.name,
+                role: loggedUser.role,
+                permissions: loggedUser.permissions,
+              }
+            : null,
+        });
+        if (!loginPerms.canOperateThisTerminal) {
+          clearDesktopAuthSession();
+          throw new Error(
+            'Tu perfil es exclusivo de Comandera de Salón o no tiene permisos para operar esta Caja de facturación.'
+          );
+        }
         const isSameShiftOwner =
           !openShiftOwner ||
           !loggedUser ||
@@ -493,6 +518,25 @@ function DesktopAuthGate() {
         }
         const loadedCfg = loadElianaPosConfig();
         setPosConfig(loadedCfg);
+        const offlineTerminalKind = derivePosTerminalKind({
+          rolTerminal: terminalBinding?.rolTerminal || loadedCfg.rolTerminal,
+          isAndroidApk: false,
+        });
+        const offlinePerms = resolveEffectivePosPermissions({
+          terminalKind: offlineTerminalKind,
+          actor: {
+            username: offlineUser.username,
+            name: offlineUser.name,
+            role: offlineUser.role,
+            permissions: offlineUser.permissions,
+          },
+        });
+        if (!offlinePerms.canOperateThisTerminal) {
+          clearDesktopAuthSession();
+          throw new Error(
+            'Tu perfil es exclusivo de Comandera de Salón o no tiene permisos para operar esta Caja de facturación.'
+          );
+        }
         const isSameShiftOwner =
           !openShiftOwner ||
           (openShiftOwner.usuario_username &&
@@ -550,9 +594,8 @@ function DesktopAuthGate() {
         onInstallAndRestart={handleInstallAndRestart}
         isStandaloneDesktop={true}
         onDesktopLogout={() => {
-          void clearTerminalBinding().then(() => {
-            setTerminalBinding(null);
-          });
+          // Cierre de sesión operativo en Comandera: nunca desvincula el terminal (clearTerminalBinding).
+          clearDesktopAuthSession();
         }}
       />
     );

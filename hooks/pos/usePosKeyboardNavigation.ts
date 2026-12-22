@@ -17,6 +17,7 @@ import {
 } from '@/lib/menuDelDiaClassifier';
 import { openCashDrawer } from '@/lib/posHardwareBridge';
 import type { ElianaPosConfig } from '@/lib/posConfig';
+import type { EffectivePosPermissions } from '@/lib/posTerminalCapabilities';
 import {
   deserializeGroupInstanceFromItem,
   extractManualNoteFromComanda,
@@ -59,6 +60,7 @@ export interface UsePosKeyboardNavigationContext {
   // Sesión / Rol
   sesionActiva: SesionCaja | null;
   isComanderoMode: boolean;
+  perms?: EffectivePosPermissions;
   activeWaiter: OperarioPos | null;
   posConfig: ElianaPosConfig;
   activeTab: PosTab;
@@ -427,7 +429,11 @@ export function createPosKeyDownHandler(
       ctx.focusCapture();
       return;
     }
-    if (e.key === 'F2' && e.shiftKey && ctx.posConfig.habilitaDomicilios) {
+    if (
+      e.key === 'F2' &&
+      e.shiftKey &&
+      (ctx.perms ? ctx.perms.canManageCounterAndDelivery : ctx.posConfig.habilitaDomicilios)
+    ) {
       e.preventDefault();
       ctx.setActiveTab('DOMICILIOS');
       setters.setDomNavMode('NEW_BTN');
@@ -448,32 +454,44 @@ export function createPosKeyDownHandler(
     }
     if (e.key === 'F3') {
       e.preventDefault();
-      if (!ctx.isComanderoMode) ctx.setActiveTab('PRODUCTOS');
+      if (ctx.perms ? ctx.perms.canViewProductsModuleF3 : !ctx.isComanderoMode) {
+        ctx.setActiveTab('PRODUCTOS');
+      }
       return;
     }
     if (e.key === 'F4' && e.shiftKey) {
       e.preventDefault();
-      if (!ctx.isComanderoMode) ctx.setActiveTab('CORTE');
+      if (ctx.perms ? ctx.perms.canPerformCashCutShiftF4 : !ctx.isComanderoMode) {
+        ctx.setActiveTab('CORTE');
+      }
       return;
     }
     if (e.altKey && e.key.toLowerCase() === 'z') {
       e.preventDefault();
-      if (!ctx.isComanderoMode) ctx.setActiveTab('CORTE');
+      if (ctx.perms ? ctx.perms.canPerformCashCutShiftF4 : !ctx.isComanderoMode) {
+        ctx.setActiveTab('CORTE');
+      }
       return;
     }
     if (e.key === 'F4' && !e.shiftKey) {
       e.preventDefault();
-      if (!ctx.isComanderoMode) ctx.setActiveTab('INVENTARIO');
+      if (ctx.perms ? ctx.perms.canViewInventoryModuleF4 : !ctx.isComanderoMode) {
+        ctx.setActiveTab('INVENTARIO');
+      }
       return;
     }
     if (e.key === 'F5' && e.shiftKey) {
       e.preventDefault();
-      if (!ctx.isComanderoMode) ctx.setActiveTab('CARTERA');
+      if (ctx.perms ? ctx.perms.canManageCreditsPortfolio : !ctx.isComanderoMode) {
+        ctx.setActiveTab('CARTERA');
+      }
       return;
     }
     if (e.key === 'F5' && !e.shiftKey) {
       e.preventDefault();
-      if (!ctx.isComanderoMode) ctx.setActiveTab('VENTAS_DIA');
+      if (ctx.perms ? ctx.perms.canManageSalesAndReturnsF5 : !ctx.isComanderoMode) {
+        ctx.setActiveTab('VENTAS_DIA');
+      }
       return;
     }
     if (e.key === 'F6') {
@@ -487,27 +505,35 @@ export function createPosKeyDownHandler(
     }
     if (e.key === 'F7') {
       e.preventDefault();
-      if (!ctx.isComanderoMode) ctx.setCashFlowModal('ENTRADA');
+      if (ctx.perms ? ctx.perms.canManageCashFlowF7F8 : !ctx.isComanderoMode) {
+        ctx.setCashFlowModal('ENTRADA');
+      }
       return;
     }
     if (e.key === 'F8') {
       e.preventDefault();
-      if (!ctx.isComanderoMode) ctx.setCashFlowModal('SALIDA');
+      if (ctx.perms ? ctx.perms.canManageCashFlowF7F8 : !ctx.isComanderoMode) {
+        ctx.setCashFlowModal('SALIDA');
+      }
       return;
     }
     if (e.key === 'F9' && e.shiftKey) {
       e.preventDefault();
-      if (!ctx.isComanderoMode) ctx.setActiveTab('CLIENTES');
+      if (ctx.perms ? ctx.perms.canManageClientsModule : !ctx.isComanderoMode) {
+        ctx.setActiveTab('CLIENTES');
+      }
       return;
     }
     if (e.key === 'F9' && !e.shiftKey) {
       e.preventDefault();
-      if (!ctx.isComanderoMode) ctx.setActiveTab('CRM_PEDIDOS');
+      if (ctx.perms ? ctx.perms.canManageCrmOrdersF9 : !ctx.isComanderoMode) {
+        ctx.setActiveTab('CRM_PEDIDOS');
+      }
       return;
     }
     if (e.key === 'F10') {
       e.preventDefault();
-      if (!ctx.isComanderoMode) {
+      if (ctx.perms ? ctx.perms.canOpenCashDrawerF10 : !ctx.isComanderoMode) {
         if (ctx.activeTab === 'CORTE') {
           void openCashDrawer(ctx.resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
           ctx.notify('ok', 'Cajón monedero abierto para conteo.');
@@ -519,7 +545,9 @@ export function createPosKeyDownHandler(
     }
     if (e.key === 'F12') {
       e.preventDefault();
-      if (!ctx.isComanderoMode) void ctx.abrirModalCobro();
+      if (ctx.perms ? ctx.perms.canChargeAndInvoiceF12 : !ctx.isComanderoMode) {
+        void ctx.abrirModalCobro();
+      }
       return;
     }
 

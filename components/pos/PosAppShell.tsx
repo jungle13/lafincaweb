@@ -94,6 +94,10 @@ import {
   resolveTerminalBusStrategy,
 } from '@/lib/posLanRouting';
 import {
+  derivePosTerminalKind,
+  resolveEffectivePosPermissions,
+} from '@/lib/posTerminalCapabilities';
+import {
   applyOptimisticManualTableState,
   mergePosSnapshotPreservingCatalogs,
   reconcileServerOrdersWithTombstonesAndInFlight,
@@ -359,7 +363,6 @@ export default function PosAppShell({
     }
   }, [userCanAccessHub, onNavigateDashboard, onOpenAdminPanel, onDesktopLogout]);
   const fallbackUser = user?.name || user?.username || 'Cajero Principal';
-  const canEditProducts = user?.role !== 'OPERATIVO_POS';
 
   const failedLanOpRetriesRef = useRef<Map<string, { count: number; nextRetryAt: number }>>(new Map());
   const fetchPosInFlightRef = useRef(false);
@@ -2548,6 +2551,62 @@ export default function PosAppShell({
       )
   );
 
+  const terminalKind = derivePosTerminalKind({
+    rolTerminal: isComanderoMode ? 'COMANDERO' : posConfig.rolTerminal,
+    isAndroidApk: false,
+  });
+
+  const perms = useMemo(
+    () =>
+      resolveEffectivePosPermissions({
+        terminalKind,
+        actor: isComanderoMode
+          ? activeWaiter
+            ? {
+                id: activeWaiter.id,
+                username: activeWaiter.username,
+                name: activeWaiter.nombre_cajero,
+                cargoArea: activeWaiter.cargo_area,
+                permissions: {
+                  acceso_admin_total: Boolean(activeWaiter.acceso_admin_total),
+                  acceso_pos_caja: Boolean(activeWaiter.acceso_pos_caja),
+                  acceso_comandas: Boolean(activeWaiter.acceso_comandas),
+                  es_domiciliario: Boolean(activeWaiter.es_domiciliario),
+                },
+                isSettingsAdminAuthorized,
+              }
+            : { isSettingsAdminAuthorized }
+          : user
+            ? {
+                username: user.username,
+                name: user.name,
+                role: user.role,
+                permissions: user.permissions,
+                isSettingsAdminAuthorized,
+              }
+            : { isSettingsAdminAuthorized },
+        isForeignReadOnlyTicket: isForeignComanderoOrder,
+        politicaAnulacionComandados: posConfig.politicaAnulacionComandados,
+        habilitaMesas: posConfig.habilitaMesas,
+        habilitaDomicilios: posConfig.habilitaDomicilios,
+        habilitaComandasCocina: posConfig.habilitaComandasCocina,
+      }),
+    [
+      terminalKind,
+      isComanderoMode,
+      activeWaiter,
+      user,
+      isSettingsAdminAuthorized,
+      isForeignComanderoOrder,
+      posConfig.politicaAnulacionComandados,
+      posConfig.habilitaMesas,
+      posConfig.habilitaDomicilios,
+      posConfig.habilitaComandasCocina,
+    ]
+  );
+
+  const canEditProducts = perms.canEditProductsCatalog;
+
   const openCompoundProductInGroupsRef = useRef<((prod: ProductoVenta) => void) | null>(null);
   const pickGroupGridIndexRef = useRef<((idx: number) => void) | null>(null);
   const switchGroupStepRef = useRef<((stepId: string) => void) | null>(null);
@@ -2608,6 +2667,7 @@ export default function PosAppShell({
     cajeroNombre,
     isComanderoMode,
     isForeignComanderoOrder,
+    activeWaiter,
     busyAction,
     setBusyAction,
     setMandatoryWaitLabel,
@@ -3140,6 +3200,7 @@ export default function PosAppShell({
   } = usePosKeyboardNavigation({
     sesionActiva,
     isComanderoMode,
+    perms,
     activeWaiter,
     posConfig,
     activeTab,
@@ -3989,7 +4050,7 @@ export default function PosAppShell({
 
   const navModules = useMemo(() => {
     const mods: Array<{ key: PosTab; fKey?: string; label: string; icon: typeof ScanBarcode }> = [
-      { key: 'VENTAS', fKey: 'F1', label: isComanderoMode ? 'Pedidos' : 'Ventas', icon: ScanBarcode },
+      { key: 'VENTAS', fKey: 'F1', label: perms.isComandero ? 'Pedidos' : 'Ventas', icon: ScanBarcode },
     ];
     if (posConfig.habilitaMesas) {
       mods.push({
@@ -3999,7 +4060,7 @@ export default function PosAppShell({
         icon: Utensils,
       });
     }
-    if (posConfig.habilitaDomicilios) {
+    if (perms.canManageCounterAndDelivery) {
       mods.push({
         key: 'DOMICILIOS',
         fKey: 'Shift+F2',
@@ -4007,7 +4068,7 @@ export default function PosAppShell({
         icon: Bike,
       });
     }
-    if (!isComanderoMode) {
+    if (perms.canManageCrmOrdersF9) {
       const crmPend = pedidosCrm.filter((p) => p.estado_operativo === 'PENDIENTE_CAJA').length;
       const crmTotal = pedidosCrm.filter((p) => p.estado_operativo !== 'COBRADO' && p.estado_operativo !== 'ANULADO').length;
       mods.push({
@@ -4016,13 +4077,21 @@ export default function PosAppShell({
         label: crmPend > 0 ? `Pedidos CRM (${crmPend} nuevo)` : `Pedidos CRM (${crmTotal})`,
         icon: Bell,
       });
+    }
+    if (perms.canManageSalesAndReturnsF5) {
       mods.push({ key: 'VENTAS_DIA', fKey: 'F5', label: 'Ventas / Dev.', icon: Receipt });
+    }
+    if (perms.canManageCreditsPortfolio) {
       mods.push({ key: 'CARTERA', label: 'Cartera', icon: UserCheck });
+    }
+    if (perms.canManageClientsModule) {
       mods.push({ key: 'CLIENTES', fKey: 'Shift+F9', label: 'Clientes', icon: Users });
+    }
+    if (perms.canPerformCashCutShiftF4) {
       mods.push({ key: 'CORTE', fKey: 'Shift+F4', label: 'Corte de Caja', icon: Lock });
     }
     return mods;
-  }, [isComanderoMode, posConfig.habilitaMesas, posConfig.habilitaDomicilios, mesas, ordenesDomicilio, pedidosCrm]);
+  }, [perms, posConfig.habilitaMesas, mesas, ordenesDomicilio, pedidosCrm]);
 
   const secondaryNavModules = useMemo(() => {
     const mods: Array<{ key: PosTab; fKey?: string; label: string; icon: typeof ScanBarcode }> = [];
@@ -4034,12 +4103,14 @@ export default function PosAppShell({
         icon: ChefHat,
       });
     }
-    if (!isComanderoMode) {
+    if (perms.canViewProductsModuleF3) {
       mods.push({ key: 'PRODUCTOS', fKey: 'F3', label: 'Productos', icon: Package });
+    }
+    if (perms.canViewInventoryModuleF4) {
       mods.push({ key: 'INVENTARIO', fKey: 'F4', label: 'Inventario', icon: Boxes });
     }
     return mods;
-  }, [isComanderoMode, posConfig.habilitaComandasCocina]);
+  }, [perms, posConfig.habilitaComandasCocina]);
 
   // Leer parámetros ?tab=CORTE&forceClose=1 cuando se intercepta el cierre del aplicativo
   useEffect(() => {
@@ -4094,12 +4165,13 @@ export default function PosAppShell({
       if (e.ctrlKey && e.shiftKey && e.altKey && e.code === 'KeyD') {
         e.preventDefault();
         e.stopPropagation();
+        if (!perms.canAccessSupportDiagnostics) return;
         setShowSyncInspector((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onShortcutSyncInspector, true);
     return () => window.removeEventListener('keydown', onShortcutSyncInspector, true);
-  }, []);
+  }, [perms.canAccessSupportDiagnostics]);
 
   // Acceso 100% hermético: nunca renderiza la interfaz del POS hasta validar turno abierto (en Cajas) o Mesero (en Comanderos)
   if (isComanderoMode && !isStandaloneDesktop && !bootSplashDone) {
@@ -4687,14 +4759,16 @@ export default function PosAppShell({
             >
               {themeMode === 'DARK' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
             </button>
-            <button
-              type="button"
-              onClick={() => setShowExitModal(true)}
-              title="Salir"
-              className="w-8 h-8 bg-white hover:bg-red-50 border border-zinc-300 text-zinc-800 hover:text-red-700 flex items-center justify-center cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
+            {perms.canUnbindOrExitTerminalFromHeader && (
+              <button
+                type="button"
+                onClick={() => setShowExitModal(true)}
+                title="Salir"
+                className="w-8 h-8 bg-white hover:bg-red-50 border border-zinc-300 text-zinc-800 hover:text-red-700 flex items-center justify-center cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -4895,42 +4969,30 @@ export default function PosAppShell({
             {themeMode === 'DARK' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
           </button>
 
-          {hasPendingUpdate && onInstallAndRestart && (
+          {!perms.isComandero && (
             <button
               type="button"
-              disabled={installingUpdate}
-              onClick={onInstallAndRestart}
-              title={`Actualizar aplicación a v${targetUpdateVersion || 'nueva'}`}
-              className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-mono text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer"
+              onClick={handleCloseUserSessionOnly}
+              title="Cerrar Sesión de Usuario sin cerrar la caja (Alt+L)"
+              className="px-2.5 py-1.5 rounded-lg bg-[#0E244D] hover:bg-[#16346B] text-white font-semibold flex items-center gap-1.5 cursor-pointer"
             >
-              {installingUpdate
-                ? updateProgress?.phase === 'INSTALLING'
-                  ? 'Instalando...'
-                  : 'Descargando...'
-                : `Actualizar${targetUpdateVersion ? ` v${targetUpdateVersion}` : ''}`}
+              <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-white/25 bg-white/10 text-white">
+                ALT+L
+              </span>
+              <Lock className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline text-xs">Cerrar Sesión</span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleCloseUserSessionOnly}
-            title="Cerrar Sesión de Usuario sin cerrar la caja (Alt+L)"
-            className="px-2.5 py-1.5 rounded-lg bg-[#0E244D] hover:bg-[#16346B] text-white font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-white/25 bg-white/10 text-white">
-              ALT+L
-            </span>
-            <Lock className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline text-xs">Cerrar Sesión</span>
-          </button>
-
-          <button
-            onClick={() => setShowExitModal(true)}
-            className="px-3 py-1.5 rounded-lg bg-white hover:bg-red-50 border border-zinc-300 hover:border-red-300 text-zinc-800 hover:text-red-700 font-semibold flex items-center gap-1 cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>Salir</span>
-          </button>
+          {perms.canUnbindOrExitTerminalFromHeader && (
+            <button
+              onClick={() => setShowExitModal(true)}
+              className="px-3 py-1.5 rounded-lg bg-white hover:bg-red-50 border border-zinc-300 hover:border-red-300 text-zinc-800 hover:text-red-700 font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Salir</span>
+            </button>
+          )}
         </div>
 
         {showMoreToolsMenu && (
@@ -5076,7 +5138,7 @@ export default function PosAppShell({
               type="button"
               onClick={async () => {
                 setShowMoreToolsMenu(false);
-                if (isComanderoMode) {
+                if (perms.requiresAdminPinForTerminalSettings) {
                   const cred = await requestSupervisorPin('Configuración de Terminal');
                   if (!cred) return;
                   const res = await verifyAdminSettingsAccess(cred, {
@@ -5245,7 +5307,11 @@ export default function PosAppShell({
                   disabled: !selectedItemId,
                 },
               ]
-                .filter((btn) => !isComanderoMode || !['F7', 'F8', 'CARTERA'].includes(btn.key))
+                .filter((btn) => {
+                  if (btn.key === 'F7' || btn.key === 'F8') return perms.canManageCashFlowF7F8;
+                  if (btn.key === 'CARTERA') return perms.canManageCreditsPortfolio;
+                  return true;
+                })
                 .map((btn) => {
                 const Icon = btn.icon;
                 return (
@@ -6217,13 +6283,15 @@ export default function PosAppShell({
                 </span>
                 {posConfig.habilitaComandasCocina && (
                   <>
-                    <button onClick={() => void requestEnviarComanda(false)} disabled={!ordenActiva || busyAction} className="px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-40 text-xs font-bold text-zinc-700 flex items-center gap-1.5 cursor-pointer">
-                      <ChefHat className="w-3.5 h-3.5 text-zinc-600" />
-                      <span className="eliana-kbd px-1 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono font-bold text-zinc-600">
-                        F6
-                      </span>
-                      <span>Comandar</span>
-                    </button>
+                    {!perms.isComandero && (
+                      <button onClick={() => void requestEnviarComanda(false)} disabled={!ordenActiva || busyAction} className="px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-40 text-xs font-bold text-zinc-700 flex items-center gap-1.5 cursor-pointer">
+                        <ChefHat className="w-3.5 h-3.5 text-zinc-600" />
+                        <span className="eliana-kbd px-1 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono font-bold text-zinc-600">
+                          F6
+                        </span>
+                        <span>Comandar</span>
+                      </button>
+                    )}
                     <button
                       onClick={() => void handleImprimirPrecuenta()}
                       disabled={!ordenActiva || itemsActivos.length === 0 || busyAction}
@@ -6349,7 +6417,7 @@ export default function PosAppShell({
                 onClick={handleNuevaVentaMostrador}
                 className="h-9 sm:h-8 px-4 bg-blue-600 hover:bg-blue-700 text-white font-mono text-[10.5px] font-bold uppercase tracking-[0.06em] flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
               >
-                <Plus className="w-4 h-4" /> Venta Mostrador / Para Llevar
+                <Plus className="w-4 h-4" /> {perms.isComandero ? 'Pedido Para Llevar' : 'Venta Mostrador / Para Llevar'}
               </button>
             </div>
           </div>
@@ -6519,17 +6587,19 @@ export default function PosAppShell({
                   ) : (
                     <div className="mt-2 flex items-center justify-between gap-2">
                       <span className="text-xs text-zinc-500 font-medium">Clic para abrir</span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setManualStateMesaTarget(m);
-                        }}
-                        className="px-2 py-0.5 border border-zinc-300 bg-white hover:bg-zinc-100 text-[10px] font-mono font-semibold text-zinc-700 cursor-pointer"
-                        title="Marcar ocupada (ya pagó), reservada o fuera de servicio"
-                      >
-                        Estado
-                      </button>
+                      {perms.canManageManualTableState && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setManualStateMesaTarget(m);
+                          }}
+                          className="px-2 py-0.5 border border-zinc-300 bg-white hover:bg-zinc-100 text-[10px] font-mono font-semibold text-zinc-700 cursor-pointer"
+                          title="Marcar ocupada (ya pagó), reservada o fuera de servicio"
+                        >
+                          Estado
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -6566,7 +6636,7 @@ export default function PosAppShell({
         </div>
       )}
 
-      {activeTab === 'DOMICILIOS' && posConfig.habilitaDomicilios && (
+      {activeTab === 'DOMICILIOS' && perms.canManageCounterAndDelivery && (
         <div className="flex-1 flex flex-col p-4 overflow-y-auto space-y-4 bg-zinc-100">
           <div className="flex items-center justify-between">
             <div>
@@ -6814,6 +6884,7 @@ export default function PosAppShell({
           productos={productos}
           movimientos={movimientosInventario}
           busyAction={busyAction}
+          canAdjustInventory={perms.canAdjustInventoryStock}
           onAjustarInventario={async (payload) => {
             setBusyAction(true);
             try {
@@ -6849,11 +6920,7 @@ export default function PosAppShell({
           onOpenDrawerForCount={async () => {
             await openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
           }}
-          canViewAllCajas={
-            posConfig.rolTerminal === 'PRINCIPAL' ||
-            user?.role === 'ADMIN' ||
-            user?.role === 'GESTOR'
-          }
+          canViewAllCajas={perms.canViewAllCashRegistersInCut}
           mesasAbiertasCount={mesas.filter((m) => m.estado !== 'LIBRE').length}
           sesionActiva={sesionActiva}
           resumenDia={resumenDia}
@@ -6937,7 +7004,7 @@ export default function PosAppShell({
       )}
 
       {/* ==================== MODAL F12: COBRAR O CONSUMO INTERNO ==================== */}
-      {showCobroModal && ordenActiva && (
+      {showCobroModal && ordenActiva && perms.canChargeAndInvoiceF12 && (
         <PosCheckoutModal
           ordenActiva={ordenActiva}
           itemsActivos={itemsActivos}
@@ -7118,7 +7185,7 @@ export default function PosAppShell({
       )}
 
       <PosManualDrawerModal
-        isOpen={showManualDrawerModal}
+        isOpen={showManualDrawerModal && perms.canOpenCashDrawerF10}
         busy={busyAction}
         cajaNombre={cajaNombre}
         cajeroNombre={cajeroNombre}
@@ -7324,7 +7391,7 @@ export default function PosAppShell({
       )}
 
       {/* Modal F7 / F8 sincronizado con Libro de Caja y Recibo de Caja único */}
-      {cashFlowModal && (
+      {cashFlowModal && perms.canManageCashFlowF7F8 && (
         <PosCashFlowModal
           mode={cashFlowModal}
           sesionId={sesionActiva?.id || null}

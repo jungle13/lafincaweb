@@ -18,6 +18,7 @@ interface PosInventoryModuleProps {
   productos: ProductoVenta[];
   movimientos: InventarioMovimiento[];
   busyAction: boolean;
+  canAdjustInventory?: boolean;
   onAjustarInventario: (payload: {
     producto_id: string;
     tipo: 'ENTRADA' | 'MERMA' | 'AJUSTE';
@@ -30,6 +31,7 @@ export default function PosInventoryModule({
   productos,
   movimientos,
   busyAction,
+  canAdjustInventory = true,
   onAjustarInventario,
 }: PosInventoryModuleProps) {
   const [subTab, setSubTab] = useState<'OPERAR' | 'BAJOS' | 'KARDEX'>('OPERAR');
@@ -83,7 +85,7 @@ export default function PosInventoryModule({
 
   const handleAplicar = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedProd) return;
+    if (!canAdjustInventory || !selectedProd) return;
     await onAjustarInventario({
       producto_id: selectedProd.id,
       tipo: modoOperacion,
@@ -244,6 +246,12 @@ export default function PosInventoryModule({
                 </div>
 
                 {/* 3 Cards Grandes de Acción */}
+                {!canAdjustInventory ? (
+                  <div className="p-4 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-xs font-semibold">
+                    Modo solo consulta: tu perfil no tiene permisos para registrar entradas, mermas ni ajustes manuales de inventario.
+                  </div>
+                ) : (
+                  <>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <button
                     type="button"
@@ -336,6 +344,8 @@ export default function PosInventoryModule({
                 >
                   Guardar Movimiento de Inventario
                 </button>
+                  </>
+                )}
               </form>
             ) : (
               <div className="h-full flex items-center justify-center text-sm text-zinc-400">

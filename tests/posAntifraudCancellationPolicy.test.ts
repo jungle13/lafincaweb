@@ -73,9 +73,8 @@ describe('WP-F3-06: Política Antifraude de Anulación de Comandados', () => {
     ).toBe(true);
   });
 
-  it('2. ESTRICTO_PIN y Caja Secundaria (default false) siguen exigiendo PIN supervisor', () => {
+  it('2. ESTRICTO_PIN sigue exigiendo PIN supervisor y CAJA_AUXILIAR (SECUNDARIA) comparte paridad con PRINCIPAL (WP-PAR-02)', () => {
     expect(DEFAULT_ELIANA_POS_CONFIG.politicaAnulacionComandados).toBe('CAJA_CON_AUDITORIA');
-    expect(DEFAULT_ELIANA_POS_CONFIG.permitirAnulacionAuditoriaEnSecundaria).toBe(false);
 
     // ESTRICTO_PIN en Caja Principal -> exige PIN
     expect(
@@ -95,7 +94,7 @@ describe('WP-F3-06: Política Antifraude de Anulación de Comandados', () => {
       )
     ).toBe(true);
 
-    // SECUNDARIA con sub-switch apagado (default) -> exige PIN
+    // SECUNDARIA en CAJA_CON_AUDITORIA tiene paridad con PRINCIPAL (sin discriminar por sub-switch legado)
     expect(
       requiresSupervisorPinOffline(
         'ANULAR_ORDEN_COMPLETA',
@@ -109,6 +108,23 @@ describe('WP-F3-06: Política Antifraude de Anulación de Comandados', () => {
           politicaAnulacionComandados: 'CAJA_CON_AUDITORIA',
           rolTerminal: 'SECUNDARIA',
           permitirAnulacionAuditoriaEnSecundaria: false,
+        }
+      )
+    ).toBe(false);
+
+    // SECUNDARIA en ESTRICTO_PIN -> sigue exigiendo PIN
+    expect(
+      requiresSupervisorPinOffline(
+        'ANULAR_ORDEN_COMPLETA',
+        {
+          orden_id: 'ord-cmd-1',
+          modo_autorizacion: 'CAJA_CON_AUDITORIA',
+          motivo_codigo: 'DEVUELTO_COCINA',
+        },
+        SAMPLE_ORDERS,
+        {
+          politicaAnulacionComandados: 'ESTRICTO_PIN',
+          rolTerminal: 'SECUNDARIA',
         }
       )
     ).toBe(true);
