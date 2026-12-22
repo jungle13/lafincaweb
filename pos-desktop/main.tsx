@@ -51,6 +51,7 @@ import {
   enqueueThermalPrintJob,
   getDesktopAppVersion,
   installAndRestartDesktopUpdate,
+  lanGetState,
   lanSyncSnapshot,
   minimizeDesktopApp,
   openExternalBrowser,
@@ -330,6 +331,10 @@ function DesktopAuthGate() {
           keepaliveFullSyncInFlightRef.current = true;
           void (async () => {
             try {
+              const fullFetchStartedAtMs = Date.now();
+              const preLanState = await lanGetState('127.0.0.1:4545', terminalBinding.cajaNombre);
+              const preLanVersion =
+                typeof preLanState?.lanVersion === 'number' ? preLanState.lanVersion : 0;
               const fullRes = await posFetch(
                 `/api/pos?fecha=${encodeURIComponent(fecha)}&caja=${encodeURIComponent(terminalBinding.cajaNombre)}&scope=full&device_id=${encodeURIComponent(terminalBinding.deviceId)}`,
                 { cache: 'no-store', timeoutMs: 8000 }
@@ -337,7 +342,17 @@ function DesktopAuthGate() {
               if (!fullRes.ok || !active) return;
               const fullData = await fullRes.json();
               if (fullData?.success && Array.isArray(fullData.productos)) {
-                await lanSyncSnapshot('127.0.0.1:4545', fullData);
+                const postLanState = await lanGetState('127.0.0.1:4545', terminalBinding.cajaNombre);
+                const postLanVersion =
+                  typeof postLanState?.lanVersion === 'number' ? postLanState.lanVersion : 0;
+                const lanChangedDuringFetch =
+                  preLanVersion > 0 && postLanVersion > 0 && postLanVersion !== preLanVersion;
+                if (!lanChangedDuringFetch) {
+                  await lanSyncSnapshot('127.0.0.1:4545', {
+                    ...fullData,
+                    snapshot_fetched_at_ms: fullFetchStartedAtMs,
+                  });
+                }
                 keepaliveCatalogVersionRef.current = incomingCatalogVer;
               }
             } catch {

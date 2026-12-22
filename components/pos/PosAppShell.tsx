@@ -112,6 +112,15 @@ import {
   type DeletedItemTombstone,
 } from '@/lib/posOptimisticEngine';
 import {
+  createPendingOrderIntentStore,
+  type PendingOrderIntentStore,
+  type ReconcileSnapshotInput,
+} from '@/lib/posOptimisticReconciler';
+import {
+  createPosOrderMutationQueue,
+  type PosOrderMutationQueue,
+} from '@/lib/posOrderMutationQueue';
+import {
   compactAndPrioritizeOutboxOps,
   prepareDeterministicOutboxChunk,
   remapOutboxOperationPayload,
@@ -469,6 +478,16 @@ export default function PosAppShell({
   const [offlineQueue, setOfflineQueue] = useState<OfflineOp[]>([]);
 
   // Blindaje de velocidad, idempotencia y circuit breaker
+  const intentStoreRef = useRef<PendingOrderIntentStore | null>(null);
+  if (!intentStoreRef.current) {
+    intentStoreRef.current = createPendingOrderIntentStore();
+  }
+  const mutationQueueRef = useRef<PosOrderMutationQueue | null>(null);
+  if (!mutationQueueRef.current) {
+    const q = createPosOrderMutationQueue();
+    q.registerAliasResolver((k) => intentStoreRef.current?.resolveCanonicalOrderId(k) ?? k);
+    mutationQueueRef.current = q;
+  }
   const inFlightActionKeysRef = useRef<Set<string>>(new Set());
   const inFlightOrderIdsRef = useRef<Set<string>>(new Set());
   const deletedItemTombstonesRef = useRef<Map<string, DeletedItemTombstone>>(new Map());
@@ -483,10 +502,12 @@ export default function PosAppShell({
   const offlineQueueRef = useRef<OfflineOp[]>([]);
   const pendingLanCountRef = useRef<number>(0);
   const latestOrdenesRef = useRef<PosOrden[]>([]);
+  const latestMesasRef = useRef<PosMesa[]>([]);
   isOnlineRef.current = isOnline;
   offlineQueueRef.current = offlineQueue;
   pendingLanCountRef.current = pendingLanCount;
   latestOrdenesRef.current = ordenes;
+  latestMesasRef.current = mesas;
   const lanVersionRef = useRef<number>(1);
   const lastCatalogVersionRef = useRef<string | null>(null);
   const catalogRefreshInFlightRef = useRef<boolean>(false);
@@ -502,6 +523,8 @@ export default function PosAppShell({
   const [ordenActivaId, setOrdenActivaId] = useState<string | null>(null);
   const [explicitForeignPreviewOrderId, setExplicitForeignPreviewOrderId] = useState<string | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const selectedItemIdRef = useRef<string | null>(null);
+  selectedItemIdRef.current = selectedItemId;
   const [captureInput, setCaptureInput] = useState('');
   const [catFiltro, setCatFiltro] = useState('TODAS');
   const [composerState, setComposerState] = useState<GroupComposerState>(() =>
@@ -833,7 +856,14 @@ export default function PosAppShell({
     (
       data: Record<string, unknown>,
       fetchStartedAtMs = Date.now(),
-      opts?: { persistSnapshot?: boolean; scope?: 'live' | 'full' | 'lan'; fetchSeq?: number }
+      opts?: {
+        persistSnapshot?: boolean;
+        scope?: 'live' | 'full' | 'lan';
+        fetchSeq?: number;
+        requestEpoch?: number;
+        source?: ReconcileSnapshotInput['source'];
+        incomingLanVersion?: number | null;
+      }
     ) => {
       const effectiveScope = opts?.scope ?? (Array.isArray(data.productos) ? 'full' : 'live');
       const incomingSeq = typeof opts?.fetchSeq === 'number' ? opts.fetchSeq : 0;
@@ -856,30 +886,71 @@ export default function PosAppShell({
         }, 120);
       }
 
-      if (typeof data.lanVersion === 'number' && data.lanVersion > 0) {
-        lanVersionRef.current = data.lanVersion;
+      const intentStore = intentStoreRef.current!;
+      const incomingVer =
+        opts?.incomingLanVersion !== undefined
+          ? opts.incomingLanVersion
+          : typeof data.lanVersion === 'number' && data.lanVersion > 0
+            ? data.lanVersion
+            : null;
+      const source: ReconcileSnapshotInput['source'] =
+        opts?.source ?? (effectiveScope === 'lan' ? 'LAN_GET' : 'CLOUD_POLL');
+
+      if (typeof incomingVer === 'number' && incomingVer > 0) {
+        if (source === 'MUTATION_RESPONSE') {
+          intentStore.observeLanVersion(incomingVer, true);
+        }
+        lanVersionRef.current = Math.max(lanVersionRef.current, incomingVer);
       }
       if (typeof data.serverCursor === 'string' && data.serverCursor) {
         serverCursorRef.current = data.serverCursor;
       }
-      if (Array.isArray(data.mesas)) {
-        setMesas(data.mesas as PosMesa[]);
-      }
-      if (Array.isArray(data.ordenes)) {
-        const serverOrds = data.ordenes as PosOrden[];
-        const reconciled = reconcileServerOrdersWithTombstonesAndInFlight({
-          localOrders: latestOrdenesRef.current,
-          serverOrders: serverOrds,
-          inFlightOrderIds: inFlightOrderIdsRef.current,
-          tombstones: deletedItemTombstonesRef.current,
-          fetchStartedAtMs,
-          lastLocalMutationAtMs: lastOrderMutationAtRef.current,
-        });
-        latestOrdenesRef.current = reconciled;
-        setOrdenes(reconciled);
-        if (opts?.persistSnapshot) {
-          const snap = buildSnapshotPayloadWithReconciledOrders(data, reconciled);
-          persistSnapshotPreservingCatalogs(snap);
+
+      if (Array.isArray(data.mesas) || Array.isArray(data.ordenes)) {
+        const recResult = intentStore.reconcileIncomingOrdersSnapshot(
+          {
+            incomingOrders: Array.isArray(data.ordenes)
+              ? (data.ordenes as PosOrden[])
+              : latestOrdenesRef.current,
+            incomingMesas: Array.isArray(data.mesas)
+              ? (data.mesas as PosMesa[])
+              : latestMesasRef.current,
+            currentOrders: latestOrdenesRef.current,
+            currentMesas: latestMesasRef.current,
+            requestStartedAtMs: fetchStartedAtMs,
+            requestEpoch: opts?.requestEpoch ?? intentStore.getCurrentEpoch(),
+            incomingLanVersion: incomingVer,
+            source,
+          },
+          {
+            activeOrderId: activeOrdenIdSyncRef.current,
+            selectedItemId: selectedItemIdRef.current,
+          }
+        );
+
+        if (!recResult.accepted) {
+          return;
+        }
+
+        if (Array.isArray(data.mesas)) {
+          latestMesasRef.current = recResult.mesas;
+          setMesas(recResult.mesas);
+        }
+        if (Array.isArray(data.ordenes)) {
+          latestOrdenesRef.current = recResult.orders;
+          setOrdenes(recResult.orders);
+          if (opts?.persistSnapshot) {
+            const snap = buildSnapshotPayloadWithReconciledOrders(data, recResult.orders);
+            persistSnapshotPreservingCatalogs(snap);
+          }
+        }
+        if (recResult.remappedActiveOrderId !== activeOrdenIdSyncRef.current) {
+          activeOrdenIdSyncRef.current = recResult.remappedActiveOrderId;
+          setOrdenActivaId(recResult.remappedActiveOrderId);
+        }
+        if (recResult.remappedSelectedItemId !== selectedItemIdRef.current) {
+          selectedItemIdRef.current = recResult.remappedSelectedItemId;
+          setSelectedItemId(recResult.remappedSelectedItemId);
         }
       }
     const incomingCatalogVer =
@@ -986,6 +1057,7 @@ export default function PosAppShell({
         opts?.fechaOverride || resumedOrphanDateRef.current || getColombiaDateStr();
       if (rt.isLanHostedWeb) {
         const fetchStartedAtMs = Date.now();
+        const fetchStartedEpoch = intentStoreRef.current?.getCurrentEpoch() ?? 0;
         const myFetchSeq = ++fetchSeqRef.current;
         try {
           const lanData = await lanGetState(
@@ -995,7 +1067,12 @@ export default function PosAppShell({
             effectiveFecha
           );
           if (lanData) {
-            applyPosPayload(lanData, fetchStartedAtMs, { scope: 'lan', fetchSeq: myFetchSeq });
+            applyPosPayload(lanData, fetchStartedAtMs, {
+              scope: 'lan',
+              fetchSeq: myFetchSeq,
+              requestEpoch: fetchStartedEpoch,
+              source: 'LAN_GET',
+            });
             setIsOnline(false);
             setLanConnected(true);
           }
@@ -1027,6 +1104,9 @@ export default function PosAppShell({
         const cur = posRuntimeRef.current;
         const myFetchSeq = ++fetchSeqRef.current;
         const fetchStartedAtMs = Date.now();
+        const fetchStartedEpoch = intentStoreRef.current?.getCurrentEpoch() ?? 0;
+        const lanVersionBeforeFetch =
+          intentStoreRef.current?.getHighestLanVersion() ?? lanVersionRef.current;
         const fechaHoy =
           opts?.fechaOverride || resumedOrphanDateRef.current || getColombiaDateStr();
         const shouldReadLocalLan =
@@ -1050,6 +1130,8 @@ export default function PosAppShell({
                 persistSnapshot: true,
                 scope: 'lan',
                 fetchSeq: myFetchSeq,
+                requestEpoch: fetchStartedEpoch,
+                source: 'LAN_GET',
               });
               setLanConnected(true);
               return;
@@ -1119,22 +1201,47 @@ export default function PosAppShell({
                     persistSnapshot: true,
                     scope: 'lan',
                     fetchSeq: myFetchSeq,
+                    requestEpoch: fetchStartedEpoch,
+                    source: 'LAN_GET',
                   });
                   setLanConnected(true);
                 }
               }
               return;
             }
-            applyPosPayload(data, fetchStartedAtMs, { scope, fetchSeq: myFetchSeq });
+            applyPosPayload(data, fetchStartedAtMs, {
+              scope,
+              fetchSeq: myFetchSeq,
+              requestEpoch: fetchStartedEpoch,
+              source: 'CLOUD_POLL',
+            });
             setIsOnline(true);
             setLanConnected(false);
             if (shouldReadLocalLan) {
-              const empresaSnap =
-                data.empresaConfig && typeof data.empresaConfig === 'object'
-                  ? data.empresaConfig
-                  : empresaConfigRef.current || loadCachedEmpresaConfig();
-              const snapshotWithEmpresa = { ...data, empresaConfig: empresaSnap };
-              void lanSyncSnapshot(cur.effectiveLanHost, snapshotWithEmpresa);
+              const epochChangedDuringFetch =
+                (intentStoreRef.current?.getCurrentEpoch() ?? 0) !== fetchStartedEpoch;
+              const lanVersionChangedDuringFetch =
+                (intentStoreRef.current?.getHighestLanVersion() ?? lanVersionRef.current) !==
+                lanVersionBeforeFetch;
+              const queueHasPendingOrInFlight =
+                Boolean(mutationQueueRef.current?.hasInFlightMutations()) ||
+                (mutationQueueRef.current?.getPendingCount() ?? 0) > 0;
+              if (
+                !epochChangedDuringFetch &&
+                !lanVersionChangedDuringFetch &&
+                !queueHasPendingOrInFlight
+              ) {
+                const empresaSnap =
+                  data.empresaConfig && typeof data.empresaConfig === 'object'
+                    ? data.empresaConfig
+                    : empresaConfigRef.current || loadCachedEmpresaConfig();
+                const snapshotWithEmpresa = {
+                  ...data,
+                  empresaConfig: empresaSnap,
+                  snapshot_fetched_at_ms: fetchStartedAtMs,
+                };
+                void lanSyncSnapshot(cur.effectiveLanHost, snapshotWithEmpresa);
+              }
             }
             if (cur.posConfig.rolTerminal === 'PRINCIPAL') {
               if (
@@ -1311,6 +1418,8 @@ export default function PosAppShell({
     const loop = async () => {
       await probeInitialLan();
       while (active && !ctrl.signal.aborted) {
+        const waitStartedAtMs = Date.now();
+        const waitStartedEpoch = intentStoreRef.current?.getCurrentEpoch() ?? 0;
         const res = await lanWaitChange(
           effectiveLanHost,
           lanVersionRef.current,
@@ -1322,7 +1431,12 @@ export default function PosAppShell({
         if (res && !res.unchanged) {
           setLanHostReachable(true);
           lanHostReachableRef.current = true;
-          applyPosPayload(res);
+          applyPosPayload(res, waitStartedAtMs, {
+            scope: 'lan',
+            source: 'LAN_WAIT',
+            requestEpoch: waitStartedEpoch,
+            incomingLanVersion: typeof res.lanVersion === 'number' ? res.lanVersion : null,
+          });
           setLanConnected(true);
         } else if (res && res.unchanged) {
           setLanHostReachable(true);
@@ -1489,18 +1603,42 @@ export default function PosAppShell({
             }
           }
           if (lanRes && lanRes.success === false) {
-            throw new Error(String(lanRes.error || 'Operación rechazada por Caja Principal LAN.'));
+            const lanErr = new Error(
+              String(lanRes.error || 'Operación rechazada por Caja Principal LAN.')
+            ) as Error & { status?: number };
+            lanErr.status =
+              typeof (lanRes as { status?: unknown }).status === 'number'
+                ? (lanRes as { status: number }).status
+                : 400;
+            throw lanErr;
           }
           if (lanRes?.success) {
             setIsOnline(false);
             setLanConnected(true);
             pendingLanCountRef.current += 1;
             setPendingLanCount((c) => c + 1);
-            if (shouldReconcileLanStateAfterMutation(inFlightPosMutationsRef.current)) {
+            if (typeof lanRes.lanVersion === 'number' && lanRes.lanVersion > 0) {
+              intentStoreRef.current?.observeLanVersion(lanRes.lanVersion, true);
+              lanVersionRef.current = Math.max(lanVersionRef.current, lanRes.lanVersion);
+            }
+            const orderKeyForCheck =
+              typeof payload.orden_id === 'string' ? payload.orden_id : undefined;
+            const queueBusy =
+              Boolean(mutationQueueRef.current?.hasInFlightMutations()) ||
+              (orderKeyForCheck
+                ? (mutationQueueRef.current?.getPendingCount(orderKeyForCheck) ?? 0) > 0
+                : false);
+            if (!queueBusy && shouldReconcileLanStateAfterMutation(inFlightPosMutationsRef.current)) {
               const lanFetchStartedAtMs = Date.now();
+              const lanFetchEpoch = intentStoreRef.current?.getCurrentEpoch() ?? 0;
               const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
               if (freshLan) {
-                applyPosPayload(freshLan, lanFetchStartedAtMs, { persistSnapshot: true });
+                applyPosPayload(freshLan, lanFetchStartedAtMs, {
+                  persistSnapshot: true,
+                  scope: 'lan',
+                  source: 'MUTATION_RESPONSE',
+                  requestEpoch: lanFetchEpoch,
+                });
               }
             }
             return { ...lanRes, success: true, lan: true };
@@ -1592,19 +1730,41 @@ export default function PosAppShell({
           await ensureSupervisorPinOffline();
           const lanPrimaryRes = await lanPostAction(effectiveLanHost, fullPayload);
           if (lanPrimaryRes && lanPrimaryRes.success === false) {
-            throw new Error(
+            const lanErr = new Error(
               String(lanPrimaryRes.error || 'Operación rechazada por Caja Principal LAN.')
-            );
+            ) as Error & { status?: number };
+            lanErr.status =
+              typeof (lanPrimaryRes as { status?: unknown }).status === 'number'
+                ? (lanPrimaryRes as { status: number }).status
+                : 400;
+            throw lanErr;
           }
           if (lanPrimaryRes?.success) {
+            if (typeof lanPrimaryRes.lanVersion === 'number' && lanPrimaryRes.lanVersion > 0) {
+              intentStoreRef.current?.observeLanVersion(lanPrimaryRes.lanVersion, true);
+              lanVersionRef.current = Math.max(lanVersionRef.current, lanPrimaryRes.lanVersion);
+            }
             setLanHostReachable(true);
             lanHostReachableRef.current = true;
             setLanConnected(true);
-            if (shouldReconcileLanStateAfterMutation(inFlightPosMutationsRef.current)) {
+            const orderKeyForCheck =
+              typeof payload.orden_id === 'string' ? payload.orden_id : undefined;
+            const queueBusy =
+              Boolean(mutationQueueRef.current?.hasInFlightMutations()) ||
+              (orderKeyForCheck
+                ? (mutationQueueRef.current?.getPendingCount(orderKeyForCheck) ?? 0) > 0
+                : false);
+            if (!queueBusy && shouldReconcileLanStateAfterMutation(inFlightPosMutationsRef.current)) {
               const lanFetchStartedAtMs = Date.now();
+              const lanFetchEpoch = intentStoreRef.current?.getCurrentEpoch() ?? 0;
               const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
               if (freshLan) {
-                applyPosPayload(freshLan, lanFetchStartedAtMs, { persistSnapshot: true });
+                applyPosPayload(freshLan, lanFetchStartedAtMs, {
+                  persistSnapshot: true,
+                  scope: 'lan',
+                  source: 'MUTATION_RESPONSE',
+                  requestEpoch: lanFetchEpoch,
+                });
               }
             }
             return { ...lanPrimaryRes, success: true, lan: true };
@@ -1631,7 +1791,16 @@ export default function PosAppShell({
             reqRes = await sendReq({ ...fullPayload, supervisor_pin: pin });
           }
           if (!reqRes.data.success) {
-            throw new Error(String(reqRes.data.error || 'Error en operación POS'));
+            const bizErr = new Error(
+              String(reqRes.data.error || 'Error en operación POS')
+            ) as Error & { status?: number; body?: unknown };
+            bizErr.status = reqRes.status >= 400 ? reqRes.status : 400;
+            bizErr.body = reqRes.data;
+            throw bizErr;
+          }
+          if (typeof reqRes.data.lanVersion === 'number' && reqRes.data.lanVersion > 0) {
+            intentStoreRef.current?.observeLanVersion(reqRes.data.lanVersion, true);
+            lanVersionRef.current = Math.max(lanVersionRef.current, reqRes.data.lanVersion);
           }
           return reqRes.data;
         } catch (err: unknown) {
@@ -1680,6 +1849,55 @@ export default function PosAppShell({
       applyPosPayload,
       operarios,
     ]
+  );
+
+  const runQueuedOrderMutation = useCallback(
+    <TResult = Record<string, unknown>>(params: {
+      orderKey: string;
+      actionName: string;
+      tableLocks?: number[];
+      coalesceKey?: string;
+      execute: (resolvedOrderId: string) => Promise<TResult>;
+      onDefinitive4xxRollback?: (err: Error & { status?: number }) => void;
+    }): Promise<TResult> => {
+      const intentStore = intentStoreRef.current!;
+      const mutationQueue = mutationQueueRef.current!;
+      const mutHandle = intentStore.beginOrderMutation(params.orderKey);
+      inFlightPosMutationsRef.current += 1;
+      inFlightOrderIdsRef.current.add(params.orderKey);
+      lastOrderMutationAtRef.current = Date.now();
+      return mutationQueue.enqueue<TResult>({
+        orderKey: params.orderKey,
+        actionName: params.actionName,
+        tableLocks: params.tableLocks,
+        coalesceKey: params.coalesceKey,
+        onDefinitive4xxRollback: params.onDefinitive4xxRollback,
+        execute: async ({ resolvedOrderId }) => {
+          let failed4xx = false;
+          try {
+            return await params.execute(resolvedOrderId);
+          } catch (err) {
+            const candidate = err as { status?: unknown; isOffline?: unknown; isNetworkError?: unknown };
+            const status = typeof candidate?.status === 'number' ? candidate.status : NaN;
+            failed4xx =
+              !candidate?.isOffline &&
+              !candidate?.isNetworkError &&
+              Number.isFinite(status) &&
+              status >= 400 &&
+              status < 500;
+            throw err;
+          } finally {
+            intentStore.endOrderMutation(params.orderKey, mutHandle.token, {
+              settleMs: 6000,
+              failed4xx,
+            });
+            inFlightOrderIdsRef.current.delete(params.orderKey);
+            inFlightPosMutationsRef.current = Math.max(0, inFlightPosMutationsRef.current - 1);
+          }
+        },
+      });
+    },
+    []
   );
 
   const syncBidirectionalWithCloud = useCallback(
@@ -2003,9 +2221,53 @@ export default function PosAppShell({
                     await lanMergeIdMap(cur.effectiveLanHost, batchNewMappings);
                   }
                   if (Object.keys(batchNewMappings).length > 0) {
-                    setOrdenActivaId((prev) =>
-                      prev && batchNewMappings[prev] ? batchNewMappings[prev] : prev
-                    );
+                    const intentStore = intentStoreRef.current;
+                    if (intentStore) {
+                      const knownItemIds = new Set<string>();
+                      for (const ord of latestOrdenesRef.current) {
+                        for (const it of ord.items || []) {
+                          knownItemIds.add(it.id);
+                        }
+                      }
+                      for (const [fromId, toId] of Object.entries(batchNewMappings)) {
+                        const kind: 'ORDER' | 'ITEM' =
+                          knownItemIds.has(fromId) || fromId.startsWith('off-item-')
+                            ? 'ITEM'
+                            : 'ORDER';
+                        intentStore.registerIdAlias(fromId, toId, kind);
+                      }
+                      const outboxRec = intentStore.reconcileIncomingOrdersSnapshot(
+                        {
+                          incomingOrders: latestOrdenesRef.current,
+                          incomingMesas: latestMesasRef.current,
+                          currentOrders: latestOrdenesRef.current,
+                          currentMesas: latestMesasRef.current,
+                          requestStartedAtMs: Date.now(),
+                          requestEpoch: intentStore.getCurrentEpoch(),
+                          source: 'OUTBOX_SYNC',
+                        },
+                        {
+                          activeOrderId: activeOrdenIdSyncRef.current,
+                          selectedItemId: selectedItemIdRef.current,
+                        }
+                      );
+                      latestOrdenesRef.current = outboxRec.orders;
+                      latestMesasRef.current = outboxRec.mesas;
+                      setOrdenes(outboxRec.orders);
+                      setMesas(outboxRec.mesas);
+                      if (outboxRec.remappedActiveOrderId !== activeOrdenIdSyncRef.current) {
+                        activeOrdenIdSyncRef.current = outboxRec.remappedActiveOrderId;
+                        setOrdenActivaId(outboxRec.remappedActiveOrderId);
+                      }
+                      if (outboxRec.remappedSelectedItemId !== selectedItemIdRef.current) {
+                        selectedItemIdRef.current = outboxRec.remappedSelectedItemId;
+                        setSelectedItemId(outboxRec.remappedSelectedItemId);
+                      }
+                    } else {
+                      setOrdenActivaId((prev) =>
+                        prev && batchNewMappings[prev] ? batchNewMappings[prev] : prev
+                      );
+                    }
                   }
                   if (shouldReadLocalLan && batchAcked.length > 0) {
                     await lanAckPendingOps(cur.effectiveLanHost, batchAcked);
@@ -2741,6 +3003,8 @@ export default function PosAppShell({
     safePrintTicket,
     inFlightPosMutationsRef,
     inFlightOrderIdsRef,
+    intentStoreRef,
+    mutationQueueRef,
     deletedItemTombstonesRef,
     lastOrderMutationAtRef,
     activeOrdenIdSyncRef,
@@ -3053,6 +3317,7 @@ export default function PosAppShell({
     opcionesSopaMenu: posConfig.opcionesSopaMenu,
     itemsActivos,
     ordenActivaId: ordenActiva?.id,
+    areEquivalentOrderIds: (a, b) => intentStoreRef.current?.areEquivalentOrderIds(a, b) ?? a === b,
     activeWaiterKey: activeOperatorKey,
     onAppendMenuProduct: handleAppendMenuDiaProduct,
     onAddSurchargeToMenuProteina: handleApplyMenuDiaSurcharge,
@@ -6768,15 +7033,24 @@ export default function PosAppShell({
             busy={busyAction}
             onRefresh={() => void fetchPosState('live')}
             onMoveEstado={async (ordenId, nextEstado) => {
+              intentStoreRef.current?.recordOrderPatch(ordenId, { estado_cocina: nextEstado });
               setOrdenes((prev) =>
                 prev.map((o) => (o.id === ordenId ? { ...o, estado_cocina: nextEstado } : o))
               );
               try {
-                await executePosAction('ACTUALIZAR_ESTADO_COCINA', {
-                  orden_id: ordenId,
-                  estado_cocina: nextEstado,
+                await runQueuedOrderMutation({
+                  orderKey: ordenId,
+                  actionName: 'ACTUALIZAR_ESTADO_COCINA',
+                  execute: (resolvedOrderId) =>
+                    executePosAction('ACTUALIZAR_ESTADO_COCINA', {
+                      orden_id: resolvedOrderId,
+                      estado_cocina: nextEstado,
+                    }),
+                  onDefinitive4xxRollback: () => {
+                    intentStoreRef.current?.rollbackIntentOn4xx({ orderId: ordenId });
+                    void fetchPosState('live');
+                  },
                 });
-                void fetchPosState('live');
               } catch (err: unknown) {
                 notify('err', err instanceof Error ? err.message : 'Error actualizando cocina');
               }
@@ -6903,10 +7177,56 @@ export default function PosAppShell({
                       <button onClick={() => { setOrdenActivaId(dom.id); setActiveTab('VENTAS'); }} className="px-2.5 py-1 rounded bg-zinc-900 text-white text-xs font-semibold cursor-pointer">Abrir (F1)</button>
                     )}
                     {dom.estado_domicilio === 'EN_PREPARACION' && (
-                      <button onClick={async () => { await executePosAction('ACTUALIZAR_ESTADO_DOMICILIO', { orden_id: dom.id, estado_domicilio: 'EN_RUTA' }); fetchPosState(); }} className="px-2.5 py-1 rounded bg-white border border-zinc-300 text-zinc-800 text-xs font-semibold cursor-pointer">En Ruta</button>
+                      <button
+                        onClick={async () => {
+                          intentStoreRef.current?.recordOrderPatch(dom.id, { estado_domicilio: 'EN_RUTA' });
+                          setOrdenes((prev) =>
+                            prev.map((o) => (o.id === dom.id ? { ...o, estado_domicilio: 'EN_RUTA' } : o))
+                          );
+                          await runQueuedOrderMutation({
+                            orderKey: dom.id,
+                            actionName: 'ACTUALIZAR_ESTADO_DOMICILIO',
+                            execute: (resolvedOrderId) =>
+                              executePosAction('ACTUALIZAR_ESTADO_DOMICILIO', {
+                                orden_id: resolvedOrderId,
+                                estado_domicilio: 'EN_RUTA',
+                              }),
+                            onDefinitive4xxRollback: () => {
+                              intentStoreRef.current?.rollbackIntentOn4xx({ orderId: dom.id });
+                              void fetchPosState('live');
+                            },
+                          });
+                        }}
+                        className="px-2.5 py-1 rounded bg-white border border-zinc-300 text-zinc-800 text-xs font-semibold cursor-pointer"
+                      >
+                        En Ruta
+                      </button>
                     )}
                     {dom.estado_domicilio === 'EN_RUTA' && (
-                      <button onClick={async () => { await executePosAction('ACTUALIZAR_ESTADO_DOMICILIO', { orden_id: dom.id, estado_domicilio: 'ENTREGADO' }); fetchPosState(); }} className="px-2.5 py-1 rounded bg-blue-600 text-white text-xs font-semibold cursor-pointer">Entregado</button>
+                      <button
+                        onClick={async () => {
+                          intentStoreRef.current?.recordOrderPatch(dom.id, { estado_domicilio: 'ENTREGADO' });
+                          setOrdenes((prev) =>
+                            prev.map((o) => (o.id === dom.id ? { ...o, estado_domicilio: 'ENTREGADO' } : o))
+                          );
+                          await runQueuedOrderMutation({
+                            orderKey: dom.id,
+                            actionName: 'ACTUALIZAR_ESTADO_DOMICILIO',
+                            execute: (resolvedOrderId) =>
+                              executePosAction('ACTUALIZAR_ESTADO_DOMICILIO', {
+                                orden_id: resolvedOrderId,
+                                estado_domicilio: 'ENTREGADO',
+                              }),
+                            onDefinitive4xxRollback: () => {
+                              intentStoreRef.current?.rollbackIntentOn4xx({ orderId: dom.id });
+                              void fetchPosState('live');
+                            },
+                          });
+                        }}
+                        className="px-2.5 py-1 rounded bg-blue-600 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Entregado
+                      </button>
                     )}
                   </div>
                 </div>
@@ -6926,11 +7246,18 @@ export default function PosAppShell({
           onTomarPedidoEnCaja={async (ped) => {
             setBusyAction(true);
             try {
-              const res = await executePosAction('TOMAR_PEDIDO_CRM_EN_CAJA', {
-                pedido_id: ped.id,
+              const res = await runQueuedOrderMutation({
+                orderKey: `crm:${ped.id}`,
+                actionName: 'TOMAR_PEDIDO_CRM_EN_CAJA',
+                execute: () =>
+                  executePosAction('TOMAR_PEDIDO_CRM_EN_CAJA', {
+                    pedido_id: ped.id,
+                  }),
               });
               if (res?.orden?.id) {
                 const newOrd = { ...(res.orden as PosOrden), items: (res.items as PosOrdenItem[]) || [] };
+                intentStoreRef.current?.recordPendingCreatedOrder(newOrd);
+                intentStoreRef.current?.registerIdAlias(`crm:${ped.id}`, newOrd.id, 'ORDER');
                 setOrdenes((prev) => {
                   const exists = prev.some((o) => o.id === newOrd.id);
                   return exists ? prev.map((o) => (o.id === newOrd.id ? newOrd : o)) : [newOrd, ...prev];
@@ -6946,7 +7273,6 @@ export default function PosAppShell({
                 setOrdenActivaId(newOrd.id);
                 setActiveTab('VENTAS');
                 notify('ok', `Pedido ${ped.codigo_pedido} abierto en caja.`);
-                void fetchPosState('live');
               }
             } catch (e: unknown) {
               notify('err', e instanceof Error ? e.message : 'No se pudo abrir el pedido CRM');
@@ -7400,12 +7726,30 @@ export default function PosAppShell({
         onClose={() => setShowUncommandedComandaModal(false)}
         onConfirmAndSend={async (notaCocina) => {
           if (!ordenActiva) return;
+          const targetOrdenId = ordenActiva.id;
           const pendingItems = pendingKitchenItems;
           setBusyAction(true);
           try {
-            const res = await executePosAction('ENVIAR_COMANDA', {
-              orden_id: ordenActiva.id,
-              nota_comanda_general: notaCocina,
+            intentStoreRef.current?.recordOrderPatch(targetOrdenId, {
+              estado_cocina: pendingItems.length > 0 ? 'NUEVO' : ordenActiva.estado_cocina,
+            });
+            for (const pItem of pendingItems) {
+              intentStoreRef.current?.recordItemPatch(targetOrdenId, pItem.id, {
+                estado_comanda: 'COMANDADO',
+                estado_kds: 'NUEVO',
+              });
+            }
+            const res = await runQueuedOrderMutation({
+              orderKey: targetOrdenId,
+              actionName: 'ENVIAR_COMANDA',
+              execute: (resolvedOrderId) =>
+                executePosAction('ENVIAR_COMANDA', {
+                  orden_id: resolvedOrderId,
+                  nota_comanda_general: notaCocina,
+                }),
+              onDefinitive4xxRollback: () => {
+                intentStoreRef.current?.rollbackIntentOn4xx({ orderId: targetOrdenId });
+              },
             });
             const comandadosRaw =
               Array.isArray(res.comandados) && res.comandados.length > 0
@@ -7416,7 +7760,7 @@ export default function PosAppShell({
             const comandadosIds = new Set(comandadosFiltrados.map((c) => c.id));
             setOrdenes((prev) =>
               prev.map((o) =>
-                o.id === ordenActiva.id
+                o.id === targetOrdenId
                   ? {
                       ...o,
                       estado_cocina: comandadosFiltrados.length > 0 ? 'NUEVO' : o.estado_cocina,
@@ -7896,6 +8240,14 @@ export default function PosAppShell({
                       const targetOrdenId = ordenActiva.id;
                       const targetMesaNum = ordenActiva.mesa_numero;
                       setShowAsignarMeseroModal(false);
+                      intentStoreRef.current?.recordOrderPatch(targetOrdenId, {
+                        mesero_nombre: op.nombre_cajero,
+                      });
+                      if (targetMesaNum) {
+                        intentStoreRef.current?.recordMesaPatch(targetMesaNum, {
+                          mesero_actual: op.nombre_cajero,
+                        });
+                      }
                       setOrdenes((prev) =>
                         prev.map((o) =>
                           o.id === targetOrdenId ? { ...o, mesero_nombre: op.nombre_cajero } : o
@@ -7910,12 +8262,23 @@ export default function PosAppShell({
                       }
                       focusCapture();
                       notify('ok', `Mesero asignado: ${op.nombre_cajero}`);
-                      void executePosAction('ASIGNAR_MESERO_ORDEN', {
-                        orden_id: targetOrdenId,
-                        mesero_nombre: op.nombre_cajero,
+                      void runQueuedOrderMutation({
+                        orderKey: targetOrdenId,
+                        actionName: 'ASIGNAR_MESERO_ORDEN',
+                        execute: (resolvedOrderId) =>
+                          executePosAction('ASIGNAR_MESERO_ORDEN', {
+                            orden_id: resolvedOrderId,
+                            mesero_nombre: op.nombre_cajero,
+                          }),
+                        onDefinitive4xxRollback: () => {
+                          intentStoreRef.current?.rollbackIntentOn4xx({
+                            orderId: targetOrdenId,
+                            mesaNumero: targetMesaNum ?? undefined,
+                          });
+                          void fetchPosState('live');
+                        },
                       }).catch((e: unknown) => {
                         notify('err', e instanceof Error ? e.message : 'Error asignando personal');
-                        void fetchPosState('live');
                       });
                     }}
                     className={`p-3.5 rounded-xl border text-left cursor-pointer transition ${
@@ -7948,16 +8311,26 @@ export default function PosAppShell({
               const cleanObs = sanitizeOrderGeneralNote(notaOrdenText);
               setShowNotaOrdenModal(false);
               lastOrderMutationAtRef.current = Date.now();
+              intentStoreRef.current?.recordOrderPatch(targetOrderId, { observaciones: cleanObs });
               setOrdenes((prev) => updateOptimisticOrderNote(prev, targetOrderId, cleanObs));
               focusCapture();
               notify('ok', cleanObs ? 'Nota del ticket guardada.' : 'Nota del ticket eliminada.');
               try {
-                await executePosAction('ACTUALIZAR_NOTA_ORDEN', {
-                  orden_id: optimisticOrderIdMapRef.current[targetOrderId] || targetOrderId,
-                  observaciones: cleanObs,
+                await runQueuedOrderMutation({
+                  orderKey: targetOrderId,
+                  actionName: 'ACTUALIZAR_NOTA_ORDEN',
+                  coalesceKey: `NOTE_ORD:${intentStoreRef.current?.resolveCanonicalOrderId(targetOrderId) || targetOrderId}`,
+                  execute: (resolvedOrderId) =>
+                    executePosAction('ACTUALIZAR_NOTA_ORDEN', {
+                      orden_id: resolvedOrderId,
+                      observaciones: cleanObs,
+                    }),
+                  onDefinitive4xxRollback: () => {
+                    intentStoreRef.current?.rollbackIntentOn4xx({ orderId: targetOrderId });
+                    setOrdenes((prev) => updateOptimisticOrderNote(prev, targetOrderId, prevObs));
+                  },
                 });
               } catch (err: unknown) {
-                setOrdenes((prev) => updateOptimisticOrderNote(prev, targetOrderId, prevObs));
                 notify('err', err instanceof Error ? err.message : 'Error guardando nota del ticket');
               }
             }}
@@ -8059,6 +8432,9 @@ export default function PosAppShell({
               setNotaItemTarget(null);
               if (targetOrderId) {
                 lastOrderMutationAtRef.current = Date.now();
+                intentStoreRef.current?.recordItemPatch(targetOrderId, targetItem.id, {
+                  notas_comanda: nextNotasComanda,
+                });
                 setOrdenes((prev) =>
                   updateOptimisticItemQtyOrPrice(
                     prev,
@@ -8074,26 +8450,35 @@ export default function PosAppShell({
               notify('ok', 'Solicitud para cocina guardada.');
               setBusyAction(true);
               try {
-                await executePosAction('ACTUALIZAR_NOTA_ITEM', {
-                  orden_id: targetOrderId
-                    ? optimisticOrderIdMapRef.current[targetOrderId] || targetOrderId
-                    : undefined,
-                  item_id: targetItem.id,
-                  notas_comanda: nextNotasComanda,
+                await runQueuedOrderMutation({
+                  orderKey: targetOrderId || '__nota_item__',
+                  actionName: 'ACTUALIZAR_NOTA_ITEM',
+                  coalesceKey: `NOTE_ITEM:${intentStoreRef.current?.resolveCanonicalItemId(targetItem.id) || targetItem.id}`,
+                  execute: (resolvedOrderId) =>
+                    executePosAction('ACTUALIZAR_NOTA_ITEM', {
+                      orden_id: targetOrderId ? resolvedOrderId : undefined,
+                      item_id:
+                        intentStoreRef.current?.resolveCanonicalItemId(targetItem.id) ||
+                        targetItem.id,
+                      notas_comanda: nextNotasComanda,
+                    }),
+                  onDefinitive4xxRollback: () => {
+                    intentStoreRef.current?.rollbackIntentOn4xx({ itemId: targetItem.id });
+                    if (targetOrderId) {
+                      setOrdenes((prev) =>
+                        updateOptimisticItemQtyOrPrice(
+                          prev,
+                          targetOrderId,
+                          targetItem.id,
+                          targetItem.cantidad,
+                          targetItem.precio_unitario,
+                          prevNotes
+                        )
+                      );
+                    }
+                  },
                 });
               } catch (err: unknown) {
-                if (targetOrderId) {
-                  setOrdenes((prev) =>
-                    updateOptimisticItemQtyOrPrice(
-                      prev,
-                      targetOrderId,
-                      targetItem.id,
-                      targetItem.cantidad,
-                      targetItem.precio_unitario,
-                      prevNotes
-                    )
-                  );
-                }
                 notify('err', err instanceof Error ? err.message : 'Error guardando solicitud');
               } finally {
                 setBusyAction(false);
@@ -8676,17 +9061,28 @@ export default function PosAppShell({
                   disabled={busyAction}
                   onClick={() => {
                     const targetOrd = domiciliarioTargetOrden;
+                    intentStoreRef.current?.recordOrderPatch(targetOrd.id, {
+                      domiciliario_nombre: null,
+                    });
                     setOrdenes((prev) =>
                       prev.map((o) => (o.id === targetOrd.id ? { ...o, domiciliario_nombre: null } : o))
                     );
                     setDomiciliarioTargetOrden(null);
                     notify('ok', 'Domiciliario retirado (Sin asignar).');
-                    void executePosAction('ASIGNAR_DOMICILIARIO_ORDEN', {
-                      orden_id: optimisticOrderIdMapRef.current[targetOrd.id] || targetOrd.id,
-                      domiciliario_nombre: '',
+                    void runQueuedOrderMutation({
+                      orderKey: targetOrd.id,
+                      actionName: 'ASIGNAR_DOMICILIARIO_ORDEN',
+                      execute: (resolvedOrderId) =>
+                        executePosAction('ASIGNAR_DOMICILIARIO_ORDEN', {
+                          orden_id: resolvedOrderId,
+                          domiciliario_nombre: '',
+                        }),
+                      onDefinitive4xxRollback: () => {
+                        intentStoreRef.current?.rollbackIntentOn4xx({ orderId: targetOrd.id });
+                        void fetchPosState('live');
+                      },
                     }).catch((e: unknown) => {
                       notify('err', e instanceof Error ? e.message : 'Error actualizando domiciliario');
-                      void fetchPosState('live');
                     });
                   }}
                   className="px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-900 cursor-pointer"
@@ -8709,17 +9105,28 @@ export default function PosAppShell({
                 onClick={() => {
                   const targetOrd = domiciliarioTargetOrden;
                   const repName = domiciliarioDraftName.trim();
+                  intentStoreRef.current?.recordOrderPatch(targetOrd.id, {
+                    domiciliario_nombre: repName || null,
+                  });
                   setOrdenes((prev) =>
                     prev.map((o) => (o.id === targetOrd.id ? { ...o, domiciliario_nombre: repName || null } : o))
                   );
                   setDomiciliarioTargetOrden(null);
                   notify('ok', repName ? `Domiciliario asignado: ${repName}` : 'Domiciliario dejado sin asignar');
-                  void executePosAction('ASIGNAR_DOMICILIARIO_ORDEN', {
-                    orden_id: optimisticOrderIdMapRef.current[targetOrd.id] || targetOrd.id,
-                    domiciliario_nombre: repName,
+                  void runQueuedOrderMutation({
+                    orderKey: targetOrd.id,
+                    actionName: 'ASIGNAR_DOMICILIARIO_ORDEN',
+                    execute: (resolvedOrderId) =>
+                      executePosAction('ASIGNAR_DOMICILIARIO_ORDEN', {
+                        orden_id: resolvedOrderId,
+                        domiciliario_nombre: repName,
+                      }),
+                    onDefinitive4xxRollback: () => {
+                      intentStoreRef.current?.rollbackIntentOn4xx({ orderId: targetOrd.id });
+                      void fetchPosState('live');
+                    },
                   }).catch((e: unknown) => {
                     notify('err', e instanceof Error ? e.message : 'Error asignando domiciliario');
-                    void fetchPosState('live');
                   });
                 }}
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
@@ -8760,6 +9167,12 @@ export default function PosAppShell({
           }}
           onSubmitState={async ({ mesa, estadoManual, motivo }) => {
             setManualStateMesaTarget(null);
+            intentStoreRef.current?.recordMesaPatch(mesa.numero, {
+              estado_manual: estadoManual,
+              motivo_estado: motivo ?? null,
+              estado_manual_por: cajeroNombre,
+              estado: estadoManual ? 'OCUPADA' : mesa.orden_activa_id ? 'OCUPADA' : 'LIBRE',
+            });
             setMesas((prev) =>
               applyOptimisticManualTableState({
                 mesas: prev,
@@ -8778,17 +9191,26 @@ export default function PosAppShell({
                 : `${mesa.nombre} liberada.`
             );
             try {
-              await executePosAction('CAMBIAR_ESTADO_MANUAL_MESA', {
-                mesa_id: mesa.id,
-                mesa_numero: mesa.numero,
-                estado_manual: estadoManual,
-                motivo,
-                mesero_nombre: cajeroNombre,
+              await runQueuedOrderMutation({
+                orderKey: mesa.orden_activa_id || `mesa:${mesa.numero}`,
+                actionName: 'CAMBIAR_ESTADO_MANUAL_MESA',
+                tableLocks: [mesa.numero],
+                execute: () =>
+                  executePosAction('CAMBIAR_ESTADO_MANUAL_MESA', {
+                    mesa_id: mesa.id,
+                    mesa_numero: mesa.numero,
+                    estado_manual: estadoManual,
+                    motivo,
+                    mesero_nombre: cajeroNombre,
+                  }),
+                onDefinitive4xxRollback: () => {
+                  intentStoreRef.current?.rollbackIntentOn4xx({ mesaNumero: mesa.numero });
+                  void fetchPosState('live');
+                },
               });
               scheduleDebouncedLiveSync();
             } catch (e: unknown) {
               notify('err', e instanceof Error ? e.message : 'Error actualizando estado de mesa');
-              await fetchPosState('live');
             }
           }}
         />

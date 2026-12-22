@@ -46,6 +46,7 @@ export interface UseMenuDelDiaFlowParams {
   opcionesSopaMenu?: OpcionSopaMenu[];
   itemsActivos: PosOrdenItem[];
   ordenActivaId?: string;
+  areEquivalentOrderIds?: (a: string | null | undefined, b: string | null | undefined) => boolean;
   activeWaiterKey?: string | null;
   onAppendMenuProduct: (prod: ProductoVenta, meta: AppendMenuDiaProductMeta) => string | void;
   onAddSurchargeToMenuProteina?: (payload: ApplyMenuDiaSurchargePayload) => void;
@@ -175,6 +176,7 @@ export function useMenuDelDiaFlow({
   opcionesSopaMenu,
   itemsActivos,
   ordenActivaId,
+  areEquivalentOrderIds,
   activeWaiterKey,
   onAppendMenuProduct,
   onAddSurchargeToMenuProteina,
@@ -198,6 +200,7 @@ export function useMenuDelDiaFlow({
     const next = ordenActivaId;
     prevOrdenIdRef.current = next;
     if (prev === next) return;
+    if (prev && next && areEquivalentOrderIds?.(prev, next)) return;
     if ((prev && next && prev !== next) || (prev && !next)) {
       activeMenuGroupIdRef.current = null;
       activeProteinaItemIdRef.current = null;
