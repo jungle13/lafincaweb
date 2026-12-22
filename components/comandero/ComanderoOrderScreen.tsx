@@ -155,6 +155,8 @@ export default function ComanderoOrderScreen({
   onSwitchWaiter,
 }: ComanderoOrderScreenProps) {
   const t = getComanderoTheme(themeMode);
+  const onChangeQtyRef = useRef(onChangeQty);
+  onChangeQtyRef.current = onChangeQty;
 
   const [search, setSearch] = useState('');
   const [composerState, setComposerState] = useState<GroupComposerState>(() =>
@@ -1105,10 +1107,11 @@ export default function ComanderoOrderScreen({
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
+                        aria-label={`Disminuir cantidad de ${pendingItem.nombre_producto}`}
                         disabled={isForeignOrder}
                         onClick={() => {
                           if (isForeignOrder) return;
-                          onChangeQty(pendingItem, -1);
+                          onChangeQtyRef.current(pendingItem, -1);
                         }}
                         className={`w-7 h-7 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer disabled:opacity-40`}
                       >
@@ -1119,10 +1122,11 @@ export default function ComanderoOrderScreen({
                       </span>
                       <button
                         type="button"
+                        aria-label={`Aumentar cantidad de ${pendingItem.nombre_producto}`}
                         disabled={isForeignOrder}
                         onClick={() => {
                           if (isForeignOrder) return;
-                          onChangeQty(pendingItem, 1);
+                          onChangeQtyRef.current(pendingItem, 1);
                         }}
                         className={`w-7 h-7 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer disabled:opacity-40`}
                       >
@@ -1317,7 +1321,8 @@ export default function ComanderoOrderScreen({
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => onChangeQty(it, -1)}
+                              aria-label={`Disminuir cantidad de ${it.nombre_producto}`}
+                              onClick={() => onChangeQtyRef.current(it, -1)}
                               className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
                             >
                               <Minus className="w-4 h-4" />
@@ -1327,7 +1332,8 @@ export default function ComanderoOrderScreen({
                             </span>
                             <button
                               type="button"
-                              onClick={() => onChangeQty(it, 1)}
+                              aria-label={`Aumentar cantidad de ${it.nombre_producto}`}
+                              onClick={() => onChangeQtyRef.current(it, 1)}
                               className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
                             >
                               <Plus className="w-4 h-4" />

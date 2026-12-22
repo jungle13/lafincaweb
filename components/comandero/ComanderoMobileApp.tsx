@@ -54,16 +54,21 @@ import {
   generatePosUuid,
   markOptimisticOrderCommanded,
   markOptimisticOrderPrecuenta,
-  reconcileServerOrdersWithTombstonesAndInFlight,
-  registerDeletedItemTombstone,
   removeOptimisticPendingItem,
-  rollbackDeletedItemTombstone,
   updateOptimisticGroupItemInOrder,
   updateOptimisticItemQtyOrPrice,
   updateOptimisticOrderNote,
   sanitizeOrderGeneralNote,
-  type DeletedItemTombstone,
 } from '@/lib/posOptimisticEngine';
+import {
+  createPendingOrderIntentStore,
+  type PendingOrderIntentStore,
+  type ReconcileSnapshotInput,
+} from '@/lib/posOptimisticReconciler';
+import {
+  createPosOrderMutationQueue,
+  type PosOrderMutationQueue,
+} from '@/lib/posOrderMutationQueue';
 import {
   deserializeGroupInstanceFromItem,
   type ComposerGeneratedItemPayload,
@@ -76,6 +81,7 @@ import type {
   ComponenteCompuestoElegido,
   OperarioPos,
   PosMesa,
+  PosOrden,
   PosOrdenItem,
   ProductoVenta,
 } from '@/components/pos/types';
@@ -86,6 +92,48 @@ async function triggerHaptic(style: ImpactStyle = ImpactStyle.Light) {
   } catch {
     // ignore outside native Capacitor
   }
+}
+
+function buildComanderoOpError(res: { code?: string; error?: string }): Error & {
+  status?: number;
+  code?: string;
+  isOffline?: boolean;
+  isNetworkError?: boolean;
+} {
+  const code = String(res.code || '').toUpperCase();
+  const msg = res.error || 'Error en operación de comandero.';
+  const err = new Error(msg) as Error & {
+    status?: number;
+    code?: string;
+    isOffline?: boolean;
+    isNetworkError?: boolean;
+  };
+  err.code = code || undefined;
+
+  if (
+    code === 'WAITING_ESTABLISHMENT_WIFI' ||
+    code === 'RESTAURANT_OFFLINE' ||
+    code === 'NETWORK_ERROR' ||
+    code === 'TIMEOUT' ||
+    code === 'OFFLINE'
+  ) {
+    err.isOffline = true;
+    err.isNetworkError = true;
+    return err;
+  }
+
+  const httpMatch = msg.match(/Error HTTP (\d{3})/i);
+  if (httpMatch) {
+    const status = Number(httpMatch[1]);
+    err.status = status;
+    if (status >= 500) {
+      err.isNetworkError = true;
+    }
+    return err;
+  }
+
+  err.status = 400;
+  return err;
 }
 
 export default function ComanderoMobileApp() {
@@ -138,22 +186,107 @@ export default function ComanderoMobileApp() {
     } catch {}
   }, [state.operarios, activeWaiter, isStandby]);
 
-  const idMapRef = useRef<Record<string, string>>({});
-  const itemIdMapRef = useRef<Record<string, string>>({});
+  const intentStoreRef = useRef<PendingOrderIntentStore | null>(null);
+  if (!intentStoreRef.current) {
+    intentStoreRef.current = createPendingOrderIntentStore();
+  }
+  const mutationQueueRef = useRef<PosOrderMutationQueue | null>(null);
+  if (!mutationQueueRef.current) {
+    const q = createPosOrderMutationQueue();
+    q.registerAliasResolver((k) => intentStoreRef.current?.resolveCanonicalOrderId(k) ?? k);
+    mutationQueueRef.current = q;
+  }
+  const latestOrdenesRef = useRef<PosOrden[]>(state.ordenes);
+  const latestMesasRef = useRef<PosMesa[]>(state.mesas);
+  const activeOrdenIdRef = useRef<string | null>(activeOrdenId);
+  activeOrdenIdRef.current = activeOrdenId;
+
   const catalogVersionRef = useRef<string | undefined>(undefined);
   const forceFullInFlightRef = useRef(false);
   const activeMesaNumeroRef = useRef<number | null>(null);
-  const inFlightMutationsRef = useRef(0);
-  const inFlightOrderIdsRef = useRef<Set<string>>(new Set());
-  const deletedItemTombstonesRef = useRef<Map<string, DeletedItemTombstone>>(new Map());
-  const lastOrderMutationAtRef = useRef<number>(0);
-  const mutationChainRef = useRef<Promise<void>>(Promise.resolve());
   const pollCycleRef = useRef(0);
   const debouncedSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const openingOrderLockRef = useRef(false);
   const pendingKdsMovesRef = useRef<Record<string, PendingKdsMove>>({});
   const hasCatalogRef = useRef(false);
   hasCatalogRef.current = state.productos.length > 0 && state.operarios.length > 0;
+
+  const commitOptimisticOrdersAndMesas = useCallback(
+    (nextOrdenes: PosOrden[], nextMesas?: PosMesa[]) => {
+      latestOrdenesRef.current = nextOrdenes;
+      if (nextMesas !== undefined) {
+        latestMesasRef.current = nextMesas;
+      }
+      setState((prev) => ({
+        ...prev,
+        ordenes: nextOrdenes,
+        ...(nextMesas !== undefined ? { mesas: nextMesas } : {}),
+      }));
+    },
+    []
+  );
+
+  const applyReconciledSnapshot = useCallback(
+    (params: {
+      incomingOrders: PosOrden[];
+      incomingMesas?: PosMesa[];
+      requestStartedAtMs: number;
+      requestEpoch: number;
+      incomingLanVersion?: number | null;
+      source: ReconcileSnapshotInput['source'];
+      extraStatePatch?: Partial<ComanderoLanState> | ((prev: ComanderoLanState) => Partial<ComanderoLanState>);
+    }): boolean => {
+      const intentStore = intentStoreRef.current!;
+      if (params.incomingLanVersion != null && params.source === 'MUTATION_RESPONSE') {
+        intentStore.observeLanVersion(params.incomingLanVersion, true);
+      }
+      const incomingWithKds = mergeKdsOrdenesWithPendingLocks(
+        params.incomingOrders,
+        pendingKdsMovesRef.current
+      );
+      const recResult = intentStore.reconcileIncomingOrdersSnapshot(
+        {
+          incomingOrders: incomingWithKds,
+          incomingMesas: params.incomingMesas ?? latestMesasRef.current,
+          currentOrders: latestOrdenesRef.current,
+          currentMesas: latestMesasRef.current,
+          requestStartedAtMs: params.requestStartedAtMs,
+          requestEpoch: params.requestEpoch,
+          incomingLanVersion: params.incomingLanVersion ?? null,
+          source: params.source,
+        },
+        {
+          activeOrderId: activeOrdenIdRef.current,
+        }
+      );
+
+      if (!recResult.accepted) {
+        return false;
+      }
+
+      latestOrdenesRef.current = recResult.orders;
+      latestMesasRef.current = recResult.mesas;
+
+      if (
+        recResult.remappedActiveOrderId &&
+        recResult.remappedActiveOrderId !== activeOrdenIdRef.current
+      ) {
+        activeOrdenIdRef.current = recResult.remappedActiveOrderId;
+        setActiveOrdenId(recResult.remappedActiveOrderId);
+      }
+
+      setState((prev) => ({
+        ...prev,
+        ...(typeof params.extraStatePatch === 'function'
+          ? params.extraStatePatch(prev)
+          : params.extraStatePatch || {}),
+        mesas: recResult.mesas,
+        ordenes: recResult.orders,
+      }));
+      return true;
+    },
+    []
+  );
 
   const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
@@ -192,7 +325,9 @@ export default function ComanderoMobileApp() {
     pollCycleRef.current += 1;
     const useLite = !forceFull && hasCatalogRef.current && pollCycleRef.current % 15 !== 0;
 
-    const fetchStartedAtMs = Date.now();
+    const intentStore = intentStoreRef.current!;
+    const requestStartedAtMs = Date.now();
+    const requestEpoch = intentStore.getCurrentEpoch();
     const res = await fetchComanderoStateSmart(lanConfig, handleIpAutoHealed, { lite: useLite });
     setTransportMode(res.transport);
     if (res.transport === 'CLOUD_CONNECTED') {
@@ -216,7 +351,11 @@ export default function ComanderoMobileApp() {
     if (res.ok) {
       setConsecutiveMisses(0);
       if (res.state.idMap) {
-        idMapRef.current = { ...idMapRef.current, ...res.state.idMap };
+        for (const [fromId, toId] of Object.entries(res.state.idMap)) {
+          if (fromId && toId) {
+            intentStore.registerIdAlias(fromId, toId, 'ORDER');
+          }
+        }
       }
       if (!res.isLite && res.state.empresaConfig) {
         const savedEmp = saveCachedEmpresaConfig(res.state.empresaConfig);
@@ -244,33 +383,36 @@ export default function ComanderoMobileApp() {
           forceFullInFlightRef.current = false;
         });
       }
-      setState((prev) => ({
-        mesas: res.state.mesas,
-        // No pisar el carrito optimista mientras haya mutaciones en vuelo ni los movimientos KDS recientes
-        ordenes: reconcileServerOrdersWithTombstonesAndInFlight({
-          localOrders: prev.ordenes,
-          serverOrders: mergeKdsOrdenesWithPendingLocks(res.state.ordenes, pendingKdsMovesRef.current),
-          inFlightOrderIds: inFlightOrderIdsRef.current,
-          tombstones: deletedItemTombstonesRef.current,
-          fetchStartedAtMs,
-          lastLocalMutationAtMs: lastOrderMutationAtRef.current,
+      const snapshotSource: ReconcileSnapshotInput['source'] =
+        res.transport === 'LAN_CONNECTED' ? 'LAN_GET' : 'CLOUD_POLL';
+      applyReconciledSnapshot({
+        incomingOrders: res.state.ordenes,
+        incomingMesas: res.state.mesas,
+        requestStartedAtMs,
+        requestEpoch,
+        incomingLanVersion: res.state.lanVersion ?? null,
+        source: snapshotSource,
+        extraStatePatch: (prev) => ({
+          productos:
+            res.isLite || res.state.productos.length === 0 ? prev.productos : res.state.productos,
+          categorias:
+            res.isLite || !res.state.categorias?.length ? prev.categorias : res.state.categorias,
+          operarios:
+            res.isLite || res.state.operarios.length === 0 ? prev.operarios : res.state.operarios,
+          cajasCatalogo: res.state.cajasCatalogo || prev.cajasCatalogo,
+          dispositivos: res.state.dispositivos || prev.dispositivos,
+          idMap: { ...(prev.idMap || {}), ...(res.state.idMap || {}) },
+          lanVersion: res.state.lanVersion,
+          catalogVersion: incomingCatVer ?? prev.catalogVersion,
+          syncedAt: res.state.syncedAt,
         }),
-        productos: res.isLite || res.state.productos.length === 0 ? prev.productos : res.state.productos,
-        categorias: res.isLite || !res.state.categorias?.length ? prev.categorias : res.state.categorias,
-        operarios: res.isLite || res.state.operarios.length === 0 ? prev.operarios : res.state.operarios,
-        cajasCatalogo: res.state.cajasCatalogo || prev.cajasCatalogo,
-        dispositivos: res.state.dispositivos || prev.dispositivos,
-        idMap: { ...(prev.idMap || {}), ...(res.state.idMap || {}) },
-        lanVersion: res.state.lanVersion,
-        catalogVersion: incomingCatVer ?? prev.catalogVersion,
-        syncedAt: res.state.syncedAt,
-      }));
+      });
       return res.state;
     }
 
     setConsecutiveMisses((c) => c + 1);
     return null;
-  }, [lanConfig, handleIpAutoHealed, notify]);
+  }, [lanConfig, handleIpAutoHealed, notify, applyReconciledSnapshot]);
 
   useEffect(() => {
     if (!lanConfig.boundCajaId || (!lanConfig.deviceToken && !lanConfig.hostIp)) return;
@@ -290,11 +432,20 @@ export default function ComanderoMobileApp() {
     let active = true;
     const loop = async () => {
       while (active && !ctrl.signal.aborted) {
-        const fetchStartedAtMs = Date.now();
+        const intentStore = intentStoreRef.current!;
+        const requestStartedAtMs = Date.now();
+        const requestEpoch = intentStore.getCurrentEpoch();
         const res = await waitComanderoLanChange(lanConfig, lanVersionRef.current, ctrl.signal);
         if (!active || ctrl.signal.aborted) break;
         if (res.ok && !res.unchanged) {
           lanVersionRef.current = res.state.lanVersion || lanVersionRef.current + 1;
+          if (res.state.idMap) {
+            for (const [fromId, toId] of Object.entries(res.state.idMap)) {
+              if (fromId && toId) {
+                intentStore.registerIdAlias(fromId, toId, 'ORDER');
+              }
+            }
+          }
           if (
             res.state.catalogVersion &&
             catalogVersionRef.current &&
@@ -306,20 +457,18 @@ export default function ComanderoMobileApp() {
               forceFullInFlightRef.current = false;
             });
           }
-          setState((prev) => ({
-            ...prev,
-            mesas: res.state.mesas,
-            ordenes: reconcileServerOrdersWithTombstonesAndInFlight({
-              localOrders: prev.ordenes,
-              serverOrders: mergeKdsOrdenesWithPendingLocks(res.state.ordenes, pendingKdsMovesRef.current),
-              inFlightOrderIds: inFlightOrderIdsRef.current,
-              tombstones: deletedItemTombstonesRef.current,
-              fetchStartedAtMs,
-              lastLocalMutationAtMs: lastOrderMutationAtRef.current,
-            }),
-            lanVersion: res.state.lanVersion,
-            syncedAt: res.state.syncedAt,
-          }));
+          applyReconciledSnapshot({
+            incomingOrders: res.state.ordenes,
+            incomingMesas: res.state.mesas,
+            requestStartedAtMs,
+            requestEpoch,
+            incomingLanVersion: res.state.lanVersion ?? null,
+            source: 'LAN_WAIT',
+            extraStatePatch: {
+              lanVersion: res.state.lanVersion,
+              syncedAt: res.state.syncedAt,
+            },
+          });
         } else if (!res.ok) {
           await new Promise((r) => setTimeout(r, 1200));
         }
@@ -330,7 +479,7 @@ export default function ComanderoMobileApp() {
       active = false;
       ctrl.abort();
     };
-  }, [lanConfig, transportMode]);
+  }, [lanConfig, transportMode, applyReconciledSnapshot, syncFromServer]);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 5000);
@@ -405,33 +554,33 @@ export default function ComanderoMobileApp() {
     };
   }, [lanConfig.cloudUrl]);
 
-  // Transición transparente si la orden off-ord-* se graduó a UUID en Supabase; solo salir si la mesa realmente se liberó/facturó
+  // Transición transparente si la orden temp-*/off-ord-* se graduó a UUID en Supabase; solo salir si la mesa realmente se liberó/facturó y venció el settle
   useEffect(() => {
     if (!activeOrdenId) {
       activeMesaNumeroRef.current = null;
       return;
     }
-    const found = state.ordenes.find((o) => o.id === activeOrdenId);
-    if (found) {
-      if (found.estado === 'ABIERTA' || found.estado === 'PRECUENTA') {
-        activeMesaNumeroRef.current = found.mesa_numero ?? activeMesaNumeroRef.current;
-        return;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
+    const canonicalActiveId = intentStore.resolveCanonicalOrderId(activeOrdenId) ?? activeOrdenId;
+
+    const found = state.ordenes.find(
+      (o) =>
+        o.id === activeOrdenId ||
+        o.id === canonicalActiveId ||
+        intentStore.areEquivalentOrderIds(o.id, activeOrdenId)
+    );
+    if (found && (found.estado === 'ABIERTA' || found.estado === 'PRECUENTA')) {
+      activeMesaNumeroRef.current = found.mesa_numero ?? activeMesaNumeroRef.current;
+      if (found.id !== activeOrdenId) {
+        intentStore.registerIdAlias(activeOrdenId, found.id, 'ORDER');
+        activeOrdenIdRef.current = found.id;
+        setActiveOrdenId(found.id);
       }
+      return;
     }
 
-    // 1. Verificar si el ID temporal fue mapeado al UUID real en idMap
-    const mappedId = idMapRef.current[activeOrdenId];
-    if (mappedId && mappedId !== activeOrdenId) {
-      const mappedOrd = state.ordenes.find(
-        (o) => o.id === mappedId && (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA')
-      );
-      if (mappedOrd) {
-        setActiveOrdenId(mappedOrd.id);
-        return;
-      }
-    }
-
-    // 2. Verificar si la misma mesa sigue abierta bajo un nuevo UUID
+    // Verificar si la misma mesa sigue abierta bajo un nuevo UUID
     if (activeMesaNumeroRef.current !== null) {
       const sameMesaOpen = state.ordenes.find(
         (o) =>
@@ -439,14 +588,22 @@ export default function ComanderoMobileApp() {
           (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA')
       );
       if (sameMesaOpen) {
-        idMapRef.current[activeOrdenId] = sameMesaOpen.id;
+        intentStore.registerIdAlias(activeOrdenId, sameMesaOpen.id, 'ORDER');
+        activeOrdenIdRef.current = sameMesaOpen.id;
         setActiveOrdenId(sameMesaOpen.id);
         return;
       }
     }
 
-    if (inFlightMutationsRef.current > 0) return;
+    if (
+      mutationQueue.hasInFlightMutations() ||
+      mutationQueue.getPendingCount(activeOrdenId) > 0 ||
+      intentStore.isOrderProtected(activeOrdenId)
+    ) {
+      return;
+    }
 
+    activeOrdenIdRef.current = null;
     setActiveOrdenId(null);
     activeMesaNumeroRef.current = null;
     notify('ok', 'Mesa actualizada o liberada desde Caja.');
@@ -487,10 +644,19 @@ export default function ComanderoMobileApp() {
     };
   }, [lanConfig.hostIp, lanConfig.boundCajaId]);
 
-  const activeOrden = useMemo(
-    () => state.ordenes.find((o) => o.id === activeOrdenId) || null,
-    [state.ordenes, activeOrdenId]
-  );
+  const activeOrden = useMemo(() => {
+    if (!activeOrdenId) return null;
+    const intentStore = intentStoreRef.current;
+    const canonical = intentStore?.resolveCanonicalOrderId(activeOrdenId) ?? activeOrdenId;
+    return (
+      state.ordenes.find(
+        (o) =>
+          o.id === activeOrdenId ||
+          o.id === canonical ||
+          Boolean(intentStore?.areEquivalentOrderIds(o.id, activeOrdenId))
+      ) || null
+    );
+  }, [state.ordenes, activeOrdenId]);
 
   const activeWaiterIdentity = useMemo(
     () =>
@@ -580,49 +746,80 @@ export default function ComanderoMobileApp() {
     setExplicitForeignPreviewOrderId(null);
 
     openingOrderLockRef.current = true;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const newUuid = generatePosUuid();
     const opt = applyOptimisticOpenTable({
-      ordenes: state.ordenes,
-      mesas: state.mesas,
+      ordenes: latestOrdenesRef.current,
+      mesas: latestMesasRef.current,
       mesaNumero: mesa.numero,
       cajaNombre: lanConfig.boundCajaNombre || 'COMANDERO',
       cajeroNombre: activeWaiter.nombre_cajero,
       meseroNombre: activeWaiter.nombre_cajero,
       ordenId: newUuid,
     });
-    setState((prev) => ({ ...prev, ordenes: opt.ordenes, mesas: opt.mesas }));
+    const { token: orderToken } = intentStore.beginOrderMutation(newUuid);
+    intentStore.recordPendingCreatedOrder(opt.orden);
+    intentStore.recordMesaPatch(mesa.numero, {
+      estado: 'OCUPADA',
+      orden_activa_id: opt.orden.id,
+      mesero_actual: activeWaiter.nombre_cajero,
+    });
+    commitOptimisticOrdersAndMesas(opt.ordenes, opt.mesas);
     activeMesaNumeroRef.current = mesa.numero;
+    activeOrdenIdRef.current = opt.orden.id;
     setActiveOrdenId(opt.orden.id);
     void triggerHaptic(ImpactStyle.Light);
     openingOrderLockRef.current = false;
 
-    inFlightMutationsRef.current += 1;
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
-          orden_id: newUuid,
-          canal_venta: 'SALON_MESA',
-          mesa_numero: mesa.numero,
-          mesero_nombre: activeWaiter.nombre_cajero,
-          cajero_nombre: activeWaiter.nombre_cajero,
-          items: [],
-        });
-        if (!res.success) {
-          notify('err', res.error || 'No se pudo abrir la mesa.');
+    void mutationQueue
+      .enqueue({
+        orderKey: newUuid,
+        tableLocks: [mesa.numero],
+        actionName: 'ABRIR_O_AGREGAR_ORDEN',
+        execute: async ({ resolvedOrderId }) => {
+          const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
+            orden_id: resolvedOrderId,
+            canal_venta: 'SALON_MESA',
+            mesa_numero: mesa.numero,
+            mesero_nombre: activeWaiter.nombre_cajero,
+            cajero_nombre: activeWaiter.nombre_cajero,
+            items: [],
+          });
+          if (!res.success) {
+            throw buildComanderoOpError(res);
+          }
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          if (res.orden?.id && res.orden.id !== resolvedOrderId) {
+            intentStore.registerIdAlias(resolvedOrderId, res.orden.id, 'ORDER');
+            intentStore.registerIdAlias(newUuid, res.orden.id, 'ORDER');
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          intentStore.rollbackIntentOn4xx({ orderId: newUuid, mesaNumero: mesa.numero });
+          intentStore.endOrderMutation(newUuid, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo abrir la mesa.');
           void syncFromServer(false);
-        } else if (res.orden?.id && res.orden.id !== newUuid) {
-          idMapRef.current[newUuid] = res.orden.id;
-        }
-      } finally {
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(newUuid, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
-    });
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(newUuid, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const handleCreateParaLlevar = () => {
     if (!activeWaiter || openingOrderLockRef.current) return;
     openingOrderLockRef.current = true;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const newUuid = generatePosUuid();
     const newOrd = createOptimisticOrderBase({
       id: newUuid,
@@ -631,38 +828,60 @@ export default function ComanderoMobileApp() {
       meseroNombre: activeWaiter.nombre_cajero,
       canalVenta: 'MOSTRADOR_LLEVAR',
     });
-    setState((prev) => ({ ...prev, ordenes: [newOrd, ...prev.ordenes] }));
+    const { token: orderToken } = intentStore.beginOrderMutation(newUuid);
+    intentStore.recordPendingCreatedOrder(newOrd);
+    commitOptimisticOrdersAndMesas([newOrd, ...latestOrdenesRef.current]);
+    activeOrdenIdRef.current = newUuid;
     setActiveOrdenId(newUuid);
     void triggerHaptic(ImpactStyle.Light);
     openingOrderLockRef.current = false;
 
-    inFlightMutationsRef.current += 1;
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
-          orden_id: newUuid,
-          canal_venta: 'MOSTRADOR_LLEVAR',
-          mesero_nombre: activeWaiter.nombre_cajero,
-          cajero_nombre: activeWaiter.nombre_cajero,
-          items: [],
-        });
-        if (!res.success) {
-          notify('err', res.error || 'No se pudo crear el pedido.');
+    void mutationQueue
+      .enqueue({
+        orderKey: newUuid,
+        actionName: 'ABRIR_O_AGREGAR_ORDEN',
+        execute: async ({ resolvedOrderId }) => {
+          const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
+            orden_id: resolvedOrderId,
+            canal_venta: 'MOSTRADOR_LLEVAR',
+            mesero_nombre: activeWaiter.nombre_cajero,
+            cajero_nombre: activeWaiter.nombre_cajero,
+            items: [],
+          });
+          if (!res.success) {
+            throw buildComanderoOpError(res);
+          }
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          if (res.orden?.id && res.orden.id !== resolvedOrderId) {
+            intentStore.registerIdAlias(resolvedOrderId, res.orden.id, 'ORDER');
+            intentStore.registerIdAlias(newUuid, res.orden.id, 'ORDER');
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          intentStore.rollbackIntentOn4xx({ orderId: newUuid });
+          intentStore.endOrderMutation(newUuid, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo crear el pedido.');
           void syncFromServer(false);
-        } else if (res.orden?.id && res.orden.id !== newUuid) {
-          idMapRef.current[newUuid] = res.orden.id;
-        }
-      } finally {
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(newUuid, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
-    });
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(newUuid, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const scheduleQuickLanSync = useCallback(() => {
     if (debouncedSyncTimerRef.current) clearTimeout(debouncedSyncTimerRef.current);
     debouncedSyncTimerRef.current = setTimeout(() => {
-      if (inFlightMutationsRef.current === 0) {
+      const q = mutationQueueRef.current;
+      if (!q || (!q.hasInFlightMutations() && q.getPendingCount() === 0)) {
         void syncFromServer(false);
       }
     }, 350);
@@ -676,6 +895,8 @@ export default function ComanderoMobileApp() {
     cantidad = 1
   ): string | void => {
     if (!activeOrden || !activeWaiter) return;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const unitPrice = Number(prod.precio_total || 0) + extraUnitPrice;
     const tempItemId = generatePosUuid();
     const safeProductoId = isUuidString(prod.id) ? prod.id : null;
@@ -699,142 +920,27 @@ export default function ComanderoMobileApp() {
       componentes_compuesto: componentes || null,
     };
 
+    const currentOrdenes = latestOrdenesRef.current;
     let consolidatedItem: PosOrdenItem | null = null;
+    let nextOrdenes: PosOrden[];
     if (!hasCompoundComponents) {
-      const preview = appendOrConsolidateOptimisticItem(state.ordenes, targetOrderId, itemBase);
+      const preview = appendOrConsolidateOptimisticItem(currentOrdenes, targetOrderId, itemBase);
+      nextOrdenes = preview.ordenes;
       if (preview.consolidated) {
         consolidatedItem = preview.item;
       }
-    }
-
-    // 1. Actualización optimista en <1ms (sin bloquear tarjetas)
-    setState((prev) => ({
-      ...prev,
-      ordenes: !hasCompoundComponents
-        ? appendOrConsolidateOptimisticItem(prev.ordenes, targetOrderId, itemBase).ordenes
-        : prev.ordenes.map((ord) => {
-            if (ord.id !== targetOrderId) return ord;
-            const nextItems: PosOrdenItem[] = [
-              ...(ord.items || []),
-              {
-                ...itemBase,
-                orden_id: ord.id,
-                subtotal: Math.round(cantidad * unitPrice),
-                estado_comanda: 'PENDIENTE',
-              },
-            ];
-            const nextSub = nextItems
-              .filter((i) => i.estado_comanda !== 'ANULADO')
-              .reduce((a, b) => a + Number(b.subtotal || 0), 0);
-            return {
-              ...ord,
-              items: nextItems,
-              subtotal_bruto: nextSub,
-              gran_total: Math.max(0, nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)),
-            };
-          }),
-    }));
-    void triggerHaptic(ImpactStyle.Light);
-
-    // 2. Envío secuencial en segundo plano
-    inFlightMutationsRef.current += 1;
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
-        if (consolidatedItem) {
-          const resolvedItemId = itemIdMapRef.current[consolidatedItem.id] || consolidatedItem.id;
-          const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
-            orden_id: resolvedOrdId,
-            item_id: resolvedItemId,
-            cantidad: consolidatedItem.cantidad,
-            precio_unitario: consolidatedItem.precio_unitario,
-            notas_comanda: consolidatedItem.notas_comanda ?? null,
-          });
-          if (!res.success) {
-            notify('err', res.error || 'No se pudo actualizar la cantidad.');
-            void syncFromServer(false);
-          }
-          return;
-        }
-        const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
-          orden_id: resolvedOrdId,
-          canal_venta: canal,
-          mesa_numero: mesaNum,
-          mesero_nombre: waiterName,
-          items: [
-            {
-              id: tempItemId,
-              producto_id: safeProductoId,
-              codigo_producto: prod.codigo,
-              nombre_producto: prod.nombre,
-              categoria: prod.categoria,
-              cantidad,
-              precio_unitario: unitPrice,
-              notas_comanda: notas || null,
-              componentes_compuesto: componentes || null,
-            },
-          ],
-        });
-        if (!res.success) {
-          notify('err', res.error || 'No se pudo agregar el producto.');
-          void syncFromServer(false);
-        } else {
-          const realItems = Array.isArray(res.items) ? (res.items as PosOrdenItem[]) : [];
-          const matched =
-            realItems.find((ri) => ri.id === tempItemId) ||
-            [...realItems]
-              .reverse()
-              .find((ri) => (ri.producto_id || '') === (safeProductoId || '') && ri.estado_comanda !== 'ANULADO');
-          if (matched?.id) {
-            itemIdMapRef.current[tempItemId] = matched.id;
-          }
-        }
-      } finally {
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
-        scheduleQuickLanSync();
-      }
-    });
-    return consolidatedItem?.id || tempItemId;
-  };
-
-  const handleApplyMenuDiaSurcharge = (payload: ApplyMenuDiaSurchargePayload) => {
-    if (!activeOrden || !activeWaiter) return;
-    const recargo = Math.round(Number(payload.surcharge || 0));
-    if (recargo <= 0 || recargo > 20000) return;
-    const targetOrderId = payload.ordenId || activeOrden.id;
-    const surchargeKey = `${payload.menuGroupId}:${recargo}`;
-
-    setState((prev) => ({
-      ...prev,
-      ordenes: prev.ordenes.map((ord) => {
+    } else {
+      nextOrdenes = currentOrdenes.map((ord) => {
         if (ord.id !== targetOrderId) return ord;
-        let updated = false;
-        const nextItems = (ord.items || []).map((it) => {
-          if (it.estado_comanda === 'ANULADO') return it;
-          const comps = Array.isArray(it.componentes_compuesto) ? it.componentes_compuesto : [];
-          const matchesItem =
-            (payload.itemId && it.id === payload.itemId) ||
-            (comps.some((c) => c.grupo === 'MENU_GRUPO' && c.opcion === payload.menuGroupId) &&
-              comps.some((c) => c.grupo === 'MENU_ROL' && c.opcion === 'PROTEINA'));
-          if (!matchesItem) return it;
-          if (comps.some((c) => c.grupo === 'RECARGO_APLICADO' && c.opcion === surchargeKey)) {
-            return it;
-          }
-          updated = true;
-          const nextPrecio = Math.max(0, Math.round(Number(it.precio_unitario || 0)) + recargo);
-          const nextSub = Math.round(Math.max(0.01, Number(it.cantidad || 1)) * nextPrecio);
-          const tarifa = Number(it.tarifa_impuesto ?? 8);
-          const nextImp =
-            tarifa > 0 ? Math.max(0, nextSub - Math.round(nextSub / (1 + tarifa / 100))) : 0;
-          return {
-            ...it,
-            precio_unitario: nextPrecio,
-            subtotal: nextSub,
-            impuesto_valor: nextImp,
-            componentes_compuesto: [...comps, { grupo: 'RECARGO_APLICADO', opcion: surchargeKey }],
-          };
-        });
-        if (!updated) return ord;
+        const nextItems: PosOrdenItem[] = [
+          ...(ord.items || []),
+          {
+            ...itemBase,
+            orden_id: ord.id,
+            subtotal: Math.round(cantidad * unitPrice),
+            estado_comanda: 'PENDIENTE',
+          },
+        ];
         const nextSub = nextItems
           .filter((i) => i.estado_comanda !== 'ANULADO')
           .reduce((a, b) => a + Number(b.subtotal || 0), 0);
@@ -847,30 +953,229 @@ export default function ComanderoMobileApp() {
             nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)
           ),
         };
-      }),
-    }));
+      });
+    }
 
-    inFlightMutationsRef.current += 1;
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
-        const res = await sendComanderoOpSmart(lanConfig, 'APLICAR_RECARGO_MENU_DIA', {
-          orden_id: resolvedOrdId,
-          item_id: payload.itemId,
-          menu_group_id: payload.menuGroupId,
-          recargo,
-          surcharge_key: surchargeKey,
-          idempotency_key: surchargeKey,
-        });
-        if (!res.success) {
-          notify('err', res.error || 'No se pudo aplicar el recargo.');
+    const { token: orderToken } = intentStore.beginOrderMutation(targetOrderId);
+    if (consolidatedItem) {
+      intentStore.recordItemPatch(targetOrderId, consolidatedItem.id, {
+        cantidad: consolidatedItem.cantidad,
+        subtotal: consolidatedItem.subtotal,
+        precio_unitario: consolidatedItem.precio_unitario,
+      });
+    } else {
+      intentStore.recordPendingCreatedItem(targetOrderId, {
+        ...itemBase,
+        orden_id: targetOrderId,
+        subtotal: Math.round(cantidad * unitPrice),
+        estado_comanda: 'PENDIENTE',
+      });
+    }
+
+    // 1. Actualización optimista síncrona en <1ms
+    commitOptimisticOrdersAndMesas(nextOrdenes);
+    void triggerHaptic(ImpactStyle.Light);
+
+    // 2. Envío secuencial por cola FIFO
+    const canonicalItemIdForCoalesce = consolidatedItem
+      ? intentStore.resolveCanonicalItemId(consolidatedItem.id) ?? consolidatedItem.id
+      : undefined;
+
+    void mutationQueue
+      .enqueue({
+        orderKey: targetOrderId,
+        coalesceKey: canonicalItemIdForCoalesce ? `QTY:${canonicalItemIdForCoalesce}` : undefined,
+        actionName: consolidatedItem ? 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD' : 'ABRIR_O_AGREGAR_ORDEN',
+        execute: async ({ resolvedOrderId }) => {
+          if (consolidatedItem) {
+            const resolvedItemId =
+              intentStore.resolveCanonicalItemId(consolidatedItem.id) ?? consolidatedItem.id;
+            const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
+              orden_id: resolvedOrderId,
+              item_id: resolvedItemId,
+              cantidad: consolidatedItem.cantidad,
+              precio_unitario: consolidatedItem.precio_unitario,
+              notas_comanda: consolidatedItem.notas_comanda ?? null,
+            });
+            if (!res.success) {
+              throw buildComanderoOpError(res);
+            }
+            if (typeof res.lanVersion === 'number') {
+              intentStore.observeLanVersion(res.lanVersion, true);
+            }
+            return res;
+          }
+          const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
+            orden_id: resolvedOrderId,
+            canal_venta: canal,
+            mesa_numero: mesaNum,
+            mesero_nombre: waiterName,
+            items: [
+              {
+                id: tempItemId,
+                producto_id: safeProductoId,
+                codigo_producto: prod.codigo,
+                nombre_producto: prod.nombre,
+                categoria: prod.categoria,
+                cantidad,
+                precio_unitario: unitPrice,
+                notas_comanda: notas || null,
+                componentes_compuesto: componentes || null,
+              },
+            ],
+          });
+          if (!res.success) {
+            throw buildComanderoOpError(res);
+          }
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          if (res.orden?.id && res.orden.id !== resolvedOrderId) {
+            intentStore.registerIdAlias(resolvedOrderId, res.orden.id, 'ORDER');
+          }
+          const realItems = Array.isArray(res.items) ? (res.items as PosOrdenItem[]) : [];
+          const matched =
+            realItems.find((ri) => ri.id === tempItemId) ||
+            [...realItems]
+              .reverse()
+              .find((ri) => (ri.producto_id || '') === (safeProductoId || '') && ri.estado_comanda !== 'ANULADO');
+          if (matched?.id && matched.id !== tempItemId) {
+            intentStore.registerIdAlias(tempItemId, matched.id, 'ITEM');
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          intentStore.rollbackIntentOn4xx({
+            orderId: targetOrderId,
+            itemId: consolidatedItem ? consolidatedItem.id : tempItemId,
+          });
+          intentStore.endOrderMutation(targetOrderId, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo agregar el producto.');
           void syncFromServer(false);
-        }
-      } finally {
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
+
+    return consolidatedItem?.id || tempItemId;
+  };
+
+  const handleApplyMenuDiaSurcharge = (payload: ApplyMenuDiaSurchargePayload) => {
+    if (!activeOrden || !activeWaiter) return;
+    const recargo = Math.round(Number(payload.surcharge || 0));
+    if (recargo <= 0 || recargo > 20000) return;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
+    const targetOrderId = payload.ordenId || activeOrden.id;
+    const surchargeKey = `${payload.menuGroupId}:${recargo}`;
+
+    const patchedItems: Array<{ id: string; patch: Partial<PosOrdenItem> }> = [];
+    const nextOrdenes = latestOrdenesRef.current.map((ord) => {
+      if (ord.id !== targetOrderId) return ord;
+      let updated = false;
+      const nextItems = (ord.items || []).map((it) => {
+        if (it.estado_comanda === 'ANULADO') return it;
+        const comps = Array.isArray(it.componentes_compuesto) ? it.componentes_compuesto : [];
+        const matchesItem =
+          (payload.itemId && it.id === payload.itemId) ||
+          (comps.some((c) => c.grupo === 'MENU_GRUPO' && c.opcion === payload.menuGroupId) &&
+            comps.some((c) => c.grupo === 'MENU_ROL' && c.opcion === 'PROTEINA'));
+        if (!matchesItem) return it;
+        if (comps.some((c) => c.grupo === 'RECARGO_APLICADO' && c.opcion === surchargeKey)) {
+          return it;
+        }
+        updated = true;
+        const nextPrecio = Math.max(0, Math.round(Number(it.precio_unitario || 0)) + recargo);
+        const nextSub = Math.round(Math.max(0.01, Number(it.cantidad || 1)) * nextPrecio);
+        const tarifa = Number(it.tarifa_impuesto ?? 8);
+        const nextImp =
+          tarifa > 0 ? Math.max(0, nextSub - Math.round(nextSub / (1 + tarifa / 100))) : 0;
+        const nextComps = [...comps, { grupo: 'RECARGO_APLICADO', opcion: surchargeKey }];
+        patchedItems.push({
+          id: it.id,
+          patch: {
+            precio_unitario: nextPrecio,
+            subtotal: nextSub,
+            impuesto_valor: nextImp,
+            componentes_compuesto: nextComps,
+          },
+        });
+        return {
+          ...it,
+          precio_unitario: nextPrecio,
+          subtotal: nextSub,
+          impuesto_valor: nextImp,
+          componentes_compuesto: nextComps,
+        };
+      });
+      if (!updated) return ord;
+      const nextSub = nextItems
+        .filter((i) => i.estado_comanda !== 'ANULADO')
+        .reduce((a, b) => a + Number(b.subtotal || 0), 0);
+      return {
+        ...ord,
+        items: nextItems,
+        subtotal_bruto: nextSub,
+        gran_total: Math.max(
+          0,
+          nextSub - Number(ord.descuento || 0) + Number(ord.propina || 0) + Number(ord.costo_domicilio || 0)
+        ),
+      };
     });
+
+    const { token: orderToken } = intentStore.beginOrderMutation(targetOrderId);
+    for (const pi of patchedItems) {
+      intentStore.recordItemPatch(targetOrderId, pi.id, pi.patch);
+    }
+    commitOptimisticOrdersAndMesas(nextOrdenes);
+
+    void mutationQueue
+      .enqueue({
+        orderKey: targetOrderId,
+        actionName: 'APLICAR_RECARGO_MENU_DIA',
+        execute: async ({ resolvedOrderId }) => {
+          const resolvedItemId = payload.itemId
+            ? intentStore.resolveCanonicalItemId(payload.itemId) ?? payload.itemId
+            : payload.itemId;
+          const res = await sendComanderoOpSmart(lanConfig, 'APLICAR_RECARGO_MENU_DIA', {
+            orden_id: resolvedOrderId,
+            item_id: resolvedItemId,
+            menu_group_id: payload.menuGroupId,
+            recargo,
+            surcharge_key: surchargeKey,
+            idempotency_key: surchargeKey,
+          });
+          if (!res.success) {
+            throw buildComanderoOpError(res);
+          }
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          for (const pi of patchedItems) {
+            intentStore.rollbackIntentOn4xx({ orderId: targetOrderId, itemId: pi.id });
+          }
+          intentStore.endOrderMutation(targetOrderId, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo aplicar el recargo.');
+          void syncFromServer(false);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const handleAddProduct = (
@@ -890,6 +1195,8 @@ export default function ComanderoMobileApp() {
   const handleAddGroupItems = (groupItems: ComposerGeneratedItemPayload[]) => {
     if (isActiveOrderForeign) return;
     if (!activeOrden || !activeWaiter || groupItems.length === 0) return;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const targetOrderId = activeOrden.id;
     const canal = activeOrden.canal_venta;
     const mesaNum = activeOrden.mesa_numero;
@@ -900,93 +1207,119 @@ export default function ComanderoMobileApp() {
       safeProdId: string | null;
       source: ComposerGeneratedItemPayload;
       consolidatedItem?: PosOrdenItem;
+      createdItem?: PosOrdenItem;
     }> = [];
 
-    setState((prev) => {
-      let nextOrdenes = prev.ordenes;
-      for (const gItem of groupItems) {
-        const tempId = generatePosUuid();
-        const safeProdId = isUuidString(gItem.producto_id) ? gItem.producto_id : null;
-        const prodMatch = state.productos.find((p) => p.id === gItem.producto_id);
-        const resOpt = appendOrConsolidateOptimisticItem(nextOrdenes, targetOrderId, {
-          id: tempId,
-          producto_id: safeProdId,
-          codigo_producto: gItem.codigo_producto,
-          nombre_producto: gItem.nombre_producto,
-          categoria: prodMatch?.categoria || 'PLATOS',
-          estacion_comanda: 'COCINA_PARRILLA',
-          cantidad: gItem.cantidad,
-          unidad: 'Und',
-          precio_unitario: gItem.precio_unitario,
-          tarifa_impuesto: gItem.tarifa_impuesto,
-          notas_comanda: gItem.notas_comanda || null,
-          componentes_compuesto: gItem.componentes_compuesto,
+    let nextOrdenes = latestOrdenesRef.current;
+    for (const gItem of groupItems) {
+      const tempId = generatePosUuid();
+      const safeProdId = isUuidString(gItem.producto_id) ? gItem.producto_id : null;
+      const prodMatch = state.productos.find((p) => p.id === gItem.producto_id);
+      const itemInput = {
+        id: tempId,
+        producto_id: safeProdId,
+        codigo_producto: gItem.codigo_producto,
+        nombre_producto: gItem.nombre_producto,
+        categoria: prodMatch?.categoria || 'PLATOS',
+        estacion_comanda: 'COCINA_PARRILLA' as const,
+        cantidad: gItem.cantidad,
+        unidad: 'Und',
+        precio_unitario: gItem.precio_unitario,
+        tarifa_impuesto: gItem.tarifa_impuesto,
+        notas_comanda: gItem.notas_comanda || null,
+        componentes_compuesto: gItem.componentes_compuesto,
+      };
+      const resOpt = appendOrConsolidateOptimisticItem(nextOrdenes, targetOrderId, itemInput);
+      nextOrdenes = resOpt.ordenes;
+      prepared.push({
+        tempId,
+        safeProdId,
+        source: gItem,
+        consolidatedItem: resOpt.consolidated ? resOpt.item : undefined,
+        createdItem: resOpt.consolidated ? undefined : resOpt.item,
+      });
+    }
+
+    const { token: orderToken } = intentStore.beginOrderMutation(targetOrderId);
+    for (const p of prepared) {
+      if (p.consolidatedItem) {
+        intentStore.recordItemPatch(targetOrderId, p.consolidatedItem.id, {
+          cantidad: p.consolidatedItem.cantidad,
+          subtotal: p.consolidatedItem.subtotal,
+          precio_unitario: p.consolidatedItem.precio_unitario,
+          notas_comanda: p.consolidatedItem.notas_comanda,
+          componentes_compuesto: p.consolidatedItem.componentes_compuesto,
         });
-        nextOrdenes = resOpt.ordenes;
-        prepared.push({
-          tempId,
-          safeProdId,
-          source: gItem,
-          consolidatedItem: resOpt.consolidated ? resOpt.item : undefined,
-        });
+      } else if (p.createdItem) {
+        intentStore.recordPendingCreatedItem(targetOrderId, p.createdItem);
       }
-      return { ...prev, ordenes: nextOrdenes };
-    });
+    }
+
+    commitOptimisticOrdersAndMesas(nextOrdenes);
     void triggerHaptic(ImpactStyle.Light);
 
-    inFlightMutationsRef.current += 1;
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
-        const consolidated = prepared.filter((p) => Boolean(p.consolidatedItem));
-        const toInsert = prepared.filter((p) => !p.consolidatedItem);
+    void mutationQueue
+      .enqueue({
+        orderKey: targetOrderId,
+        actionName: 'ABRIR_O_AGREGAR_ORDEN',
+        execute: async ({ resolvedOrderId }) => {
+          const consolidated = prepared.filter((p) => Boolean(p.consolidatedItem));
+          const toInsert = prepared.filter((p) => !p.consolidatedItem);
 
-        for (const p of consolidated) {
-          const cItem = p.consolidatedItem!;
-          const resolvedItemId = itemIdMapRef.current[cItem.id] || cItem.id;
-          const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_GRUPO_ORDEN', {
-            orden_id: resolvedOrdId,
-            item_id: resolvedItemId,
-            group_instance_id: p.source.group_instance_id,
-            producto_id: cItem.producto_id,
-            codigo_producto: cItem.codigo_producto,
-            nombre_producto: cItem.nombre_producto,
-            cantidad: cItem.cantidad,
-            precio_unitario: cItem.precio_unitario,
-            notas_comanda: cItem.notas_comanda,
-            componentes_compuesto: cItem.componentes_compuesto,
-          });
-          if (!res.success) {
-            notify('err', res.error || 'No se pudo actualizar el grupo en la orden.');
-            void syncFromServer(false);
+          for (const p of consolidated) {
+            const cItem = p.consolidatedItem!;
+            const resolvedItemId =
+              intentStore.resolveCanonicalItemId(cItem.id) ?? cItem.id;
+            const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_GRUPO_ORDEN', {
+              orden_id: resolvedOrderId,
+              item_id: resolvedItemId,
+              group_instance_id: p.source.group_instance_id,
+              producto_id: cItem.producto_id,
+              codigo_producto: cItem.codigo_producto,
+              nombre_producto: cItem.nombre_producto,
+              cantidad: cItem.cantidad,
+              precio_unitario: cItem.precio_unitario,
+              notas_comanda: cItem.notas_comanda,
+              componentes_compuesto: cItem.componentes_compuesto,
+            });
+            if (!res.success) {
+              throw buildComanderoOpError(res);
+            }
+            if (typeof res.lanVersion === 'number') {
+              intentStore.observeLanVersion(res.lanVersion, true);
+            }
           }
-        }
 
-        if (toInsert.length > 0) {
-          const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
-            orden_id: resolvedOrdId,
-            canal_venta: canal,
-            mesa_numero: mesaNum,
-            mesero_nombre: waiterName,
-            items: toInsert.map((p) => {
-              const prodMatch = state.productos.find((prod) => prod.id === p.source.producto_id);
-              return {
-                id: p.tempId,
-                producto_id: p.safeProdId,
-                codigo_producto: p.source.codigo_producto,
-                nombre_producto: p.source.nombre_producto,
-                categoria: prodMatch?.categoria || 'General',
-                cantidad: p.source.cantidad,
-                precio_unitario: p.source.precio_unitario,
-                notas_comanda: p.source.notas_comanda || null,
-                componentes_compuesto: p.source.componentes_compuesto,
-              };
-            }),
-          });
-          if (!res.success) {
-            notify('err', res.error || 'No se pudo agregar el grupo.');
-            void syncFromServer(false);
-          } else {
+          if (toInsert.length > 0) {
+            const res = await sendComanderoOpSmart(lanConfig, 'ABRIR_O_AGREGAR_ORDEN', {
+              orden_id: resolvedOrderId,
+              canal_venta: canal,
+              mesa_numero: mesaNum,
+              mesero_nombre: waiterName,
+              items: toInsert.map((p) => {
+                const prodMatch = state.productos.find((prod) => prod.id === p.source.producto_id);
+                return {
+                  id: p.tempId,
+                  producto_id: p.safeProdId,
+                  codigo_producto: p.source.codigo_producto,
+                  nombre_producto: p.source.nombre_producto,
+                  categoria: prodMatch?.categoria || 'General',
+                  cantidad: p.source.cantidad,
+                  precio_unitario: p.source.precio_unitario,
+                  notas_comanda: p.source.notas_comanda || null,
+                  componentes_compuesto: p.source.componentes_compuesto,
+                };
+              }),
+            });
+            if (!res.success) {
+              throw buildComanderoOpError(res);
+            }
+            if (typeof res.lanVersion === 'number') {
+              intentStore.observeLanVersion(res.lanVersion, true);
+            }
+            if (res.orden?.id && res.orden.id !== resolvedOrderId) {
+              intentStore.registerIdAlias(resolvedOrderId, res.orden.id, 'ORDER');
+            }
             const realItems = Array.isArray(res.items) ? (res.items as PosOrdenItem[]) : [];
             for (const p of toInsert) {
               const matched =
@@ -996,25 +1329,47 @@ export default function ComanderoMobileApp() {
                     deserializeGroupInstanceFromItem(ri)?.meta.group_instance_id ===
                     p.source.group_instance_id
                 );
-              if (matched?.id) {
-                itemIdMapRef.current[p.tempId] = matched.id;
+              if (matched?.id && matched.id !== p.tempId) {
+                intentStore.registerIdAlias(p.tempId, matched.id, 'ITEM');
               }
             }
           }
-        }
-      } finally {
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+          return { success: true };
+        },
+        onDefinitive4xxRollback: (err) => {
+          for (const p of prepared) {
+            intentStore.rollbackIntentOn4xx({
+              orderId: targetOrderId,
+              itemId: p.consolidatedItem ? p.consolidatedItem.id : p.tempId,
+            });
+          }
+          intentStore.endOrderMutation(targetOrderId, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo agregar el grupo.');
+          void syncFromServer(false);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
-    });
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const handleUpdateGroupItem = (payload: ComposerGeneratedItemPayload, explicitItemId?: string) => {
     if (isActiveOrderForeign) return;
     if (!activeOrden || !activeWaiter) return;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const targetOrderId = activeOrden.id;
     const safeProductoId = isUuidString(payload.producto_id) ? payload.producto_id : null;
-    const matchedInOrder = (activeOrden.items || []).find((it) => {
+    const currentOrder =
+      latestOrdenesRef.current.find(
+        (o) => o.id === targetOrderId || intentStore.areEquivalentOrderIds(o.id, targetOrderId)
+      ) || activeOrden;
+    const matchedInOrder = (currentOrder.items || []).find((it) => {
       if (it.estado_comanda !== 'PENDIENTE') return false;
       if (explicitItemId && it.id === explicitItemId) return true;
       return deserializeGroupInstanceFromItem(it)?.meta.group_instance_id === payload.group_instance_id;
@@ -1034,7 +1389,7 @@ export default function ComanderoMobileApp() {
     };
 
     const previewUpdated = updateOptimisticGroupItemInOrder(
-      state.ordenes,
+      latestOrdenesRef.current,
       targetOrderId,
       rawItemId,
       patchObj
@@ -1046,313 +1401,403 @@ export default function ComanderoMobileApp() {
       payload.group_instance_id
     );
 
-    setState((prev) => {
-      const updated = updateOptimisticGroupItemInOrder(prev.ordenes, targetOrderId, rawItemId, patchObj);
-      return {
-        ...prev,
-        ordenes: consolidateUpdatedGroupItemInOrder(
-          updated,
-          targetOrderId,
-          rawItemId,
-          payload.group_instance_id
-        ).ordenes,
-      };
-    });
-    void triggerHaptic(ImpactStyle.Light);
-
+    const { token: orderToken } = intentStore.beginOrderMutation(targetOrderId);
     const consRemovedId = consPreview.consolidatedIntoItem ? consPreview.removedItemId : null;
-    const consResolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
-    const consMappedRemovedId = consRemovedId ? itemIdMapRef.current[consRemovedId] || null : null;
     if (consRemovedId) {
-      registerDeletedItemTombstone(deletedItemTombstonesRef.current, {
-        ordenId: consResolvedOrdId,
+      intentStore.markItemDeleted({
         itemId: consRemovedId,
-        mappedServerItemId: consMappedRemovedId,
+        orderId: targetOrderId,
         groupInstanceId: payload.group_instance_id ?? null,
       });
     }
+    if (consPreview.consolidatedIntoItem) {
+      const targetItem = consPreview.consolidatedIntoItem;
+      intentStore.recordItemPatch(targetOrderId, targetItem.id, {
+        cantidad: targetItem.cantidad,
+        precio_unitario: targetItem.precio_unitario,
+        subtotal: targetItem.subtotal,
+        notas_comanda: targetItem.notas_comanda,
+        componentes_compuesto: targetItem.componentes_compuesto,
+      });
+    } else if (rawItemId) {
+      intentStore.recordItemPatch(targetOrderId, rawItemId, {
+        producto_id: safeProductoId,
+        codigo_producto: payload.codigo_producto,
+        nombre_producto: payload.nombre_producto,
+        cantidad: payload.cantidad,
+        precio_unitario: payload.precio_unitario,
+        tarifa_impuesto: payload.tarifa_impuesto,
+        notas_comanda: payload.notas_comanda,
+        componentes_compuesto: payload.componentes_compuesto,
+      });
+    }
 
-    lastOrderMutationAtRef.current = Date.now();
-    inFlightMutationsRef.current += 1;
-    inFlightOrderIdsRef.current.add(targetOrderId);
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
-        if (consPreview.consolidatedIntoItem && consPreview.removedItemId) {
-          const targetItem = consPreview.consolidatedIntoItem;
-          const resolvedTargetId = itemIdMapRef.current[targetItem.id] || targetItem.id;
-          const resolvedRemovedId =
-            itemIdMapRef.current[consPreview.removedItemId] || consPreview.removedItemId;
-          const atomic = buildAtomicGroupConsolidationPayload({
-            ordenId: resolvedOrdId,
-            targetItemId: resolvedTargetId,
-            mergeAndRemoveItemId: resolvedRemovedId,
-            groupInstanceId: payload.group_instance_id,
-            productoId: targetItem.producto_id,
-            codigoProducto: targetItem.codigo_producto,
-            nombreProducto: targetItem.nombre_producto,
-            cantidad: targetItem.cantidad,
-            precioUnitario: targetItem.precio_unitario,
-            subtotal: targetItem.subtotal,
-            componentesJson: targetItem.componentes_compuesto,
-            nota: targetItem.notas_comanda ?? null,
-          });
-          const resAtomic = await sendComanderoOpSmart(lanConfig, atomic.action, atomic.payload);
-          if (!resAtomic.success) {
-            if (consRemovedId) {
-              rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, consRemovedId);
-              if (consMappedRemovedId) {
-                rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, consMappedRemovedId);
-              }
+    commitOptimisticOrdersAndMesas(consPreview.ordenes);
+    void triggerHaptic(ImpactStyle.Light);
+
+    void mutationQueue
+      .enqueue({
+        orderKey: targetOrderId,
+        actionName: 'ACTUALIZAR_ITEM_GRUPO_ORDEN',
+        execute: async ({ resolvedOrderId }) => {
+          if (consPreview.consolidatedIntoItem && consPreview.removedItemId) {
+            const targetItem = consPreview.consolidatedIntoItem;
+            const resolvedTargetId =
+              intentStore.resolveCanonicalItemId(targetItem.id) ?? targetItem.id;
+            const resolvedRemovedId =
+              intentStore.resolveCanonicalItemId(consPreview.removedItemId) ??
+              consPreview.removedItemId;
+            const atomic = buildAtomicGroupConsolidationPayload({
+              ordenId: resolvedOrderId,
+              targetItemId: resolvedTargetId,
+              mergeAndRemoveItemId: resolvedRemovedId,
+              groupInstanceId: payload.group_instance_id,
+              productoId: targetItem.producto_id,
+              codigoProducto: targetItem.codigo_producto,
+              nombreProducto: targetItem.nombre_producto,
+              cantidad: targetItem.cantidad,
+              precioUnitario: targetItem.precio_unitario,
+              subtotal: targetItem.subtotal,
+              componentesJson: targetItem.componentes_compuesto,
+              nota: targetItem.notas_comanda ?? null,
+            });
+            const resAtomic = await sendComanderoOpSmart(lanConfig, atomic.action, atomic.payload);
+            if (!resAtomic.success) {
+              throw buildComanderoOpError(resAtomic);
             }
-            notify('err', resAtomic.error || 'No se pudo consolidar el ítem de grupo.');
-            void syncFromServer(false);
+            if (typeof resAtomic.lanVersion === 'number') {
+              intentStore.observeLanVersion(resAtomic.lanVersion, true);
+            }
+            return resAtomic;
           }
-          return;
-        }
-        const resolvedItemId = rawItemId ? itemIdMapRef.current[rawItemId] || rawItemId : '';
-        const atomic = buildAtomicGroupConsolidationPayload({
-          ordenId: resolvedOrdId,
-          targetItemId: resolvedItemId,
-          groupInstanceId: payload.group_instance_id,
-          productoId: safeProductoId,
-          codigoProducto: payload.codigo_producto,
-          nombreProducto: payload.nombre_producto,
-          cantidad: payload.cantidad,
-          precioUnitario: payload.precio_unitario,
-          componentesJson: payload.componentes_compuesto,
-          nota: payload.notas_comanda,
-        });
-        const res = await sendComanderoOpSmart(lanConfig, atomic.action, atomic.payload);
-        if (!res.success) {
-          notify('err', res.error || 'No se pudo actualizar la selección del menú.');
+          const resolvedItemId = rawItemId
+            ? intentStore.resolveCanonicalItemId(rawItemId) ?? rawItemId
+            : '';
+          const atomic = buildAtomicGroupConsolidationPayload({
+            ordenId: resolvedOrderId,
+            targetItemId: resolvedItemId,
+            groupInstanceId: payload.group_instance_id,
+            productoId: safeProductoId,
+            codigoProducto: payload.codigo_producto,
+            nombreProducto: payload.nombre_producto,
+            cantidad: payload.cantidad,
+            precioUnitario: payload.precio_unitario,
+            componentesJson: payload.componentes_compuesto,
+            nota: payload.notas_comanda,
+          });
+          const res = await sendComanderoOpSmart(lanConfig, atomic.action, atomic.payload);
+          if (!res.success) {
+            throw buildComanderoOpError(res);
+          }
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          intentStore.rollbackIntentOn4xx({
+            orderId: targetOrderId,
+            itemId: consRemovedId || rawItemId || undefined,
+          });
+          intentStore.endOrderMutation(targetOrderId, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo actualizar la selección del menú.');
           void syncFromServer(false);
-        }
-      } finally {
-        inFlightOrderIdsRef.current.delete(targetOrderId);
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
-    });
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const handleChangeQty = (item: PosOrdenItem, delta: number) => {
     if (isActiveOrderForeign) return;
     if (!activeOrden || delta === 0) return;
-    if (delta > 0 && item.estado_comanda !== 'PENDIENTE') {
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
+    const targetOrderId = activeOrden.id;
+
+    // Leer SIEMPRE la última cantidad optimista vigente (jamás del closure viejo)
+    const currentOrder = latestOrdenesRef.current.find(
+      (o) => o.id === targetOrderId || intentStore.areEquivalentOrderIds(o.id, targetOrderId)
+    );
+    const canonicalItemId = intentStore.resolveCanonicalItemId(item.id) ?? item.id;
+    const latestItem =
+      currentOrder?.items?.find(
+        (it) =>
+          it.id === item.id ||
+          it.id === canonicalItemId ||
+          (intentStore.resolveCanonicalItemId(it.id) ?? it.id) === canonicalItemId
+      ) ?? (delta > 0 ? item : null);
+
+    if (!latestItem) return;
+
+    if (delta > 0 && latestItem.estado_comanda !== 'PENDIENTE') {
       addProductDirect(
         {
-          id: item.producto_id || '',
-          codigo: item.codigo_producto,
-          nombre: item.nombre_producto,
-          categoria: item.categoria,
-          precio_total: Number(item.precio_unitario || 0),
-          precio_neto: Number(item.precio_unitario || 0),
-          tarifa_impoconsumo: item.tarifa_impuesto,
+          id: latestItem.producto_id || '',
+          codigo: latestItem.codigo_producto,
+          nombre: latestItem.nombre_producto,
+          categoria: latestItem.categoria,
+          precio_total: Number(latestItem.precio_unitario || 0),
+          precio_neto: Number(latestItem.precio_unitario || 0),
+          tarifa_impoconsumo: latestItem.tarifa_impuesto,
         },
-        item.componentes_compuesto || undefined,
+        latestItem.componentes_compuesto || undefined,
         0,
-        item.notas_comanda || undefined,
+        latestItem.notas_comanda || undefined,
         delta
       );
       return;
     }
 
-    const nextQty = Number(item.cantidad || 1) + delta;
-    const targetOrderId = activeOrden.id;
+    const nextQty = Number(latestItem.cantidad || 1) + delta;
+    const { token: orderToken } = intentStore.beginOrderMutation(targetOrderId);
+    const groupInstanceId =
+      deserializeGroupInstanceFromItem(latestItem)?.meta.group_instance_id ?? null;
 
-    const resolvedOrdIdForTomb = idMapRef.current[targetOrderId] || targetOrderId;
-    const mappedItemIdForTomb = itemIdMapRef.current[item.id] || null;
     if (nextQty <= 0) {
-      const groupInstanceId = deserializeGroupInstanceFromItem(item)?.meta.group_instance_id ?? null;
-      registerDeletedItemTombstone(deletedItemTombstonesRef.current, {
-        ordenId: resolvedOrdIdForTomb,
-        itemId: item.id,
-        mappedServerItemId: mappedItemIdForTomb,
+      intentStore.markItemDeleted({
+        itemId: latestItem.id,
+        orderId: targetOrderId,
         groupInstanceId,
+      });
+    } else {
+      const nextSub = Math.round(nextQty * Number(latestItem.precio_unitario || 0));
+      intentStore.recordItemPatch(targetOrderId, latestItem.id, {
+        cantidad: nextQty,
+        subtotal: nextSub,
       });
     }
 
-    // 1. Actualización optimista inmediata
-    setState((prev) => ({
-      ...prev,
-      ordenes:
-        nextQty <= 0
-          ? removeOptimisticPendingItem(prev.ordenes, targetOrderId, item.id)
-          : updateOptimisticItemQtyOrPrice(prev.ordenes, targetOrderId, item.id, nextQty),
-    }));
+    // 1. Actualización optimista síncrona inmediata
+    const nextOrdenes =
+      nextQty <= 0
+        ? removeOptimisticPendingItem(latestOrdenesRef.current, targetOrderId, latestItem.id)
+        : updateOptimisticItemQtyOrPrice(
+            latestOrdenesRef.current,
+            targetOrderId,
+            latestItem.id,
+            nextQty
+          );
+    commitOptimisticOrdersAndMesas(nextOrdenes);
     void triggerHaptic(ImpactStyle.Light);
 
-    // 2. Envío secuencial en segundo plano
-    lastOrderMutationAtRef.current = Date.now();
-    inFlightMutationsRef.current += 1;
-    inFlightOrderIdsRef.current.add(targetOrderId);
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
-        const resolvedItemId = itemIdMapRef.current[item.id] || item.id;
-        const res =
-          nextQty <= 0
-            ? await sendComanderoOpSmart(lanConfig, 'ANULAR_ITEM_ORDEN', {
-                orden_id: resolvedOrdId,
-                item_id: resolvedItemId,
-              })
-            : await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
-                orden_id: resolvedOrdId,
-                item_id: resolvedItemId,
-                cantidad: nextQty,
-                precio_unitario: Number(item.precio_unitario || 0),
-              });
-        if (!res.success) {
-          if (nextQty <= 0) {
-            rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, item.id);
-            if (mappedItemIdForTomb) {
-              rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, mappedItemIdForTomb);
-            }
+    // 2. Encolar con coalescencia por ítem canónico
+    void mutationQueue
+      .enqueue({
+        orderKey: targetOrderId,
+        coalesceKey: `QTY:${canonicalItemId}`,
+        actionName: nextQty <= 0 ? 'ANULAR_ITEM_ORDEN' : 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD',
+        execute: async ({ resolvedOrderId }) => {
+          const resolvedItemId =
+            intentStore.resolveCanonicalItemId(latestItem.id) ?? latestItem.id;
+          const res =
+            nextQty <= 0
+              ? await sendComanderoOpSmart(lanConfig, 'ANULAR_ITEM_ORDEN', {
+                  orden_id: resolvedOrderId,
+                  item_id: resolvedItemId,
+                })
+              : await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
+                  orden_id: resolvedOrderId,
+                  item_id: resolvedItemId,
+                  cantidad: nextQty,
+                  precio_unitario: Number(latestItem.precio_unitario || 0),
+                });
+          if (!res.success) {
+            throw buildComanderoOpError(res);
           }
-          notify('err', res.error || 'No se pudo actualizar la cantidad.');
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          intentStore.rollbackIntentOn4xx({
+            orderId: targetOrderId,
+            itemId: latestItem.id,
+          });
+          intentStore.endOrderMutation(targetOrderId, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo actualizar la cantidad.');
           void syncFromServer(false);
-        }
-      } finally {
-        inFlightOrderIdsRef.current.delete(targetOrderId);
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
-    });
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const handleUpdateNote = (item: PosOrdenItem, note: string) => {
     if (isActiveOrderForeign) return;
     if (!activeOrden) return;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const targetOrderId = activeOrden.id;
     const cleanNote = note.trim();
-    const prevNote = item.notas_comanda;
-    setState((prev) => ({
-      ...prev,
-      ordenes: updateOptimisticItemQtyOrPrice(
-        prev.ordenes,
+    const canonicalItemId = intentStore.resolveCanonicalItemId(item.id) ?? item.id;
+    const { token: orderToken } = intentStore.beginOrderMutation(targetOrderId);
+    intentStore.recordItemPatch(targetOrderId, item.id, { notas_comanda: cleanNote });
+    commitOptimisticOrdersAndMesas(
+      updateOptimisticItemQtyOrPrice(
+        latestOrdenesRef.current,
         targetOrderId,
         item.id,
         item.cantidad,
         item.precio_unitario,
         cleanNote
-      ),
-    }));
-    lastOrderMutationAtRef.current = Date.now();
-    inFlightMutationsRef.current += 1;
-    inFlightOrderIdsRef.current.add(targetOrderId);
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_NOTA_ITEM', {
-          orden_id: idMapRef.current[targetOrderId] || targetOrderId,
-          item_id: itemIdMapRef.current[item.id] || idMapRef.current[item.id] || item.id,
-          notas_comanda: cleanNote,
-        });
-        if (!res.success) {
-          setState((prev) => ({
-            ...prev,
-            ordenes: updateOptimisticItemQtyOrPrice(
-              prev.ordenes,
-              targetOrderId,
-              item.id,
-              item.cantidad,
-              item.precio_unitario,
-              prevNote ?? ''
-            ),
-          }));
-          notify('err', res.error || 'No se pudo guardar la nota.');
+      )
+    );
+
+    void mutationQueue
+      .enqueue({
+        orderKey: targetOrderId,
+        coalesceKey: `NOTE_ITEM:${canonicalItemId}`,
+        actionName: 'ACTUALIZAR_NOTA_ITEM',
+        execute: async ({ resolvedOrderId }) => {
+          const resolvedItemId = intentStore.resolveCanonicalItemId(item.id) ?? item.id;
+          const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_NOTA_ITEM', {
+            orden_id: resolvedOrderId,
+            item_id: resolvedItemId,
+            notas_comanda: cleanNote,
+          });
+          if (!res.success) {
+            throw buildComanderoOpError(res);
+          }
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          intentStore.rollbackIntentOn4xx({ orderId: targetOrderId, itemId: item.id });
+          intentStore.endOrderMutation(targetOrderId, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo guardar la nota.');
           void syncFromServer(false);
-        }
-      } finally {
-        inFlightOrderIdsRef.current.delete(targetOrderId);
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
-    });
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const handleUpdateOrderNote = (note: string) => {
     if (isActiveOrderForeign) return;
     if (!activeOrden) return;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const targetOrderId = activeOrden.id;
-    const prevObs = activeOrden.observaciones ?? null;
     const cleanObs = sanitizeOrderGeneralNote(note);
-    setState((prev) => ({
-      ...prev,
-      ordenes: updateOptimisticOrderNote(prev.ordenes, targetOrderId, cleanObs),
-    }));
-    lastOrderMutationAtRef.current = Date.now();
-    inFlightMutationsRef.current += 1;
-    inFlightOrderIdsRef.current.add(targetOrderId);
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_NOTA_ORDEN', {
-          orden_id: idMapRef.current[targetOrderId] || targetOrderId,
-          observaciones: cleanObs,
-        });
-        if (!res.success) {
-          setState((prev) => ({
-            ...prev,
-            ordenes: updateOptimisticOrderNote(prev.ordenes, targetOrderId, prevObs),
-          }));
-          notify('err', res.error || 'No se pudo guardar la nota del ticket.');
+    const canonicalOrderId = intentStore.resolveCanonicalOrderId(targetOrderId) ?? targetOrderId;
+    const { token: orderToken } = intentStore.beginOrderMutation(targetOrderId);
+    intentStore.recordOrderPatch(targetOrderId, { observaciones: cleanObs });
+    commitOptimisticOrdersAndMesas(
+      updateOptimisticOrderNote(latestOrdenesRef.current, targetOrderId, cleanObs)
+    );
+
+    void mutationQueue
+      .enqueue({
+        orderKey: targetOrderId,
+        coalesceKey: `NOTE_ORD:${canonicalOrderId}`,
+        actionName: 'ACTUALIZAR_NOTA_ORDEN',
+        execute: async ({ resolvedOrderId }) => {
+          const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_NOTA_ORDEN', {
+            orden_id: resolvedOrderId,
+            observaciones: cleanObs,
+          });
+          if (!res.success) {
+            throw buildComanderoOpError(res);
+          }
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          intentStore.rollbackIntentOn4xx({ orderId: targetOrderId });
+          intentStore.endOrderMutation(targetOrderId, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo guardar la nota del ticket.');
           void syncFromServer(false);
-        }
-      } finally {
-        inFlightOrderIdsRef.current.delete(targetOrderId);
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
-    });
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const handleRemoveItem = (item: PosOrdenItem) => {
     if (isActiveOrderForeign) return;
     if (!activeOrden) return;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const targetOrderId = activeOrden.id;
     if (item.estado_comanda !== 'PENDIENTE') {
       notify('err', 'Este producto ya fue comandado; requiere autorización en Caja.');
       return;
     }
-    const resolvedOrdIdForTomb = idMapRef.current[targetOrderId] || targetOrderId;
-    const mappedItemIdForTomb = itemIdMapRef.current[item.id] || null;
     const groupInstanceId = deserializeGroupInstanceFromItem(item)?.meta.group_instance_id ?? null;
-    registerDeletedItemTombstone(deletedItemTombstonesRef.current, {
-      ordenId: resolvedOrdIdForTomb,
+    const { token: orderToken } = intentStore.beginOrderMutation(targetOrderId);
+    intentStore.markItemDeleted({
       itemId: item.id,
-      mappedServerItemId: mappedItemIdForTomb,
+      orderId: targetOrderId,
       groupInstanceId,
     });
-
-    setState((prev) => ({
-      ...prev,
-      ordenes: removeOptimisticPendingItem(prev.ordenes, targetOrderId, item.id),
-    }));
+    commitOptimisticOrdersAndMesas(
+      removeOptimisticPendingItem(latestOrdenesRef.current, targetOrderId, item.id)
+    );
     void triggerHaptic(ImpactStyle.Light);
 
-    lastOrderMutationAtRef.current = Date.now();
-    inFlightMutationsRef.current += 1;
-    inFlightOrderIdsRef.current.add(targetOrderId);
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const res = await sendComanderoOpSmart(lanConfig, 'ANULAR_ITEM_ORDEN', {
-          orden_id: idMapRef.current[targetOrderId] || targetOrderId,
-          item_id: itemIdMapRef.current[item.id] || item.id,
-        });
-        if (!res.success) {
-          rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, item.id);
-          if (mappedItemIdForTomb) {
-            rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, mappedItemIdForTomb);
+    void mutationQueue
+      .enqueue({
+        orderKey: targetOrderId,
+        actionName: 'ANULAR_ITEM_ORDEN',
+        execute: async ({ resolvedOrderId }) => {
+          const resolvedItemId = intentStore.resolveCanonicalItemId(item.id) ?? item.id;
+          const res = await sendComanderoOpSmart(lanConfig, 'ANULAR_ITEM_ORDEN', {
+            orden_id: resolvedOrderId,
+            item_id: resolvedItemId,
+          });
+          if (!res.success) {
+            throw buildComanderoOpError(res);
           }
-          notify('err', res.error || 'No se pudo quitar el producto.');
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          intentStore.rollbackIntentOn4xx({ orderId: targetOrderId, itemId: item.id });
+          intentStore.endOrderMutation(targetOrderId, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo quitar el producto.');
           void syncFromServer(false);
-        }
-      } finally {
-        inFlightOrderIdsRef.current.delete(targetOrderId);
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
-    });
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const handleCancelUncommandedOrder = () => {
@@ -1364,50 +1809,109 @@ export default function ComanderoMobileApp() {
       notify('err', 'Este ticket ya fue comandado; requiere autorización en Caja.');
       return;
     }
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const rawId = activeOrden.id;
-    const targetId = idMapRef.current[rawId] || rawId;
-    const next = cancelOptimisticUncommandedOrder(state.ordenes, state.mesas, rawId);
-    setState((prev) => ({ ...prev, ordenes: next.ordenes, mesas: next.mesas }));
+    const mesaNum = activeOrden.mesa_numero;
+    const { token: orderToken } = intentStore.beginOrderMutation(rawId);
+    intentStore.markOrderDeleted(rawId, 'CANCELLED');
+    if (mesaNum) {
+      intentStore.recordMesaPatch(mesaNum, {
+        estado: 'LIBRE',
+        orden_activa_id: null,
+        mesero_actual: null,
+      });
+    }
+    const next = cancelOptimisticUncommandedOrder(
+      latestOrdenesRef.current,
+      latestMesasRef.current,
+      rawId
+    );
+    commitOptimisticOrdersAndMesas(next.ordenes, next.mesas);
     activeMesaNumeroRef.current = null;
+    activeOrdenIdRef.current = null;
     setActiveOrdenId(null);
     void triggerHaptic(ImpactStyle.Medium);
     notify('ok', 'Ticket cancelado y mesa liberada.');
 
-    inFlightMutationsRef.current += 1;
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const res = await sendComanderoOpSmart(lanConfig, 'ANULAR_ORDEN_COMPLETA', {
-          orden_id: targetId,
-          motivo: 'Ticket sin comandar cancelado desde comandero',
-          cajero_nombre: activeWaiter?.nombre_cajero,
-        });
-        if (!res.success) {
-          notify('err', res.error || 'No se pudo cancelar el ticket.');
+    void mutationQueue
+      .enqueue({
+        orderKey: rawId,
+        tableLocks: mesaNum ? [mesaNum] : undefined,
+        actionName: 'ANULAR_ORDEN_COMPLETA',
+        execute: async ({ resolvedOrderId }) => {
+          const res = await sendComanderoOpSmart(lanConfig, 'ANULAR_ORDEN_COMPLETA', {
+            orden_id: resolvedOrderId,
+            motivo: 'Ticket sin comandar cancelado desde comandero',
+            cajero_nombre: activeWaiter?.nombre_cajero,
+          });
+          if (!res.success) {
+            throw buildComanderoOpError(res);
+          }
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          intentStore.rollbackIntentOn4xx({
+            orderId: rawId,
+            mesaNumero: mesaNum ?? undefined,
+          });
+          intentStore.endOrderMutation(rawId, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo cancelar el ticket.');
           void syncFromServer(false);
-        }
-      } finally {
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(rawId, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
-    });
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(rawId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const handleCancelCommandedOrder = async (payload: { motivo: string; authorizer_pin: string }) => {
     if (!activeOrden || !activeWaiter) return;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const rawId = activeOrden.id;
-    const targetId = idMapRef.current[rawId] || rawId;
-    const res = await sendComanderoOpSmart(lanConfig, 'ANULAR_ORDEN_COMPLETA', {
-      orden_id: targetId,
-      motivo: payload.motivo,
-      authorizer_pin: payload.authorizer_pin,
-      cajero_nombre: activeWaiter.nombre_cajero,
+    const mesaNum = activeOrden.mesa_numero;
+    const res = await mutationQueue.enqueue({
+      orderKey: rawId,
+      tableLocks: mesaNum ? [mesaNum] : undefined,
+      actionName: 'ANULAR_ORDEN_COMPLETA',
+      execute: async ({ resolvedOrderId }) => {
+        const opRes = await sendComanderoOpSmart(lanConfig, 'ANULAR_ORDEN_COMPLETA', {
+          orden_id: resolvedOrderId,
+          motivo: payload.motivo,
+          authorizer_pin: payload.authorizer_pin,
+          cajero_nombre: activeWaiter.nombre_cajero,
+        });
+        if (!opRes.success) {
+          throw new Error(opRes.error || 'No se pudo autorizar la cancelación del ticket.');
+        }
+        return opRes;
+      },
     });
-    if (!res.success) {
-      throw new Error(res.error || 'No se pudo autorizar la cancelación del ticket.');
+    intentStore.markOrderDeleted(rawId, 'CANCELLED');
+    if (mesaNum) {
+      intentStore.recordMesaPatch(mesaNum, {
+        estado: 'LIBRE',
+        orden_activa_id: null,
+        mesero_actual: null,
+      });
     }
-    const next = cancelOptimisticUncommandedOrder(state.ordenes, state.mesas, rawId);
-    setState((prev) => ({ ...prev, ordenes: next.ordenes, mesas: next.mesas }));
+    const next = cancelOptimisticUncommandedOrder(
+      latestOrdenesRef.current,
+      latestMesasRef.current,
+      rawId
+    );
+    commitOptimisticOrdersAndMesas(next.ordenes, next.mesas);
     activeMesaNumeroRef.current = null;
+    activeOrdenIdRef.current = null;
     setActiveOrdenId(null);
     void triggerHaptic(ImpactStyle.Medium);
     notify('ok', `Ticket cancelado (Autorizó: ${res.authorizerName || 'Administrador'}).`);
@@ -1420,7 +1924,10 @@ export default function ComanderoMobileApp() {
   ) => {
     if (isActiveOrderForeign) return;
     if (!activeOrden || !activeWaiter) return;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const targetOrderId = activeOrden.id;
+    const resolvedPrintOrderId = intentStore.resolveCanonicalOrderId(targetOrderId) ?? targetOrderId;
     const cleanNotaGeneral =
       meta?.notaGeneral !== undefined
         ? meta.notaGeneral.trim()
@@ -1444,38 +1951,48 @@ export default function ComanderoMobileApp() {
     if (comandables.length === 0) {
       notify('ok', 'Estos productos no requieren comanda en cocina.');
       activeMesaNumeroRef.current = null;
+      activeOrdenIdRef.current = null;
       setActiveOrdenId(null);
       return;
     }
     const snapshotOrden = activeOrden;
     const waiterName = activeWaiter.nombre_cajero;
 
-    setState((prev) => {
-      let nextOrdenes = prev.ordenes;
-      if (promotedUpdates && promotedUpdates.length > 0) {
-        nextOrdenes = nextOrdenes.map((ord) => {
-          if (ord.id !== targetOrderId) return ord;
-          return {
-            ...ord,
-            items: (ord.items || []).map((it) => {
-              const promo = promotedByItemId.get(it.id);
-              return promo ? { ...it, componentes_compuesto: promo.componentes_compuesto } : it;
-            }),
-          };
-        });
-      }
-      return {
-        ...prev,
-        ordenes: markOptimisticOrderCommanded(nextOrdenes, targetOrderId).map((ord) =>
-          ord.id === targetOrderId && meta?.notaGeneral !== undefined
-            ? { ...ord, observaciones: cleanNotaGeneral }
-            : ord
-        ),
-      };
-    });
+    const { token: orderToken } = intentStore.beginOrderMutation(targetOrderId);
+    if (meta?.notaGeneral !== undefined) {
+      intentStore.recordOrderPatch(targetOrderId, { observaciones: cleanNotaGeneral });
+    }
+    for (const it of pendingItems) {
+      const promo = promotedByItemId.get(it.id);
+      intentStore.recordItemPatch(targetOrderId, it.id, {
+        estado_comanda: 'COMANDADO',
+        ...(promo ? { componentes_compuesto: promo.componentes_compuesto } : {}),
+      });
+    }
+
+    let nextOrdenes = latestOrdenesRef.current;
+    if (promotedUpdates && promotedUpdates.length > 0) {
+      nextOrdenes = nextOrdenes.map((ord) => {
+        if (ord.id !== targetOrderId) return ord;
+        return {
+          ...ord,
+          items: (ord.items || []).map((it) => {
+            const promo = promotedByItemId.get(it.id);
+            return promo ? { ...it, componentes_compuesto: promo.componentes_compuesto } : it;
+          }),
+        };
+      });
+    }
+    nextOrdenes = markOptimisticOrderCommanded(nextOrdenes, targetOrderId).map((ord) =>
+      ord.id === targetOrderId && meta?.notaGeneral !== undefined
+        ? { ...ord, observaciones: cleanNotaGeneral }
+        : ord
+    );
+    commitOptimisticOrdersAndMesas(nextOrdenes);
     void triggerHaptic(ImpactStyle.Medium);
     notify('ok', isResend ? 'Reenvío de comanda enviado a cocina.' : 'Comanda enviada a cocina.');
     activeMesaNumeroRef.current = null;
+    activeOrdenIdRef.current = null;
     setActiveOrdenId(null);
 
     if (itemsToPrint.length > 0) {
@@ -1507,66 +2024,100 @@ export default function ComanderoMobileApp() {
         lanConfig,
         ticket,
         resolvedCmdPrinter.direccion || '',
-        idMapRef.current[targetOrderId] || targetOrderId,
+        resolvedPrintOrderId,
         'COCINA',
         resolvedCmdPrinter.targetLanHost ? { overrideHostIp: resolvedCmdPrinter.targetLanHost } : undefined
       ).catch(() => {});
     }
 
-    inFlightMutationsRef.current += 1;
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
-        if (promotedUpdates && promotedUpdates.length > 0) {
-          for (const promo of promotedUpdates) {
-            const matchedItem = (snapshotOrden.items || []).find((it) => it.id === promo.item_id);
-            if (!matchedItem) continue;
-            const resolvedItemId = itemIdMapRef.current[promo.item_id] || promo.item_id;
-            await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_GRUPO_ORDEN', {
-              orden_id: resolvedOrdId,
-              item_id: resolvedItemId,
-              group_instance_id: promo.group_instance_id,
-              producto_id: matchedItem.producto_id,
-              codigo_producto: matchedItem.codigo_producto,
-              nombre_producto: matchedItem.nombre_producto,
-              cantidad: matchedItem.cantidad,
-              precio_unitario: matchedItem.precio_unitario,
-              notas_comanda: matchedItem.notas_comanda,
-              componentes_compuesto: promo.componentes_compuesto,
-            });
+    void mutationQueue
+      .enqueue({
+        orderKey: targetOrderId,
+        actionName: 'ENVIAR_COMANDA',
+        execute: async ({ resolvedOrderId }) => {
+          if (promotedUpdates && promotedUpdates.length > 0) {
+            for (const promo of promotedUpdates) {
+              const matchedItem = (snapshotOrden.items || []).find((it) => it.id === promo.item_id);
+              if (!matchedItem) continue;
+              const resolvedItemId =
+                intentStore.resolveCanonicalItemId(promo.item_id) ?? promo.item_id;
+              const promoRes = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_GRUPO_ORDEN', {
+                orden_id: resolvedOrderId,
+                item_id: resolvedItemId,
+                group_instance_id: promo.group_instance_id,
+                producto_id: matchedItem.producto_id,
+                codigo_producto: matchedItem.codigo_producto,
+                nombre_producto: matchedItem.nombre_producto,
+                cantidad: matchedItem.cantidad,
+                precio_unitario: matchedItem.precio_unitario,
+                notas_comanda: matchedItem.notas_comanda,
+                componentes_compuesto: promo.componentes_compuesto,
+              });
+              if (!promoRes.success) {
+                throw buildComanderoOpError(promoRes);
+              }
+            }
           }
-        }
-        const payload: Record<string, unknown> = {
-          orden_id: resolvedOrdId,
-          solo_pendientes: true,
-        };
-        if (meta?.idempotencyKey) payload.idempotency_key = meta.idempotencyKey;
-        if (meta?.notaGeneral !== undefined) payload.nota_general = cleanNotaGeneral;
-        const res = await sendComanderoOpSmart(lanConfig, 'ENVIAR_COMANDA', payload);
-        if (!res.success) {
-          notify('err', res.error || 'No se pudo enviar la comanda.');
+          const payload: Record<string, unknown> = {
+            orden_id: resolvedOrderId,
+            solo_pendientes: true,
+          };
+          if (meta?.idempotencyKey) payload.idempotency_key = meta.idempotencyKey;
+          if (meta?.notaGeneral !== undefined) payload.nota_general = cleanNotaGeneral;
+          const res = await sendComanderoOpSmart(lanConfig, 'ENVIAR_COMANDA', payload);
+          if (!res.success) {
+            throw buildComanderoOpError(res);
+          }
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          intentStore.rollbackIntentOn4xx({ orderId: targetOrderId });
+          intentStore.endOrderMutation(targetOrderId, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo enviar la comanda.');
           void syncFromServer(false);
-        }
-      } finally {
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
-    });
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const handlePrintPrecuenta = () => {
     if (!activeOrden) return;
+    const intentStore = intentStoreRef.current!;
+    const mutationQueue = mutationQueueRef.current!;
     const targetOrderId = activeOrden.id;
     const snapshotOrden = activeOrden;
-    const next = markOptimisticOrderPrecuenta(state.ordenes, state.mesas, targetOrderId);
-    setState((prev) => ({ ...prev, ordenes: next.ordenes, mesas: next.mesas }));
+    const mesaNum = snapshotOrden.mesa_numero;
+    const { token: orderToken } = intentStore.beginOrderMutation(targetOrderId);
+    intentStore.recordOrderPatch(targetOrderId, { estado: 'PRECUENTA' });
+    if (mesaNum) {
+      intentStore.recordMesaPatch(mesaNum, { estado: 'PRECUENTA_IMPRESA' });
+    }
+    const next = markOptimisticOrderPrecuenta(
+      latestOrdenesRef.current,
+      latestMesasRef.current,
+      targetOrderId
+    );
+    commitOptimisticOrdersAndMesas(next.ordenes, next.mesas);
     void triggerHaptic(ImpactStyle.Light);
     notify('ok', 'Precuenta enviada a impresora.');
 
-    const resolvedOrdId = idMapRef.current[targetOrderId] || targetOrderId;
+    const resolvedOrdId = intentStore.resolveCanonicalOrderId(targetOrderId) ?? targetOrderId;
     const prevPrintSeq = Number(
-      (state.mesas.find((m) => m.orden_activa_id === targetOrderId) as { precuenta_impresa_count?: number } | undefined)
-        ?.precuenta_impresa_count || 0
+      (
+        latestMesasRef.current.find((m) => m.orden_activa_id === targetOrderId) as
+          | { precuenta_impresa_count?: number }
+          | undefined
+      )?.precuenta_impresa_count || 0
     );
     const nextPrintSeq = prevPrintSeq + 1;
     const precuentaJobKey = `precuenta:${resolvedOrdId}:${nextPrintSeq}`;
@@ -1612,34 +2163,54 @@ export default function ComanderoMobileApp() {
       ).catch(() => ({ success: false, error: 'LAN print error' }));
     }
 
-    inFlightMutationsRef.current += 1;
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const res = await sendComanderoOpSmart(lanConfig, 'IMPRIMIR_PRECUENTA', {
-          orden_id: resolvedOrdId,
-          cajero_nombre: activeWaiter?.nombre_cajero,
-        });
-        if (!res.success) {
-          notify('err', res.error || 'No se pudo imprimir precuenta.');
-          void syncFromServer(false);
-        } else if (lanPrintPromise && precuentaTicketText) {
-          const lanPrintRes = await lanPrintPromise;
-          if (!lanPrintRes.success && !('content' in res && res.content)) {
-            await printComandaSmart(
-              lanConfig,
-              precuentaTicketText,
-              precuentaPrinterAddr,
-              resolvedOrdId,
-              'PRECUENTA',
-              { jobKey: precuentaJobKey }
-            ).catch(() => {});
+    void mutationQueue
+      .enqueue({
+        orderKey: targetOrderId,
+        actionName: 'IMPRIMIR_PRECUENTA',
+        execute: async ({ resolvedOrderId }) => {
+          const res = await sendComanderoOpSmart(lanConfig, 'IMPRIMIR_PRECUENTA', {
+            orden_id: resolvedOrderId,
+            cajero_nombre: activeWaiter?.nombre_cajero,
+          });
+          if (!res.success) {
+            throw buildComanderoOpError(res);
           }
-        }
-      } finally {
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+          if (typeof res.lanVersion === 'number') {
+            intentStore.observeLanVersion(res.lanVersion, true);
+          }
+          if (lanPrintPromise && precuentaTicketText) {
+            const lanPrintRes = await lanPrintPromise;
+            if (!lanPrintRes.success && !('content' in res && res.content)) {
+              await printComandaSmart(
+                lanConfig,
+                precuentaTicketText,
+                precuentaPrinterAddr,
+                resolvedOrderId,
+                'PRECUENTA',
+                { jobKey: precuentaJobKey }
+              ).catch(() => {});
+            }
+          }
+          return res;
+        },
+        onDefinitive4xxRollback: (err) => {
+          intentStore.rollbackIntentOn4xx({
+            orderId: targetOrderId,
+            mesaNumero: mesaNum ?? undefined,
+          });
+          intentStore.endOrderMutation(targetOrderId, orderToken, { failed4xx: true });
+          notify('err', err.message || 'No se pudo imprimir precuenta.');
+          void syncFromServer(false);
+        },
+      })
+      .then(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
         scheduleQuickLanSync();
-      }
-    });
+      })
+      .catch(() => {
+        intentStore.endOrderMutation(targetOrderId, orderToken, { settleMs: 6000 });
+        scheduleQuickLanSync();
+      });
   };
 
   const handleTestPrintTerminal = async () => {
@@ -1974,18 +2545,28 @@ export default function ComanderoMobileApp() {
           }}
           onSubmitState={async ({ mesa, estadoManual, motivo }) => {
             setManualStateMesaTarget(null);
-            setState((prev) => ({
-              ...prev,
-              mesas: applyOptimisticManualTableState({
-                mesas: prev.mesas,
-                mesaId: mesa.id,
-                mesaNumero: mesa.numero,
-                estadoManual,
-                motivo,
-                usuarioNombre: activeWaiter.nombre_cajero,
-                meseroNombre: activeWaiter.nombre_cajero,
-              }),
-            }));
+            const intentStore = intentStoreRef.current!;
+            const mutationQueue = mutationQueueRef.current!;
+            const orderKey = mesa.orden_activa_id || `mesa-${mesa.numero}`;
+            const { token: orderToken } = intentStore.beginOrderMutation(orderKey);
+            const nextMesas = applyOptimisticManualTableState({
+              mesas: latestMesasRef.current,
+              mesaId: mesa.id,
+              mesaNumero: mesa.numero,
+              estadoManual,
+              motivo,
+              usuarioNombre: activeWaiter.nombre_cajero,
+              meseroNombre: activeWaiter.nombre_cajero,
+            });
+            const patchedMesa = nextMesas.find((m) => m.numero === mesa.numero);
+            if (patchedMesa) {
+              intentStore.recordMesaPatch(mesa.numero, {
+                estado: patchedMesa.estado,
+                estado_manual: patchedMesa.estado_manual,
+                mesero_actual: patchedMesa.mesero_actual,
+              });
+            }
+            commitOptimisticOrdersAndMesas(latestOrdenesRef.current, nextMesas);
             void triggerHaptic(ImpactStyle.Light);
             notify(
               'ok',
@@ -1993,26 +2574,43 @@ export default function ComanderoMobileApp() {
                 ? `${mesa.nombre} actualizada.`
                 : `${mesa.nombre} liberada.`
             );
-            inFlightMutationsRef.current += 1;
-            mutationChainRef.current = mutationChainRef.current.then(async () => {
-              try {
-                const res = await sendComanderoOpSmart(lanConfig, 'CAMBIAR_ESTADO_MANUAL_MESA', {
-                  mesa_id: mesa.id,
-                  mesa_numero: mesa.numero,
-                  estado_manual: estadoManual,
-                  motivo,
-                  cajero_nombre: activeWaiter.nombre_cajero,
-                  mesero_nombre: activeWaiter.nombre_cajero,
-                });
-                if (!res.success) {
-                  notify('err', res.error || 'No se pudo actualizar el estado de la mesa.');
+            void mutationQueue
+              .enqueue({
+                orderKey,
+                tableLocks: [mesa.numero],
+                actionName: 'CAMBIAR_ESTADO_MANUAL_MESA',
+                execute: async () => {
+                  const res = await sendComanderoOpSmart(lanConfig, 'CAMBIAR_ESTADO_MANUAL_MESA', {
+                    mesa_id: mesa.id,
+                    mesa_numero: mesa.numero,
+                    estado_manual: estadoManual,
+                    motivo,
+                    cajero_nombre: activeWaiter.nombre_cajero,
+                    mesero_nombre: activeWaiter.nombre_cajero,
+                  });
+                  if (!res.success) {
+                    throw buildComanderoOpError(res);
+                  }
+                  if (typeof res.lanVersion === 'number') {
+                    intentStore.observeLanVersion(res.lanVersion, true);
+                  }
+                  return res;
+                },
+                onDefinitive4xxRollback: (err) => {
+                  intentStore.rollbackIntentOn4xx({ mesaNumero: mesa.numero });
+                  intentStore.endOrderMutation(orderKey, orderToken, { failed4xx: true });
+                  notify('err', err.message || 'No se pudo actualizar el estado de la mesa.');
                   void syncFromServer(false);
-                }
-              } finally {
-                inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+                },
+              })
+              .then(() => {
+                intentStore.endOrderMutation(orderKey, orderToken, { settleMs: 6000 });
                 scheduleQuickLanSync();
-              }
-            });
+              })
+              .catch(() => {
+                intentStore.endOrderMutation(orderKey, orderToken, { settleMs: 6000 });
+                scheduleQuickLanSync();
+              });
           }}
         />
       )}
