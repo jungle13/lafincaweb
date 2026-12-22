@@ -10,23 +10,24 @@ import {
 } from '@/lib/posMultiTerminal';
 
 describe('WP-04 — Propiedad de mesas/tickets, bloqueos de comandero y filtros', () => {
-  it('normaliza espacios y mayúsculas/minúsculas en isOrderOwnedByWaiter', () => {
-    const orden = { mesero_nombre: '  Maria Perez  ', creado_por_usuario: 'maria.p' };
+  it('normaliza espacios, tildes y mayúsculas/minúsculas sin bypass isAdmin', () => {
+    const orden = { mesero_nombre: '  María Pérez  ', creado_por_usuario: 'maria.p' };
     expect(isOrderOwnedByWaiter(orden, 'maria perez')).toBe(true);
     expect(isOrderOwnedByWaiter(orden, 'MARIA PEREZ ')).toBe(true);
     expect(isOrderOwnedByWaiter(orden, 'Carlos Gomez')).toBe(false);
-    expect(isOrderOwnedByWaiter(orden, 'Carlos Gomez', true)).toBe(true);
+    // Regla estricta WP-PAR-03: cero bypass por isAdmin en listas de Comandera
+    expect(isOrderOwnedByWaiter(orden, 'Carlos Gomez', true)).toBe(false);
   });
 
-  it('usa creado_por_usuario cuando mesero_nombre está vacío o nulo', () => {
-    const orden = { mesero_nombre: null, creado_por_usuario: '  Lucia Torres ' };
+  it('usa creado_por_usuario cuando mesero_nombre está vacío o nulo (si no es MOSTRADOR)', () => {
+    const orden = { mesero_nombre: null, creado_por_usuario: '  Lucía Torres ' };
     expect(isOrderOwnedByWaiter(orden, 'lucia torres')).toBe(true);
     expect(isOrderOwnedByWaiter(orden, 'Pedro')).toBe(false);
   });
 
-  it('permite acceso si la orden no tiene propietario registrado', () => {
-    expect(isOrderOwnedByWaiter({ mesero_nombre: '', creado_por_usuario: null }, 'Cualquiera')).toBe(true);
-    expect(isOrderOwnedByWaiter(null, 'Cualquiera')).toBe(true);
+  it('rechaza órdenes sin propietario registrado o nulas (cero apropiación)', () => {
+    expect(isOrderOwnedByWaiter({ mesero_nombre: '', creado_por_usuario: null }, 'Cualquiera')).toBe(false);
+    expect(isOrderOwnedByWaiter(null, 'Cualquiera')).toBe(false);
   });
 
   it('bloquea ASIGNAR_MESERO_ORDEN, CAMBIAR_CANAL_ORDEN, UNIR_MESAS y UNIR_MESA_CONTIGUA en COMANDERO', () => {
@@ -101,7 +102,7 @@ describe('WP-04 — Propiedad de mesas/tickets, bloqueos de comandero y filtros'
     ]);
   });
 
-  it('filtra Mis Tickets únicamente a órdenes abiertas del propietario (o todas si es admin)', () => {
+  it('filtra Mis Tickets únicamente a órdenes abiertas del propietario (sin bypass admin)', () => {
     const ordenes = [
       { id: 'o1', estado: 'ABIERTA', mesero_nombre: '  Ana Maria ' },
       { id: 'o2', estado: 'PRECUENTA', mesero_nombre: null, creado_por_usuario: 'ana maria' },
@@ -111,6 +112,6 @@ describe('WP-04 — Propiedad de mesas/tickets, bloqueos de comandero y filtros'
     ];
 
     expect(filterOwnedOpenOrders(ordenes, 'ANA MARIA', false).map((o) => o.id)).toEqual(['o1', 'o2']);
-    expect(filterOwnedOpenOrders(ordenes, 'ANA MARIA', true).map((o) => o.id)).toEqual(['o1', 'o2', 'o3']);
+    expect(filterOwnedOpenOrders(ordenes, 'ANA MARIA', true).map((o) => o.id)).toEqual(['o1', 'o2']);
   });
 });

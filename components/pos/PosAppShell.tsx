@@ -244,11 +244,14 @@ import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
 import {
   COMANDERO_TABLE_FILTERS,
   filterComanderoTables,
-  filterOwnedOpenOrders,
   isComanderoActionAllowed,
-  isOrderOwnedByWaiter,
   type ComanderoTableStatusFilter,
 } from '@/lib/posMultiTerminal';
+import {
+  cycleVisibleTicketId,
+  isTicketOwnedByWaiterStrict,
+  resolveVisibleOpenTickets,
+} from '@/lib/posTicketVisibility';
 import { formatDurationHMS, isTauriDesktop } from '@/lib/empresaConfig';
 import {
   canUserAccessHub,
@@ -491,6 +494,7 @@ export default function PosAppShell({
   const [comanderoTableFilter, setComanderoTableFilter] = useState<ComanderoTableStatusFilter>('TODAS');
   const [mesaQuery, setMesaQuery] = useState('');
   const [ordenActivaId, setOrdenActivaId] = useState<string | null>(null);
+  const [explicitForeignPreviewOrderId, setExplicitForeignPreviewOrderId] = useState<string | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [captureInput, setCaptureInput] = useState('');
   const [catFiltro, setCatFiltro] = useState('TODAS');
@@ -2241,19 +2245,66 @@ export default function PosAppShell({
     () => ordenes.filter((o) => o.estado === 'ANULADA'),
     [ordenes]
   );
-  const ordenActiva = useMemo(
-    () => ordenesAbiertas.find((o) => o.id === ordenActivaId) || ordenesAbiertas[0] || null,
-    [ordenesAbiertas, ordenActivaId]
+  const activeWaiterIdentity = useMemo(
+    () =>
+      activeWaiter?.nombre_cajero
+        ? {
+            id: activeWaiter.id,
+            username: activeWaiter.username,
+            nombre: activeWaiter.nombre_cajero,
+          }
+        : null,
+    [activeWaiter?.id, activeWaiter?.username, activeWaiter?.nombre_cajero]
   );
 
-  activeOrdenIdSyncRef.current = ordenActiva?.id || ordenActivaId || null;
+  const ticketVisibilityScope = isComanderoMode
+    ? 'OWNED_PLUS_EXPLICIT_PREVIEW'
+    : 'ALL_OPEN_ORDERS';
+
+  const ticketVisibility = useMemo(
+    () =>
+      resolveVisibleOpenTickets({
+        openOrders: ordenesAbiertas,
+        visibilityScope: ticketVisibilityScope,
+        activeWaiter: activeWaiterIdentity,
+        currentActiveOrderId: ordenActivaId,
+        explicitForeignPreviewOrderId,
+      }),
+    [
+      ordenesAbiertas,
+      ticketVisibilityScope,
+      activeWaiterIdentity,
+      ordenActivaId,
+      explicitForeignPreviewOrderId,
+    ]
+  );
+
+  const ordenActiva = useMemo(
+    () =>
+      ticketVisibility.nextActiveOrderId
+        ? ticketVisibility.visibleStripOrders.find(
+            (o) => o.id === ticketVisibility.nextActiveOrderId
+          ) || null
+        : null,
+    [ticketVisibility.nextActiveOrderId, ticketVisibility.visibleStripOrders]
+  );
+
+  activeOrdenIdSyncRef.current = ordenActiva?.id || null;
 
   useEffect(() => {
-    if (!ordenActivaId && ordenesAbiertas.length > 0) {
-      activeOrdenIdSyncRef.current = ordenesAbiertas[0].id;
-      setOrdenActivaId(ordenesAbiertas[0].id);
+    if (ticketVisibility.nextExplicitForeignPreviewOrderId !== explicitForeignPreviewOrderId) {
+      setExplicitForeignPreviewOrderId(ticketVisibility.nextExplicitForeignPreviewOrderId);
     }
-  }, [ordenActivaId, ordenesAbiertas]);
+    if (ticketVisibility.nextActiveOrderId !== ordenActivaId) {
+      activeOrdenIdSyncRef.current = ticketVisibility.nextActiveOrderId;
+      setOrdenActivaId(ticketVisibility.nextActiveOrderId);
+    }
+  }, [
+    ticketVisibility.nextActiveOrderId,
+    ticketVisibility.nextExplicitForeignPreviewOrderId,
+    ordenActivaId,
+    explicitForeignPreviewOrderId,
+  ]);
 
   useEffect(() => {
     if (activeTab !== 'VENTAS' || !ordenActiva?.id) return;
@@ -2328,18 +2379,7 @@ export default function PosAppShell({
     return ['Todas', ...fromMesas];
   }, [zonasReales, mesas]);
 
-  const ordenesAbiertasStrip = useMemo(() => {
-    if (!isComanderoMode || !activeWaiter?.nombre_cajero) return ordenesAbiertas;
-    const owned = filterOwnedOpenOrders(
-      ordenesAbiertas,
-      activeWaiter.nombre_cajero,
-      Boolean(activeWaiter.acceso_admin_total)
-    );
-    if (ordenActiva && !owned.some((o) => o.id === ordenActiva.id)) {
-      return [ordenActiva, ...owned];
-    }
-    return owned;
-  }, [isComanderoMode, ordenesAbiertas, activeWaiter?.nombre_cajero, activeWaiter?.acceso_admin_total, ordenActiva]);
+  const ordenesAbiertasStrip = ticketVisibility.visibleStripOrders;
 
   const ordenByIdMap = useMemo(() => {
     const m = new Map<string, PosOrden>();
@@ -2541,15 +2581,15 @@ export default function PosAppShell({
     notify('ok', `Ticket de prueba enviado a ${printerLabel}.`);
   }, [isComanderoMode, boundCaja, dispositivos, safePrintTicket, cajaNombre, cajeroNombre, notify]);
 
-  const isForeignComanderoOrder = Boolean(
-    isComanderoMode &&
-      ordenActiva &&
-      !isOrderOwnedByWaiter(
-        ordenActiva,
-        activeWaiter?.nombre_cajero,
-        Boolean(activeWaiter?.acceso_admin_total)
-      )
-  );
+  const isForeignComanderoOrder = ticketVisibility.isActiveOrderForeignReadOnly;
+
+  const handleCloseForeignPreview = useCallback(() => {
+    setExplicitForeignPreviewOrderId(null);
+    const firstOwnedId = ticketVisibility.ownedOrders[0]?.id ?? null;
+    activeOrdenIdSyncRef.current = firstOwnedId;
+    setOrdenActivaId(firstOwnedId);
+    setSelectedItemId(null);
+  }, [ticketVisibility.ownedOrders]);
 
   const terminalKind = derivePosTerminalKind({
     rolTerminal: isComanderoMode ? 'COMANDERO' : posConfig.rolTerminal,
@@ -2667,6 +2707,8 @@ export default function PosAppShell({
     cajeroNombre,
     isComanderoMode,
     isForeignComanderoOrder,
+    canMutateActiveTicket: perms.canMutateActiveTicket,
+    onSelectForeignPreviewOrder: setExplicitForeignPreviewOrderId,
     activeWaiter,
     busyAction,
     setBusyAction,
@@ -2941,21 +2983,34 @@ export default function PosAppShell({
 
   const handleCambiarTicketDireccion = useCallback(
     (delta: 1 | -1) => {
-      if (ordenesAbiertas.length <= 1) {
+      if (ordenesAbiertasStrip.length <= 1) {
         notify('ok', 'Solo hay una cuenta abierta actualmente.');
         return;
       }
-      const idx = ordenesAbiertas.findIndex((o) => o.id === ordenActiva?.id);
-      const baseIdx = idx < 0 ? 0 : idx;
-      const nextIdx = (baseIdx + delta + ordenesAbiertas.length) % ordenesAbiertas.length;
-      const next = ordenesAbiertas[nextIdx];
-      setOrdenActivaId(next.id);
+      const nextId = cycleVisibleTicketId(ordenesAbiertasStrip, ordenActiva?.id ?? null, delta);
+      if (!nextId) return;
+      if (
+        isComanderoMode &&
+        explicitForeignPreviewOrderId &&
+        nextId !== explicitForeignPreviewOrderId
+      ) {
+        setExplicitForeignPreviewOrderId(null);
+      }
+      activeOrdenIdSyncRef.current = nextId;
+      setOrdenActivaId(nextId);
       setSelectedItemId(null);
       setActiveTab('VENTAS');
       navZoneSetterRef.current('SEARCH');
       focusCapture();
     },
-    [ordenesAbiertas, ordenActiva, focusCapture, notify]
+    [
+      ordenesAbiertasStrip,
+      ordenActiva?.id,
+      isComanderoMode,
+      explicitForeignPreviewOrderId,
+      focusCapture,
+      notify,
+    ]
   );
 
   const handleCambiarSiguienteTicket = useCallback(() => {
@@ -3336,6 +3391,7 @@ export default function PosAppShell({
     handleAnularItem,
     handleCambiarCantidadItem,
     handleCambiarTicketDireccion,
+    onCloseForeignPreview: handleCloseForeignPreview,
     executePosAction,
     fetchPosState,
   });
@@ -3694,6 +3750,7 @@ export default function PosAppShell({
 
   const handleCaptureSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!perms.canMutateActiveTicket) return;
     const raw = captureInput.trim();
     if (!raw) return;
 
@@ -4130,6 +4187,10 @@ export default function PosAppShell({
     if (isComanderoMode) {
       setActiveWaiter(null);
       setStandbyMode(false);
+      activeOrdenIdSyncRef.current = null;
+      setOrdenActivaId(null);
+      setExplicitForeignPreviewOrderId(null);
+      setSelectedItemId(null);
       return;
     }
     clearDesktopAuthSession();
@@ -4251,6 +4312,10 @@ export default function PosAppShell({
             setShowSettingsModal(true);
           }}
           onSelectWaiter={(waiter) => {
+            activeOrdenIdSyncRef.current = null;
+            setOrdenActivaId(null);
+            setExplicitForeignPreviewOrderId(null);
+            setSelectedItemId(null);
             setActiveWaiter(waiter);
             focusCapture();
           }}
@@ -5180,20 +5245,24 @@ export default function PosAppShell({
                   ref={captureInputRef}
                   autoFocus
                   type="text"
+                  disabled={!perms.canMutateActiveTicket}
                   value={captureInput}
                   onFocus={() => setNavZone('SEARCH')}
                   onChange={(e) => {
+                    if (!perms.canMutateActiveTicket) return;
                     setCaptureInput(e.target.value);
                     setSmartSearchIdx(0);
                   }}
                   placeholder={
-                    touchMode
-                      ? 'Buscar o escanear producto...'
-                      : 'Escribe nombre, código o plato (↑↓ elegir · Enter agregar)...'
+                    !perms.canMutateActiveTicket
+                      ? 'Modo Solo Lectura — cierra la vista para agregar productos'
+                      : touchMode
+                        ? 'Buscar o escanear producto...'
+                        : 'Escribe nombre, código o plato (↑↓ elegir · Enter agregar)...'
                   }
-                  className="w-full pl-8 pr-2.5 py-1.5 bg-zinc-50 border border-zinc-300 focus:border-zinc-900 focus:bg-white text-sm font-medium text-zinc-900 outline-none"
+                  className="w-full pl-8 pr-2.5 py-1.5 bg-zinc-50 border border-zinc-300 focus:border-zinc-900 focus:bg-white text-sm font-medium text-zinc-900 outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                 />
-                {!touchMode && captureInput.trim().length > 0 && (
+                {!touchMode && perms.canMutateActiveTicket && captureInput.trim().length > 0 && (
                   <div className="absolute left-0 right-0 top-full mt-0.5 bg-white border border-zinc-300 z-[10004] max-h-72 overflow-y-auto divide-y divide-zinc-200">
                     {smartSuggestions.length === 0 ? (
                       <div className="px-3 py-2.5 text-xs text-zinc-500">
@@ -5241,7 +5310,7 @@ export default function PosAppShell({
                   </div>
                 )}
               </div>
-              <button type="submit" className="px-3 lg:px-4 h-9 lg:py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer shrink-0">
+              <button type="submit" disabled={!perms.canMutateActiveTicket} className="px-3 lg:px-4 h-9 lg:py-1.5 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer shrink-0">
                 <Plus className="w-3.5 h-3.5" />
                 <span className="hidden lg:inline-flex items-center gap-1">
                   <span className="eliana-kbd px-1 py-0.5 bg-white/15 border border-white/25 text-[10px] font-mono">ENTER</span>
@@ -5310,6 +5379,7 @@ export default function PosAppShell({
                 .filter((btn) => {
                   if (btn.key === 'F7' || btn.key === 'F8') return perms.canManageCashFlowF7F8;
                   if (btn.key === 'CARTERA') return perms.canManageCreditsPortfolio;
+                  if (btn.key === 'DEL') return perms.canMutateActiveTicket;
                   return true;
                 })
                 .map((btn) => {
@@ -5358,7 +5428,18 @@ export default function PosAppShell({
                   ref={(el) => {
                     ticketTabRefs.current[ord.id] = el;
                   }}
-                  onClick={() => { activeOrdenIdSyncRef.current = ord.id; setOrdenActivaId(ord.id); focusCapture(); }}
+                  onClick={() => {
+                    if (
+                      isComanderoMode &&
+                      explicitForeignPreviewOrderId &&
+                      ord.id !== explicitForeignPreviewOrderId
+                    ) {
+                      setExplicitForeignPreviewOrderId(null);
+                    }
+                    activeOrdenIdSyncRef.current = ord.id;
+                    setOrdenActivaId(ord.id);
+                    focusCapture();
+                  }}
                   className={`px-3.5 py-2 rounded-t-lg text-xs font-bold border border-b-0 flex items-center gap-2 whitespace-nowrap cursor-pointer transition ${canalTabColor}`}
                 >
                   <span>{getOrdenTabLabel(ord)}</span>
@@ -5382,7 +5463,10 @@ export default function PosAppShell({
             })}
             <button
               ref={nuevoTicketBtnRef}
-              onClick={handleNuevaVentaMostrador}
+              onClick={() => {
+                setExplicitForeignPreviewOrderId(null);
+                handleNuevaVentaMostrador();
+              }}
               className="px-3 py-1.5 mb-1 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -5397,6 +5481,20 @@ export default function PosAppShell({
             <div className={`${mobilePosPane === 'TICKET' || !touchMode ? 'flex' : 'hidden lg:flex'} flex-1 flex-col min-w-0 overflow-hidden lg:border-r border-zinc-200`}>
               {ordenActiva ? (
                 <>
+                  {perms.isReadOnlyTicketView && (
+                    <div className="px-3 lg:px-4 py-2 bg-amber-100 border-b border-amber-400 text-amber-950 flex items-center justify-between gap-3 shrink-0">
+                      <span className="text-xs font-extrabold uppercase tracking-wide">
+                        MODO SOLO LECTURA · Mesa de {ordenActiva.mesero_nombre || 'otro mesero'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCloseForeignPreview}
+                        className="px-3 py-1 rounded-md bg-amber-900 hover:bg-amber-950 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Cerrar vista
+                      </button>
+                    </div>
+                  )}
                   {/* Barra destacada de Ticket Activo */}
                   <div
                     className={`px-3 lg:px-4 py-2 border-b flex flex-col gap-2 shrink-0 ${
@@ -5619,15 +5717,17 @@ export default function PosAppShell({
                           <span>Precuenta</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => { setShowMobileTicketActions(false); handleEliminarTicket(); }}
-                        disabled={busyAction}
-                        className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-red-200 text-xs font-bold text-red-700 flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Eliminar Cuenta</span>
-                      </button>
+                      {perms.canMutateActiveTicket && (
+                        <button
+                          type="button"
+                          onClick={() => { setShowMobileTicketActions(false); handleEliminarTicket(); }}
+                          disabled={busyAction}
+                          className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-red-200 text-xs font-bold text-red-700 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Eliminar Cuenta</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -5774,8 +5874,9 @@ export default function PosAppShell({
                               <div className="flex items-center gap-1.5">
                                 <button
                                   type="button"
+                                  disabled={!perms.canMutateActiveTicket}
                                   onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, -1); }}
-                                  className="w-9 h-9 border border-zinc-300 bg-zinc-50 active:bg-zinc-200 flex items-center justify-center text-zinc-800 cursor-pointer"
+                                  className="w-9 h-9 border border-zinc-300 bg-zinc-50 active:bg-zinc-200 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center text-zinc-800 cursor-pointer"
                                 >
                                   <Minus className="w-4 h-4" />
                                 </button>
@@ -5784,38 +5885,43 @@ export default function PosAppShell({
                                 </span>
                                 <button
                                   type="button"
+                                  disabled={!perms.canMutateActiveTicket}
                                   onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, 1); }}
-                                  className="w-9 h-9 border border-zinc-300 bg-zinc-50 active:bg-zinc-200 flex items-center justify-center text-zinc-800 cursor-pointer"
+                                  className="w-9 h-9 border border-zinc-300 bg-zinc-50 active:bg-zinc-200 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center text-zinc-800 cursor-pointer"
                                 >
                                   <Plus className="w-4 h-4" />
                                 </button>
                               </div>
 
                               <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedItemId(it.id);
-                                    setNotaItemTarget(it);
-                                    setNotaItemText(
-                                      parsedGroup
-                                        ? extractManualNoteFromComanda(it.notas_comanda)
-                                        : it.notas_comanda || ''
-                                    );
-                                  }}
-                                  className="h-9 px-2.5 border border-amber-300 bg-amber-50 text-amber-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                  <span>Nota</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => { e.stopPropagation(); void handleAnularItem(it); }}
-                                  className="w-9 h-9 border border-zinc-200 text-zinc-500 hover:text-red-600 hover:border-red-300 flex items-center justify-center cursor-pointer"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
+                                {perms.canMutateActiveTicket && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setSelectedItemId(it.id);
+                                        setNotaItemTarget(it);
+                                        setNotaItemText(
+                                          parsedGroup
+                                            ? extractManualNoteFromComanda(it.notas_comanda)
+                                            : it.notas_comanda || ''
+                                        );
+                                      }}
+                                      className="h-9 px-2.5 border border-amber-300 bg-amber-50 text-amber-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                      <span>Nota</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => { e.stopPropagation(); void handleAnularItem(it); }}
+                                      className="w-9 h-9 border border-zinc-200 text-zinc-500 hover:text-red-600 hover:border-red-300 flex items-center justify-center cursor-pointer"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -5974,11 +6080,11 @@ export default function PosAppShell({
                                 <td className="py-3 px-3 text-right font-semibold tabular-nums text-zinc-700">{formatMoney(it.precio_unitario)}</td>
                                 <td className="py-3 px-3">
                                   <div className="flex items-center justify-center gap-1.5">
-                                    <button onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, -1); }} className="w-8 h-8 border border-zinc-300 bg-white hover:bg-zinc-100 flex items-center justify-center text-zinc-700 cursor-pointer">
+                                    <button disabled={!perms.canMutateActiveTicket} onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, -1); }} className="w-8 h-8 border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center text-zinc-700 cursor-pointer">
                                       <Minus className="w-3.5 h-3.5" />
                                     </button>
                                     <span className="font-extrabold text-base tabular-nums text-zinc-950 min-w-[26px] text-center">{it.cantidad}</span>
-                                    <button onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, 1); }} className="w-8 h-8 border border-zinc-300 bg-white hover:bg-zinc-100 flex items-center justify-center text-zinc-700 cursor-pointer">
+                                    <button disabled={!perms.canMutateActiveTicket} onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, 1); }} className="w-8 h-8 border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center text-zinc-700 cursor-pointer">
                                       <Plus className="w-3.5 h-3.5" />
                                     </button>
                                   </div>
@@ -5993,28 +6099,32 @@ export default function PosAppShell({
                                   </td>
                                 )}
                                 <td className="py-3 px-2 text-center">
-                                  <div className="flex items-center justify-center gap-1">
-                                    <button
-                                      type="button"
-                                      title="Ingresa solicitudes para cocina"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setSelectedItemId(it.id);
-                                        setNotaItemTarget(it);
-                                        setNotaItemText(
-                                          parsedGroup
-                                            ? extractManualNoteFromComanda(it.notas_comanda)
-                                            : it.notas_comanda || ''
-                                        );
-                                      }}
-                                      className="p-2 text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 cursor-pointer"
-                                    >
-                                      <Pencil className="w-4 h-4" />
-                                    </button>
-                                    <button onClick={(e) => { e.stopPropagation(); void handleAnularItem(it); }} className="p-2 text-zinc-400 hover:text-red-600 hover:bg-red-50 cursor-pointer">
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
-                                  </div>
+                                  {perms.canMutateActiveTicket ? (
+                                    <div className="flex items-center justify-center gap-1">
+                                      <button
+                                        type="button"
+                                        title="Ingresa solicitudes para cocina"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setSelectedItemId(it.id);
+                                          setNotaItemTarget(it);
+                                          setNotaItemText(
+                                            parsedGroup
+                                              ? extractManualNoteFromComanda(it.notas_comanda)
+                                              : it.notas_comanda || ''
+                                          );
+                                        }}
+                                        className="p-2 text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 cursor-pointer"
+                                      >
+                                        <Pencil className="w-4 h-4" />
+                                      </button>
+                                      <button onClick={(e) => { e.stopPropagation(); void handleAnularItem(it); }} className="p-2 text-zinc-400 hover:text-red-600 hover:bg-red-50 cursor-pointer">
+                                        <Trash2 className="w-4 h-4" />
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <span className="text-[10px] font-mono text-zinc-400 uppercase">—</span>
+                                  )}
                                 </td>
                               </tr>
                             );
@@ -6026,12 +6136,31 @@ export default function PosAppShell({
                 </>
               ) : (
                 <div className="flex-1 flex flex-col items-center justify-center text-zinc-400 p-6 text-center">
-                  <p className="font-semibold text-zinc-700">No hay cuentas abiertas</p>
+                  <p className="font-semibold text-zinc-700">
+                    {isComanderoMode
+                      ? 'No tienes tickets abiertos en este momento'
+                      : 'No hay cuentas abiertas'}
+                  </p>
+                  <p className="text-xs text-zinc-500 mt-1">
+                    {isComanderoMode
+                      ? 'Abre una mesa libre desde F2 Mesas o crea un nuevo ticket propio.'
+                      : 'Crea una venta nueva o selecciona una mesa.'}
+                  </p>
                   <div className="flex flex-wrap justify-center gap-2 mt-3">
-                    <button onClick={handleNuevaVentaMostrador} className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs cursor-pointer">+ Abrir Venta Mostrador</button>
                     {posConfig.habilitaMesas && (
-                      <button onClick={() => setActiveTab('MESAS')} className="px-4 py-2 bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-semibold text-xs cursor-pointer">Ver Mapa de Mesas</button>
+                      <button onClick={() => setActiveTab('MESAS')} className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs cursor-pointer">
+                        F2 Mesas
+                      </button>
                     )}
+                    <button
+                      onClick={() => {
+                        setExplicitForeignPreviewOrderId(null);
+                        handleNuevaVentaMostrador();
+                      }}
+                      className="px-4 py-2 bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-semibold text-xs cursor-pointer"
+                    >
+                      + Nuevo Ticket
+                    </button>
                   </div>
                 </div>
               )}
@@ -6039,6 +6168,24 @@ export default function PosAppShell({
 
             {touchMode && (
               <div className={`${mobilePosPane === 'CATALOG' ? 'flex' : 'hidden lg:flex'} w-full lg:w-[44%] xl:w-[40%] lg:max-w-[520px] lg:min-w-[340px] bg-zinc-50 flex-col min-h-0 overflow-hidden`}>
+                {!perms.canMutateActiveTicket ? (
+                  <div className="flex-1 flex flex-col items-center justify-center p-6 text-center gap-3 bg-amber-50/70 border-l border-amber-200">
+                    <div className="text-sm font-extrabold uppercase tracking-wide text-amber-950">
+                      Solo Lectura
+                    </div>
+                    <p className="text-xs text-amber-900 max-w-xs">
+                      Esta cuenta pertenece a {ordenActiva?.mesero_nombre || 'otro mesero'}. No se pueden agregar ni modificar productos desde esta vista.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleCloseForeignPreview}
+                      className="px-4 py-2 rounded-md bg-amber-900 hover:bg-amber-950 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Cerrar vista
+                    </button>
+                  </div>
+                ) : (
+                <>
                 <div className="p-2 border-b border-zinc-200 bg-white overflow-x-auto eliana-touch-scroll shrink-0">
                   <div className="inline-flex min-w-full items-center border border-zinc-300 divide-x divide-zinc-300 bg-white">
                     {categoriasProductos.map((c, cIdx) => {
@@ -6221,6 +6368,8 @@ export default function PosAppShell({
                   </div>
                 </div>
                 )}
+                </>
+                )}
               </div>
             )}
           </div>
@@ -6256,11 +6405,11 @@ export default function PosAppShell({
               <button
                 type="button"
                 onClick={() => void requestEnviarComanda(false)}
-                disabled={!ordenActiva || itemsActivos.length === 0 || busyAction}
+                disabled={!ordenActiva || itemsActivos.length === 0 || busyAction || !perms.canMutateActiveTicket}
                 className="h-11 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer shrink-0"
               >
                 <ChefHat className="w-4 h-4" />
-                <span>Comandar</span>
+                <span>{perms.isReadOnlyTicketView ? 'Solo Lectura' : 'Comandar'}</span>
               </button>
             ) : (
               <button
@@ -6305,12 +6454,14 @@ export default function PosAppShell({
                     </button>
                   </>
                 )}
-                <button onClick={handleEliminarTicket} disabled={!ordenActiva || busyAction} className="px-2.5 py-1 rounded-md border border-zinc-300 bg-white hover:bg-red-50 hover:border-red-300 disabled:opacity-40 text-xs font-semibold text-red-700 flex items-center gap-1.5 cursor-pointer">
-                  <span>Eliminar</span>
-                  <span className="eliana-kbd px-1 py-0.5 rounded bg-red-50 border border-red-200 text-[10px] font-mono font-semibold text-red-600">
-                    SHIFT+DEL
-                  </span>
-                </button>
+                {perms.canMutateActiveTicket && (
+                  <button onClick={handleEliminarTicket} disabled={!ordenActiva || busyAction} className="px-2.5 py-1 rounded-md border border-zinc-300 bg-white hover:bg-red-50 hover:border-red-300 disabled:opacity-40 text-xs font-semibold text-red-700 flex items-center gap-1.5 cursor-pointer">
+                    <span>Eliminar</span>
+                    <span className="eliana-kbd px-1 py-0.5 rounded bg-red-50 border border-red-200 text-[10px] font-mono font-semibold text-red-600">
+                      SHIFT+DEL
+                    </span>
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-4 text-xs bg-zinc-50 border border-zinc-200 rounded-md px-3 py-1 w-fit tabular-nums">
@@ -7897,8 +8048,9 @@ export default function PosAppShell({
       {notaItemTarget && (
         <div className="fixed inset-0 z-[10000] bg-zinc-950/55 backdrop-blur-xs flex items-center justify-center p-4">
           <form
-            onSubmit={async (e) => {
+              onSubmit={async (e) => {
               e.preventDefault();
+              if (!perms.canMutateActiveTicket) return;
               const targetItem = notaItemTarget;
               const targetOrderId = ordenActiva?.id || targetItem.orden_id;
               const prevNotes = targetItem.notas_comanda ?? '';

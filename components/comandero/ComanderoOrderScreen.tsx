@@ -756,17 +756,15 @@ export default function ComanderoOrderScreen({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {onUpdateOrderNote && (
+          {onUpdateOrderNote && !isForeignOrder && (
             <button
               type="button"
-              disabled={isForeignOrder}
               onClick={() => {
-                if (isForeignOrder) return;
                 setOrderNoteDraft(orden.observaciones || '');
                 setShowOrderNoteSheet(true);
               }}
-              title={isForeignOrder ? 'Solo lectura en mesa ajena' : 'Nota general del ticket'}
-              className={`h-9 px-2.5 border font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              title="Nota general del ticket"
+              className={`h-9 px-2.5 border font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
                 orden.observaciones?.trim()
                   ? 'border-sky-500/60 bg-sky-500/15 text-sky-600'
                   : `${t.secondaryBtn}`
@@ -800,19 +798,28 @@ export default function ComanderoOrderScreen({
       {isForeignOrder && (
         <div className="px-3 py-2 bg-amber-500/15 border-b border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center justify-between gap-2 shrink-0">
           <span>MODO SOLO LECTURA · Mesa asignada a {orden.mesero_nombre || 'otro mesero'}</span>
-          <button
-            type="button"
-            disabled={itemsActivos.length === 0 || busy}
-            onClick={() => {
-              const now = Date.now();
-              if (now - lastActionTapRef.current < 700) return;
-              lastActionTapRef.current = now;
-              onPrintPrecuenta();
-            }}
-            className="h-7 px-2.5 bg-blue-600 text-white font-mono text-[10px] font-bold uppercase shrink-0 cursor-pointer disabled:opacity-40"
-          >
-            Prefactura
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={itemsActivos.length === 0 || busy}
+              onClick={() => {
+                const now = Date.now();
+                if (now - lastActionTapRef.current < 700) return;
+                lastActionTapRef.current = now;
+                onPrintPrecuenta();
+              }}
+              className="h-7 px-2.5 bg-blue-600 text-white font-mono text-[10px] font-bold uppercase shrink-0 cursor-pointer disabled:opacity-40"
+            >
+              Prefactura
+            </button>
+            <button
+              type="button"
+              onClick={onBackToTables}
+              className="h-7 px-2.5 bg-amber-900 text-white font-mono text-[10px] font-bold uppercase shrink-0 cursor-pointer"
+            >
+              Cerrar vista
+            </button>
+          </div>
         </div>
       )}
 
@@ -886,6 +893,7 @@ export default function ComanderoOrderScreen({
         </div>
       )}
 
+      {!isForeignOrder && (
       <div className={`${t.surface} border-b ${t.border} px-3 py-2 space-y-2 shrink-0`}>
         <form onSubmit={handleSearchSubmit} className="flex items-center gap-1.5">
           <div className="relative flex-1">
@@ -957,6 +965,7 @@ export default function ComanderoOrderScreen({
           })}
         </div>
       </div>
+      )}
 
       {composerState.rootTab === 'MENU_DEL_DIA' ||
       (composerState.rootTab === 'GRUPOS' && activeGroupProduct) ? (
@@ -1516,7 +1525,7 @@ export default function ComanderoOrderScreen({
         </div>
       )}
 
-      {showOrderNoteSheet && onUpdateOrderNote && (
+      {showOrderNoteSheet && onUpdateOrderNote && !isForeignOrder && (
         <div
           onClick={() => setShowOrderNoteSheet(false)}
           className="fixed inset-0 z-[72] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -1596,7 +1605,7 @@ export default function ComanderoOrderScreen({
         </div>
       )}
 
-      {showMobilePrincipioPicker && (
+      {showMobilePrincipioPicker && !isForeignOrder && (
         <div
           onClick={() => setShowMobilePrincipioPicker(false)}
           className="fixed inset-0 z-[70] bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"

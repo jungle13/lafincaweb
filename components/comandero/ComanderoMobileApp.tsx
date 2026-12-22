@@ -25,7 +25,7 @@ import {
   sortAndGroupMenuDelDiaItems,
 } from '@/lib/menuDelDiaClassifier';
 import { resolvePrinterForAction } from '@/lib/posPeripheralManager';
-import { isOrderOwnedByWaiter } from '@/lib/posMultiTerminal';
+import { isTicketOwnedByWaiterStrict, resolveVisibleOpenTickets } from '@/lib/posTicketVisibility';
 import type { ApplyMenuDiaSurchargePayload } from '@/hooks/pos/useMenuDelDiaFlow';
 import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
 import PosTableManualStateModal from '@/components/pos/PosTableManualStateModal';
@@ -103,6 +103,7 @@ export default function ComanderoMobileApp() {
   });
   const [activeWaiter, setActiveWaiter] = useState<OperarioPos | null>(null);
   const [activeOrdenId, setActiveOrdenId] = useState<string | null>(null);
+  const [explicitForeignPreviewOrderId, setExplicitForeignPreviewOrderId] = useState<string | null>(null);
   const [showKitchenKanban, setShowKitchenKanban] = useState(false);
   const [compoundTarget, setCompoundTarget] = useState<ProductoVenta | null>(null);
   const [manualStateMesaTarget, setManualStateMesaTarget] = useState<PosMesa | null>(null);
@@ -483,6 +484,38 @@ export default function ComanderoMobileApp() {
     [state.ordenes, activeOrdenId]
   );
 
+  const activeWaiterIdentity = useMemo(
+    () =>
+      activeWaiter?.nombre_cajero
+        ? {
+            id: activeWaiter.id,
+            username: activeWaiter.username,
+            nombre: activeWaiter.nombre_cajero,
+          }
+        : null,
+    [activeWaiter?.id, activeWaiter?.username, activeWaiter?.nombre_cajero]
+  );
+
+  const activeTicketVisibility = useMemo(
+    () =>
+      resolveVisibleOpenTickets({
+        openOrders: state.ordenes.filter(
+          (o) => o.estado === 'ABIERTA' || o.estado === 'PRECUENTA'
+        ),
+        visibilityScope: 'OWNED_PLUS_EXPLICIT_PREVIEW',
+        activeWaiter: activeWaiterIdentity,
+        currentActiveOrderId: activeOrdenId,
+        explicitForeignPreviewOrderId,
+      }),
+    [state.ordenes, activeWaiterIdentity, activeOrdenId, explicitForeignPreviewOrderId]
+  );
+
+  const isActiveOrderForeign = Boolean(
+    activeOrden &&
+      (activeTicketVisibility.isActiveOrderForeignReadOnly ||
+        !isTicketOwnedByWaiterStrict(activeOrden, activeWaiterIdentity))
+  );
+
   const activeMesa = useMemo(() => {
     if (!activeOrden?.mesa_numero) return null;
     return state.mesas.find((m) => m.numero === activeOrden.mesa_numero) || null;
@@ -511,6 +544,15 @@ export default function ComanderoMobileApp() {
   const handleOpenMesa = (mesa: PosMesa) => {
     if (!activeWaiter || openingOrderLockRef.current) return;
     if (mesa.orden_activa_id) {
+      const targetOrd = state.ordenes.find((o) => o.id === mesa.orden_activa_id);
+      const isForeignMesa =
+        targetOrd !== undefined
+          ? !isTicketOwnedByWaiterStrict(targetOrd, activeWaiterIdentity)
+          : !isTicketOwnedByWaiterStrict(
+              { id: mesa.orden_activa_id, mesero_nombre: mesa.mesero_actual, canal_venta: 'SALON_MESA' },
+              activeWaiterIdentity
+            );
+      setExplicitForeignPreviewOrderId(isForeignMesa ? mesa.orden_activa_id : null);
       activeMesaNumeroRef.current = mesa.numero;
       setActiveOrdenId(mesa.orden_activa_id);
       return;
@@ -521,10 +563,13 @@ export default function ComanderoMobileApp() {
         o.mesa_numero === mesa.numero
     );
     if (existingOpen) {
+      const isForeignExisting = !isTicketOwnedByWaiterStrict(existingOpen, activeWaiterIdentity);
+      setExplicitForeignPreviewOrderId(isForeignExisting ? existingOpen.id : null);
       activeMesaNumeroRef.current = mesa.numero;
       setActiveOrdenId(existingOpen.id);
       return;
     }
+    setExplicitForeignPreviewOrderId(null);
 
     openingOrderLockRef.current = true;
     const newUuid = generatePosUuid();
@@ -826,6 +871,7 @@ export default function ComanderoMobileApp() {
     extraUnitPrice = 0,
     notas?: string
   ): string | void => {
+    if (isActiveOrderForeign) return;
     if ((prod.grupos_compuesto?.length || 0) > 0 && !componentes) {
       setCompoundTarget(prod);
       return;
@@ -834,6 +880,7 @@ export default function ComanderoMobileApp() {
   };
 
   const handleAddGroupItems = (groupItems: ComposerGeneratedItemPayload[]) => {
+    if (isActiveOrderForeign) return;
     if (!activeOrden || !activeWaiter || groupItems.length === 0) return;
     const targetOrderId = activeOrden.id;
     const canal = activeOrden.canal_venta;
@@ -952,6 +999,7 @@ export default function ComanderoMobileApp() {
   };
 
   const handleUpdateGroupItem = (payload: ComposerGeneratedItemPayload, explicitItemId?: string) => {
+    if (isActiveOrderForeign) return;
     if (!activeOrden || !activeWaiter) return;
     const targetOrderId = activeOrden.id;
     const safeProductoId = isUuidString(payload.producto_id) ? payload.producto_id : null;
@@ -1073,6 +1121,7 @@ export default function ComanderoMobileApp() {
   };
 
   const handleChangeQty = (item: PosOrdenItem, delta: number) => {
+    if (isActiveOrderForeign) return;
     if (!activeOrden || delta === 0) return;
     if (delta > 0 && item.estado_comanda !== 'PENDIENTE') {
       addProductDirect(
@@ -1157,6 +1206,7 @@ export default function ComanderoMobileApp() {
   };
 
   const handleUpdateNote = (item: PosOrdenItem, note: string) => {
+    if (isActiveOrderForeign) return;
     if (!activeOrden) return;
     const targetOrderId = activeOrden.id;
     const cleanNote = note.trim();
@@ -1206,6 +1256,7 @@ export default function ComanderoMobileApp() {
   };
 
   const handleUpdateOrderNote = (note: string) => {
+    if (isActiveOrderForeign) return;
     if (!activeOrden) return;
     const targetOrderId = activeOrden.id;
     const prevObs = activeOrden.observaciones ?? null;
@@ -1240,6 +1291,7 @@ export default function ComanderoMobileApp() {
   };
 
   const handleRemoveItem = (item: PosOrdenItem) => {
+    if (isActiveOrderForeign) return;
     if (!activeOrden) return;
     const targetOrderId = activeOrden.id;
     if (item.estado_comanda !== 'PENDIENTE') {
@@ -1350,6 +1402,7 @@ export default function ComanderoMobileApp() {
     promotedUpdates?: PromotedGroupItemUpdate[],
     meta?: { idempotencyKey?: string; notaGeneral?: string }
   ) => {
+    if (isActiveOrderForeign) return;
     if (!activeOrden || !activeWaiter) return;
     const targetOrderId = activeOrden.id;
     const cleanNotaGeneral =
@@ -1837,12 +1890,11 @@ export default function ComanderoMobileApp() {
           productos={state.productos}
           busy={busy}
           themeMode={themeMode}
-          isForeignOrder={!isOrderOwnedByWaiter(
-            activeOrden,
-            activeWaiter.nombre_cajero,
-            Boolean(activeWaiter.acceso_admin_total)
-          )}
-          onBackToTables={() => setActiveOrdenId(null)}
+          isForeignOrder={isActiveOrderForeign}
+          onBackToTables={() => {
+            setExplicitForeignPreviewOrderId(null);
+            setActiveOrdenId(null);
+          }}
           onAddProduct={handleAddProduct}
           onAddGroupItems={handleAddGroupItems}
           onUpdateGroupItem={handleUpdateGroupItem}
@@ -1866,6 +1918,7 @@ export default function ComanderoMobileApp() {
             setActiveOrdenId(null);
             setActiveWaiter(null);
             setIsStandby(false);
+            setExplicitForeignPreviewOrderId(null);
           }}
         />
       ) : (
@@ -1899,10 +1952,14 @@ export default function ComanderoMobileApp() {
             setActiveOrdenId(null);
             setActiveWaiter(null);
             setIsStandby(false);
+            setExplicitForeignPreviewOrderId(null);
           }}
           onSelectMesa={(m) => void handleOpenMesa(m)}
           onManageManualTableState={(m) => setManualStateMesaTarget(m)}
-          onSelectOrdenParaLlevar={(o) => setActiveOrdenId(o.id)}
+          onSelectOrdenParaLlevar={(o) => {
+            setExplicitForeignPreviewOrderId(null);
+            setActiveOrdenId(o.id);
+          }}
           onCreateParaLlevar={() => void handleCreateParaLlevar()}
         />
       )}

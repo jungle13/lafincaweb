@@ -94,6 +94,7 @@ export interface UsePosKeyboardNavigationContext {
   isRootTabLocked?: boolean;
   onSelectCategoryTab?: (cat: string) => void;
   onEscapeComposerToTodas?: () => void;
+  onCloseForeignPreview?: () => void;
   zonasDisponibles: string[];
   zonaFiltro: string;
   setZonaFiltro: React.Dispatch<React.SetStateAction<string>>;
@@ -494,13 +495,19 @@ export function createPosKeyDownHandler(
       }
       return;
     }
+    const canMutateTicket = ctx.perms ? ctx.perms.canMutateActiveTicket : true;
     if (e.key === 'F6') {
       e.preventDefault();
+      if (!canMutateTicket) return;
       if (ctx.posConfig.habilitaComandasCocina && ctx.ordenActiva && ctx.itemsActivos.length > 0) {
         void ctx.handleEnviarComanda(false);
       } else {
         ctx.handleNuevaVentaMostrador();
       }
+      return;
+    }
+    if ((e.key === 'F11' || e.key === 'Insert') && !canMutateTicket) {
+      e.preventDefault();
       return;
     }
     if (e.key === 'F7') {
@@ -856,6 +863,13 @@ export function createPosKeyDownHandler(
         ? ctx.menuDiaCardRefs
         : ctx.productCardRefs;
 
+    // Esc en modo Solo Lectura (mesa ajena en Comandera) cierra la vista temporal
+    if (e.key === 'Escape' && ctx.perms?.isReadOnlyTicketView && ctx.onCloseForeignPreview) {
+      e.preventDefault();
+      ctx.onCloseForeignPreview();
+      return;
+    }
+
     // Esc en buscador inteligente (cuando panel derecho está oculto) limpia sugerencias
     if (e.key === 'Escape' && !ctx.touchMode && ctx.captureInput.trim()) {
       e.preventDefault();
@@ -883,6 +897,7 @@ export function createPosKeyDownHandler(
 
     // Auto-escritura global: cualquier carácter imprimible fuera del input escribe directo en Código/Producto
     if (
+      canMutateTicket &&
       !isTypingInCapture &&
       !e.ctrlKey &&
       !e.altKey &&
@@ -900,7 +915,7 @@ export function createPosKeyDownHandler(
       return;
     }
 
-    if (!isTypingInCapture && e.key === 'Backspace') {
+    if (canMutateTicket && !isTypingInCapture && e.key === 'Backspace') {
       e.preventDefault();
       setters.setNavZone('SEARCH');
       setters.setFocusedProductIndex(0);
@@ -918,6 +933,10 @@ export function createPosKeyDownHandler(
 
     // Shift + Supr (Delete): cancelar ticket abierto con confirmación
     if (e.shiftKey && e.key === 'Delete') {
+      if (!canMutateTicket) {
+        e.preventDefault();
+        return;
+      }
       if (ctx.ordenActiva) {
         e.preventDefault();
         ctx.setShowCancelarTicketModal(true);
@@ -927,6 +946,10 @@ export function createPosKeyDownHandler(
 
     // Controles de cantidad y eliminación sobre el ítem seleccionado del ticket
     if (e.key === 'Delete' && (!isTypingInCapture || ctx.captureInput === '')) {
+      if (!canMutateTicket) {
+        e.preventDefault();
+        return;
+      }
       const selected = ctx.itemsActivos.find((i) => i.id === ctx.selectedItemId);
       if (selected) {
         e.preventDefault();
@@ -936,6 +959,10 @@ export function createPosKeyDownHandler(
     }
 
     if ((e.key === '+' || e.key === 'Add') && (cur.navZone === 'TICKET' || !isTypingInCapture || ctx.captureInput === '')) {
+      if (!canMutateTicket) {
+        e.preventDefault();
+        return;
+      }
       const selected = ctx.itemsActivos.find((i) => i.id === ctx.selectedItemId);
       if (selected) {
         e.preventDefault();
@@ -945,6 +972,10 @@ export function createPosKeyDownHandler(
     }
 
     if ((e.key === '-' || e.key === 'Subtract') && (cur.navZone === 'TICKET' || !isTypingInCapture || ctx.captureInput === '')) {
+      if (!canMutateTicket) {
+        e.preventDefault();
+        return;
+      }
       const selected = ctx.itemsActivos.find((i) => i.id === ctx.selectedItemId);
       if (selected) {
         e.preventDefault();

@@ -18,10 +18,10 @@ import {
 import {
   COMANDERO_TABLE_FILTERS,
   filterComanderoTables,
-  filterOwnedOpenOrders,
   isMesaOwnedByWaiter,
   type ComanderoTableStatusFilter,
 } from '@/lib/posMultiTerminal';
+import { isTicketOwnedByWaiterStrict } from '@/lib/posTicketVisibility';
 import type { OperarioPos, PosMesa, PosOrden } from '@/components/pos/types';
 
 interface ComanderoTablesScreenProps {
@@ -107,12 +107,16 @@ export default function ComanderoTablesScreen({
 
   const misTicketsAbiertos = useMemo(
     () =>
-      filterOwnedOpenOrders(
-        ordenes,
-        waiter.nombre_cajero,
-        Boolean(waiter.acceso_admin_total)
+      ordenes.filter(
+        (o) =>
+          (o.estado === 'ABIERTA' || o.estado === 'PRECUENTA') &&
+          isTicketOwnedByWaiterStrict(o, {
+            id: waiter.id,
+            username: waiter.username,
+            nombre: waiter.nombre_cajero,
+          })
       ),
-    [ordenes, waiter.nombre_cajero, waiter.acceso_admin_total]
+    [ordenes, waiter.id, waiter.username, waiter.nombre_cajero]
   );
 
   const mesasFiltradas = useMemo(() => {

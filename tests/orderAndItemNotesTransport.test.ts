@@ -63,7 +63,8 @@ describe('WP-06 — Notas por ítem y nota general del ticket', () => {
     });
     expect(isOrderOwnedByWaiter(orden, 'Maria Perez', false)).toBe(true);
     expect(isOrderOwnedByWaiter(orden, 'Carlos Gomez', false)).toBe(false);
-    expect(isOrderOwnedByWaiter(orden, 'Carlos Gomez', true)).toBe(true);
+    // Regla estricta WP-PAR-03: cero bypass por isAdmin en aislamiento de Comandera
+    expect(isOrderOwnedByWaiter(orden, 'Carlos Gomez', true)).toBe(false);
 
     expect(sanitizeOrderGeneralNote('   \n  ')).toBeNull();
     expect(sanitizeOrderGeneralNote('')).toBeNull();

@@ -53,26 +53,46 @@ export const COMANDERO_OWNED_MUTATION_ACTIONS = new Set([
   'APLICAR_RECARGO_MENU_DIA',
 ]);
 
+import { isTicketOwnedByWaiterStrict, normalizeOwnershipText } from './posTicketVisibility';
+
 function normalizePersonKey(name?: string | null): string {
-  return String(name || '').trim().toLowerCase();
+  return normalizeOwnershipText(name);
 }
 
+/**
+ * Delegado a `isTicketOwnedByWaiterStrict`:
+ * - Se elimina el bypass automático de `isAdmin` en listas de Comandera.
+ * - Se elimina la apropiación de tickets sin dueño (`!owner`).
+ * Se conserva el parámetro `isAdmin` solo por compatibilidad de firma TypeScript.
+ */
 export function isOrderOwnedByWaiter(
   orden: {
+    id?: string;
+    estado?: string | null;
+    canal_venta?: string | null;
+    mesero_id?: string | null;
     mesero_nombre?: string | null;
     cajero_nombre?: string | null;
     creado_por_usuario?: string | null;
   } | null | undefined,
   waiterName: string | null | undefined,
-  isAdmin: boolean = false
+  _isAdmin: boolean = false
 ): boolean {
-  if (isAdmin) return true;
-  if (!orden) return true;
-  const owner = normalizePersonKey(orden.mesero_nombre) || normalizePersonKey(orden.creado_por_usuario);
-  if (!owner) return true;
-  const actor = normalizePersonKey(waiterName);
-  if (!actor) return false;
-  return owner === actor;
+  if (!orden) return false;
+  const cleanName = String(waiterName || '').trim();
+  if (!cleanName) return false;
+  return isTicketOwnedByWaiterStrict(
+    {
+      id: orden.id || '__compat__',
+      estado: orden.estado,
+      canal_venta: orden.canal_venta,
+      mesero_id: orden.mesero_id,
+      mesero_nombre: orden.mesero_nombre,
+      creado_por_usuario: orden.creado_por_usuario,
+      cajero_nombre: orden.cajero_nombre,
+    },
+    { nombre: cleanName }
+  );
 }
 
 export function isMesaOwnedByWaiter(

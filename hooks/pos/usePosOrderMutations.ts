@@ -24,6 +24,7 @@ import {
   type ComposerGeneratedItemPayload,
   type PromotedGroupItemUpdate,
 } from '@/lib/posGroupComposerEngine';
+import { isTicketOwnedByWaiterStrict } from '@/lib/posTicketVisibility';
 import { evaluateCheckoutLock } from '@/lib/posMultiTerminal';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 import { roundToColombianCash50 } from '@/lib/colombianCurrency';
@@ -99,7 +100,9 @@ export interface UsePosOrderMutationsParams {
   cajeroNombre: string;
   isComanderoMode: boolean;
   isForeignComanderoOrder: boolean;
-  activeWaiter?: { id?: string | null; nombre_cajero?: string | null } | null;
+  canMutateActiveTicket?: boolean;
+  onSelectForeignPreviewOrder?: (orderId: string | null) => void;
+  activeWaiter?: { id?: string | null; username?: string | null; nombre_cajero?: string | null } | null;
   busyAction: boolean;
   setBusyAction: React.Dispatch<React.SetStateAction<boolean>>;
   setMandatoryWaitLabel: React.Dispatch<React.SetStateAction<string | null>>;
@@ -210,6 +213,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     cajeroNombre,
     isComanderoMode,
     isForeignComanderoOrder,
+    canMutateActiveTicket,
+    onSelectForeignPreviewOrder,
     activeWaiter,
     busyAction,
     setBusyAction,
@@ -317,15 +322,31 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     [itemsActivos, doesOrderItemRequireComanda]
   );
 
+  const canMutateTicket = canMutateActiveTicket !== undefined ? canMutateActiveTicket : !isForeignComanderoOrder;
+
   const handleAbrirMesa = useCallback(
     (mesa: PosMesa, forceOpenNew = false) => {
       if (mesa.orden_activa_id && mesa.orden_activa) {
+        const isForeignMesaOrder =
+          isComanderoMode &&
+          !isTicketOwnedByWaiterStrict(
+            mesa.orden_activa,
+            activeWaiter?.nombre_cajero
+              ? {
+                  id: activeWaiter.id,
+                  username: activeWaiter.username,
+                  nombre: activeWaiter.nombre_cajero,
+                }
+              : null
+          );
+        onSelectForeignPreviewOrder?.(isForeignMesaOrder ? mesa.orden_activa.id : null);
         activeOrdenIdSyncRef.current = mesa.orden_activa.id;
         setOrdenActivaId(mesa.orden_activa.id);
         setActiveTab('VENTAS');
         focusCapture();
         return;
       }
+      onSelectForeignPreviewOrder?.(null);
 
       if (!forceOpenNew && mesa.estado_manual) {
         setManualStateMesaTarget(mesa);
@@ -503,8 +524,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         consolidate?: boolean;
       }
     ) => {
-      if (isForeignComanderoOrder) {
-        notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre}. Puedes imprimir precuenta.`);
+      if (!canMutateTicket) {
+        notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre || 'otro mesero'}. Puedes imprimir precuenta.`);
         return;
       }
       if (
@@ -709,8 +730,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       opts?: { consolidateIfComplete?: boolean }
     ): string[] => {
       if (generatedItems.length === 0) return [];
-      if (isForeignComanderoOrder) {
-        notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre}.`);
+      if (!canMutateTicket) {
+        notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre || 'otro mesero'}.`);
         return [];
       }
 
@@ -905,8 +926,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     (payload: ComposerGeneratedItemPayload, explicitItemId?: string) => {
       const targetOrdenId = activeOrdenIdSyncRef.current || ordenActiva?.id || null;
       if (!targetOrdenId) return;
-      if (isForeignComanderoOrder) {
-        notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre}.`);
+      if (!canMutateTicket) {
+        notify('err', `Solo consulta: esta mesa pertenece a ${ordenActiva?.mesero_nombre || 'otro mesero'}.`);
         return;
       }
 
@@ -1309,6 +1330,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
 
   const handleAnularItem = useCallback(
     (item: PosOrdenItem) => {
+      if (!canMutateTicket) return;
       if (!ordenActiva) return;
       if (item.estado_comanda !== 'PENDIENTE' || Boolean(item.comandado_at)) {
         setCancelCommandedError(null);
@@ -1484,6 +1506,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
 
   const handleCambiarCantidadItem = useCallback(
     async (item: PosOrdenItem, delta: number) => {
+      if (!canMutateTicket) return;
       if (!ordenActiva || delta === 0) return;
       const nextQty = Number(item.cantidad || 0) + delta;
       if (nextQty <= 0) {
@@ -1681,9 +1704,10 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
   ]);
 
   const handleEliminarTicket = useCallback(() => {
+    if (!canMutateTicket) return;
     if (!ordenActiva) return;
     setShowCancelarTicketModal(true);
-  }, [ordenActiva, setShowCancelarTicketModal]);
+  }, [canMutateTicket, ordenActiva, setShowCancelarTicketModal]);
 
   const handleEnviarComanda = useCallback(
     (
