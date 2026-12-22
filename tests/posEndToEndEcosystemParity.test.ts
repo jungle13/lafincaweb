@@ -396,6 +396,29 @@ describe('WP-PAR-05 — Regresión E2E del Ecosistema ELIANA POS', () => {
       expect(afterClose.nextActiveOrderId).toBeNull();
       expect(afterClose.isActiveOrderForeignReadOnly).toBe(false);
     });
+
+    it('un ticket MOSTRADOR_LLEVAR auto-creado en Comandera con mesero sellado sí aparece para su mesero', () => {
+      const neymar = { id: 'u-neymar', username: 'neymar', nombre: 'Neymar' };
+      const autoCreatedSealed: TicketOwnershipRecord = {
+        id: 'ord-auto-neymar',
+        estado: 'ABIERTA',
+        canal_venta: 'MOSTRADOR_LLEVAR',
+        mesa_numero: null,
+        mesero_id: 'u-neymar',
+        mesero_nombre: 'Neymar',
+        creado_por_usuario: 'neymar',
+      };
+      expect(isTicketOwnedByWaiterStrict(autoCreatedSealed, neymar)).toBe(true);
+      const vis = resolveVisibleOpenTickets({
+        openOrders: [autoCreatedSealed],
+        visibilityScope: 'OWNED_PLUS_EXPLICIT_PREVIEW',
+        activeWaiter: neymar,
+        currentActiveOrderId: autoCreatedSealed.id,
+        explicitForeignPreviewOrderId: null,
+      });
+      expect(vis.nextActiveOrderId).toBe(autoCreatedSealed.id);
+      expect(vis.isActiveOrderForeignReadOnly).toBe(false);
+    });
   });
 
   describe('3. Paridad Menú del Día, Grupos, Catálogo Dinámico y Tirillas Desktop ↔ Android', () => {
@@ -463,6 +486,35 @@ describe('WP-PAR-05 — Regresión E2E del Ecosistema ELIANA POS', () => {
         posCategorias: categorias,
       });
       expect(filteredMenu.map((p) => p.id)).toEqual(['p-menu']);
+
+      // Incluso si un backend/snapshot antiguo omite es_grupo_menu_dia, MENU-DIA nunca cae en GRUPOS
+      const legacyMenuDia: ProductoVenta = {
+        id: 'p-menu-legacy',
+        codigo: 'MENU-DIA',
+        nombre: 'MENÚ DEL DÍA',
+        categoria: 'MENÚ DEL DÍA',
+        precio_total: 20000,
+        precio_neto: 18519,
+        tarifa_impoconsumo: 8,
+        es_compuesto: true,
+        es_grupo_menu_dia: false,
+        activo: true,
+        controla_inventario: false,
+      } as ProductoVenta;
+      expect(
+        filterPosCatalogProducts({
+          productos: [...productos, legacyMenuDia],
+          rootTab: 'GRUPOS',
+          posCategorias: categorias,
+        }).map((p) => p.id),
+      ).toEqual([]);
+      expect(
+        filterPosCatalogProducts({
+          productos: [...productos, legacyMenuDia],
+          rootTab: 'MENU_DEL_DIA',
+          posCategorias: categorias,
+        }).map((p) => p.id),
+      ).toContain('p-menu-legacy');
 
       const orderItems: PosOrdenItem[] = [
         {

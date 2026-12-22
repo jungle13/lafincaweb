@@ -49,6 +49,7 @@ import {
   getPrincipalGroup,
   getSortedGroups,
   isGroupComposerFocusLocked,
+  isMenuDelDiaGroupProduct,
   parseSearchShortcut,
   promoteIncompleteGroupInstancesToComplete,
   reconcileComposerStateWithPendingItems,
@@ -289,7 +290,10 @@ export default function ComanderoOrderScreen({
   }, [productos]);
 
   const menuDiaRoot = useMemo(
-    () => productos.find((p) => p.es_grupo_menu_dia && (p.grupos_compuesto?.length || 0) > 0) || null,
+    () =>
+      productos.find(
+        (p) => isMenuDelDiaGroupProduct(p) && (p.grupos_compuesto?.length || 0) > 0
+      ) || null,
     [productos]
   );
 
@@ -318,7 +322,7 @@ export default function ComanderoOrderScreen({
     if (composerState.rootTab === 'MENU_DEL_DIA') return menuDiaRoot;
     if (composerState.rootTab === 'GRUPOS' && composerState.activeGroupProductId) {
       const found = catalogById.get(composerState.activeGroupProductId) || null;
-      return found && !found.es_grupo_menu_dia ? found : null;
+      return found && !isMenuDelDiaGroupProduct(found) ? found : null;
     }
     return null;
   }, [composerState.rootTab, composerState.activeGroupProductId, menuDiaRoot, catalogById]);
@@ -404,7 +408,7 @@ export default function ComanderoOrderScreen({
   };
 
   const handleOpenCompoundInGroups = (prod: ProductoVenta, qty: 1 | 2 | 3 | 4 | 5 = 1) => {
-    if (prod.es_grupo_menu_dia) {
+    if (isMenuDelDiaGroupProduct(prod)) {
       const sorted = getSortedGroups(prod);
       const starter = getPrincipalGroup(prod) ?? sorted[0];
       setComposerState((prev) => ({
@@ -947,35 +951,6 @@ export default function ComanderoOrderScreen({
             );
           })}
         </div>
-
-        {composerState.rootTab === 'TODAS' && dynamicCategoryChips.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto eliana-touch-scroll pb-0.5">
-            <button
-              type="button"
-              onClick={() => setSelectedCategoryChip('TODAS')}
-              className={`h-7 px-2.5 border font-mono text-[9.5px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
-                selectedCategoryChip === 'TODAS' ? t.primaryBtn : `${t.secondaryBtn} ${t.muted}`
-              }`}
-            >
-              Todas
-            </button>
-            {dynamicCategoryChips.map((chip) => {
-              const active = selectedCategoryChip === chip.id;
-              return (
-                <button
-                  key={chip.id}
-                  type="button"
-                  onClick={() => setSelectedCategoryChip(chip.id)}
-                  className={`h-7 px-2.5 border font-mono text-[9.5px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
-                    active ? t.primaryBtn : `${t.secondaryBtn} ${t.muted}`
-                  }`}
-                >
-                  {chip.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
       )}
 

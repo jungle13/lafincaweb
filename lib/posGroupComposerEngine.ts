@@ -154,13 +154,24 @@ export function createInitialGroupComposerState(
   };
 }
 
+export function isMenuDelDiaGroupProduct(
+  p: Pick<ProductoVenta, 'es_grupo_menu_dia' | 'es_compuesto' | 'codigo'> | null | undefined,
+): boolean {
+  if (!p) return false;
+  if (Boolean(p.es_grupo_menu_dia)) return true;
+  if (Boolean(p.es_compuesto) && String(p.codigo || '').trim().toUpperCase() === 'MENU-DIA') {
+    return true;
+  }
+  return false;
+}
+
 export function getGroupParentProducts(
   productos: ReadonlyArray<ProductoVenta>,
   query?: string | null,
 ): ProductoVenta[] {
   const q = (query ?? '').trim().toLowerCase();
   return productos.filter((p) => {
-    if (!p.es_compuesto || p.es_grupo_menu_dia) return false;
+    if (!p.es_compuesto || isMenuDelDiaGroupProduct(p)) return false;
     if (!q) return true;
     return (
       p.nombre.toLowerCase().includes(q) ||

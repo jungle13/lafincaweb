@@ -169,6 +169,7 @@ import {
   getPrincipalGroup,
   getSortedGroups,
   isGroupComposerFocusLocked,
+  isMenuDelDiaGroupProduct,
   parseSearchShortcut,
   promoteIncompleteGroupInstancesToComplete,
   reconcileComposerStateWithPendingItems,
@@ -1033,8 +1034,7 @@ export default function PosAppShell({
           (isTauriDesktop() && cur.effectiveLanHost === '127.0.0.1:4545');
         const shouldReadPrimaryLanBus =
           cur.usesPrimaryLanBusFirst &&
-          lanHostReachableRef.current &&
-          scope !== 'full';
+          lanHostReachableRef.current;
         try {
           if (shouldReadPrimaryLanBus) {
             const lanPrimaryData = await lanGetState(
@@ -1636,8 +1636,13 @@ export default function PosAppShell({
           return reqRes.data;
         } catch (err: unknown) {
           const errWithMeta = err as { status?: number; body?: unknown; message?: string } | null;
-          // Conmutación instantánea a LAN ante caída de nube, timeout, 5xx/HTML o circuito OPEN
+          // Conmutación instantánea a LAN ante caída de nube, timeout, 5xx/HTML, circuito OPEN
+          // o despliegue Cloud desfasado que aún no reconoce una acción POS ("Acción POS no reconocida").
+          const isStaleCloudUnknownAction =
+            errWithMeta?.status === 400 &&
+            /acci[oó]n pos no reconocida/i.test(String(errWithMeta?.message || ''));
           const isAbortOrNetwork =
+            isStaleCloudUnknownAction ||
             err instanceof PosCloudUnavailableError ||
             isRetriableCloudOutageError(err, errWithMeta?.status, errWithMeta?.body);
           if (isAbortOrNetwork) {
@@ -2346,7 +2351,7 @@ export default function PosAppShell({
   }, [productos]);
 
   const menuDiaRootProduct = useMemo(
-    () => productos.find((p) => p.es_grupo_menu_dia) ?? null,
+    () => productos.find((p) => isMenuDelDiaGroupProduct(p)) ?? null,
     [productos]
   );
 
@@ -2856,6 +2861,7 @@ export default function PosAppShell({
   }, [ordenActiva?.id, ordenActiva?.items, activeOperatorKey]);
 
   useEffect(() => {
+    if (inFlightPosMutationsRef.current > 0) return;
     setComposerState((prev) => {
       const activeParent =
         prev.rootTab === 'MENU_DEL_DIA'
@@ -3064,7 +3070,7 @@ export default function PosAppShell({
     if (catFiltro === 'MENÚ DEL DÍA') return menuDiaRootProduct;
     if (catFiltro === 'GRUPOS' && composerState.activeGroupProductId) {
       const found = productos.find((p) => p.id === composerState.activeGroupProductId) ?? null;
-      return found && !found.es_grupo_menu_dia ? found : null;
+      return found && !isMenuDelDiaGroupProduct(found) ? found : null;
     }
     return null;
   }, [catFiltro, menuDiaRootProduct, composerState.activeGroupProductId, productos]);
@@ -3744,7 +3750,7 @@ export default function PosAppShell({
     if (parsed.kind === 'EXACT_LITERAL_CODE') {
       const prod = parsed.product;
       if (prod.es_compuesto) {
-        if (prod.es_grupo_menu_dia) {
+        if (isMenuDelDiaGroupProduct(prod)) {
           setCatFiltro('MENÚ DEL DÍA');
           setCaptureInput('');
           focusCapture();
@@ -6208,38 +6214,6 @@ export default function PosAppShell({
                       );
                     })}
                   </div>
-                  {catFiltro === 'TODAS' && dynamicCategoryChips.length > 0 && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto eliana-touch-scroll pt-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedCategoryChip('TODAS')}
-                        className={`h-7 px-2.5 border font-mono text-[9.5px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
-                          selectedCategoryChip === 'TODAS'
-                            ? 'bg-zinc-900 text-white border-zinc-900'
-                            : 'bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-100'
-                        }`}
-                      >
-                        Todas
-                      </button>
-                      {dynamicCategoryChips.map((chip) => {
-                        const active = selectedCategoryChip === chip.id;
-                        return (
-                          <button
-                            key={chip.id}
-                            type="button"
-                            onClick={() => setSelectedCategoryChip(chip.id)}
-                            className={`h-7 px-2.5 border font-mono text-[9.5px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
-                              active
-                                ? 'bg-zinc-900 text-white border-zinc-900'
-                                : 'bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-100'
-                            }`}
-                          >
-                            {chip.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
                 </div>
                 {(catFiltro === 'MENÚ DEL DÍA' || (catFiltro === 'GRUPOS' && Boolean(activeGroupProduct))) ? (
                   <div className="flex-1 min-h-0 overflow-hidden flex flex-col">

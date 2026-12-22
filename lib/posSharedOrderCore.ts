@@ -12,6 +12,7 @@ import {
 } from '@/lib/menuDelDiaClassifier';
 import {
   getGroupParentProducts,
+  isMenuDelDiaGroupProduct,
   parseSearchShortcut,
 } from '@/lib/posGroupComposerEngine';
 import type { ThermalTicketData } from '@/lib/posHardwareBridge';
@@ -36,7 +37,7 @@ function normText(raw: string | null | undefined): string {
  * preservando categorías presentes en productos activos para que ningún ítem quede oculto.
  */
 export function buildDynamicCategoryChips(
-  productos: ReadonlyArray<Pick<ProductoVenta, 'categoria' | 'es_grupo_menu_dia'>>,
+  productos: ReadonlyArray<Pick<ProductoVenta, 'categoria' | 'es_grupo_menu_dia' | 'es_compuesto' | 'codigo'>>,
   posCategorias?: ReadonlyArray<PosCategoria>
 ): DynamicCategoryChip[] {
   const byNorm = new Map<string, DynamicCategoryChip>();
@@ -65,7 +66,7 @@ export function buildDynamicCategoryChips(
 
   let fallbackOrder = 1000;
   for (const prod of productos) {
-    if (prod.es_grupo_menu_dia) continue;
+    if (isMenuDelDiaGroupProduct(prod)) continue;
     const label = String(prod.categoria || '').trim();
     if (!label) continue;
     const key = normText(label);
@@ -129,8 +130,8 @@ export function filterPosCatalogProducts(
     rootTab === 'GRUPOS'
       ? getGroupParentProducts(productos as ProductoVenta[], '')
       : rootTab === 'MENU_DEL_DIA'
-        ? productos.filter((p) => Boolean(p.es_grupo_menu_dia))
-        : productos.filter((p) => !p.es_grupo_menu_dia);
+        ? productos.filter((p) => isMenuDelDiaGroupProduct(p))
+        : productos.filter((p) => !isMenuDelDiaGroupProduct(p));
 
   return baseList.filter((p) => {
     if (!isAllCategories && rootTab === 'TODAS') {

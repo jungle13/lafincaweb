@@ -586,16 +586,23 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       const shouldConsolidate = hasCompoundComponents
         ? Boolean(extraOpts?.consolidate)
         : extraOpts?.consolidate !== false;
+      const sealedWaiterName =
+        isComanderoMode && activeWaiter?.nombre_cajero
+          ? String(activeWaiter.nombre_cajero).trim()
+          : undefined;
+      const sealedWaiterId =
+        isComanderoMode && activeWaiter?.id ? String(activeWaiter.id).trim() : undefined;
+      const isAutoCreatedOrder = !targetOrdenId;
 
       if (!targetOrdenId) {
         const newOrdUuid = generatePosUuid();
         targetOrdenId = newOrdUuid;
         activeOrdenIdSyncRef.current = newOrdUuid;
         setOrdenActivaId(newOrdUuid);
-        const optimisticOrder = createOptimisticOrderBase({
+        const baseOptimisticOrder = createOptimisticOrderBase({
           id: newOrdUuid,
           cajaNombre,
-          cajeroNombre,
+          cajeroNombre: sealedWaiterName || cajeroNombre,
           canalVenta: targetCanal,
           mesaNumero: targetMesaNum,
           items: [
@@ -607,6 +614,13 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
             },
           ],
         });
+        const optimisticOrder: PosOrden = sealedWaiterName
+          ? {
+              ...baseOptimisticOrder,
+              mesero_nombre: sealedWaiterName,
+              ...(sealedWaiterId ? { mesero_id: sealedWaiterId } : {}),
+            }
+          : baseOptimisticOrder;
         optimisticOrder.consecutivo = 'Abriendo...';
         setOrdenes((prev) => [optimisticOrder, ...prev]);
       } else {
@@ -653,6 +667,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
             orden_id: resolvedOrdenId,
             canal_venta: targetCanal,
             mesa_numero: targetMesaNum,
+            ...(isAutoCreatedOrder && sealedWaiterName ? { mesero_nombre: sealedWaiterName } : {}),
+            ...(isAutoCreatedOrder && sealedWaiterId ? { mesero_id: sealedWaiterId } : {}),
             items: [
               {
                 id: tempItemId,
@@ -774,16 +790,23 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       });
 
       let consolidatedTarget: PosOrdenItem | null = null;
+      const sealedWaiterName =
+        isComanderoMode && activeWaiter?.nombre_cajero
+          ? String(activeWaiter.nombre_cajero).trim()
+          : undefined;
+      const sealedWaiterId =
+        isComanderoMode && activeWaiter?.id ? String(activeWaiter.id).trim() : undefined;
+      const isAutoCreatedOrder = !targetOrdenId;
 
       if (!targetOrdenId) {
         const newOrdUuid = generatePosUuid();
         targetOrdenId = newOrdUuid;
         activeOrdenIdSyncRef.current = newOrdUuid;
         setOrdenActivaId(newOrdUuid);
-        const optimisticOrder = createOptimisticOrderBase({
+        const baseOptimisticOrder = createOptimisticOrderBase({
           id: newOrdUuid,
           cajaNombre,
-          cajeroNombre,
+          cajeroNombre: sealedWaiterName || cajeroNombre,
           canalVenta: targetCanal,
           mesaNumero: targetMesaNum,
           items: prepared.map((p) => ({
@@ -793,6 +816,13 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
             estado_comanda: 'PENDIENTE' as const,
           })),
         });
+        const optimisticOrder: PosOrden = sealedWaiterName
+          ? {
+              ...baseOptimisticOrder,
+              mesero_nombre: sealedWaiterName,
+              ...(sealedWaiterId ? { mesero_id: sealedWaiterId } : {}),
+            }
+          : baseOptimisticOrder;
         optimisticOrder.consecutivo = 'Abriendo...';
         setOrdenes((prev) => [optimisticOrder, ...prev]);
       } else if (prepared.length === 1 && opts?.consolidateIfComplete) {
@@ -850,6 +880,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
             orden_id: resolvedOrdenId,
             canal_venta: targetCanal,
             mesa_numero: targetMesaNum,
+            ...(isAutoCreatedOrder && sealedWaiterName ? { mesero_nombre: sealedWaiterName } : {}),
+            ...(isAutoCreatedOrder && sealedWaiterId ? { mesero_id: sealedWaiterId } : {}),
             items: prepared.map((p) => ({
               id: p.tempId,
               producto_id: p.safeProdId,
