@@ -232,3 +232,196 @@ export function logSecurityAudit(route: string, method: string, reason: string, 
     `[SECURITY_AUDIT] mode=${mode} route=${route} method=${method} reason=${reason}${extra ? ` ${extra}` : ''}`
   );
 }
+
+export type AuthRequestSource =
+  | 'admin-access-header'
+  | 'cookie'
+  | 'authorization-bearer'
+  | 'x-eliana-token';
+
+export interface AuthRequestLike {
+  headers: Pick<Headers, 'get'>;
+  cookies?: {
+    get(name: string): { value?: string } | undefined;
+  };
+}
+
+export interface ResolvedRequestSession {
+  session: VerifiedSession | null;
+  source: AuthRequestSource | null;
+  deviceToken: string | null;
+}
+
+export type AdminOrGestorAuthResult =
+  | {
+      authenticated: true;
+      authorized: true;
+      status: 200;
+      session: VerifiedSession;
+      role: SystemRole;
+      source: AuthRequestSource;
+      error?: undefined;
+    }
+  | {
+      authenticated: false;
+      authorized: false;
+      status: 401;
+      session: null;
+      role: null;
+      source: null;
+      error: string;
+    }
+  | {
+      authenticated: true;
+      authorized: false;
+      status: 403;
+      session: VerifiedSession;
+      role: SystemRole;
+      source: AuthRequestSource;
+      error: string;
+    };
+
+function parseCookieValue(cookieHeader: string | null | undefined, cookieName: string): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === cookieName) {
+      const rawVal = part.slice(idx + 1).trim();
+      try {
+        return decodeURIComponent(rawVal) || null;
+      } catch {
+        return rawVal || null;
+      }
+    }
+  }
+  return null;
+}
+
+function extractBearerHeaderToken(headers: Pick<Headers, 'get'>): string | null {
+  const authHeader = headers.get('authorization') || headers.get('Authorization') || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  const token = match ? match[1].trim() : '';
+  return token || null;
+}
+
+function isDeviceToken(token: string | null | undefined): boolean {
+  return Boolean(token && token.trim().startsWith('eliana_dt_'));
+}
+
+export function extractDeviceTokenFromRequest(req: AuthRequestLike): string | null {
+  const bearer = extractBearerHeaderToken(req.headers);
+  if (isDeviceToken(bearer)) return bearer!.trim();
+  const xTok = (req.headers.get('x-eliana-token') || '').trim();
+  if (isDeviceToken(xTok)) return xTok;
+  const cookieTok =
+    req.cookies?.get(AUTH_COOKIE_NAME)?.value?.trim() ||
+    parseCookieValue(req.headers.get('cookie'), AUTH_COOKIE_NAME)?.trim() ||
+    '';
+  if (isDeviceToken(cookieTok)) return cookieTok;
+  return null;
+}
+
+/**
+ * Resuelve la sesión verificada evaluando secuencialmente múltiples fuentes
+ * sin cortocircuitar cuando una fuente contiene un token inválido, vencido
+ * o de dispositivo (`eliana_dt_*`).
+ *
+ * Orden:
+ *  1. Header `x-eliana-admin-access` -> verifyAdminAccessToken
+ *  2. Cookie `la_finca_token` (no `eliana_dt_*`) -> verifyAuthToken
+ *  3. Header `Authorization: Bearer <tok>` (no `eliana_dt_*`) -> verifyAuthToken
+ *  4. Header `x-eliana-token` (no `eliana_dt_*`) -> verifyAuthToken
+ */
+export async function resolveVerifiedRequestSession(
+  req: AuthRequestLike,
+  options?: { acceptAdminAccessHeader?: boolean }
+): Promise<ResolvedRequestSession> {
+  const acceptAdminAccess = options?.acceptAdminAccessHeader !== false;
+  const deviceToken = extractDeviceTokenFromRequest(req);
+
+  if (acceptAdminAccess) {
+    const adminAccessTok = (req.headers.get(ADMIN_ACCESS_HEADER) || '').trim();
+    if (adminAccessTok) {
+      const adminSession = await verifyAdminAccessToken(adminAccessTok);
+      if (adminSession) {
+        return { session: adminSession, source: 'admin-access-header', deviceToken };
+      }
+    }
+  }
+
+  const cookieTok =
+    req.cookies?.get(AUTH_COOKIE_NAME)?.value?.trim() ||
+    parseCookieValue(req.headers.get('cookie'), AUTH_COOKIE_NAME)?.trim() ||
+    '';
+  if (cookieTok && !isDeviceToken(cookieTok)) {
+    const cookieSession = await verifyAuthToken(cookieTok);
+    if (cookieSession) {
+      return { session: cookieSession, source: 'cookie', deviceToken };
+    }
+  }
+
+  const bearerTok = extractBearerHeaderToken(req.headers);
+  if (bearerTok && !isDeviceToken(bearerTok)) {
+    const bearerSession = await verifyAuthToken(bearerTok);
+    if (bearerSession) {
+      return { session: bearerSession, source: 'authorization-bearer', deviceToken };
+    }
+  }
+
+  const xTok = (req.headers.get('x-eliana-token') || '').trim();
+  if (xTok && !isDeviceToken(xTok)) {
+    const xSession = await verifyAuthToken(xTok);
+    if (xSession) {
+      return { session: xSession, source: 'x-eliana-token', deviceToken };
+    }
+  }
+
+  return { session: null, source: null, deviceToken };
+}
+
+export async function authorizeAdminOrGestorRequest(
+  req: AuthRequestLike,
+  options?: { acceptAdminAccessHeader?: boolean }
+): Promise<AdminOrGestorAuthResult> {
+  const { session, source } = await resolveVerifiedRequestSession(req, options);
+  if (!session || !source) {
+    return {
+      authenticated: false,
+      authorized: false,
+      status: 401,
+      session: null,
+      role: null,
+      source: null,
+      error: 'No autorizado. Inicia sesión nuevamente.',
+    };
+  }
+
+  const cleanUser = String(session.username || '').trim().toLowerCase();
+  const isSuperAdmin = (SUPER_ADMIN_USERNAMES as readonly string[]).includes(cleanUser);
+  const role = normalizeSystemRole(session.role, session.username);
+  const hasAdminTotal = session.permissions?.acceso_admin_total === true;
+
+  if (role === 'ADMIN' || role === 'GESTOR' || hasAdminTotal || isSuperAdmin) {
+    return {
+      authenticated: true,
+      authorized: true,
+      status: 200,
+      session,
+      role,
+      source,
+    };
+  }
+
+  return {
+    authenticated: true,
+    authorized: false,
+    status: 403,
+    session,
+    role,
+    source,
+    error: 'Acceso denegado: se requiere rol ADMIN o GESTOR.',
+  };
+}

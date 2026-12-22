@@ -3,6 +3,7 @@ import {
   ADMIN_ACCESS_HEADER,
   AUTH_COOKIE_NAME,
   CAJERO_COOKIE_NAME,
+  extractDeviceTokenFromRequest,
   getAuthEnforcementMode,
   logSecurityAudit,
   normalizeSystemRole,
@@ -111,14 +112,29 @@ async function verifyDeviceTokenInMiddleware(token: string, deviceId: string): P
   }
 }
 
-function extractBearerOrCookie(req: NextRequest, cookieName: string): string | undefined {
-  const cookieVal = req.cookies.get(cookieName)?.value;
-  if (cookieVal) return cookieVal;
+async function resolveEdgeUserSession(req: NextRequest) {
+  const cookieTok = req.cookies.get(AUTH_COOKIE_NAME)?.value?.trim();
+  if (cookieTok && !cookieTok.startsWith('eliana_dt_')) {
+    const cookieSession = await verifyAuthToken(cookieTok);
+    if (cookieSession) return cookieSession;
+  }
+
   const authHeader = req.headers.get('authorization') || '';
   if (authHeader.toLowerCase().startsWith('bearer ')) {
-    return authHeader.slice(7).trim();
+    const bearerTok = authHeader.slice(7).trim();
+    if (bearerTok && !bearerTok.startsWith('eliana_dt_')) {
+      const bearerSession = await verifyAuthToken(bearerTok);
+      if (bearerSession) return bearerSession;
+    }
   }
-  return undefined;
+
+  const xTok = (req.headers.get('x-eliana-token') || '').trim();
+  if (xTok && !xTok.startsWith('eliana_dt_')) {
+    const xSession = await verifyAuthToken(xTok);
+    if (xSession) return xSession;
+  }
+
+  return null;
 }
 
 export async function middleware(req: NextRequest) {
@@ -139,8 +155,22 @@ export async function middleware(req: NextRequest) {
   }
 
   const mode = getAuthEnforcementMode();
-  const adminToken = extractBearerOrCookie(req, AUTH_COOKIE_NAME);
-  const adminSession = await verifyAuthToken(adminToken);
+
+  // Token efímero de sesión Admin en terminal (X-Eliana-Admin-Access, scope=POS_TERMINAL_ADMIN)
+  // Compatible 100% con Edge Runtime (Web Crypto API, sin node:crypto).
+  if (
+    pathname.startsWith('/api/admin-pos/') ||
+    pathname.startsWith('/api/operarios') ||
+    pathname.startsWith('/api/productos-venta')
+  ) {
+    const adminAccessTok = req.headers.get(ADMIN_ACCESS_HEADER)?.trim();
+    if (adminAccessTok && (await verifyAdminAccessToken(adminAccessTok))) {
+      return applyCorsHeaders(NextResponse.next(), corsOrigin);
+    }
+  }
+
+  const adminSession = await resolveEdgeUserSession(req);
+  const deviceToken = extractDeviceTokenFromRequest(req);
 
   // Usuario con sesión principal válida (ADMIN, GESTOR, BODEGA, OPERATIVO_POS o legacy admin)
   if (
@@ -238,28 +268,16 @@ export async function middleware(req: NextRequest) {
     return applyCorsHeaders(res, corsOrigin);
   }
 
-  // Token efímero de sesión Admin en terminal (X-Eliana-Admin-Access, scope=POS_TERMINAL_ADMIN)
-  // Compatible 100% con Edge Runtime (Web Crypto API, sin node:crypto).
-  if (
-    pathname.startsWith('/api/admin-pos/cajas') ||
-    pathname.startsWith('/api/admin-pos/dispositivos')
-  ) {
-    const adminAccessTok = req.headers.get(ADMIN_ACCESS_HEADER)?.trim();
-    if (adminAccessTok && (await verifyAdminAccessToken(adminAccessTok))) {
-      return applyCorsHeaders(NextResponse.next(), corsOrigin);
-    }
-  }
-
   // Comanderos de Escritorio / Cajas vinculados con device_token (eliana_dt_...) sin usuario personal
   if (
     (pathname === '/api/pos' ||
       pathname.startsWith('/api/pos/kds') ||
       pathname.startsWith('/api/admin-pos/dispositivos') ||
       (pathname.startsWith('/api/admin-pos/cajas') && req.method === 'PUT')) &&
-    adminToken?.startsWith('eliana_dt_')
+    deviceToken?.startsWith('eliana_dt_')
   ) {
     const deviceId = (req.headers.get('x-eliana-device-id') || '').trim();
-    if (await verifyDeviceTokenInMiddleware(adminToken, deviceId)) {
+    if (await verifyDeviceTokenInMiddleware(deviceToken, deviceId)) {
       return applyCorsHeaders(NextResponse.next(), corsOrigin);
     }
   }

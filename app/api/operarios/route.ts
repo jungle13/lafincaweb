@@ -1,12 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import {
-  ADMIN_ACCESS_HEADER,
-  AUTH_COOKIE_NAME,
-  normalizeSystemRole,
-  verifyAdminAccessToken,
-  verifyAuthToken,
-} from '@/lib/authServer';
+import { authorizeAdminOrGestorRequest } from '@/lib/authServer';
 import {
   hasAnyInteractiveAccess,
   resolveEffectivePermissions,
@@ -23,30 +17,8 @@ function getSupabase() {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
-function extractBearerToken(req: NextRequest): string | null {
-  const authHeader = req.headers.get('authorization') || req.headers.get('Authorization') || '';
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : null;
-}
-
 async function authorizeManager(req: NextRequest) {
-  const adminToken = req.headers.get(ADMIN_ACCESS_HEADER);
-  if (adminToken) {
-    const adminSession = await verifyAdminAccessToken(adminToken);
-    if (adminSession) {
-      return { session: { username: adminSession.username, role: 'ADMIN' }, role: 'ADMIN' as const };
-    }
-  }
-
-  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-  const bearer = extractBearerToken(req);
-  const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
-  const token = bearer || cookieToken || elianaHeader;
-  const session = await verifyAuthToken(token);
-  if (!session) return null;
-  const role = normalizeSystemRole(session.role, session.username);
-  if (role === 'ADMIN' || role === 'GESTOR') return { session, role };
-  return null;
+  return authorizeAdminOrGestorRequest(req);
 }
 
 function sanitizeOperarioRow(row: Record<string, unknown>) {
@@ -81,8 +53,11 @@ function deriveRoleColumns(perms: CargoPermissions): { rol: string; rol_sistema:
 export async function GET(req: NextRequest) {
   try {
     const auth = await authorizeManager(req);
-    if (!auth) {
-      return NextResponse.json({ success: false, error: 'No autorizado para consultar operarios.' }, { status: 403 });
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'No autorizado para consultar operarios.' },
+        { status: auth.status }
+      );
     }
 
     const supabase = getSupabase();
@@ -111,8 +86,11 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const auth = await authorizeManager(req);
-    if (!auth) {
-      return NextResponse.json({ success: false, error: 'No autorizado para gestionar operarios.' }, { status: 403 });
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'No autorizado para gestionar operarios.' },
+        { status: auth.status }
+      );
     }
 
     const body = await req.json();
@@ -187,8 +165,11 @@ export async function POST(req: NextRequest) {
 export async function PUT(req: NextRequest) {
   try {
     const auth = await authorizeManager(req);
-    if (!auth) {
-      return NextResponse.json({ success: false, error: 'No autorizado para editar operarios.' }, { status: 403 });
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'No autorizado para editar operarios.' },
+        { status: auth.status }
+      );
     }
 
     const body = await req.json();
@@ -285,8 +266,11 @@ export async function PUT(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   try {
     const auth = await authorizeManager(req);
-    if (!auth) {
-      return NextResponse.json({ success: false, error: 'No autorizado para eliminar personal.' }, { status: 403 });
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'No autorizado para eliminar personal.' },
+        { status: auth.status }
+      );
     }
 
     const { searchParams } = new URL(req.url);

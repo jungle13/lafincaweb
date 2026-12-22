@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
+import { authorizeAdminOrGestorRequest } from '@/lib/authServer';
 import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
@@ -11,12 +11,7 @@ function getSupabase() {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
-async function isAdminReq(req: NextRequest): Promise<boolean> {
-  const token = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-  const session = await verifyAuthToken(token);
-  if (!session) return false;
-  return normalizeSystemRole(session.role, session.username) === 'ADMIN';
-}
+// Autorización delegada en authorizeAdminOrGestorRequest(req) de @/lib/authServer.
 
 export async function GET() {
   try {
@@ -38,8 +33,12 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede modificar zonas o mesas.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Solo el administrador puede modificar zonas o mesas.' },
+        { status: auth.status }
+      );
     }
     const body = await req.json();
     const kind = body?.kind === 'ZONA' ? 'ZONA' : 'MESA';
@@ -84,8 +83,12 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede editar zonas o mesas.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Solo el administrador puede editar zonas o mesas.' },
+        { status: auth.status }
+      );
     }
     const body = await req.json();
     const kind = body?.kind === 'ZONA' ? 'ZONA' : 'MESA';
@@ -135,8 +138,12 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede eliminar.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Solo el administrador puede eliminar.' },
+        { status: auth.status }
+      );
     }
     const { searchParams } = new URL(req.url);
     const kind = searchParams.get('kind') === 'ZONA' ? 'ZONA' : 'MESA';

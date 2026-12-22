@@ -1,44 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
-import {
-  ADMIN_ACCESS_HEADER,
-  AUTH_COOKIE_NAME,
-  normalizeSystemRole,
-  verifyAdminAccessToken,
-  verifyAuthToken,
-} from '@/lib/authServer';
+import { authorizeAdminOrGestorRequest } from '@/lib/authServer';
 import { computeProductTaxSplit, normalizeTaxRate } from '@/lib/posCatalogUnifiedHelpers';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-function extractBearerToken(req: NextRequest): string | null {
-  const authHeader = req.headers.get('authorization') || req.headers.get('Authorization') || '';
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : null;
-}
-
 async function requireAdminOrGestor(req: NextRequest): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  const adminToken = req.headers.get(ADMIN_ACCESS_HEADER);
-  if (adminToken) {
-    const adminSession = await verifyAdminAccessToken(adminToken);
-    if (adminSession) return { ok: true };
-  }
-
-  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-  const bearerToken = extractBearerToken(req);
-  const session = await verifyAuthToken(bearerToken || cookieToken);
-  if (!session) {
-    return { ok: false, status: 401, error: 'Sesión no válida o expirada.' };
-  }
-
-  const sysRole = normalizeSystemRole(session.role, session.username);
-  if (sysRole === 'ADMIN' || sysRole === 'GESTOR' || session.permissions?.acceso_admin_total === true) {
-    return { ok: true };
-  }
-
-  return { ok: false, status: 403, error: 'Se requiere rol ADMIN o GESTOR para modificar productos.' };
+  const auth = await authorizeAdminOrGestorRequest(req);
+  if (auth.authorized) return { ok: true };
+  return {
+    ok: false,
+    status: auth.status,
+    error: auth.error || 'Se requiere rol ADMIN o GESTOR para modificar productos.',
+  };
 }
 
 // 1. GET: Listar productos para la venta (activos por defecto; ?include_inactive=1 para admin completo)

@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { KeyRound, Plus, ShieldCheck, Trash2, Check, X } from 'lucide-react';
 import type { CargoPermissions, PosCargoRecord } from '@/lib/rbacPermissions';
+import { posFetch } from '@/lib/posApiClient';
 
 interface OperarioItem {
   id: string;
@@ -44,6 +45,7 @@ export default function AdminCargosAccesosTab({
   const [showNewCargo, setShowNewCargo] = useState(false);
   const [pinModalUser, setPinModalUser] = useState<OperarioItem | null>(null);
   const [newPinValue, setNewPinValue] = useState('1234');
+  const [confirmDeleteCargoId, setConfirmDeleteCargoId] = useState<string | null>(null);
 
   const handleTogglePerm = async (cargo: PosCargoRecord, field: keyof CargoPermissions) => {
     if (cargo.nombre.toLowerCase() === 'administración') {
@@ -53,8 +55,9 @@ export default function AdminCargosAccesosTab({
     setBusyId(cargo.id);
     try {
       const nextVal = !cargo[field];
-      const res = await fetch('/api/admin-pos/cargos', {
+      const res = await posFetch('/api/admin-pos/cargos', {
         method: 'PUT',
+        cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: cargo.id, [field]: nextVal }),
       });
@@ -75,8 +78,9 @@ export default function AdminCargosAccesosTab({
     if (!newCargoName.trim()) return;
     setBusyId('NEW_CARGO');
     try {
-      const res = await fetch('/api/admin-pos/cargos', {
+      const res = await posFetch('/api/admin-pos/cargos', {
         method: 'POST',
+        cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ nombre: newCargoName.trim(), aplica_consumo_personal: true }),
       });
@@ -95,10 +99,13 @@ export default function AdminCargosAccesosTab({
   };
 
   const handleDeleteCargo = async (cargo: PosCargoRecord) => {
-    if (!window.confirm(`¿Eliminar el cargo "${cargo.nombre}"? Los usuarios asignados pasarán a Servicio.`)) return;
     setBusyId(cargo.id);
+    setConfirmDeleteCargoId(null);
     try {
-      const res = await fetch(`/api/admin-pos/cargos?id=${cargo.id}`, { method: 'DELETE' });
+      const res = await posFetch(`/api/admin-pos/cargos?id=${cargo.id}`, {
+        method: 'DELETE',
+        cache: 'no-store',
+      });
       const data = await res.json();
       if (!res.ok || !data?.success) {
         notify('err', data?.error || 'No se pudo eliminar');
@@ -114,8 +121,9 @@ export default function AdminCargosAccesosTab({
   const handleChangeUserCargo = async (op: OperarioItem, nextCargo: string) => {
     setBusyId(op.id);
     try {
-      const res = await fetch('/api/operarios', {
+      const res = await posFetch('/api/operarios', {
         method: 'PUT',
+        cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: op.id, cargo_area: nextCargo }),
       });
@@ -140,8 +148,9 @@ export default function AdminCargosAccesosTab({
     }
     setBusyId(pinModalUser.id);
     try {
-      const res = await fetch('/api/operarios', {
+      const res = await posFetch('/api/operarios', {
         method: 'PUT',
+        cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: pinModalUser.id, password_pin: newPinValue.trim() }),
       });
@@ -252,15 +261,35 @@ export default function AdminCargosAccesosTab({
                     })}
                     <td className="py-3 px-4 text-right">
                       {!cargo.es_sistema && (
-                        <button
-                          type="button"
-                          disabled={busyId === cargo.id}
-                          onClick={() => void handleDeleteCargo(cargo)}
-                          title="Eliminar cargo"
-                          className="p-1.5 text-[#71717A] hover:text-[#BE123C] cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        confirmDeleteCargoId === cargo.id ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busyId === cargo.id}
+                              onClick={() => void handleDeleteCargo(cargo)}
+                              className="px-2 py-1 bg-[#BE123C] text-white font-mono text-[10px] font-bold uppercase cursor-pointer"
+                            >
+                              Confirmar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteCargoId(null)}
+                              className="px-2 py-1 border border-[#E4E4E7] bg-white text-[#52525B] font-mono text-[10px] cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyId === cargo.id}
+                            onClick={() => setConfirmDeleteCargoId(cargo.id)}
+                            title="Eliminar cargo"
+                            className="p-1.5 text-[#71717A] hover:text-[#BE123C] cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )
                       )}
                     </td>
                   </tr>

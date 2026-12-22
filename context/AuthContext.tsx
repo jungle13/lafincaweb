@@ -2,7 +2,11 @@
 
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import type { SystemRole } from '@/lib/authServer';
-import { clearDesktopAuthSession } from '@/lib/posApiClient';
+import {
+  clearDesktopAuthSession,
+  DESKTOP_TOKEN_KEY,
+  saveDesktopAuthSession,
+} from '@/lib/posApiClient';
 import { resolveEffectivePermissions, type CargoPermissions } from '@/lib/rbacPermissions';
 
 export interface AuthUser {
@@ -82,6 +86,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setUser(null);
           localStorage.removeItem(STORAGE_KEY);
           localStorage.removeItem('la_finca_auth_session');
+          const storedDesktopToken = localStorage.getItem(DESKTOP_TOKEN_KEY);
+          if (storedDesktopToken && !storedDesktopToken.startsWith('eliana_dt_')) {
+            localStorage.removeItem(DESKTOP_TOKEN_KEY);
+          }
         }
       } catch {
         try {
@@ -135,6 +143,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
         setUser(authUser);
         localStorage.setItem(STORAGE_KEY, JSON.stringify(authUser));
+        saveDesktopAuthSession(data.user, data.token, data.offlineUsers);
         return true;
       }
       return false;

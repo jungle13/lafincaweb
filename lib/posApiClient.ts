@@ -109,9 +109,28 @@ export function getPosCloudBaseUrl(): string {
   return DEFAULT_CLOUD_ORIGIN;
 }
 
+/**
+ * Distingue el shell standalone de Tauri (`tauri.localhost`, esquema `tauri:` o
+ * puerto dev Vite `:1420`) de una ventana WebView2 Suite (`suite_*`) que ya
+ * navega sobre un origen HTTP(S) real de Next.js (`localhost:3000`, IP LAN `:3000`,
+ * `lafincaweb.vercel.app`).
+ */
+export function isStandaloneTauriPosShell(): boolean {
+  if (typeof window === 'undefined') return false;
+  const proto = String(window.location?.protocol || '').toLowerCase();
+  const hostname = String(window.location?.hostname || '').toLowerCase();
+  const port = String(window.location?.port || '');
+  if (proto === 'tauri:') return true;
+  if (hostname === 'tauri.localhost' || hostname.endsWith('.tauri.localhost')) return true;
+  if (port === '1420') return true;
+  return false;
+}
+
 export function getApiBaseUrl(): string {
-  if (!isTauriDesktop()) return '';
-  if (typeof window === 'undefined') return DEFAULT_CLOUD_ORIGIN;
+  if (typeof window === 'undefined') {
+    return isTauriDesktop() ? DEFAULT_CLOUD_ORIGIN : '';
+  }
+  if (!isStandaloneTauriPosShell()) return '';
   try {
     const raw = localStorage.getItem(DESKTOP_SERVER_URL_KEY);
     return normalizePosCloudOrigin(raw);
@@ -1055,6 +1074,22 @@ export async function probePosCloudHealthAndResetCircuit(
   }
 }
 
+function isDeviceTokenAllowedEndpoint(path: string, method: string): boolean {
+  const cleanPath = path.split('?')[0].split('#')[0];
+  if (
+    cleanPath === '/api/pos' ||
+    cleanPath.startsWith('/api/pos/kds') ||
+    cleanPath.startsWith('/api/pos/cajas') ||
+    cleanPath.startsWith('/api/admin-pos/dispositivos')
+  ) {
+    return true;
+  }
+  if (cleanPath.startsWith('/api/admin-pos/cajas') && method === 'PUT') {
+    return true;
+  }
+  return false;
+}
+
 export async function posFetch(
   path: string,
   init: RequestInit & { timeoutMs?: number; bypassCircuit?: boolean } = {}
@@ -1080,11 +1115,19 @@ export async function posFetch(
 
   const baseUrl = getApiBaseUrl();
   const fullUrl = path.startsWith('http') ? path : `${baseUrl}${path}`;
+  const isSameOrigin = !path.startsWith('http') && baseUrl === '';
 
   const mergedHeaders = new Headers(headers || {});
-  const token = getStoredDesktopToken() || getDeviceTokenFromBinding();
-  if (token && !mergedHeaders.has('Authorization')) {
-    mergedHeaders.set('Authorization', `Bearer ${token}`);
+  const rawStoredToken = getStoredDesktopToken();
+  const desktopUserJwt =
+    rawStoredToken && !rawStoredToken.startsWith('eliana_dt_') ? rawStoredToken : null;
+  const deviceToken = getDeviceTokenFromBinding();
+  if (!mergedHeaders.has('Authorization')) {
+    if (desktopUserJwt) {
+      mergedHeaders.set('Authorization', `Bearer ${desktopUserJwt}`);
+    } else if (deviceToken && isDeviceTokenAllowedEndpoint(path, method)) {
+      mergedHeaders.set('Authorization', `Bearer ${deviceToken}`);
+    }
   }
   if (!mergedHeaders.has('X-Eliana-Device-Id')) {
     const devId = getUnifiedDeviceId();
@@ -1095,7 +1138,10 @@ export async function posFetch(
   if (
     inMemoryAdminAccessToken &&
     !mergedHeaders.has('X-Eliana-Admin-Access') &&
-    (path.includes('/api/admin-pos/') || path.includes('/api/pos/cajas'))
+    (path.includes('/api/admin-pos/') ||
+      path.includes('/api/pos/cajas') ||
+      path.includes('/api/operarios') ||
+      path.includes('/api/productos-venta'))
   ) {
     mergedHeaders.set('X-Eliana-Admin-Access', inMemoryAdminAccessToken);
   }
@@ -1104,6 +1150,7 @@ export async function posFetch(
   try {
     const res = await fetch(fullUrl, {
       ...rest,
+      credentials: rest.credentials ?? (isSameOrigin ? 'same-origin' : 'include'),
       headers: mergedHeaders,
       signal: rest.signal || AbortSignal.timeout(effectiveTimeoutMs),
     });
@@ -1114,12 +1161,14 @@ export async function posFetch(
     const isAbortOrTimeout = errName === 'TimeoutError' || errName === 'AbortError';
     const elapsedMs = Date.now() - startedAt;
 
-    // Fallback nativo Rust: únicamente ante fallos rápidos (<1500ms) típicos de CORS/TLS en WebView2.
-    // Nunca encadenar un segundo timeout tras AbortError/TimeoutError.
+    // Fallback nativo Rust: únicamente en el shell standalone Tauri (`tauri.localhost` / `:1420`)
+    // ante fallos rápidos (<1500ms) típicos de CORS/TLS en WebView2. En ventanas Suite HTTP(S)
+    // con sesión por cookie HttpOnly no se usa el proxy Rust sin cookie jar.
     if (
       !isAbortOrTimeout &&
       elapsedMs < 1500 &&
       isTauriDesktop() &&
+      isStandaloneTauriPosShell() &&
       fullUrl.startsWith('http')
     ) {
       const proxyRes = await invokeDesktopHttpProxy(

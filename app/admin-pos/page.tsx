@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import {
   Users,
@@ -24,6 +24,7 @@ import PosCategoriasManagerPanel from '@/components/admin-pos/PosCategoriasManag
 import type { PosCargoRecord } from '@/lib/rbacPermissions';
 import { hasFullSuiteAccess } from '@/lib/suiteAccess';
 import { type AdminPosTab, resolveAdminPosTabFromSearch } from '@/lib/adminPosTabResolver';
+import { posFetch } from '@/lib/posApiClient';
 
 interface CajaAdmin {
   id: string;
@@ -103,39 +104,53 @@ export default function AdminPosPage() {
   const [modalZona, setModalZona] = useState<(Partial<Zona> & { old_nombre?: string }) | null>(null);
   const [modalMesa, setModalMesa] = useState<Partial<Mesa> | null>(null);
 
-  const notify = (type: 'ok' | 'err', text: string) => {
+  const notifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setMsg({ type, text });
-    setTimeout(() => setMsg(null), 3500);
-  };
+    if (notifyTimerRef.current) {
+      clearTimeout(notifyTimerRef.current);
+    }
+    notifyTimerRef.current = setTimeout(() => {
+      setMsg(null);
+      notifyTimerRef.current = null;
+    }, 3500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (notifyTimerRef.current) clearTimeout(notifyTimerRef.current);
+    };
+  }, []);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
       const [rCaj, rOp, rZm, rCl, rCat] = await Promise.all([
-        fetch('/api/admin-pos/cajas', { cache: 'no-store' }),
-        fetch('/api/operarios', { cache: 'no-store' }),
-        fetch('/api/admin-pos/zonas-mesas', { cache: 'no-store' }),
-        fetch('/api/admin-pos/clientes', { cache: 'no-store' }),
-        fetch('/api/admin-pos/categorias', { cache: 'no-store' }),
+        posFetch('/api/admin-pos/cajas', { cache: 'no-store' }),
+        posFetch('/api/operarios', { cache: 'no-store' }),
+        posFetch('/api/admin-pos/zonas-mesas', { cache: 'no-store' }),
+        posFetch('/api/admin-pos/clientes', { cache: 'no-store' }),
+        posFetch('/api/admin-pos/categorias', { cache: 'no-store' }),
       ]);
       const [dCaj, dOp, dZm, dCl, dCat] = await Promise.all([
-        rCaj.json(),
-        rOp.json(),
-        rZm.json(),
-        rCl.json(),
-        rCat.json(),
+        rCaj.json().catch(() => null),
+        rOp.json().catch(() => null),
+        rZm.json().catch(() => null),
+        rCl.json().catch(() => null),
+        rCat.json().catch(() => null),
       ]);
-      if (dCaj?.success) setCajas(dCaj.cajas || []);
-      if (dOp?.success) {
+      if (rCaj.ok && dCaj?.success) setCajas(dCaj.cajas || []);
+      if (rOp.ok && dOp?.success) {
         setOperarios(dOp.operarios || []);
         if (Array.isArray(dOp.cargos)) setCargos(dOp.cargos);
       }
-      if (dZm?.success) {
+      if (rZm.ok && dZm?.success) {
         setZonas(dZm.zonas || []);
         setMesas(dZm.mesas || []);
       }
-      if (dCl?.success) setClientes(dCl.clientes || []);
-      if (dCat?.success) setCategorias(dCat.categorias || []);
+      if (rCl.ok && dCl?.success) setClientes(dCl.clientes || []);
+      if (rCat.ok && dCat?.success) setCategorias(dCat.categorias || []);
     } finally {
       setLoading(false);
     }
@@ -323,13 +338,14 @@ export default function AdminPosPage() {
                                 type="button"
                                 title="Liberar PC vinculado para usar esta caja en otro computador"
                                 onClick={async () => {
-                                  const res = await fetch('/api/admin-pos/cajas', {
+                                  const res = await posFetch('/api/admin-pos/cajas', {
                                     method: 'PUT',
+                                    cache: 'no-store',
                                     headers: { 'Content-Type': 'application/json' },
                                     body: JSON.stringify({ id: c.id, action: 'LIBERAR_PC' }),
                                   });
-                                  const d = await res.json();
-                                  if (d?.success) { notify('ok', `${c.nombre} liberada.`); void loadAll(); }
+                                  const d = await res.json().catch(() => null);
+                                  if (res.ok && d?.success) { notify('ok', `${c.nombre} liberada.`); void loadAll(); }
                                   else notify('err', d?.error || 'Error');
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
@@ -347,9 +363,9 @@ export default function AdminPosPage() {
                             <button
                               type="button"
                               onClick={async () => {
-                                const res = await fetch(`/api/admin-pos/cajas?id=${c.id}`, { method: 'DELETE' });
-                                const d = await res.json();
-                                if (d?.success) { notify('ok', 'Caja eliminada.'); void loadAll(); }
+                                const res = await posFetch(`/api/admin-pos/cajas?id=${c.id}`, { method: 'DELETE', cache: 'no-store' });
+                                const d = await res.json().catch(() => null);
+                                if (res.ok && d?.success) { notify('ok', 'Caja eliminada.'); void loadAll(); }
                                 else notify('err', d?.error || 'Error');
                               }}
                               className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
@@ -427,9 +443,9 @@ export default function AdminPosPage() {
                           <button
                             type="button"
                             onClick={async () => {
-                              const res = await fetch(`/api/admin-pos/zonas-mesas?kind=ZONA&id=${z.id}`, { method: 'DELETE' });
-                              const d = await res.json();
-                              if (d?.success) { notify('ok', 'Zona eliminada.'); void loadAll(); }
+                              const res = await posFetch(`/api/admin-pos/zonas-mesas?kind=ZONA&id=${z.id}`, { method: 'DELETE', cache: 'no-store' });
+                              const d = await res.json().catch(() => null);
+                              if (res.ok && d?.success) { notify('ok', 'Zona eliminada.'); void loadAll(); }
                               else notify('err', d?.error || 'Error');
                             }}
                             className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
@@ -489,9 +505,9 @@ export default function AdminPosPage() {
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  const res = await fetch(`/api/admin-pos/zonas-mesas?kind=MESA&id=${m.id}`, { method: 'DELETE' });
-                                  const d = await res.json();
-                                  if (d?.success) { notify('ok', 'Mesa eliminada.'); void loadAll(); }
+                                  const res = await posFetch(`/api/admin-pos/zonas-mesas?kind=MESA&id=${m.id}`, { method: 'DELETE', cache: 'no-store' });
+                                  const d = await res.json().catch(() => null);
+                                  if (res.ok && d?.success) { notify('ok', 'Mesa eliminada.'); void loadAll(); }
                                   else notify('err', d?.error || 'Error');
                                 }}
                                 className="p-1.5 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
@@ -529,12 +545,13 @@ export default function AdminPosPage() {
               e.preventDefault();
               setBusy(true);
               try {
-                const res = await fetch('/api/admin-pos/cajas', {
+                const res = await posFetch('/api/admin-pos/cajas', {
                   method: modalCaja.id ? 'PUT' : 'POST',
+                  cache: 'no-store',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify(modalCaja),
                 });
-                const d = await res.json();
+                const d = await res.json().catch(() => null);
                 if (!res.ok || !d?.success) notify('err', d?.error || 'Error guardando caja');
                 else {
                   setModalCaja(null);
@@ -611,12 +628,13 @@ export default function AdminPosPage() {
               e.preventDefault();
               setBusy(true);
               try {
-                const res = await fetch('/api/admin-pos/zonas-mesas', {
+                const res = await posFetch('/api/admin-pos/zonas-mesas', {
                   method: modalZona.id ? 'PUT' : 'POST',
+                  cache: 'no-store',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ kind: 'ZONA', ...modalZona }),
                 });
-                const d = await res.json();
+                const d = await res.json().catch(() => null);
                 if (!res.ok || !d?.success) notify('err', d?.error || 'Error');
                 else { setModalZona(null); notify('ok', 'Zona guardada.'); void loadAll(); }
               } finally { setBusy(false); }
@@ -641,12 +659,13 @@ export default function AdminPosPage() {
               e.preventDefault();
               setBusy(true);
               try {
-                const res = await fetch('/api/admin-pos/zonas-mesas', {
+                const res = await posFetch('/api/admin-pos/zonas-mesas', {
                   method: modalMesa.id ? 'PUT' : 'POST',
+                  cache: 'no-store',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ kind: 'MESA', ...modalMesa }),
                 });
-                const d = await res.json();
+                const d = await res.json().catch(() => null);
                 if (!res.ok || !d?.success) notify('err', d?.error || 'Error');
                 else { setModalMesa(null); notify('ok', 'Mesa guardada.'); void loadAll(); }
               } finally { setBusy(false); }

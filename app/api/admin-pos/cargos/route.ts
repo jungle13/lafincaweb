@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
+import { authorizeAdminOrGestorRequest } from '@/lib/authServer';
 import { FULL_ADMIN_PERMISSIONS } from '@/lib/rbacPermissions';
 import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 
@@ -12,17 +12,15 @@ function getSupabase() {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
-async function authorizeAdmin(req: NextRequest) {
-  const token = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-  const session = await verifyAuthToken(token);
-  if (!session) return null;
-  const role = normalizeSystemRole(session.role, session.username);
-  if (role === 'ADMIN' || role === 'GESTOR') return { session, role };
-  return null;
-}
-
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'No autorizado para consultar cargos.' },
+        { status: auth.status }
+      );
+    }
     const supabase = getSupabase();
     const { data, error } = await supabase
       .from('pos_cargos')
@@ -41,9 +39,12 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const auth = await authorizeAdmin(req);
-    if (!auth) {
-      return NextResponse.json({ success: false, error: 'Solo Administración puede crear cargos.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Solo Administración puede crear cargos.' },
+        { status: auth.status }
+      );
     }
     const body = await req.json();
     const nombre = String(body?.nombre || '').trim();
@@ -83,9 +84,12 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const auth = await authorizeAdmin(req);
-    if (!auth) {
-      return NextResponse.json({ success: false, error: 'Solo Administración puede modificar cargos.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Solo Administración puede modificar cargos.' },
+        { status: auth.status }
+      );
     }
     const body = await req.json();
     const id = String(body?.id || '').trim();
@@ -154,9 +158,12 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const auth = await authorizeAdmin(req);
-    if (!auth) {
-      return NextResponse.json({ success: false, error: 'Solo Administración puede eliminar cargos.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Solo Administración puede eliminar cargos.' },
+        { status: auth.status }
+      );
     }
     const { searchParams } = new URL(req.url);
     const id = String(searchParams.get('id') || '').trim();

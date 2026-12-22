@@ -1,11 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import {
-  ADMIN_ACCESS_HEADER,
-  AUTH_COOKIE_NAME,
-  normalizeSystemRole,
-  verifyAdminAccessToken,
-  verifyAuthToken,
+  authorizeAdminOrGestorRequest,
+  resolveVerifiedRequestSession,
 } from '@/lib/authServer';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import { generatePairingCode } from '@/lib/comanderoBridgeSecurity';
@@ -13,15 +10,11 @@ import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
 
-async function canAssignPeripheralsReq(req: NextRequest): Promise<boolean> {
-  if (await isAdminReq(req)) return true;
-  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-  const authHeader = req.headers.get('authorization');
-  const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-  const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
-  const token = cookieToken || bearer || elianaHeader;
-  const session = await verifyAuthToken(token);
-  if (session) return true;
+async function canAssignPeripheralsReq(req: NextRequest): Promise<{ ok: boolean; status: 200 | 401 | 403 }> {
+  const adminAuth = await authorizeAdminOrGestorRequest(req);
+  if (adminAuth.authorized) return { ok: true, status: 200 };
+  const resolved = await resolveVerifiedRequestSession(req);
+  if (resolved.session) return { ok: true, status: 200 };
   const devId = req.headers.get('x-eliana-device-id')?.trim() || '';
   if (devId) {
     const supabase = getSupabase();
@@ -31,30 +24,15 @@ async function canAssignPeripheralsReq(req: NextRequest): Promise<boolean> {
       .eq('device_id', devId)
       .eq('activa', true)
       .maybeSingle();
-    if (boundCaja && boundCaja.tipo_terminal !== 'COMANDERO_SALON') return true;
+    if (boundCaja && boundCaja.tipo_terminal !== 'COMANDERO_SALON') return { ok: true, status: 200 };
   }
-  return false;
+  return { ok: false, status: adminAuth.status };
 }
 
 function getSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
   return createClient(url, key, { auth: { persistSession: false } });
-}
-
-async function isAdminReq(req: NextRequest): Promise<boolean> {
-  const adminAccessTok = req.headers.get(ADMIN_ACCESS_HEADER)?.trim();
-  if (adminAccessTok && (await verifyAdminAccessToken(adminAccessTok))) {
-    return true;
-  }
-  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-  const authHeader = req.headers.get('authorization');
-  const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-  const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
-  const token = cookieToken || bearer || elianaHeader;
-  const session = await verifyAuthToken(token);
-  if (!session) return false;
-  return normalizeSystemRole(session.role, session.username) === 'ADMIN';
 }
 
 export async function GET() {
@@ -96,8 +74,12 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede crear cajas.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Solo el administrador puede crear cajas.' },
+        { status: auth.status }
+      );
     }
     const body = await req.json();
     const nombre = String(body?.nombre || '').trim().toUpperCase();
@@ -143,11 +125,21 @@ export async function PUT(req: NextRequest) {
     if (!id) return NextResponse.json({ success: false, error: 'Falta id de caja.' }, { status: 400 });
 
     if (body?.action === 'ASSIGN_PERIPHERALS') {
-      if (!(await canAssignPeripheralsReq(req))) {
-        return NextResponse.json({ success: false, error: 'No autorizado para asignar periféricos.' }, { status: 403 });
+      const periphAuth = await canAssignPeripheralsReq(req);
+      if (!periphAuth.ok) {
+        return NextResponse.json(
+          { success: false, error: 'No autorizado para asignar periféricos.' },
+          { status: periphAuth.status }
+        );
       }
-    } else if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede editar cajas.' }, { status: 403 });
+    } else {
+      const auth = await authorizeAdminOrGestorRequest(req);
+      if (!auth.authorized) {
+        return NextResponse.json(
+          { success: false, error: auth.error || 'Solo el administrador puede editar cajas.' },
+          { status: auth.status }
+        );
+      }
     }
 
     const supabase = getSupabase();
@@ -244,8 +236,12 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    if (!(await isAdminReq(req))) {
-      return NextResponse.json({ success: false, error: 'Solo el administrador puede eliminar cajas.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Solo el administrador puede eliminar cajas.' },
+        { status: auth.status }
+      );
     }
     const { searchParams } = new URL(req.url);
     const id = String(searchParams.get('id') || '').trim();

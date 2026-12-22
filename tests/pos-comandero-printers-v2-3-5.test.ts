@@ -35,6 +35,19 @@ vi.mock('@/lib/authServer', () => ({
   normalizeSystemRole: () => 'ADMIN',
   verifyAuthToken: async () => ({ username: 'admin', role: 'ADMIN', name: 'Admin' }),
   verifyAdminAccessToken: async () => null,
+  resolveVerifiedRequestSession: async () => ({
+    session: { username: 'admin', role: 'ADMIN', name: 'Admin' },
+    source: 'cookie',
+    deviceToken: null,
+  }),
+  authorizeAdminOrGestorRequest: async () => ({
+    authenticated: true,
+    authorized: true,
+    status: 200,
+    session: { username: 'admin', role: 'ADMIN', name: 'Admin' },
+    role: 'ADMIN',
+    source: 'cookie',
+  }),
 }));
 
 vi.mock('@supabase/supabase-js', () => ({

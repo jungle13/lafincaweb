@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -43,8 +43,13 @@ export default function AdminClientesPanel({
 }: AdminClientesPanelProps) {
   const [clientes, setClientes] = useState<PosClienteAdminRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [localMsg, setLocalMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const notifyRef = useRef(notify);
+  useEffect(() => {
+    notifyRef.current = notify;
+  }, [notify]);
 
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<ClientesAdminStatusFilter>('ACTIVOS');
@@ -67,34 +72,36 @@ export default function AdminClientesPanel({
   const [notas, setNotas] = useState('');
   const [activo, setActivo] = useState(true);
 
-  const emitNotify = useCallback(
-    (type: 'ok' | 'err', text: string) => {
-      if (notify) {
-        notify(type, text);
-      } else {
-        setLocalMsg({ type, text });
-        setTimeout(() => setLocalMsg(null), 3500);
-      }
-    },
-    [notify]
-  );
+  const emitNotify = useCallback((type: 'ok' | 'err', text: string) => {
+    if (notifyRef.current) {
+      notifyRef.current(type, text);
+    } else {
+      setLocalMsg({ type, text });
+      setTimeout(() => setLocalMsg(null), 3500);
+    }
+  }, []);
 
   const loadClientes = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await posFetch(`/api/admin-pos/clientes?t=${Date.now()}`, { cache: 'no-store' });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        emitNotify('err', data?.error || 'No se pudieron cargar los clientes.');
+        const errText = data?.error || `No se pudieron cargar los clientes (HTTP ${res.status}).`;
+        setLoadError(errText);
+        emitNotify('err', errText);
         return;
       }
       setClientes(Array.isArray(data.clientes) ? data.clientes : []);
     } catch {
-      emitNotify('err', 'Error de conexión al cargar clientes.');
+      const errText = 'Error de conexión al cargar clientes.';
+      setLoadError(errText);
+      emitNotify('err', errText);
     } finally {
       setLoading(false);
     }
-  }, [emitNotify]);
+  }, []);
 
   useEffect(() => {
     void loadClientes();
@@ -310,6 +317,17 @@ export default function AdminClientesPanel({
         {loading ? (
           <div className="p-8 text-center font-mono text-xs text-[#52525B]">
             Cargando clientes y saldos de cartera...
+          </div>
+        ) : loadError ? (
+          <div className="p-6 m-4 border border-[#E7BDC5] bg-[#FBECEE] text-[#BE123C] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="text-xs font-semibold">{loadError}</div>
+            <button
+              type="button"
+              onClick={() => void loadClientes()}
+              className="px-4 h-9 bg-[#111111] hover:bg-[#27272A] text-white font-mono text-[11px] font-bold uppercase tracking-[0.06em] cursor-pointer shrink-0"
+            >
+              Reintentar
+            </button>
           </div>
         ) : filtered.length === 0 ? (
           <div className="p-8 text-center text-xs text-[#71717A]">

@@ -145,8 +145,10 @@ describe('WP-CAT-03 — Contratos estáticos de APIs, rutas y paneles', () => {
     expect(src).toContain('has_password');
     expect(src).toContain('caja_predeterminada');
     expect(src).toContain('bumpPosCatalogVersion');
-    expect(src).toContain("role === 'GESTOR'");
-    expect(src).toContain('Bearer');
+    expect(src).toContain('authorizeAdminOrGestorRequest');
+    const authServerSrc = readProjectFile('lib/authServer.ts');
+    expect(authServerSrc).toContain("role === 'GESTOR'");
+    expect(authServerSrc).toContain('Bearer');
     expect(src).toContain('sanitizeOperarioRow');
     // Verifica que no haya exports no-HTTP
     const exportMatches = src.match(/export\s+(?:async\s+)?(?:function|const|let|var)\s+(\w+)/g) || [];
@@ -157,10 +159,12 @@ describe('WP-CAT-03 — Contratos estáticos de APIs, rutas y paneles', () => {
     }
   });
 
-  it('app/api/admin-pos/clientes/route.ts acepta GESTOR + Bearer, cruza rpc_saldos_creditos_clientes y bloquea 409', () => {
+  it('app/api/admin-pos/clientes/route.ts acepta GESTOR + Bearer vía authorizeAdminOrGestorRequest, cruza rpc_saldos_creditos_clientes y bloquea 409', () => {
     const src = readProjectFile('app/api/admin-pos/clientes/route.ts');
-    expect(src).toContain("role === 'GESTOR'");
-    expect(src).toContain('Bearer');
+    expect(src).toContain('authorizeAdminOrGestorRequest');
+    const authServerSrc = readProjectFile('lib/authServer.ts');
+    expect(authServerSrc).toContain("role === 'GESTOR'");
+    expect(authServerSrc).toContain('Bearer');
     expect(src).toContain('rpc_saldos_creditos_clientes');
     expect(src).toContain('enrichClientesWithSaldoCartera');
     expect(src).toContain('canDeactivateOrDeleteCliente');

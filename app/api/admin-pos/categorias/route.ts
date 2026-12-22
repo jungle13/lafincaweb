@@ -1,12 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import {
-  ADMIN_ACCESS_HEADER,
-  AUTH_COOKIE_NAME,
-  normalizeSystemRole,
-  verifyAdminAccessToken,
-  verifyAuthToken,
-} from '@/lib/authServer';
+import { authorizeAdminOrGestorRequest } from '@/lib/authServer';
 import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
@@ -17,34 +11,15 @@ function getSupabase() {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
-function extractBearerToken(req: NextRequest): string | null {
-  const authHeader = req.headers.get('authorization') || req.headers.get('Authorization') || '';
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : null;
-}
-
-async function isAdminOrGestorReq(req: NextRequest): Promise<boolean> {
-  const adminToken = req.headers.get(ADMIN_ACCESS_HEADER);
-  if (adminToken) {
-    const adminSession = await verifyAdminAccessToken(adminToken);
-    if (adminSession) return true;
-  }
-
-  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-  const bearerToken = extractBearerToken(req);
-  const session = await verifyAuthToken(bearerToken || cookieToken);
-  if (!session) return false;
-
-  const sysRole = normalizeSystemRole(session.role, session.username);
-  return sysRole === 'ADMIN' || sysRole === 'GESTOR' || session.permissions?.acceso_admin_total === true;
-}
+// Autorización delegada en authorizeAdminOrGestorRequest(req) de @/lib/authServer.
 
 export async function GET(req: NextRequest) {
   try {
-    if (!(await isAdminOrGestorReq(req))) {
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
       return NextResponse.json(
-        { success: false, error: 'Se requiere rol ADMIN o GESTOR para consultar categorías POS.' },
-        { status: 403 }
+        { success: false, error: auth.error || 'Se requiere rol ADMIN o GESTOR para consultar categorías POS.' },
+        { status: auth.status }
       );
     }
 
@@ -78,10 +53,11 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    if (!(await isAdminOrGestorReq(req))) {
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
       return NextResponse.json(
-        { success: false, error: 'Solo ADMIN o GESTOR pueden crear categorías.' },
-        { status: 403 }
+        { success: false, error: auth.error || 'Solo ADMIN o GESTOR pueden crear categorías.' },
+        { status: auth.status }
       );
     }
     const body = await req.json();
@@ -116,10 +92,11 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    if (!(await isAdminOrGestorReq(req))) {
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
       return NextResponse.json(
-        { success: false, error: 'Solo ADMIN o GESTOR pueden editar categorías.' },
-        { status: 403 }
+        { success: false, error: auth.error || 'Solo ADMIN o GESTOR pueden editar categorías.' },
+        { status: auth.status }
       );
     }
     const body = await req.json();
@@ -201,10 +178,11 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    if (!(await isAdminOrGestorReq(req))) {
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
       return NextResponse.json(
-        { success: false, error: 'Solo ADMIN o GESTOR pueden eliminar categorías.' },
-        { status: 403 }
+        { success: false, error: auth.error || 'Solo ADMIN o GESTOR pueden eliminar categorías.' },
+        { status: auth.status }
       );
     }
     const { searchParams } = new URL(req.url);

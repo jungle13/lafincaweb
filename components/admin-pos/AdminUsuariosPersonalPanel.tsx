@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   KeyRound,
@@ -75,8 +75,13 @@ export default function AdminUsuariosPersonalPanel({
   const [operarios, setOperarios] = useState<OperarioAdminRow[]>([]);
   const [cargos, setCargos] = useState<PosCargoRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [localMsg, setLocalMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const notifyRef = useRef(notify);
+  useEffect(() => {
+    notifyRef.current = notify;
+  }, [notify]);
 
   // Filtros
   const [query, setQuery] = useState('');
@@ -104,35 +109,37 @@ export default function AdminUsuariosPersonalPanel({
   const [telefono, setTelefono] = useState('');
   const [correo, setCorreo] = useState('');
 
-  const emitNotify = useCallback(
-    (type: 'ok' | 'err', text: string) => {
-      if (notify) {
-        notify(type, text);
-      } else {
-        setLocalMsg({ type, text });
-        setTimeout(() => setLocalMsg(null), 3500);
-      }
-    },
-    [notify]
-  );
+  const emitNotify = useCallback((type: 'ok' | 'err', text: string) => {
+    if (notifyRef.current) {
+      notifyRef.current(type, text);
+    } else {
+      setLocalMsg({ type, text });
+      setTimeout(() => setLocalMsg(null), 3500);
+    }
+  }, []);
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await posFetch(`/api/operarios?t=${Date.now()}`, { cache: 'no-store' });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        emitNotify('err', data?.error || 'No se pudieron cargar los usuarios.');
+        const errText = data?.error || `No se pudieron cargar los usuarios (HTTP ${res.status}).`;
+        setLoadError(errText);
+        emitNotify('err', errText);
         return;
       }
       setOperarios(Array.isArray(data.operarios) ? data.operarios : []);
       setCargos(Array.isArray(data.cargos) ? data.cargos : []);
     } catch {
-      emitNotify('err', 'Error de conexión al cargar usuarios y cargos.');
+      const errText = 'Error de conexión al cargar usuarios y cargos.';
+      setLoadError(errText);
+      emitNotify('err', errText);
     } finally {
       setLoading(false);
     }
-  }, [emitNotify]);
+  }, []);
 
   useEffect(() => {
     void loadData();
@@ -449,6 +456,17 @@ export default function AdminUsuariosPersonalPanel({
           {loading ? (
             <div className="p-8 text-center font-mono text-xs text-[#52525B]">
               Cargando directorio de usuarios...
+            </div>
+          ) : loadError ? (
+            <div className="p-6 m-4 border border-[#E7BDC5] bg-[#FBECEE] text-[#BE123C] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="text-xs font-semibold">{loadError}</div>
+              <button
+                type="button"
+                onClick={() => void loadData()}
+                className="px-4 h-9 bg-[#111111] hover:bg-[#27272A] text-white font-mono text-[11px] font-bold uppercase tracking-[0.06em] cursor-pointer shrink-0"
+              >
+                Reintentar
+              </button>
             </div>
           ) : filteredOperarios.length === 0 ? (
             <div className="p-8 text-center text-xs text-[#71717A]">

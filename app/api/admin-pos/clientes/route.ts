@@ -1,12 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import {
-  ADMIN_ACCESS_HEADER,
-  AUTH_COOKIE_NAME,
-  normalizeSystemRole,
-  verifyAdminAccessToken,
-  verifyAuthToken,
-} from '@/lib/authServer';
+import { authorizeAdminOrGestorRequest } from '@/lib/authServer';
 import { normalizePhoneDigits, validatePosClienteInput } from '@/lib/posClientesUtils';
 import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 import {
@@ -25,27 +19,7 @@ function getSupabase() {
   return createClient(url, key, { auth: { persistSession: false } });
 }
 
-function extractBearerToken(req: NextRequest): string | null {
-  const authHeader = req.headers.get('authorization') || req.headers.get('Authorization') || '';
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : null;
-}
-
-async function authorizeManager(req: NextRequest): Promise<boolean> {
-  const adminToken = req.headers.get(ADMIN_ACCESS_HEADER);
-  if (adminToken) {
-    const adminSession = await verifyAdminAccessToken(adminToken);
-    if (adminSession) return true;
-  }
-
-  const cookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value;
-  const bearer = extractBearerToken(req);
-  const elianaHeader = req.headers.get('x-eliana-token')?.trim() || null;
-  const session = await verifyAuthToken(bearer || cookieToken || elianaHeader);
-  if (!session) return false;
-  const role = normalizeSystemRole(session.role, session.username);
-  return role === 'ADMIN' || role === 'GESTOR';
-}
+// Autorización delegada en authorizeAdminOrGestorRequest(req) de @/lib/authServer.
 
 async function fetchSaldosCreditosSafe(supabase: ReturnType<typeof getSupabase>): Promise<SaldoCreditoRpcRow[]> {
   try {
@@ -59,8 +33,12 @@ async function fetchSaldosCreditosSafe(supabase: ReturnType<typeof getSupabase>)
 
 export async function GET(req: NextRequest) {
   try {
-    if (!(await authorizeManager(req))) {
-      return NextResponse.json({ success: false, error: 'No autorizado para consultar clientes.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'No autorizado para consultar clientes.' },
+        { status: auth.status }
+      );
     }
 
     const supabase = getSupabase();
@@ -170,8 +148,12 @@ async function getClientePortfolioSummary(
 
 export async function POST(req: NextRequest) {
   try {
-    if (!(await authorizeManager(req))) {
-      return NextResponse.json({ success: false, error: 'Solo Administrador o Gestor pueden crear clientes.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Solo Administrador o Gestor pueden crear clientes.' },
+        { status: auth.status }
+      );
     }
     const body = await req.json();
     const val = validatePosClienteInput({
@@ -230,8 +212,12 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    if (!(await authorizeManager(req))) {
-      return NextResponse.json({ success: false, error: 'Solo Administrador o Gestor pueden editar clientes.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Solo Administrador o Gestor pueden editar clientes.' },
+        { status: auth.status }
+      );
     }
     const body = await req.json();
     const id = String(body?.id || '').trim();
@@ -322,8 +308,12 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    if (!(await authorizeManager(req))) {
-      return NextResponse.json({ success: false, error: 'Solo Administrador o Gestor pueden eliminar clientes.' }, { status: 403 });
+    const auth = await authorizeAdminOrGestorRequest(req);
+    if (!auth.authorized) {
+      return NextResponse.json(
+        { success: false, error: auth.error || 'Solo Administrador o Gestor pueden eliminar clientes.' },
+        { status: auth.status }
+      );
     }
     const { searchParams } = new URL(req.url);
     const id = String(searchParams.get('id') || '').trim();
