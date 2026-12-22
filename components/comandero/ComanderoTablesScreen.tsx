@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChefHat, Clock, Download, FileText, LogOut, Moon, Plus, Printer, RefreshCw, Search, Sun, Utensils, X } from 'lucide-react';
+import { ChefHat, Clock, Download, FileText, LogOut, Moon, Plus, Printer, RefreshCw, Search, Settings, Sun, Utensils, X } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero/comanderoTheme';
 import { formatMoney } from '@/lib/formatters';
@@ -63,6 +63,7 @@ export default function ComanderoTablesScreen({
   updateAvailableVersion = null,
   onTriggerUpdate,
   onToggleTheme,
+  onOpenLanSetup,
   onOpenKitchenKanban,
   onOpenMyMovements,
   onTestPrint,
@@ -75,7 +76,7 @@ export default function ComanderoTablesScreen({
   onCreateParaLlevar,
 }: ComanderoTablesScreenProps) {
   const t = getComanderoTheme(themeMode);
-  const badge = getTransportBadgeInfo(transportMode, hostLabel);
+  const badge = getTransportBadgeInfo(transportMode, boundCajaNombre || 'Comandero');
 
   const [zonaFiltro, setZonaFiltro] = useState('Todas');
   const [statusFiltro, setStatusFiltro] = useState<TableFilter>('TODAS');
@@ -347,7 +348,7 @@ export default function ComanderoTablesScreen({
               {waiter.nombre_cajero}
             </span>
           </div>
-          <div className="flex items-center gap-1.5 mt-0.5">
+          <div className="flex items-center gap-1.5 mt-0.5" title={badge.title}>
             <span className={`eliana-status-dot w-2 h-2 ${badge.dotClass}`} />
             <span className={`font-mono text-[10px] ${t.muted} truncate`}>
               {boundCajaNombre ? `${boundCajaNombre} · ${badge.label}` : badge.label}
@@ -408,6 +409,16 @@ export default function ComanderoTablesScreen({
           >
             <RefreshCw className="w-4 h-4" />
           </button>
+          {onOpenLanSetup && (
+            <button
+              type="button"
+              onClick={onOpenLanSetup}
+              title="Ajustes / Impresoras (Requiere Admin)"
+              className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleTheme}

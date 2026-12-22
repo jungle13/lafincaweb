@@ -1054,3 +1054,110 @@ export function promoteIncompleteGroupInstancesToComplete(
 
   return updates;
 }
+
+export interface ReconcileComposerContext {
+  activeOrderId: string | null;
+  prevOrderId?: string | null;
+  activeWaiterKey?: string | null;
+  prevWaiterKey?: string | null;
+  pendingGroupItems: ReadonlyArray<PosOrdenItem>;
+  orderFinalizedOrRemoved?: boolean;
+  isOptimisticOrderPromotion?: boolean;
+  parentProduct?: ProductoVenta | null;
+}
+
+/**
+ * Reconcilia de forma determinística el estado del compositor de Grupos y Menú del Día
+ * cuando cambia la orden, cambia el mesero activo, la orden se comanda/factura/anula,
+ * o el grupo en edición se queda con 0 ítems pendientes tras anulación o snapshot `:4545`.
+ */
+export function reconcileComposerStateWithPendingItems(
+  prevState: GroupComposerState,
+  ctx: ReconcileComposerContext,
+): GroupComposerState {
+  const {
+    activeOrderId,
+    prevOrderId,
+    activeWaiterKey,
+    prevWaiterKey,
+    pendingGroupItems,
+    orderFinalizedOrRemoved = false,
+    isOptimisticOrderPromotion = false,
+    parentProduct = null,
+  } = ctx;
+
+  if (orderFinalizedOrRemoved) {
+    return createInitialGroupComposerState('TODAS');
+  }
+
+  const waiterChanged =
+    prevWaiterKey !== undefined &&
+    activeWaiterKey !== undefined &&
+    prevWaiterKey !== activeWaiterKey;
+  if (waiterChanged) {
+    return createInitialGroupComposerState('TODAS');
+  }
+
+  const pendingInstanceIds = new Set<string>();
+  for (const it of pendingGroupItems) {
+    if (it.estado_comanda !== 'PENDIENTE') continue;
+    const parsed = deserializeGroupInstanceFromItem(it);
+    if (parsed?.meta.group_instance_id) {
+      pendingInstanceIds.add(parsed.meta.group_instance_id);
+    }
+  }
+
+  const orderChanged =
+    prevOrderId !== undefined &&
+    prevOrderId !== activeOrderId &&
+    !isOptimisticOrderPromotion;
+
+  if (orderChanged) {
+    // Preserve in-flight creation when auto-creating a ticket (null -> newOrderId) matching pending items
+    if (prevOrderId === null && activeOrderId !== null) {
+      const queueSet = new Set(prevState.queueInstanceIds);
+      const matchesNewTicket = Array.from(pendingInstanceIds).some(
+        (id) => id === prevState.activeGroupInstanceId || queueSet.has(id),
+      );
+      if (matchesNewTicket) {
+        return prevState;
+      }
+    }
+    return createInitialGroupComposerState('TODAS');
+  }
+
+  const hadTrackedGroup =
+    prevState.activeGroupInstanceId !== null || prevState.queueInstanceIds.length > 0;
+  const nextQueue = prevState.queueInstanceIds.filter((id) => pendingInstanceIds.has(id));
+  const activeStillExists =
+    prevState.activeGroupInstanceId !== null &&
+    pendingInstanceIds.has(prevState.activeGroupInstanceId);
+
+  if (
+    nextQueue.length === prevState.queueInstanceIds.length &&
+    (prevState.activeGroupInstanceId === null || activeStillExists)
+  ) {
+    return prevState;
+  }
+
+  const nextActive = activeStillExists
+    ? prevState.activeGroupInstanceId
+    : (nextQueue[0] ?? null);
+
+  // If the group being edited drops to 0 pending items after removal / snapshot :4545, reset cleanly to TODAS
+  if (hadTrackedGroup && !nextActive && nextQueue.length === 0) {
+    return createInitialGroupComposerState('TODAS');
+  }
+
+  const starterId = parentProduct
+    ? (getPrincipalGroup(parentProduct)?.id ?? getSortedGroups(parentProduct)[0]?.id ?? null)
+    : prevState.activeCategoryId;
+
+  return {
+    ...prevState,
+    queueInstanceIds: nextQueue,
+    activeGroupInstanceId: nextActive,
+    activeCategoryId: nextActive ? prevState.activeCategoryId : starterId,
+    manualBacktrackActive: nextActive ? prevState.manualBacktrackActive : false,
+  };
+}

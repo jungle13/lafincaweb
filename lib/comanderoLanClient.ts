@@ -1,4 +1,4 @@
-import type { OperarioPos, PosCaja, PosMesa, PosOrden, ProductoVenta } from '@/components/pos/types';
+import type { OperarioPos, PosCaja, PosCategoria, PosMesa, PosOrden, ProductoVenta } from '@/components/pos/types';
 import { sha256PureHex } from '@/lib/sha256Pure';
 
 export type ConnectionTransportMode =
@@ -51,6 +51,7 @@ export interface ComanderoLanState {
   mesas: PosMesa[];
   ordenes: PosOrden[];
   productos: ProductoVenta[];
+  categorias?: PosCategoria[];
   operarios: OperarioPos[];
   cajasCatalogo?: PosCaja[];
   dispositivos?: import('@/components/pos/types').PosDispositivo[];
@@ -307,6 +308,7 @@ function normalizeStatePayload(data: Record<string, unknown>): ComanderoLanState
     mesas: Array.isArray(data?.mesas) ? (data.mesas as PosMesa[]) : [],
     ordenes: Array.isArray(data?.ordenes) ? (data.ordenes as PosOrden[]) : [],
     productos: Array.isArray(data?.productos) ? (data.productos as ProductoVenta[]) : [],
+    categorias: Array.isArray(data?.categorias) ? (data.categorias as PosCategoria[]) : undefined,
     operarios: Array.isArray(data?.operarios) ? (data.operarios as OperarioPos[]) : [],
     cajasCatalogo: Array.isArray(data?.cajasCatalogo) ? (data.cajasCatalogo as PosCaja[]) : undefined,
     dispositivos: Array.isArray(data?.dispositivos)

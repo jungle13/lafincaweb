@@ -41,8 +41,13 @@ import {
   doesItemRequireKitchenComanda,
   extractMenuDiaMeta,
   isUuidString,
-  sortAndGroupMenuDelDiaItems,
 } from '@/lib/menuDelDiaClassifier';
+import {
+  buildAtomicGroupConsolidationPayload,
+  buildKitchenComandaThermalTicket,
+  buildPrecuentaThermalTicket,
+  filterOrderKitchenItems,
+} from '@/lib/posSharedOrderCore';
 import type {
   ComponenteCompuestoElegido,
   PosCategoria,
@@ -318,8 +323,13 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
   );
 
   const pendingKitchenItems = useMemo(
-    () => itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE' && doesOrderItemRequireComanda(it)),
-    [itemsActivos, doesOrderItemRequireComanda]
+    () =>
+      filterOrderKitchenItems(
+        itemsActivos.filter((it) => it.estado_comanda === 'PENDIENTE'),
+        productos,
+        categorias
+      ),
+    [itemsActivos, productos, categorias]
   );
 
   const canMutateTicket = canMutateActiveTicket !== undefined ? canMutateActiveTicket : !isForeignComanderoOrder;
@@ -1001,17 +1011,21 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
               optimisticItemIdMapRef.current[targetItem.id] || targetItem.id;
             const resolvedRemovedId =
               optimisticItemIdMapRef.current[consPreview.removedItemId] || consPreview.removedItemId;
-            await executePosAction('ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
-              orden_id: resolvedOrdenId,
-              item_id: resolvedTargetId,
+            const atomic = buildAtomicGroupConsolidationPayload({
+              ordenId: resolvedOrdenId,
+              targetItemId: resolvedTargetId,
+              mergeAndRemoveItemId: resolvedRemovedId,
+              groupInstanceId: payload.group_instance_id,
+              productoId: targetItem.producto_id,
+              codigoProducto: targetItem.codigo_producto,
+              nombreProducto: targetItem.nombre_producto,
               cantidad: targetItem.cantidad,
-              precio_unitario: targetItem.precio_unitario,
-              notas_comanda: targetItem.notas_comanda ?? null,
+              precioUnitario: targetItem.precio_unitario,
+              subtotal: targetItem.subtotal,
+              componentesJson: targetItem.componentes_compuesto,
+              nota: targetItem.notas_comanda ?? null,
             });
-            await executePosAction('ANULAR_ITEM_ORDEN', {
-              orden_id: resolvedOrdenId,
-              item_id: resolvedRemovedId,
-            });
+            await executePosAction(atomic.action, atomic.payload);
             return;
           }
 
@@ -1028,18 +1042,19 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           const resolvedItemId =
             (rawItemId && optimisticItemIdMapRef.current[rawItemId]) || rawItemId || undefined;
 
-          await executePosAction('ACTUALIZAR_ITEM_GRUPO_ORDEN', {
-            orden_id: resolvedOrdenId,
-            ...(resolvedItemId ? { item_id: resolvedItemId } : {}),
-            group_instance_id: payload.group_instance_id,
-            producto_id: safeProdId,
-            codigo_producto: payload.codigo_producto,
-            nombre_producto: payload.nombre_producto,
+          const atomic = buildAtomicGroupConsolidationPayload({
+            ordenId: resolvedOrdenId,
+            targetItemId: resolvedItemId,
+            groupInstanceId: payload.group_instance_id,
+            productoId: safeProdId,
+            codigoProducto: payload.codigo_producto,
+            nombreProducto: payload.nombre_producto,
             cantidad: payload.cantidad,
-            precio_unitario: payload.precio_unitario,
-            notas_comanda: payload.notas_comanda,
-            componentes_compuesto: payload.componentes_compuesto,
+            precioUnitario: payload.precio_unitario,
+            componentesJson: payload.componentes_compuesto,
+            nota: payload.notas_comanda,
           });
+          await executePosAction(atomic.action, atomic.payload);
         } catch (e: unknown) {
           if (consPreview.removedItemId && deletedItemTombstonesRef) {
             rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, consPreview.removedItemId);
@@ -1756,40 +1771,18 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         focusCapture();
         notify('ok', `Comanda enviada (${pendientes.length} ítems).`);
 
-        const hasBar = pendientes.some((x) => x.estacion_comanda === 'BEBIDAS_BAR');
-        const hasCocina = pendientes.some((x) => x.estacion_comanda !== 'BEBIDAS_BAR');
-        const comandaTitulo = hasBar && hasCocina ? 'COMANDA' : hasBar ? 'COMANDA BARRA' : 'COMANDA COCINA';
-
         enqueueThermalPrintJob(`Comanda ${snapshotOrden.consecutivo}`, () =>
           safePrintTicket(
-            {
-              titulo: comandaTitulo,
-              consecutivo: snapshotOrden.consecutivo,
-              fecha: new Date().toLocaleString('es-CO'),
-              caja: cajaNombre,
-              cajero: cajeroNombre,
-              mesero: snapshotOrden.mesero_nombre || cajeroNombre,
-              canal: snapshotOrden.canal_venta,
-              mesaNumero: snapshotOrden.mesa_numero,
-              clienteNombre: snapshotOrden.cliente_nombre,
-              clienteTelefono: snapshotOrden.cliente_telefono,
-              clienteDireccion: snapshotOrden.cliente_direccion,
-              domiciliarioNombre: snapshotOrden.domiciliario_nombre,
+            buildKitchenComandaThermalTicket({
+              orden: snapshotOrden,
+              items: pendientes,
+              cajaNombre,
+              cajeroNombre,
               notaGeneral:
                 options?.notaGeneral !== undefined
                   ? cleanNotaGeneral
                   : snapshotOrden.observaciones || null,
-              items: pendientes.map((x) => ({
-                nombre: x.nombre_producto,
-                cantidad: x.cantidad,
-                precioUnitario: x.precio_unitario,
-                subtotal: x.subtotal,
-                notas: x.notas_comanda,
-                componentesCompuesto: x.componentes_compuesto,
-              })),
-              subtotal: pendientes.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-              total: pendientes.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-            },
+            }),
             'COCINA'
           )
         );
@@ -1813,38 +1806,16 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         setShowReenviarComandaModal(false);
         focusCapture();
         notify('ok', `Comanda reenviada a cocina (${itemsActivos.length} ítems).`);
-        const hasBarResend = allComandables.some((x) => x.estacion_comanda === 'BEBIDAS_BAR');
-        const hasCocinaResend = allComandables.some((x) => x.estacion_comanda !== 'BEBIDAS_BAR');
-        const resendTitulo =
-          hasBarResend && hasCocinaResend ? 'COMANDA' : hasBarResend ? 'COMANDA BARRA' : 'COMANDA COCINA';
         enqueueThermalPrintJob(`Reenvío ${snapshotOrden.consecutivo}`, () =>
           safePrintTicket(
-            {
-              titulo: resendTitulo,
-              subtitulo: '*** REENVÍO ***',
-              consecutivo: snapshotOrden.consecutivo,
-              fecha: new Date().toLocaleString('es-CO'),
-              caja: cajaNombre,
-              cajero: cajeroNombre,
-              mesero: snapshotOrden.mesero_nombre || cajeroNombre,
-              canal: snapshotOrden.canal_venta,
-              mesaNumero: snapshotOrden.mesa_numero,
-              clienteNombre: snapshotOrden.cliente_nombre,
-              clienteTelefono: snapshotOrden.cliente_telefono,
-              clienteDireccion: snapshotOrden.cliente_direccion,
-              domiciliarioNombre: snapshotOrden.domiciliario_nombre,
+            buildKitchenComandaThermalTicket({
+              orden: snapshotOrden,
+              items: allComandables,
+              cajaNombre,
+              cajeroNombre,
+              isResend: true,
               notaGeneral: snapshotOrden.observaciones || null,
-              items: allComandables.map((x) => ({
-                nombre: x.nombre_producto,
-                cantidad: x.cantidad,
-                precioUnitario: x.precio_unitario,
-                subtotal: x.subtotal,
-                notas: x.notas_comanda,
-                componentesCompuesto: x.componentes_compuesto,
-              })),
-              subtotal: allComandables.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-              total: allComandables.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-            },
+            }),
             'COCINA'
           )
         );
@@ -1885,56 +1856,17 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         it.estado_comanda === 'ANULADO' &&
         (Boolean(it.comandado_at) || it.estado_kds === 'CANCELADO')
     );
-    const groupedActivos = sortAndGroupMenuDelDiaItems(itemsActivos);
-    const precuentaItems = [
-      ...groupedActivos.map(({ item: it }) => ({
-        nombre: it.nombre_producto,
-        cantidad: it.cantidad,
-        precioUnitario: it.precio_unitario,
-        subtotal: it.subtotal,
-        tarifaImpoconsumo: it.tarifa_impuesto ?? (it.producto_id ? prodTarifaMap.get(it.producto_id) : undefined) ?? 8,
-        notas: it.notas_comanda,
-        componentesCompuesto: it.componentes_compuesto,
-        devuelto: false,
-      })),
-      ...devueltosComandados.map((it) => ({
-        nombre: it.nombre_producto,
-        cantidad: it.cantidad,
-        precioUnitario: 0,
-        subtotal: 0,
-        notas: it.motivo_anulacion || undefined,
-        devuelto: true,
-      })),
-    ];
 
     enqueueThermalPrintJob(`Precuenta ${snapshotOrden.consecutivo}`, () =>
       safePrintTicket(
-        {
-          titulo: 'PRECUENTA',
-          consecutivo: snapshotOrden.consecutivo,
-          fecha: new Date().toLocaleString('es-CO'),
-          caja: cajaNombre,
-          cajero: cajeroNombre,
-          mesero: snapshotOrden.mesero_nombre || cajeroNombre,
-          canal: snapshotOrden.canal_venta,
-          mesaNumero: snapshotOrden.mesa_numero,
-          clienteNombre: snapshotOrden.cliente_nombre,
-          clienteTelefono: snapshotOrden.cliente_telefono,
-          clienteDireccion: snapshotOrden.cliente_direccion,
-          domiciliarioNombre: snapshotOrden.domiciliario_nombre,
-          notaGeneral: snapshotOrden.observaciones || null,
-          items: precuentaItems,
-          subtotal: snapshotOrden.subtotal_bruto,
-          descuento: snapshotOrden.descuento,
-          propina: 0,
-          costoDomicilio: snapshotOrden.costo_domicilio,
-          total: Math.max(
-            0,
-            Number(snapshotOrden.subtotal_bruto || 0) -
-              Number(snapshotOrden.descuento || 0) +
-              Number(snapshotOrden.costo_domicilio || 0)
-          ),
-        },
+        buildPrecuentaThermalTicket({
+          orden: snapshotOrden,
+          itemsActivos,
+          devueltosComandados,
+          prodTarifaMap,
+          cajaNombre,
+          cajeroNombre,
+        }),
         'PRECUENTA'
       )
     );

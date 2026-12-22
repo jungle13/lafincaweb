@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { ChefHat, Download, Lock, Moon, RefreshCw, Sun, UserCheck, X } from 'lucide-react';
+import { ChefHat, Download, Lock, Moon, RefreshCw, Settings, Sun, UserCheck, X } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero/comanderoTheme';
 import { hashWaiterPin } from '@/lib/posMultiTerminal';
@@ -38,7 +38,7 @@ export default function ComanderoPinScreen({
   onSelectWaiter,
 }: ComanderoPinScreenProps) {
   const t = getComanderoTheme(themeMode);
-  const badge = getTransportBadgeInfo(transportMode, hostLabel);
+  const badge = getTransportBadgeInfo(transportMode, boundCajaNombre || 'Comandero');
 
   const meseros = useMemo(() => {
     return operarios.filter(
@@ -112,7 +112,7 @@ export default function ComanderoPinScreen({
       <header className={`px-3.5 py-2.5 ${t.surface} border-b ${t.border} flex items-center justify-between gap-2 shrink-0`}>
         <div className="min-w-0">
           <ElianaBrandLogo variant="pos" theme={t.isDark ? 'dark' : 'light'} size="sm" />
-          <div className="flex items-center gap-1.5 mt-0.5">
+          <div className="flex items-center gap-1.5 mt-0.5" title={badge.title}>
             <span className={`eliana-status-dot w-2 h-2 ${badge.dotClass}`} />
             <span className={`font-mono text-[10px] ${t.muted} truncate`}>
               {boundCajaNombre ? `${boundCajaNombre} · ${badge.label}` : badge.label}
@@ -151,6 +151,16 @@ export default function ComanderoPinScreen({
           >
             <RefreshCw className="w-4 h-4" />
           </button>
+          {onOpenLanSetup && (
+            <button
+              type="button"
+              onClick={onOpenLanSetup}
+              title="Ajustes / Impresoras (Requiere Admin)"
+              className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleTheme}

@@ -1,4 +1,5 @@
 import type { ConnectionTransportMode } from '@/lib/comanderoLanClient';
+import { resolveComanderoSyncIndicatorState } from '@/lib/posSyncDiagnostics';
 
 export interface ComanderoThemeTokens {
   isDark: boolean;
@@ -54,16 +55,18 @@ export function getComanderoTheme(themeMode: 'LIGHT' | 'DARK'): ComanderoThemeTo
 
 export function getTransportBadgeInfo(
   transport: ConnectionTransportMode,
-  hostLabel: string
-): { dotClass: string; label: string } {
-  if (transport === 'LAN_CONNECTED') {
-    return { dotClass: 'bg-emerald-500', label: `Wi-Fi Local · ${hostLabel}` };
-  }
-  if (transport === 'CLOUD_CONNECTED') {
-    return { dotClass: 'bg-emerald-500', label: 'Conectado · Nube ELIANA' };
-  }
-  if (transport === 'RESTAURANT_OFFLINE') {
-    return { dotClass: 'bg-amber-500', label: 'Caja Principal sin internet' };
-  }
-  return { dotClass: 'bg-rose-500', label: 'Sin conexión' };
+  terminalLabel?: string,
+  isSyncing = false
+): { dotClass: string; label: string; title: string; variant: 'ONLINE' | 'SYNCING' | 'LOCAL' } {
+  const indicator = resolveComanderoSyncIndicatorState({
+    transportMode: transport,
+    isSyncing,
+    terminalLabel,
+  });
+  return {
+    variant: indicator.variant,
+    dotClass: indicator.dotClass,
+    label: indicator.label,
+    title: indicator.title,
+  };
 }

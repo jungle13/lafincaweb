@@ -122,6 +122,10 @@ import {
   resolveCashierSyncIndicatorState,
   type PosSyncTelemetryState,
 } from '@/lib/posSyncDiagnostics';
+import {
+  buildDynamicCategoryChips,
+  filterPosCatalogProducts,
+} from '@/lib/posSharedOrderCore';
 import { canDirectForceCloseOrphanShift } from '@/lib/posShiftResolutionModel';
 import PosSyncInspectorDrawer from '@/components/pos/PosSyncInspectorDrawer';
 import ElianaModalScope from '@/components/ui/ElianaModalScope';
@@ -167,6 +171,7 @@ import {
   isGroupComposerFocusLocked,
   parseSearchShortcut,
   promoteIncompleteGroupInstancesToComplete,
+  reconcileComposerStateWithPendingItems,
   selectComposerCategoryStep,
   serializeGroupInstanceComponentes,
   switchComposerRootTab,
@@ -2328,6 +2333,11 @@ export default function PosAppShell({
   }, [itemsActivos, selectedItemId]);
 
   const categoriasProductos = useMemo(() => ['TODAS', 'MENÚ DEL DÍA', 'GRUPOS'], []);
+  const [selectedCategoryChip, setSelectedCategoryChip] = useState<string>('TODAS');
+  const dynamicCategoryChips = useMemo(
+    () => buildDynamicCategoryChips(productos, categorias),
+    [productos, categorias]
+  );
 
   const catalogById = useMemo(() => {
     const map = new Map<string, ProductoVenta>();
@@ -2354,17 +2364,20 @@ export default function PosAppShell({
   );
 
   const productosFiltrados = useMemo(() => {
-    const q = captureInput.trim().toLowerCase();
-    return productos.filter((p) => {
-      if (p.es_grupo_menu_dia) return false;
-      const okCat =
-        catFiltro === 'TODAS' || catFiltro === 'GRUPOS'
-          ? true
-          : (p.categoria || 'General') === catFiltro;
-      const okQ = !q || p.nombre.toLowerCase().includes(q) || (p.codigo || '').toLowerCase().includes(q);
-      return okCat && okQ;
+    const rootTab: PosRootCatalogTab =
+      catFiltro === 'MENÚ DEL DÍA'
+        ? 'MENU_DEL_DIA'
+        : catFiltro === 'GRUPOS'
+          ? 'GRUPOS'
+          : 'TODAS';
+    return filterPosCatalogProducts({
+      productos,
+      rootTab,
+      categoryFilter: rootTab === 'TODAS' ? selectedCategoryChip : 'TODAS',
+      searchQuery: captureInput,
+      posCategorias: categorias,
     });
-  }, [productos, catFiltro, captureInput]);
+  }, [productos, categorias, catFiltro, selectedCategoryChip, captureInput]);
 
 
   const productosComunes = useMemo(() => productos.slice(0, 12), [productos]);
@@ -2813,84 +2826,50 @@ export default function PosAppShell({
     onSetFocusedAsignarMesaIdx: (idx) => focusedAsignarMesaIdxSetterRef.current(idx),
   });
 
+  const activeOperatorKey = isComanderoMode
+    ? activeWaiter?.id || activeWaiter?.nombre_cajero || null
+    : user?.username || cajeroNombre || null;
   const prevOrdenActivaIdRef = useRef<string | null>(ordenActiva?.id ?? null);
+  const prevActiveOperatorKeyRef = useRef<string | null>(activeOperatorKey);
   useEffect(() => {
     const prevId = prevOrdenActivaIdRef.current;
     const nextId = ordenActiva?.id ?? null;
+    const prevOp = prevActiveOperatorKeyRef.current;
     prevOrdenActivaIdRef.current = nextId;
-    if (prevId === nextId) return;
+    prevActiveOperatorKeyRef.current = activeOperatorKey;
+    if (prevId === nextId && prevOp === activeOperatorKey) return;
     const isOptimisticResolution =
       Boolean(prevId && nextId) && optimisticOrderIdMapRef.current[prevId!] === nextId;
-    if (isOptimisticResolution) {
-      return;
-    }
-    if (prevId === null && nextId !== null) {
-      const currentComposer = composerStateRef.current;
-      const activeInstId = currentComposer.activeGroupInstanceId;
-      const queueInstIds = currentComposer.queueInstanceIds;
-      if (activeInstId || queueInstIds.length > 0) {
-        const queueSet = new Set(queueInstIds);
-        const activatedItems =
-          ordenActiva?.items ??
-          latestOrdenesRef.current.find((o) => o.id === nextId)?.items ??
-          [];
-        const matchesPendingGroupItem = activatedItems.some((it) => {
-          if (it.estado_comanda !== 'PENDIENTE') return false;
-          const parsed = deserializeGroupInstanceFromItem(it);
-          const instId = parsed?.meta.group_instance_id;
-          return Boolean(instId && (instId === activeInstId || queueSet.has(instId)));
-        });
-        if (matchesPendingGroupItem) {
-          return;
-        }
-      }
-    }
-    setComposerState((prev) => ({
-      ...prev,
-      activeGroupInstanceId: null,
-      queueInstanceIds: [],
-      manualBacktrackActive: false,
-    }));
-  }, [ordenActiva?.id]);
+    const activeItemsForReconcile =
+      ordenActiva?.items ??
+      (nextId ? latestOrdenesRef.current.find((o) => o.id === nextId)?.items ?? [] : []);
+    setComposerState((prev) =>
+      reconcileComposerStateWithPendingItems(prev, {
+        activeOrderId: nextId,
+        prevOrderId: prevId,
+        activeWaiterKey: activeOperatorKey,
+        prevWaiterKey: prevOp,
+        pendingGroupItems: activeItemsForReconcile,
+        isOptimisticOrderPromotion: isOptimisticResolution,
+      })
+    );
+  }, [ordenActiva?.id, ordenActiva?.items, activeOperatorKey]);
 
   useEffect(() => {
-    const pendingInstanceIds = new Set<string>();
-    for (const it of itemsActivos) {
-      if (it.estado_comanda !== 'PENDIENTE') continue;
-      const parsed = deserializeGroupInstanceFromItem(it);
-      if (parsed?.meta.group_instance_id) {
-        pendingInstanceIds.add(parsed.meta.group_instance_id);
-      }
-    }
     setComposerState((prev) => {
-      const nextQueue = prev.queueInstanceIds.filter((id) => pendingInstanceIds.has(id));
-      const activeStillExists =
-        prev.activeGroupInstanceId !== null && pendingInstanceIds.has(prev.activeGroupInstanceId);
-      if (
-        nextQueue.length === prev.queueInstanceIds.length &&
-        (prev.activeGroupInstanceId === null || activeStillExists)
-      ) {
-        return prev;
-      }
-      const nextActive = activeStillExists ? prev.activeGroupInstanceId : (nextQueue[0] ?? null);
       const activeParent =
         prev.rootTab === 'MENU_DEL_DIA'
           ? menuDiaRootProduct
           : prev.activeGroupProductId
             ? catalogById.get(prev.activeGroupProductId) ?? null
             : null;
-      const starterId = activeParent
-        ? (getPrincipalGroup(activeParent)?.id ?? getSortedGroups(activeParent)[0]?.id ?? null)
-        : prev.activeCategoryId;
-      return {
-        ...prev,
-        queueInstanceIds: nextQueue,
-        activeGroupInstanceId: nextActive,
-        activeCategoryId: nextActive ? prev.activeCategoryId : starterId,
-        manualBacktrackActive: nextActive ? prev.manualBacktrackActive : false,
-      };
+      return reconcileComposerStateWithPendingItems(prev, {
+        activeOrderId: ordenActiva?.id ?? null,
+        pendingGroupItems: itemsActivos,
+        parentProduct: activeParent,
+      });
     });
-  }, [itemsActivos, menuDiaRootProduct, catalogById]);
+  }, [ordenActiva?.id, itemsActivos, menuDiaRootProduct, catalogById]);
 
   const requestEnviarComanda = useCallback(
     (forceResend = false) => {
@@ -3068,6 +3047,7 @@ export default function PosAppShell({
     opcionesSopaMenu: posConfig.opcionesSopaMenu,
     itemsActivos,
     ordenActivaId: ordenActiva?.id,
+    activeWaiterKey: activeOperatorKey,
     onAppendMenuProduct: handleAppendMenuDiaProduct,
     onAddSurchargeToMenuProteina: handleApplyMenuDiaSurcharge,
     onAppendNoteToItem: handleAppendMenuDiaNote,
@@ -4770,6 +4750,12 @@ export default function PosAppShell({
                 isOnline,
                 circuitOpen: getPosCloudCircuitState().isOpen,
                 isActivelySyncing: showSyncingBadge,
+                terminalLabel:
+                  posConfig.rolTerminal === 'PRINCIPAL'
+                    ? 'Caja Principal'
+                    : isComanderoMode
+                      ? 'Comandero'
+                      : cajaNombre || 'Caja Auxiliar',
               });
               const badgeCls =
                 indicator.variant === 'SYNCING'
@@ -4913,6 +4899,12 @@ export default function PosAppShell({
               isOnline,
               circuitOpen: getPosCloudCircuitState().isOpen,
               isActivelySyncing: showSyncingBadge,
+              terminalLabel:
+                posConfig.rolTerminal === 'PRINCIPAL'
+                  ? 'Caja Principal'
+                  : isComanderoMode
+                    ? 'Comandero'
+                    : cajaNombre || 'Caja Auxiliar',
             });
             const badgeCls =
               indicator.variant === 'SYNCING'
@@ -6216,6 +6208,38 @@ export default function PosAppShell({
                       );
                     })}
                   </div>
+                  {catFiltro === 'TODAS' && dynamicCategoryChips.length > 0 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto eliana-touch-scroll pt-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCategoryChip('TODAS')}
+                        className={`h-7 px-2.5 border font-mono text-[9.5px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
+                          selectedCategoryChip === 'TODAS'
+                            ? 'bg-zinc-900 text-white border-zinc-900'
+                            : 'bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-100'
+                        }`}
+                      >
+                        Todas
+                      </button>
+                      {dynamicCategoryChips.map((chip) => {
+                        const active = selectedCategoryChip === chip.id;
+                        return (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            onClick={() => setSelectedCategoryChip(chip.id)}
+                            className={`h-7 px-2.5 border font-mono text-[9.5px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
+                              active
+                                ? 'bg-zinc-900 text-white border-zinc-900'
+                                : 'bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-100'
+                            }`}
+                          >
+                            {chip.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
                 {(catFiltro === 'MENÚ DEL DÍA' || (catFiltro === 'GRUPOS' && Boolean(activeGroupProduct))) ? (
                   <div className="flex-1 min-h-0 overflow-hidden flex flex-col">

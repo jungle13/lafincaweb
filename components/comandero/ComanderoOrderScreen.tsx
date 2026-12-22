@@ -1,11 +1,9 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  ArrowRightLeft,
   ChefHat,
-  Merge,
   Minus,
   MoreHorizontal,
   Pencil,
@@ -22,9 +20,13 @@ import PosMenuDelDiaInline from '@/components/pos/PosMenuDelDiaInline';
 import {
   getPrincipioOptionsList,
   isPorcPrincipioProduct,
-  doesItemRequireKitchenComanda,
   sortAndGroupMenuDelDiaItems,
 } from '@/lib/menuDelDiaClassifier';
+import {
+  buildDynamicCategoryChips,
+  filterOrderKitchenItems,
+  filterPosCatalogProducts,
+} from '@/lib/posSharedOrderCore';
 import PosConfirmSendComandaModal from '@/components/pos/PosConfirmSendComandaModal';
 import {
   formatMenuDiaNote,
@@ -49,6 +51,7 @@ import {
   isGroupComposerFocusLocked,
   parseSearchShortcut,
   promoteIncompleteGroupInstancesToComplete,
+  reconcileComposerStateWithPendingItems,
   selectComposerCategoryStep,
   serializeGroupInstanceComponentes,
   switchComposerRootTab,
@@ -64,6 +67,7 @@ import { generatePosUuid } from '@/lib/posOptimisticEngine';
 import { loadCachedEmpresaConfig } from '@/lib/empresaConfig';
 import { formatMoney } from '@/lib/formatters';
 import type {
+  PosCategoria,
   PosMesa,
   PosOrden,
   PosOrdenItem,
@@ -76,8 +80,8 @@ import type {
 interface ComanderoOrderScreenProps {
   orden: PosOrden;
   mesa?: PosMesa | null;
-  mesasDisponibles: PosMesa[];
   productos: ProductoVenta[];
+  categorias?: PosCategoria[];
   busy: boolean;
   themeMode: 'LIGHT' | 'DARK';
   onBackToTables: () => void;
@@ -99,8 +103,6 @@ interface ComanderoOrderScreenProps {
     meta?: { idempotencyKey?: string; notaGeneral?: string }
   ) => void;
   onPrintPrecuenta: () => void;
-  onTransferMesa: (targetMesaNumero: number) => void;
-  onUnirMesa: (targetMesaNumero: number) => void;
   onCancelUncommandedOrder?: () => void;
   onCancelCommandedOrder?: (payload: { motivo: string; authorizer_pin: string }) => Promise<void>;
   onNotify?: (type: 'ok' | 'err', text: string) => void;
@@ -129,8 +131,8 @@ const QUICK_ORDER_NOTE_CHIPS = [
 export default function ComanderoOrderScreen({
   orden,
   mesa,
-  mesasDisponibles,
   productos,
+  categorias,
   busy,
   themeMode,
   onBackToTables,
@@ -144,8 +146,6 @@ export default function ComanderoOrderScreen({
   onRemoveItem,
   onSendComanda,
   onPrintPrecuenta,
-  onTransferMesa,
-  onUnirMesa,
   onCancelUncommandedOrder,
   onCancelCommandedOrder,
   onNotify,
@@ -174,7 +174,9 @@ export default function ComanderoOrderScreen({
   const [cancellingCommanded, setCancellingCommanded] = useState(false);
   const [confirmResendComanda, setConfirmResendComanda] = useState(false);
   const lastActionTapRef = React.useRef<number>(0);
-  const [tableActionMode, setTableActionMode] = useState<'MOVER' | 'UNIR' | null>(null);
+  const [selectedCategoryChip, setSelectedCategoryChip] = useState<string>('TODAS');
+  const prevOrdenIdRef = useRef<string | null>(orden.id);
+  const prevWaiterKeyRef = useRef<string | null>(waiterName || null);
   const [noteTarget, setNoteTarget] = useState<PosOrdenItem | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const [showOrderNoteSheet, setShowOrderNoteSheet] = useState(false);
@@ -238,6 +240,7 @@ export default function ComanderoOrderScreen({
     opcionesSopaMenu: cachedEmpresa.opciones_sopa_menu,
     itemsActivos,
     ordenActivaId: orden.id,
+    activeWaiterKey: waiterName || null,
     onAppendMenuProduct: (prod, meta) =>
       onAddProduct(prod, [
         { grupo: 'ORIGEN', opcion: 'MENU_DIA' },
@@ -258,25 +261,26 @@ export default function ComanderoOrderScreen({
   });
 
   useEffect(() => {
-    setComposerState((prev) => {
-      const pendingIds = new Set(
-        (orden.items || [])
-          .filter((it) => it.estado_comanda !== 'ANULADO' && it.estado_comanda === 'PENDIENTE')
-          .map((it) => deserializeGroupInstanceFromItem(it)?.meta.group_instance_id)
-          .filter((id): id is string => Boolean(id))
+    const prevOrdId = prevOrdenIdRef.current;
+    const prevWaiter = prevWaiterKeyRef.current;
+    prevOrdenIdRef.current = orden.id;
+    prevWaiterKeyRef.current = waiterName || null;
+    if (prevOrdId !== orden.id || prevWaiter !== (waiterName || null)) {
+      setComposerState((prev) =>
+        reconcileComposerStateWithPendingItems(prev, {
+          activeOrderId: orden.id,
+          prevOrderId: prevOrdId,
+          activeWaiterKey: waiterName || null,
+          prevWaiterKey: prevWaiter,
+          pendingGroupItems: itemsPendientes,
+        })
       );
-      if (
-        (prev.activeGroupInstanceId && pendingIds.has(prev.activeGroupInstanceId)) ||
-        prev.queueInstanceIds.some((id) => pendingIds.has(id))
-      ) {
-        return prev;
-      }
-      return createInitialGroupComposerState('TODAS');
-    });
-    setQuickMultiplier(1);
-    setShowConfirmSendModal(false);
-    setConfirmSendIncompleteGroups([]);
-  }, [orden.id]);
+      setQuickMultiplier(1);
+      setShowConfirmSendModal(false);
+      setConfirmSendIncompleteGroups([]);
+      setSelectedCategoryChip('TODAS');
+    }
+  }, [orden.id, waiterName, itemsPendientes]);
 
   const catalogById = useMemo(() => {
     const map = new Map<string, ProductoVenta>();
@@ -295,42 +299,20 @@ export default function ComanderoOrderScreen({
   );
 
   useEffect(() => {
-    const pendingInstanceIds = new Set<string>();
-    for (const it of itemsPendientes) {
-      const parsed = deserializeGroupInstanceFromItem(it);
-      if (parsed?.meta.group_instance_id) {
-        pendingInstanceIds.add(parsed.meta.group_instance_id);
-      }
-    }
     setComposerState((prev) => {
-      const nextQueue = prev.queueInstanceIds.filter((id) => pendingInstanceIds.has(id));
-      const activeStillExists =
-        prev.activeGroupInstanceId !== null && pendingInstanceIds.has(prev.activeGroupInstanceId);
-      if (
-        nextQueue.length === prev.queueInstanceIds.length &&
-        (prev.activeGroupInstanceId === null || activeStillExists)
-      ) {
-        return prev;
-      }
-      const nextActive = activeStillExists ? prev.activeGroupInstanceId : (nextQueue[0] ?? null);
       const activeParent =
         prev.rootTab === 'MENU_DEL_DIA'
           ? menuDiaRoot
           : prev.activeGroupProductId
             ? catalogById.get(prev.activeGroupProductId) || null
             : null;
-      const starterId = activeParent
-        ? (getPrincipalGroup(activeParent)?.id ?? getSortedGroups(activeParent)[0]?.id ?? null)
-        : prev.activeCategoryId;
-      return {
-        ...prev,
-        queueInstanceIds: nextQueue,
-        activeGroupInstanceId: nextActive,
-        activeCategoryId: nextActive ? prev.activeCategoryId : starterId,
-        manualBacktrackActive: nextActive ? prev.manualBacktrackActive : false,
-      };
+      return reconcileComposerStateWithPendingItems(prev, {
+        activeOrderId: orden.id,
+        pendingGroupItems: itemsPendientes,
+        parentProduct: activeParent,
+      });
     });
-  }, [itemsPendientes, menuDiaRoot, catalogById]);
+  }, [orden.id, itemsPendientes, menuDiaRoot, catalogById]);
 
   const activeGroupProduct = useMemo(() => {
     if (composerState.rootTab === 'MENU_DEL_DIA') return menuDiaRoot;
@@ -673,15 +655,17 @@ export default function ComanderoOrderScreen({
   };
 
   const pendingKitchenItems = useMemo(
-    () =>
-      itemsPendientes.filter((it) => doesItemRequireKitchenComanda(it, productos)),
-    [itemsPendientes, productos]
+    () => filterOrderKitchenItems(itemsPendientes, productos, categorias),
+    [itemsPendientes, productos, categorias]
   );
 
   const handleTriggerSendComanda = () => {
     if (isForeignOrder) return;
     if (pendingKitchenItems.length === 0) {
-      if (itemsComandados.length > 0 && itemsComandados.some((it) => doesItemRequireKitchenComanda(it, productos))) {
+      if (
+        itemsComandados.length > 0 &&
+        filterOrderKitchenItems(itemsComandados, productos, categorias).length > 0
+      ) {
         setConfirmResendComanda(true);
         return;
       }
@@ -693,23 +677,22 @@ export default function ComanderoOrderScreen({
     setShowConfirmSendModal(true);
   };
 
-  const productosFiltrados = useMemo(() => {
-    const parsed = parseSearchShortcut(search, productos);
-    const q =
-      parsed.kind === 'MULTIPLIED_CODE'
-        ? parsed.code.toLowerCase()
-        : parsed.kind === 'EXACT_LITERAL_CODE'
-          ? (parsed.product.codigo || '').toLowerCase()
-          : search.trim().toLowerCase();
-    const list = composerState.rootTab === 'GRUPOS' ? groupProducts : productos.filter((p) => !p.es_grupo_menu_dia);
-    return list.filter((p) => {
-      if (!q) return true;
-      return (
-        p.nombre.toLowerCase().includes(q) ||
-        (p.codigo || '').toLowerCase().includes(q)
-      );
-    });
-  }, [productos, groupProducts, composerState.rootTab, search]);
+  const dynamicCategoryChips = useMemo(
+    () => buildDynamicCategoryChips(productos, categorias),
+    [productos, categorias]
+  );
+
+  const productosFiltrados = useMemo(
+    () =>
+      filterPosCatalogProducts({
+        productos,
+        rootTab: composerState.rootTab,
+        categoryFilter: selectedCategoryChip,
+        searchQuery: search,
+        posCategorias: categorias,
+      }),
+    [productos, categorias, composerState.rootTab, selectedCategoryChip, search]
+  );
 
   const pendingItemByProductId = useMemo(() => {
     const map = new Map<string, PosOrdenItem>();
@@ -964,6 +947,35 @@ export default function ComanderoOrderScreen({
             );
           })}
         </div>
+
+        {composerState.rootTab === 'TODAS' && dynamicCategoryChips.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto eliana-touch-scroll pb-0.5">
+            <button
+              type="button"
+              onClick={() => setSelectedCategoryChip('TODAS')}
+              className={`h-7 px-2.5 border font-mono text-[9.5px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
+                selectedCategoryChip === 'TODAS' ? t.primaryBtn : `${t.secondaryBtn} ${t.muted}`
+              }`}
+            >
+              Todas
+            </button>
+            {dynamicCategoryChips.map((chip) => {
+              const active = selectedCategoryChip === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setSelectedCategoryChip(chip.id)}
+                  className={`h-7 px-2.5 border font-mono text-[9.5px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer ${
+                    active ? t.primaryBtn : `${t.secondaryBtn} ${t.muted}`
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
       )}
 
@@ -1814,51 +1826,6 @@ export default function ComanderoOrderScreen({
               >
                 {cancellingCommanded ? 'Validando...' : 'Autorizar y Cancelar'}
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {tableActionMode && (
-        <div
-          onClick={() => setTableActionMode(null)}
-          className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md ${t.surface} border ${t.border} max-h-[80dvh] flex flex-col safe-area-pb`}
-          >
-            <div className={`px-4 py-3 border-b ${t.border} flex items-center justify-between`}>
-              <span className="font-bold text-sm">
-                {tableActionMode === 'MOVER' ? 'Mover pedido a otra mesa libre' : 'Unir con mesa libre'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setTableActionMode(null)}
-                className={`w-8 h-8 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-3 overflow-y-auto grid grid-cols-2 gap-2">
-              {mesasDisponibles
-                .filter((m) => m.estado === 'LIBRE' && m.numero !== orden.mesa_numero)
-                .map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      const mode = tableActionMode;
-                      setTableActionMode(null);
-                      if (mode === 'MOVER') onTransferMesa(m.numero);
-                      else onUnirMesa(m.numero);
-                    }}
-                    className={`p-3 border ${t.secondaryBtn} text-left cursor-pointer`}
-                  >
-                    <div className="font-bold text-sm">{m.nombre}</div>
-                    <div className={`font-mono text-[10px] ${t.muted}`}>{m.zona}</div>
-                  </button>
-                ))}
             </div>
           </div>
         </div>

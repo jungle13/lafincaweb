@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { App as CapacitorApp } from '@capacitor/app';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { StatusBar, Style } from '@capacitor/status-bar';
-import { Loader2, RefreshCw, Settings, WifiOff } from 'lucide-react';
+import { Loader2, Lock, RefreshCw, Settings, WifiOff, X } from 'lucide-react';
 import ComanderoLanSetupScreen from '@/components/comandero/ComanderoLanSetupScreen';
 import ComanderoPinScreen from '@/components/comandero/ComanderoPinScreen';
 import ComanderoTablesScreen from '@/components/comandero/ComanderoTablesScreen';
@@ -19,11 +19,14 @@ import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScree
 import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
 import { saveCachedEmpresaConfig } from '@/lib/empresaConfig';
 import { DEFAULT_ELIANA_POS_CONFIG, syncEmpresaToPosConfig } from '@/lib/posConfig';
+import { isUuidString } from '@/lib/menuDelDiaClassifier';
 import {
-  doesItemRequireKitchenComanda,
-  isUuidString,
-  sortAndGroupMenuDelDiaItems,
-} from '@/lib/menuDelDiaClassifier';
+  buildAtomicGroupConsolidationPayload,
+  buildKitchenComandaThermalTicket,
+  buildPrecuentaThermalTicket,
+  filterOrderKitchenItems,
+} from '@/lib/posSharedOrderCore';
+import { verifyAdminSettingsAccess } from '@/lib/posApiClient';
 import { resolvePrinterForAction } from '@/lib/posPeripheralManager';
 import { isTicketOwnedByWaiterStrict, resolveVisibleOpenTickets } from '@/lib/posTicketVisibility';
 import type { ApplyMenuDiaSurchargePayload } from '@/hooks/pos/useMenuDelDiaFlow';
@@ -51,7 +54,6 @@ import {
   generatePosUuid,
   markOptimisticOrderCommanded,
   markOptimisticOrderPrecuenta,
-  moveOrChangeOptimisticOrderChannel,
   reconcileServerOrdersWithTombstonesAndInFlight,
   registerDeletedItemTombstone,
   removeOptimisticPendingItem,
@@ -99,6 +101,7 @@ export default function ComanderoMobileApp() {
     mesas: [],
     ordenes: [],
     productos: [],
+    categorias: [],
     operarios: [],
   });
   const [activeWaiter, setActiveWaiter] = useState<OperarioPos | null>(null);
@@ -114,6 +117,10 @@ export default function ComanderoMobileApp() {
   const [isStandby, setIsStandby] = useState(false);
   const [showMyMovements, setShowMyMovements] = useState(false);
   const [testingPrint, setTestingPrint] = useState(false);
+  const [showAdminAuthModal, setShowAdminAuthModal] = useState(false);
+  const [adminCredDraft, setAdminCredDraft] = useState('');
+  const [adminAuthError, setAdminAuthError] = useState<string | null>(null);
+  const [adminAuthBusy, setAdminAuthBusy] = useState(false);
   const [apkUpdateInfo, setApkUpdateInfo] = useState<{ version: string; apkUrl: string } | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const SAVED_WAITER_KEY = 'eliana_apk_saved_waiter_v1';
@@ -249,6 +256,7 @@ export default function ComanderoMobileApp() {
           lastLocalMutationAtMs: lastOrderMutationAtRef.current,
         }),
         productos: res.isLite || res.state.productos.length === 0 ? prev.productos : res.state.productos,
+        categorias: res.isLite || !res.state.categorias?.length ? prev.categorias : res.state.categorias,
         operarios: res.isLite || res.state.operarios.length === 0 ? prev.operarios : res.state.operarios,
         cajasCatalogo: res.state.cajasCatalogo || prev.cajasCatalogo,
         dispositivos: res.state.dispositivos || prev.dispositivos,
@@ -960,17 +968,20 @@ export default function ComanderoMobileApp() {
             canal_venta: canal,
             mesa_numero: mesaNum,
             mesero_nombre: waiterName,
-            items: toInsert.map((p) => ({
-              id: p.tempId,
-              producto_id: p.safeProdId,
-              codigo_producto: p.source.codigo_producto,
-              nombre_producto: p.source.nombre_producto,
-              categoria: 'PLATOS',
-              cantidad: p.source.cantidad,
-              precio_unitario: p.source.precio_unitario,
-              notas_comanda: p.source.notas_comanda || null,
-              componentes_compuesto: p.source.componentes_compuesto,
-            })),
+            items: toInsert.map((p) => {
+              const prodMatch = state.productos.find((prod) => prod.id === p.source.producto_id);
+              return {
+                id: p.tempId,
+                producto_id: p.safeProdId,
+                codigo_producto: p.source.codigo_producto,
+                nombre_producto: p.source.nombre_producto,
+                categoria: prodMatch?.categoria || 'General',
+                cantidad: p.source.cantidad,
+                precio_unitario: p.source.precio_unitario,
+                notas_comanda: p.source.notas_comanda || null,
+                componentes_compuesto: p.source.componentes_compuesto,
+              };
+            }),
           });
           if (!res.success) {
             notify('err', res.error || 'No se pudo agregar el grupo.');
@@ -1072,42 +1083,47 @@ export default function ComanderoMobileApp() {
           const resolvedTargetId = itemIdMapRef.current[targetItem.id] || targetItem.id;
           const resolvedRemovedId =
             itemIdMapRef.current[consPreview.removedItemId] || consPreview.removedItemId;
-          const resUpd = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_PRECIO_CANTIDAD', {
-            orden_id: resolvedOrdId,
-            item_id: resolvedTargetId,
+          const atomic = buildAtomicGroupConsolidationPayload({
+            ordenId: resolvedOrdId,
+            targetItemId: resolvedTargetId,
+            mergeAndRemoveItemId: resolvedRemovedId,
+            groupInstanceId: payload.group_instance_id,
+            productoId: targetItem.producto_id,
+            codigoProducto: targetItem.codigo_producto,
+            nombreProducto: targetItem.nombre_producto,
             cantidad: targetItem.cantidad,
-            precio_unitario: targetItem.precio_unitario,
-            notas_comanda: targetItem.notas_comanda ?? null,
+            precioUnitario: targetItem.precio_unitario,
+            subtotal: targetItem.subtotal,
+            componentesJson: targetItem.componentes_compuesto,
+            nota: targetItem.notas_comanda ?? null,
           });
-          const resDel = await sendComanderoOpSmart(lanConfig, 'ANULAR_ITEM_ORDEN', {
-            orden_id: resolvedOrdId,
-            item_id: resolvedRemovedId,
-          });
-          if (!resUpd.success || !resDel.success) {
+          const resAtomic = await sendComanderoOpSmart(lanConfig, atomic.action, atomic.payload);
+          if (!resAtomic.success) {
             if (consRemovedId) {
               rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, consRemovedId);
               if (consMappedRemovedId) {
                 rollbackDeletedItemTombstone(deletedItemTombstonesRef.current, consMappedRemovedId);
               }
             }
-            notify('err', resUpd.error || resDel.error || 'No se pudo consolidar el ítem de grupo.');
+            notify('err', resAtomic.error || 'No se pudo consolidar el ítem de grupo.');
             void syncFromServer(false);
           }
           return;
         }
         const resolvedItemId = rawItemId ? itemIdMapRef.current[rawItemId] || rawItemId : '';
-        const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ITEM_GRUPO_ORDEN', {
-          orden_id: resolvedOrdId,
-          item_id: resolvedItemId,
-          group_instance_id: payload.group_instance_id,
-          producto_id: safeProductoId,
-          codigo_producto: payload.codigo_producto,
-          nombre_producto: payload.nombre_producto,
+        const atomic = buildAtomicGroupConsolidationPayload({
+          ordenId: resolvedOrdId,
+          targetItemId: resolvedItemId,
+          groupInstanceId: payload.group_instance_id,
+          productoId: safeProductoId,
+          codigoProducto: payload.codigo_producto,
+          nombreProducto: payload.nombre_producto,
           cantidad: payload.cantidad,
-          precio_unitario: payload.precio_unitario,
-          notas_comanda: payload.notas_comanda,
-          componentes_compuesto: payload.componentes_compuesto,
+          precioUnitario: payload.precio_unitario,
+          componentesJson: payload.componentes_compuesto,
+          nota: payload.notas_comanda,
         });
+        const res = await sendComanderoOpSmart(lanConfig, atomic.action, atomic.payload);
         if (!res.success) {
           notify('err', res.error || 'No se pudo actualizar la selección del menú.');
           void syncFromServer(false);
@@ -1421,9 +1437,7 @@ export default function ComanderoMobileApp() {
         const promo = promotedByItemId.get(it.id);
         return promo ? { ...it, componentes_compuesto: promo.componentes_compuesto } : it;
       });
-    const doesRequireComanda = (it: PosOrdenItem) =>
-      doesItemRequireKitchenComanda(it, state.productos);
-    const comandables = activeItems.filter(doesRequireComanda);
+    const comandables = filterOrderKitchenItems(activeItems, state.productos, state.categorias);
     const pendingItems = comandables.filter((it) => it.estado_comanda === 'PENDIENTE');
     const isResend = pendingItems.length === 0 && comandables.length > 0;
     const itemsToPrint = isResend ? comandables : pendingItems;
@@ -1465,38 +1479,21 @@ export default function ComanderoMobileApp() {
     setActiveOrdenId(null);
 
     if (itemsToPrint.length > 0) {
-      const groupedComanda = sortAndGroupMenuDelDiaItems(itemsToPrint);
-      const hasBar = itemsToPrint.some((x) => x.estacion_comanda === 'BEBIDAS_BAR');
-      const hasCocina = itemsToPrint.some((x) => x.estacion_comanda !== 'BEBIDAS_BAR');
-      const comandaTitulo = hasBar && hasCocina ? 'COMANDA' : hasBar ? 'COMANDA BARRA' : 'COMANDA COCINA';
-      const ticket = formatThermalTicket({
-        titulo: comandaTitulo,
-        subtitulo: isResend
-          ? '*** REENVÍO ***'
-          : undefined,
-        consecutivo: snapshotOrden.consecutivo,
-        fecha: new Date().toLocaleString('es-CO'),
-        caja: lanConfig.boundCajaNombre || 'Comandero Móvil',
-        cajero: waiterName,
-        mesero: waiterName,
-        canal: snapshotOrden.canal_venta,
-        mesaNumero: snapshotOrden.mesa_numero,
-        notaGeneral:
-          meta?.notaGeneral !== undefined
-            ? cleanNotaGeneral
-            : snapshotOrden.observaciones || null,
-        items: groupedComanda.map(({ item: it }) => ({
-          nombre: it.nombre_producto,
-          cantidad: it.cantidad,
-          precioUnitario: it.precio_unitario,
-          subtotal: it.subtotal,
-          notas: it.notas_comanda,
-          componentesCompuesto: it.componentes_compuesto,
-        })),
-        subtotal: itemsToPrint.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-        total: itemsToPrint.reduce((a, b) => a + Number(b.subtotal || 0), 0),
-        footer: `Mesero: ${waiterName}`,
-      });
+      const ticket = formatThermalTicket(
+        buildKitchenComandaThermalTicket({
+          orden: snapshotOrden,
+          items: itemsToPrint,
+          cajaNombre: lanConfig.boundCajaNombre || 'Comandero Móvil',
+          cajeroNombre: waiterName,
+          meseroNombre: waiterName,
+          notaGeneral:
+            meta?.notaGeneral !== undefined
+              ? cleanNotaGeneral
+              : snapshotOrden.observaciones || null,
+          isResend,
+          footer: `Mesero: ${waiterName}`,
+        })
+      );
       const currentCaja =
         (state.cajasCatalogo || []).find((c) => c.id === lanConfig.boundCajaId) || null;
       const resolvedCmdPrinter = resolvePrinterForAction({
@@ -1580,7 +1577,6 @@ export default function ComanderoMobileApp() {
 
     if (lanConfig.hostIp) {
       const activos = (snapshotOrden.items || []).filter((it) => it.estado_comanda !== 'ANULADO');
-      const groupedPrecuenta = sortAndGroupMenuDelDiaItems(activos);
       const waiterName = activeWaiter?.nombre_cajero || snapshotOrden.mesero_nombre || 'Mesero';
       const currentCaja =
         (state.cajasCatalogo || []).find((c) => c.id === lanConfig.boundCajaId) || null;
@@ -1592,41 +1588,16 @@ export default function ComanderoMobileApp() {
         fallbackConfig: DEFAULT_ELIANA_POS_CONFIG,
       });
       precuentaPrinterAddr = resolvedPrinter.direccion || '';
-      precuentaTicketText = formatThermalTicket({
-        titulo: 'PRECUENTA',
-        consecutivo: snapshotOrden.consecutivo,
-        fecha: new Date().toLocaleString('es-CO'),
-        caja: lanConfig.boundCajaNombre || 'Comandero Móvil',
-        cajero: waiterName,
-        mesero: waiterName,
-        canal: snapshotOrden.canal_venta,
-        mesaNumero: snapshotOrden.mesa_numero,
-        clienteNombre: snapshotOrden.cliente_nombre,
-        clienteTelefono: snapshotOrden.cliente_telefono,
-        clienteDireccion: snapshotOrden.cliente_direccion,
-        domiciliarioNombre: snapshotOrden.domiciliario_nombre,
-        notaGeneral: snapshotOrden.observaciones || null,
-        items: groupedPrecuenta.map(({ item: it }) => ({
-          nombre: it.nombre_producto,
-          cantidad: it.cantidad,
-          precioUnitario: it.precio_unitario,
-          subtotal: it.subtotal,
-          tarifaImpoconsumo: it.tarifa_impuesto ?? 8,
-          notas: it.notas_comanda,
-          componentesCompuesto: it.componentes_compuesto,
-        })),
-        subtotal: snapshotOrden.subtotal_bruto,
-        descuento: snapshotOrden.descuento,
-        propina: 0,
-        costoDomicilio: snapshotOrden.costo_domicilio,
-        total: Math.max(
-          0,
-          Number(snapshotOrden.subtotal_bruto || 0) -
-            Number(snapshotOrden.descuento || 0) +
-            Number(snapshotOrden.costo_domicilio || 0)
-        ),
-        footer: `Solicitada desde ${lanConfig.boundCajaNombre || 'Comandero Móvil'}`,
-      });
+      precuentaTicketText = formatThermalTicket(
+        buildPrecuentaThermalTicket({
+          orden: snapshotOrden,
+          itemsActivos: activos,
+          cajaNombre: lanConfig.boundCajaNombre || 'Comandero Móvil',
+          cajeroNombre: waiterName,
+          meseroNombre: waiterName,
+          footer: `Solicitada desde ${lanConfig.boundCajaNombre || 'Comandero Móvil'}`,
+        })
+      );
       lanPrintPromise = printComandaSmart(
         lanConfig,
         precuentaTicketText,
@@ -1712,57 +1683,36 @@ export default function ComanderoMobileApp() {
     }
   };
 
-  const handleTransferMesa = (targetMesaNumero: number) => {
-    if (!activeOrden) return;
-    const targetOrderId = activeOrden.id;
-    const next = moveOrChangeOptimisticOrderChannel({
-      ordenes: state.ordenes,
-      mesas: state.mesas,
-      ordenId: targetOrderId,
-      canalVenta: 'SALON_MESA',
-      mesaNumero: targetMesaNumero,
-      cajeroNombre: activeWaiter?.nombre_cajero,
-    });
-    setState((prev) => ({ ...prev, ordenes: next.ordenes, mesas: next.mesas }));
-    activeMesaNumeroRef.current = targetMesaNumero;
-    void triggerHaptic(ImpactStyle.Light);
-    notify('ok', `Pedido movido a Mesa ${targetMesaNumero}.`);
+  const requestOpenAdminLanSetup = useCallback(() => {
+    setAdminCredDraft('');
+    setAdminAuthError(null);
+    setShowAdminAuthModal(true);
+  }, []);
 
-    inFlightMutationsRef.current += 1;
-    mutationChainRef.current = mutationChainRef.current.then(async () => {
-      try {
-        const res = await sendComanderoOpSmart(lanConfig, 'CAMBIAR_CANAL_ORDEN', {
-          orden_id: idMapRef.current[targetOrderId] || targetOrderId,
-          canal_venta: 'SALON_MESA',
-          mesa_numero: targetMesaNumero,
-        });
-        if (!res.success) {
-          notify('err', res.error || 'No se pudo cambiar de mesa.');
-          void syncFromServer(false);
-        }
-      } finally {
-        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
-        scheduleQuickLanSync();
-      }
-    });
-  };
-
-  const handleUnirMesa = async (targetMesaNumero: number) => {
-    if (!activeOrden) return;
-    setBusy(true);
+  const handleVerifyAdminLanSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminCredDraft.trim() || adminAuthBusy) return;
+    setAdminAuthBusy(true);
+    setAdminAuthError(null);
     try {
-      const res = await sendComanderoOpSmart(lanConfig, 'UNIR_MESA_CONTIGUA', {
-        orden_id: activeOrden.id,
-        mesa_contigua_numero: targetMesaNumero,
+      const res = await verifyAdminSettingsAccess(adminCredDraft.trim(), {
+        lanHost: lanConfig.hostIp ? `${lanConfig.hostIp}:${lanConfig.port}` : null,
+        lanKey: lanConfig.lanKey || null,
+        operarios: state.operarios,
       });
-      if (res.success) {
-        notify('ok', `Mesa ${targetMesaNumero} unida a la cuenta.`);
-        await syncFromServer();
+      if (res.ok) {
+        setShowAdminAuthModal(false);
+        setAdminCredDraft('');
+        setShowLanSetup(true);
+      } else if (res.code === 'INSUFFICIENT_PERMISSIONS') {
+        setAdminAuthError('El usuario no tiene permisos de Administrador para abrir Ajustes.');
+      } else if (res.code === 'NO_CONNECTION') {
+        setAdminAuthError('Sin conexión para validar credenciales en este momento.');
       } else {
-        notify('err', res.error || 'No se pudo unir la mesa.');
+        setAdminAuthError('PIN o contraseña de Administrador incorrectos.');
       }
     } finally {
-      setBusy(false);
+      setAdminAuthBusy(false);
     }
   };
 
@@ -1832,7 +1782,7 @@ export default function ComanderoMobileApp() {
                     : o
                 ),
               }));
-              const res = await sendComanderoOpSmart(lanConfig, 'AVANZAR_KDS_COCINA', {
+              const res = await sendComanderoOpSmart(lanConfig, 'ACTUALIZAR_ESTADO_COCINA', {
                 orden_id: ordenId,
                 estado_cocina: nextEstado,
               });
@@ -1864,7 +1814,7 @@ export default function ComanderoMobileApp() {
               : undefined
           }
           onToggleTheme={handleToggleTheme}
-          onOpenLanSetup={() => setShowLanSetup(true)}
+          onOpenLanSetup={requestOpenAdminLanSetup}
           onOpenKitchenKanban={() => setShowKitchenKanban(true)}
           onRefreshState={() => void syncFromServer()}
           onSelectWaiter={(w, rememberDevice = true) => {
@@ -1886,8 +1836,8 @@ export default function ComanderoMobileApp() {
         <ComanderoOrderScreen
           orden={activeOrden}
           mesa={activeMesa}
-          mesasDisponibles={state.mesas}
           productos={state.productos}
+          categorias={state.categorias}
           busy={busy}
           themeMode={themeMode}
           isForeignOrder={isActiveOrderForeign}
@@ -1906,8 +1856,6 @@ export default function ComanderoMobileApp() {
           onSendComanda={(promoted, meta) => void handleSendComanda(promoted, meta)}
           onNotify={notify}
           onPrintPrecuenta={() => void handlePrintPrecuenta()}
-          onTransferMesa={(num) => handleTransferMesa(num)}
-          onUnirMesa={(num) => void handleUnirMesa(num)}
           onCancelUncommandedOrder={() => handleCancelUncommandedOrder()}
           onCancelCommandedOrder={handleCancelCommandedOrder}
           waiterName={activeWaiter.nombre_cajero}
@@ -1940,6 +1888,7 @@ export default function ComanderoMobileApp() {
               : undefined
           }
           onToggleTheme={handleToggleTheme}
+          onOpenLanSetup={requestOpenAdminLanSetup}
           onOpenKitchenKanban={() => setShowKitchenKanban(true)}
           onOpenMyMovements={() => setShowMyMovements(true)}
           onTestPrint={() => void handleTestPrintTerminal()}
@@ -2003,7 +1952,7 @@ export default function ComanderoMobileApp() {
               </button>
               <button
                 type="button"
-                onClick={() => setShowLanSetup(true)}
+                onClick={requestOpenAdminLanSetup}
                 className={`w-full h-10 border ${t.secondaryBtn} font-mono text-xs font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 cursor-pointer`}
               >
                 <Settings className="w-4 h-4" />
@@ -2083,6 +2032,68 @@ export default function ComanderoMobileApp() {
           }
           onClose={() => setShowMyMovements(false)}
         />
+      )}
+
+      {showAdminAuthModal && (
+        <div
+          data-pos-theme={themeMode}
+          onClick={() => !adminAuthBusy && setShowAdminAuthModal(false)}
+          className="fixed inset-0 z-[110] bg-black/65 flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={(e) => void handleVerifyAdminLanSetup(e)}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-sm ${t.surface} border ${t.border} p-5 space-y-4`}
+          >
+            <div className="flex items-center justify-between border-b pb-2.5 border-inherit">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-blue-500" />
+                <span className="font-bold text-sm">Acceso Admin · Ajustes / Impresoras</span>
+              </div>
+              <button
+                type="button"
+                disabled={adminAuthBusy}
+                onClick={() => setShowAdminAuthModal(false)}
+                className={`w-8 h-8 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className={`text-xs ${t.muted}`}>
+              Ingresa tu PIN o contraseña de Administrador para configurar red, terminal o impresoras.
+            </p>
+            <input
+              type="password"
+              autoFocus
+              value={adminCredDraft}
+              onChange={(e) => setAdminCredDraft(e.target.value)}
+              placeholder="PIN o contraseña Admin"
+              className={`w-full h-11 px-3 border ${t.input} font-mono text-sm tracking-[0.12em] outline-none`}
+            />
+            {adminAuthError && (
+              <div className="p-2.5 border border-rose-500/40 bg-rose-500/10 text-rose-500 text-xs font-semibold text-center">
+                {adminAuthError}
+              </div>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={adminAuthBusy}
+                onClick={() => setShowAdminAuthModal(false)}
+                className={`flex-1 h-10 border ${t.secondaryBtn} text-xs font-bold cursor-pointer`}
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={adminAuthBusy || !adminCredDraft.trim()}
+                className={`flex-1 h-10 ${t.primaryBtn} text-xs font-bold uppercase tracking-[0.06em] disabled:opacity-40 cursor-pointer`}
+              >
+                {adminAuthBusy ? 'Verificando...' : 'Ingresar'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {compoundTarget && (

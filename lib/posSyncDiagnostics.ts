@@ -47,21 +47,23 @@ export interface PosCashierSyncIndicatorState {
 }
 
 /**
- * Resolver minimalista y sereno de 3 estados para la barra superior del cajero.
- * Prohibido exponer fracciones, conteos pendientes o vocabulario técnico.
+ * Resolver minimalista y sereno de 3 estados para las 4 terminales POS/Comandero.
+ * Prohibido exponer fracciones, conteos pendientes, IPs o vocabulario técnico.
  */
 export function resolveCashierSyncIndicatorState(params: {
   isOnline: boolean;
   circuitOpen: boolean;
   isActivelySyncing: boolean;
+  terminalLabel?: string;
 }): PosCashierSyncIndicatorState {
-  const { isOnline, circuitOpen, isActivelySyncing } = params;
+  const { isOnline, circuitOpen, isActivelySyncing, terminalLabel } = params;
+  const resolvedTerminal = String(terminalLabel || '').trim() || 'Caja Principal';
 
   if (!isOnline || circuitOpen) {
     return {
       variant: 'LOCAL',
       label: 'Modo local',
-      title: 'Trabajando en Caja Principal. Todas tus ventas y cierres están seguros.',
+      title: `Trabajando en ${resolvedTerminal}. Todas tus ventas y cierres están seguros.`,
       dotClass: 'bg-amber-400',
     };
   }
@@ -81,6 +83,34 @@ export function resolveCashierSyncIndicatorState(params: {
     title: 'Conectado y operando con normalidad.',
     dotClass: 'bg-emerald-500',
   };
+}
+
+export const resolveSilentSyncIndicatorState = resolveCashierSyncIndicatorState;
+
+/**
+ * Adaptador para Android APK / Comandero que mapea el transporte móvil
+ * exactamente a los mismos 3 estados silenciosos (`En línea` / `Sincronizando` / `Modo local`)
+ * sin exponer direcciones IP ni jerga de red en la cabecera operativa.
+ */
+export function resolveComanderoSyncIndicatorState(params: {
+  transportMode:
+    | 'LAN_CONNECTED'
+    | 'CLOUD_CONNECTED'
+    | 'RESTAURANT_OFFLINE'
+    | 'WAITING_ESTABLISHMENT_WIFI';
+  isSyncing?: boolean;
+  terminalLabel?: string;
+}): PosCashierSyncIndicatorState {
+  const { transportMode, isSyncing = false, terminalLabel } = params;
+  const resolvedTerminal = String(terminalLabel || '').trim() || 'Comandero';
+  const isConnected = transportMode === 'LAN_CONNECTED' || transportMode === 'CLOUD_CONNECTED';
+
+  return resolveCashierSyncIndicatorState({
+    isOnline: isConnected,
+    circuitOpen: false,
+    isActivelySyncing: isConnected && Boolean(isSyncing),
+    terminalLabel: resolvedTerminal,
+  });
 }
 
 export type PosSyncBadgeVariant =

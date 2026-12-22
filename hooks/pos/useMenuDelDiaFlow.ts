@@ -46,6 +46,7 @@ export interface UseMenuDelDiaFlowParams {
   opcionesSopaMenu?: OpcionSopaMenu[];
   itemsActivos: PosOrdenItem[];
   ordenActivaId?: string;
+  activeWaiterKey?: string | null;
   onAppendMenuProduct: (prod: ProductoVenta, meta: AppendMenuDiaProductMeta) => string | void;
   onAddSurchargeToMenuProteina?: (payload: ApplyMenuDiaSurchargePayload) => void;
   onAppendNoteToItem: (payload: AppendMenuDiaNotePayload) => void;
@@ -174,6 +175,7 @@ export function useMenuDelDiaFlow({
   opcionesSopaMenu,
   itemsActivos,
   ordenActivaId,
+  activeWaiterKey,
   onAppendMenuProduct,
   onAddSurchargeToMenuProteina,
   onAppendNoteToItem,
@@ -189,6 +191,7 @@ export function useMenuDelDiaFlow({
   const activeMenuGroupIdRef = useRef<string | null>(null);
   const activeProteinaItemIdRef = useRef<string | null>(null);
   const prevOrdenIdRef = useRef<string | undefined>(ordenActivaId);
+  const prevWaiterKeyRef = useRef<string | null | undefined>(activeWaiterKey);
 
   useEffect(() => {
     const prev = prevOrdenIdRef.current;
@@ -204,6 +207,36 @@ export function useMenuDelDiaFlow({
       setMenuDiaCompleted(initial.completed);
     }
   }, [ordenActivaId]);
+
+  useEffect(() => {
+    const prevWaiter = prevWaiterKeyRef.current;
+    prevWaiterKeyRef.current = activeWaiterKey;
+    if (prevWaiter === undefined || prevWaiter === activeWaiterKey) return;
+    activeMenuGroupIdRef.current = null;
+    activeProteinaItemIdRef.current = null;
+    const initial = createInitialMenuDelDiaFlowState();
+    setMenuDiaStep(initial.step);
+    setMenuDiaPrincipioUnfolded(initial.principioUnfolded);
+    setMenuDiaCompleted(initial.completed);
+  }, [activeWaiterKey]);
+
+  useEffect(() => {
+    const trackedGroupId = activeMenuGroupIdRef.current;
+    if (!trackedGroupId) return;
+    const stillHasPendingItem = itemsActivos.some((it) => {
+      if (it.estado_comanda !== 'PENDIENTE') return false;
+      const comps = Array.isArray(it.componentes_compuesto) ? it.componentes_compuesto : [];
+      return comps.some((c) => c?.grupo === 'MENU_GRUPO' && c?.opcion === trackedGroupId);
+    });
+    if (!stillHasPendingItem) {
+      activeMenuGroupIdRef.current = null;
+      activeProteinaItemIdRef.current = null;
+      const initial = createInitialMenuDelDiaFlowState();
+      setMenuDiaStep(initial.step);
+      setMenuDiaPrincipioUnfolded(initial.principioUnfolded);
+      setMenuDiaCompleted(initial.completed);
+    }
+  }, [itemsActivos]);
 
   useEffect(() => {
     return () => {
