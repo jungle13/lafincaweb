@@ -645,6 +645,23 @@ impl LanStore {
         lite_mode: bool,
         since_version: Option<u64>,
     ) -> String {
+        self.read_state_for_caja_id_opts_since_fecha(
+            caja_nombre,
+            caja_id,
+            lite_mode,
+            since_version,
+            None,
+        )
+    }
+
+    fn read_state_for_caja_id_opts_since_fecha(
+        &self,
+        caja_nombre: Option<&str>,
+        caja_id: Option<&str>,
+        lite_mode: bool,
+        since_version: Option<u64>,
+        requested_fecha: Option<&str>,
+    ) -> String {
         let cur_ver = self.current_version();
         if let Some(sv) = since_version {
             if sv > 0 && sv == cur_ver {
@@ -772,10 +789,42 @@ impl LanStore {
                                 resolve_ses_metric("devolucionesPorSesion"),
                             )
                         };
-                        obj.insert(
-                            "sesionActiva".to_string(),
-                            ses_for_caja.unwrap_or(serde_json::Value::Null),
-                        );
+                        let today_colombia = colombia_date_str_from_ms(now_millis());
+                        let eff_req_fecha = requested_fecha
+                            .map(|s| s.trim())
+                            .filter(|s| !s.is_empty());
+                        let ref_fecha = eff_req_fecha.unwrap_or(&today_colombia);
+                        let ses_fecha = ses_for_caja
+                            .as_ref()
+                            .and_then(|s| s.get("fecha").and_then(|v| v.as_str()))
+                            .map(|s| s.trim())
+                            .unwrap_or("");
+                        let ses_is_open = ses_for_caja
+                            .as_ref()
+                            .and_then(|s| s.get("estado").and_then(|v| v.as_str()))
+                            == Some("ABIERTA");
+                        let orphan_ses_for_caja = if ses_is_open
+                            && !ses_fecha.is_empty()
+                            && ses_fecha < ref_fecha
+                            && eff_req_fecha != Some(ses_fecha)
+                        {
+                            ses_for_caja.clone()
+                        } else {
+                            None
+                        };
+                        if orphan_ses_for_caja.is_some() {
+                            obj.insert("sesionActiva".to_string(), serde_json::Value::Null);
+                            obj.insert(
+                                "orphanSesionActiva".to_string(),
+                                orphan_ses_for_caja.unwrap_or(serde_json::Value::Null),
+                            );
+                        } else {
+                            obj.insert(
+                                "sesionActiva".to_string(),
+                                ses_for_caja.unwrap_or(serde_json::Value::Null),
+                            );
+                            obj.insert("orphanSesionActiva".to_string(), serde_json::Value::Null);
+                        }
                         if let Some(v) = sal_ses {
                             obj.insert("salidasDiaCaja".to_string(), serde_json::json!(v));
                         } else if let Some(sal) = sal_for_caja {
@@ -797,8 +846,43 @@ impl LanStore {
                         if let Some(v) = dev_ses {
                             obj.insert("devolucionesEfectivoHoy".to_string(), serde_json::json!(v));
                         }
-                        if let Some(closed) = closed_for_caja {
-                            obj.insert("jornadaCerradaTotal".to_string(), serde_json::json!(closed));
+                        let closed_fecha_for_caja = obj
+                            .get("jornadaCerradaFechaPorCaja")
+                            .and_then(|m| m.as_object())
+                            .and_then(|map| {
+                                if let Some(cid) = clean_id_opt {
+                                    if let Some((_, v)) =
+                                        map.iter().find(|(k, _)| k.eq_ignore_ascii_case(cid))
+                                    {
+                                        return v.as_str().map(|s| s.trim().to_string());
+                                    }
+                                }
+                                if let Some(ref sk) = matched_session_key {
+                                    if let Some((_, v)) =
+                                        map.iter().find(|(k, _)| k.eq_ignore_ascii_case(sk))
+                                    {
+                                        return v.as_str().map(|s| s.trim().to_string());
+                                    }
+                                }
+                                if let Some(cname) = clean_caja_opt {
+                                    if let Some((_, v)) =
+                                        map.iter().find(|(k, _)| k.eq_ignore_ascii_case(cname))
+                                    {
+                                        return v.as_str().map(|s| s.trim().to_string());
+                                    }
+                                }
+                                None
+                            });
+                        let closed_matches_date = closed_for_caja.unwrap_or(false)
+                            && match closed_fecha_for_caja {
+                                Some(ref cf) if !cf.is_empty() => cf == ref_fecha,
+                                _ => true,
+                            };
+                        if closed_for_caja.is_some() {
+                            obj.insert(
+                                "jornadaCerradaTotal".to_string(),
+                                serde_json::json!(closed_matches_date),
+                            );
                         } else if obj
                             .get("jornadaCerradaPorCaja")
                             .and_then(|v| v.as_object())
@@ -2914,6 +2998,7 @@ impl LanStore {
                     &fecha_op,
                     &hora_ap,
                     &iso_now,
+                    true,
                 );
             }
         } else if action == "MOVIMIENTO_EFECTIVO_CAJA" {
@@ -3102,19 +3187,74 @@ impl LanStore {
         root: &serde_json::Value,
         caja_nombre: &str,
         caja_id: Option<&str>,
+        target_fecha: &str,
     ) -> bool {
+        let clean_target_fecha = target_fecha.trim();
+        let matches_caja = |s: &serde_json::Value| -> bool {
+            let s_cid = s
+                .get("caja_id")
+                .and_then(|v| v.as_str())
+                .map(|x| x.trim())
+                .filter(|x| !x.is_empty());
+            if let (Some(req_cid), Some(cur_cid)) = (
+                caja_id.map(|c| c.trim()).filter(|c| !c.is_empty()),
+                s_cid,
+            ) {
+                return req_cid.eq_ignore_ascii_case(cur_cid);
+            }
+            s.get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .map(|c| c.trim().eq_ignore_ascii_case(caja_nombre.trim()))
+                .unwrap_or(false)
+        };
+        if !clean_target_fecha.is_empty() {
+            for arr_key in ["sesiones", "sesionesHoy"] {
+                if let Some(arr) = root.get(arr_key).and_then(|v| v.as_array()) {
+                    if arr.iter().any(|s| {
+                        s.get("estado").and_then(|v| v.as_str()) == Some("CERRADA_TOTAL")
+                            && matches_caja(s)
+                            && s.get("fecha")
+                                .and_then(|v| v.as_str())
+                                .map(|f| f.trim() == clean_target_fecha)
+                                .unwrap_or(false)
+                    }) {
+                        return true;
+                    }
+                }
+            }
+        }
         let Some(map) = root.get("jornadaCerradaPorCaja").and_then(|v| v.as_object()) else {
             return false;
         };
-        if let Some(cid) = caja_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            if let Some((_, v)) = map.iter().find(|(k, _)| k.eq_ignore_ascii_case(cid)) {
-                return v.as_bool().unwrap_or(false);
+        let flag_closed = caja_id
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .and_then(|cid| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(cid)))
+            .or_else(|| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(caja_nombre)))
+            .and_then(|(_, v)| v.as_bool())
+            .unwrap_or(false);
+        if !flag_closed {
+            return false;
+        }
+        if !clean_target_fecha.is_empty() {
+            if let Some(fmap) = root
+                .get("jornadaCerradaFechaPorCaja")
+                .and_then(|v| v.as_object())
+            {
+                let closed_fecha = caja_id
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .and_then(|cid| fmap.iter().find(|(k, _)| k.eq_ignore_ascii_case(cid)))
+                    .or_else(|| fmap.iter().find(|(k, _)| k.eq_ignore_ascii_case(caja_nombre)))
+                    .and_then(|(_, v)| v.as_str())
+                    .map(|s| s.trim())
+                    .unwrap_or("");
+                if !closed_fecha.is_empty() && closed_fecha != clean_target_fecha {
+                    return false;
+                }
             }
         }
-        map.iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(caja_nombre))
-            .and_then(|(_, v)| v.as_bool())
-            .unwrap_or(false)
+        true
     }
 
     fn resolve_active_session_id_for_caja(
@@ -3507,16 +3647,21 @@ impl LanStore {
         fecha: &str,
         hora_apertura: &str,
         iso_now: &str,
-    ) -> Result<serde_json::Value, String> {
+        is_outbox_replay: bool,
+    ) -> Result<serde_json::Value, (String, String, Option<serde_json::Value>)> {
         let caja_id_opt = op_json
             .get("caja_id")
             .and_then(|v| v.as_str())
             .map(|s| s.trim())
             .filter(|s| !s.is_empty());
-        if Self::is_jornada_cerrada_for_caja(root, req_caja_nombre, caja_id_opt) {
-            return Err(format!(
-                "La jornada de '{}' ya fue cerrada definitivamente (CERRADA_TOTAL). No se puede abrir otro turno hoy.",
-                req_caja_nombre
+        if Self::is_jornada_cerrada_for_caja(root, req_caja_nombre, caja_id_opt, fecha) {
+            return Err((
+                "JORNADA_CERRADA_TOTAL".to_string(),
+                format!(
+                    "La jornada de '{}' ya fue cerrada definitivamente (CERRADA_TOTAL). No se puede abrir otro turno hoy.",
+                    req_caja_nombre
+                ),
+                None,
             ));
         }
 
@@ -3628,20 +3773,184 @@ impl LanStore {
             return Ok(reused);
         }
 
-        // Cerrar cualquier turno ABIERTA huérfano de fechas anteriores para esta misma caja en estado local
-        if let Some(obj) = root.as_object_mut() {
-            for arr_key in ["sesiones", "sesionesHoy"] {
-                if let Some(arr) = obj.get_mut(arr_key).and_then(|v| v.as_array_mut()) {
-                    for s in arr.iter_mut() {
-                        if s.get("estado").and_then(|v| v.as_str()) == Some("ABIERTA") && matches_same_caja(s) {
-                            let s_fecha = s.get("fecha").and_then(|v| v.as_str()).unwrap_or("").trim();
-                            if !s_fecha.is_empty() && s_fecha != fecha {
-                                if let Some(s_obj) = s.as_object_mut() {
-                                    s_obj.insert("estado".to_string(), serde_json::json!("CERRADA"));
-                                    s_obj.insert("hora_cierre".to_string(), serde_json::json!(iso_now));
+        // Detectar sesiones ABIERTA de fechas diferentes para esta misma caja en sesiones, sesionesHoy, sesionActiva y sesionesPorCaja
+        let forzar_cierre_previo = op_json
+            .get("forzar_cierre_previo")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let mut orphan_candidates: Vec<serde_json::Value> = Vec::new();
+        for arr_key in ["sesiones", "sesionesHoy"] {
+            if let Some(arr) = root.get(arr_key).and_then(|v| v.as_array()) {
+                for s in arr {
+                    if s.get("estado").and_then(|v| v.as_str()) == Some("ABIERTA")
+                        && matches_same_caja(s)
+                    {
+                        let s_fecha = s
+                            .get("fecha")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if !s_fecha.is_empty() && s_fecha != fecha {
+                            orphan_candidates.push(s.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(sa) = root.get("sesionActiva") {
+            if sa.get("estado").and_then(|v| v.as_str()) == Some("ABIERTA") && matches_same_caja(sa)
+            {
+                let s_fecha = sa
+                    .get("fecha")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !s_fecha.is_empty() && s_fecha != fecha {
+                    orphan_candidates.push(sa.clone());
+                }
+            }
+        }
+        if let Some(spc) = root.get("sesionesPorCaja").and_then(|v| v.as_object()) {
+            for (_, sv) in spc {
+                if sv.get("estado").and_then(|v| v.as_str()) == Some("ABIERTA")
+                    && matches_same_caja(sv)
+                {
+                    let s_fecha = sv
+                        .get("fecha")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if !s_fecha.is_empty() && s_fecha != fecha {
+                        orphan_candidates.push(sv.clone());
+                    }
+                }
+            }
+        }
+
+        if !orphan_candidates.is_empty() {
+            orphan_candidates.sort_by(|a, b| {
+                let fa = a.get("fecha").and_then(|v| v.as_str()).unwrap_or("");
+                let fb = b.get("fecha").and_then(|v| v.as_str()).unwrap_or("");
+                fb.cmp(fa)
+            });
+            let newest_orphan = orphan_candidates[0].clone();
+            if !forzar_cierre_previo && !is_outbox_replay {
+                let o_fecha = newest_orphan
+                    .get("fecha")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let o_turno = newest_orphan
+                    .get("numero_turno")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(1);
+                let o_cajero = newest_orphan
+                    .get("cajero_nombre")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Cajero");
+                let msg = format!(
+                    "La caja \"{}\" tiene un turno abierto sin cerrar de la fecha {} (Turno #{}, abierto por {}). Retómalo para hacer Corte Z o solicita cierre administrativo autorizado.",
+                    req_caja_nombre, o_fecha, o_turno, o_cajero
+                );
+                return Err((
+                    "ORPHAN_OPEN_SHIFT_PREVIOUS_DATE".to_string(),
+                    msg,
+                    Some(newest_orphan),
+                ));
+            }
+
+            let authorizer = op_json
+                .get("autorizado_por")
+                .or_else(|| op_json.get("cajero_nombre"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("ADMIN");
+
+            let mut closed_ids: HashSet<String> = HashSet::new();
+            let mut audit_events_to_push: Vec<serde_json::Value> = Vec::new();
+            if let Some(obj) = root.as_object_mut() {
+                for arr_key in ["sesiones", "sesionesHoy"] {
+                    if let Some(arr) = obj.get_mut(arr_key).and_then(|v| v.as_array_mut()) {
+                        for s in arr.iter_mut() {
+                            if s.get("estado").and_then(|v| v.as_str()) == Some("ABIERTA")
+                                && matches_same_caja(s)
+                            {
+                                let s_fecha = s
+                                    .get("fecha")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_string();
+                                if !s_fecha.is_empty() && s_fecha != fecha {
+                                    let tag = format!(
+                                        "[CIERRE FORZADO ADMIN: TURNO PREVIO {} AUTORIZADO POR {}]",
+                                        s_fecha, authorizer
+                                    );
+                                    let sid = s
+                                        .get("id")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let prev_obs = s
+                                        .get("observaciones")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string();
+                                    let next_obs = if prev_obs.contains(&tag) {
+                                        prev_obs
+                                    } else if prev_obs.is_empty() {
+                                        tag.clone()
+                                    } else {
+                                        format!("{} {}", prev_obs, tag)
+                                    };
+                                    if let Some(s_obj) = s.as_object_mut() {
+                                        s_obj.insert(
+                                            "estado".to_string(),
+                                            serde_json::json!("CERRADA"),
+                                        );
+                                        s_obj.insert(
+                                            "hora_cierre".to_string(),
+                                            serde_json::json!(iso_now),
+                                        );
+                                        s_obj.insert(
+                                            "observaciones".to_string(),
+                                            serde_json::json!(next_obs),
+                                        );
+                                    }
+                                    if !sid.is_empty() && closed_ids.insert(sid.clone()) {
+                                        audit_events_to_push.push(serde_json::json!({
+                                            "id": format!("ev-force-close-{}", sid),
+                                            "fecha": fecha,
+                                            "caja_id": caja_id_opt,
+                                            "caja_nombre": req_caja_nombre,
+                                            "sesion_caja_id": sid,
+                                            "usuario_cajero": authorizer,
+                                            "tipo_alerta": "CIERRE_FORZADO_TURNO_PREVIO",
+                                            "nivel_riesgo": "ALTO",
+                                            "estado_revision": "PENDIENTE_REVISION_ADMIN",
+                                            "detalle": tag,
+                                            "created_at": iso_now,
+                                        }));
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+                obj.insert("fecha".to_string(), serde_json::json!(fecha));
+                let closed_map = obj
+                    .entry("jornadaCerradaPorCaja".to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(cm) = closed_map.as_object_mut() {
+                    cm.insert(req_caja_nombre.to_string(), serde_json::json!(false));
+                }
+                let ev_arr = obj
+                    .entry("eventosTurno".to_string())
+                    .or_insert_with(|| serde_json::json!([]));
+                if let Some(arr) = ev_arr.as_array_mut() {
+                    for ev in audit_events_to_push {
+                        arr.insert(0, ev);
                     }
                 }
             }
@@ -4622,6 +4931,7 @@ impl LanStore {
         let diferencia = ef_contado - ef_esperado;
 
         if let Some(obj) = root.as_object_mut() {
+            let mut closed_sesion_fecha: Option<String> = None;
             for arr_key in ["sesiones", "sesionesHoy"] {
                 if let Some(sesiones) = obj.get_mut(arr_key).and_then(|s| s.as_array_mut()) {
                     if let Some(target) = sesiones.iter_mut().find(|s| {
@@ -4634,6 +4944,13 @@ impl LanStore {
                                 .unwrap_or(true);
                         id_match || open_match
                     }) {
+                        if closed_sesion_fecha.is_none() {
+                            closed_sesion_fecha = target
+                                .get("fecha")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty());
+                        }
                         if let Some(s_obj) = target.as_object_mut() {
                             s_obj.insert("estado".to_string(), serde_json::json!(next_ses_estado));
                             s_obj.insert("tipo_cierre".to_string(), serde_json::json!(tipo_cierre));
@@ -4690,6 +5007,19 @@ impl LanStore {
                 .or_insert_with(|| serde_json::json!({}));
             if let Some(cm) = closed_map.as_object_mut() {
                 cm.insert(req_caja_nombre.to_string(), serde_json::json!(is_total));
+            }
+            if is_total {
+                let effective_closed_fecha = closed_sesion_fecha
+                    .unwrap_or_else(|| colombia_date_str_from_ms(now_millis()));
+                let closed_fecha_map = obj
+                    .entry("jornadaCerradaFechaPorCaja".to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(fm) = closed_fecha_map.as_object_mut() {
+                    fm.insert(
+                        req_caja_nombre.to_string(),
+                        serde_json::json!(effective_closed_fecha),
+                    );
+                }
             }
         }
 
@@ -6895,14 +7225,19 @@ impl LanStore {
                 &fecha_op,
                 &hora_ap,
                 &iso_now,
+                false,
             ) {
                 Ok(s) => s,
-                Err(msg) => {
-                    return serde_json::json!({
+                Err((code, msg, orphan_opt)) => {
+                    let mut err_resp = serde_json::json!({
                         "success": false,
-                        "code": "JORNADA_CERRADA_TOTAL",
+                        "code": code,
                         "error": msg
                     });
+                    if let (Some(orphan), Some(eo)) = (orphan_opt, err_resp.as_object_mut()) {
+                        eo.insert("orphan_sesion".to_string(), orphan);
+                    }
+                    return err_resp;
                 }
             };
             let effective_sid = ses_obj
@@ -6915,11 +7250,18 @@ impl LanStore {
                 .and_then(|v| v.as_str())
                 .unwrap_or(&hora_ap)
                 .to_string();
+            let was_forced = op_json
+                .get("forzar_cierre_previo")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             if let Some(op_obj) = op_json.as_object_mut() {
                 op_obj.insert("sesion_id".to_string(), serde_json::json!(effective_sid));
                 op_obj.insert("temp_sesion_id".to_string(), serde_json::json!(effective_sid));
                 op_obj.insert("fecha".to_string(), serde_json::json!(fecha_op));
                 op_obj.insert("hora_apertura".to_string(), serde_json::json!(effective_hora_ap));
+                if was_forced {
+                    op_obj.insert("forzar_cierre_previo".to_string(), serde_json::json!(true));
+                }
             }
             extra_resp.insert("sesion".to_string(), ses_obj);
         } else if action == "ABRIR_O_AGREGAR_ORDEN" {
@@ -9261,13 +9603,19 @@ fn handle_lan_connection(
             .filter_map(|kv| kv.split_once('='))
             .find(|(k, _)| *k == "since_version")
             .and_then(|(_, v)| v.parse::<u64>().ok());
+        let fecha_param = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "fecha")
+            .map(|(_, v)| decode_query_param(v));
         (
             "200 OK",
-            store.read_state_for_caja_id_opts_since(
+            store.read_state_for_caja_id_opts_since_fecha(
                 caja_param.as_deref(),
                 caja_id_param.as_deref(),
                 lite_mode,
                 since_ver,
+                fecha_param.as_deref(),
             ),
         )
     } else if method == "GET" && path == "/lan/wait-change" {
@@ -14694,5 +15042,189 @@ mod tests {
         assert!(snap_after_ack.get("hostIpLan").is_some());
 
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn lan_abrir_turno_rejects_previous_date_orphan_without_force_flag() {
+        let mut root = serde_json::json!({
+            "fecha": "2026-12-20",
+            "sesiones": [
+                {
+                    "id": "ses-prev-1",
+                    "fecha": "2026-12-20",
+                    "caja_id": "caja-1",
+                    "caja_nombre": "CAJA PRINCIPAL",
+                    "cajero_nombre": "Eliana",
+                    "numero_turno": 1,
+                    "estado": "ABIERTA",
+                    "efectivo_inicial": 200000.0
+                }
+            ],
+            "sesionesHoy": [],
+            "sesionActiva": {
+                "id": "ses-prev-1",
+                "fecha": "2026-12-20",
+                "caja_id": "caja-1",
+                "caja_nombre": "CAJA PRINCIPAL",
+                "cajero_nombre": "Eliana",
+                "numero_turno": 1,
+                "estado": "ABIERTA"
+            },
+            "sesionesPorCaja": {}
+        });
+        let op = serde_json::json!({
+            "caja_id": "caja-1",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "Admin",
+            "efectivo_inicial": 150000.0
+        });
+        let res = LanStore::apply_abrir_turno_on_root(
+            &mut root,
+            &op,
+            "CAJA PRINCIPAL",
+            "ses-new-1",
+            "2026-12-21",
+            "2026-12-21T13:00:00Z",
+            "2026-12-21T13:00:00Z",
+            false,
+        );
+        assert!(res.is_err());
+        let (code, msg, orphan_opt) = res.unwrap_err();
+        assert_eq!(code, "ORPHAN_OPEN_SHIFT_PREVIOUS_DATE");
+        assert!(!msg.contains("forzar_cierre_previo"));
+        assert!(orphan_opt.is_some());
+        assert_eq!(orphan_opt.unwrap()["id"], "ses-prev-1");
+        assert_eq!(root["sesiones"][0]["estado"], "ABIERTA");
+    }
+
+    #[test]
+    fn lan_abrir_turno_force_closes_previous_date_orphan_and_records_audit() {
+        let mut root = serde_json::json!({
+            "fecha": "2026-12-20",
+            "sesiones": [
+                {
+                    "id": "ses-prev-2",
+                    "fecha": "2026-12-20",
+                    "caja_id": "caja-1",
+                    "caja_nombre": "CAJA PRINCIPAL",
+                    "cajero_nombre": "Cajero1",
+                    "numero_turno": 1,
+                    "estado": "ABIERTA",
+                    "efectivo_inicial": 200000.0
+                }
+            ],
+            "sesionesHoy": [],
+            "eventosTurno": []
+        });
+        let op = serde_json::json!({
+            "caja_id": "caja-1",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "Admin",
+            "autorizado_por": "Eliana Admin",
+            "efectivo_inicial": 300000.0,
+            "forzar_cierre_previo": true
+        });
+        let res = LanStore::apply_abrir_turno_on_root(
+            &mut root,
+            &op,
+            "CAJA PRINCIPAL",
+            "ses-new-2",
+            "2026-12-21",
+            "2026-12-21T13:00:00Z",
+            "2026-12-21T13:00:00Z",
+            false,
+        );
+        assert!(res.is_ok());
+        let new_ses = res.unwrap();
+        assert_eq!(new_ses["id"], "ses-new-2");
+        assert_eq!(new_ses["fecha"], "2026-12-21");
+        assert_eq!(root["fecha"], "2026-12-21");
+
+        let prev_ses = root["sesiones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "ses-prev-2")
+            .unwrap();
+        assert_eq!(prev_ses["estado"], "CERRADA");
+        assert!(prev_ses["observaciones"]
+            .as_str()
+            .unwrap_or("")
+            .contains("CIERRE FORZADO ADMIN: TURNO PREVIO 2026-12-20"));
+
+        let evs = root["eventosTurno"].as_array().unwrap();
+        assert!(evs
+            .iter()
+            .any(|e| e["tipo_alerta"] == "CIERRE_FORZADO_TURNO_PREVIO"
+                && e["sesion_caja_id"] == "ses-prev-2"));
+    }
+
+    #[test]
+    fn lan_cierre_total_previous_date_does_not_block_opening_today() {
+        let mut root = serde_json::json!({
+            "fecha": "2026-12-20",
+            "sesiones": [
+                {
+                    "id": "ses-ayer",
+                    "fecha": "2026-12-20",
+                    "caja_id": "caja-1",
+                    "caja_nombre": "CAJA PRINCIPAL",
+                    "cajero_nombre": "Eliana",
+                    "numero_turno": 1,
+                    "estado": "ABIERTA",
+                    "efectivo_inicial": 100000.0
+                }
+            ],
+            "sesionesHoy": [],
+            "ordenes": [],
+            "flujoEfectivoDetallado": []
+        });
+        let cierre_op = serde_json::json!({
+            "sesion_id": "ses-ayer",
+            "efectivo_contado": 100000.0,
+            "datafonos_contados": 0.0,
+            "transferencias_contadas": 0.0,
+            "observaciones": "Cierre Z turno atrasado"
+        });
+        let cierre_res = LanStore::apply_cierre_turno_on_root(
+            &mut root,
+            &cierre_op,
+            "CAJA PRINCIPAL",
+            true,
+            "2026-12-21T13:05:00Z",
+        );
+        assert!(cierre_res.is_ok());
+        assert_eq!(root["jornadaCerradaFechaPorCaja"]["CAJA PRINCIPAL"], "2026-12-20");
+        assert!(LanStore::is_jornada_cerrada_for_caja(
+            &root,
+            "CAJA PRINCIPAL",
+            Some("caja-1"),
+            "2026-12-20"
+        ));
+        assert!(!LanStore::is_jornada_cerrada_for_caja(
+            &root,
+            "CAJA PRINCIPAL",
+            Some("caja-1"),
+            "2026-12-21"
+        ));
+
+        let open_today_op = serde_json::json!({
+            "caja_id": "caja-1",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "Eliana",
+            "efectivo_inicial": 200000.0
+        });
+        let open_res = LanStore::apply_abrir_turno_on_root(
+            &mut root,
+            &open_today_op,
+            "CAJA PRINCIPAL",
+            "ses-hoy",
+            "2026-12-21",
+            "2026-12-21T13:10:00Z",
+            "2026-12-21T13:10:00Z",
+            false,
+        );
+        assert!(open_res.is_ok());
+        assert_eq!(open_res.unwrap()["id"], "ses-hoy");
     }
 }

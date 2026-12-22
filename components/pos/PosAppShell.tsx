@@ -114,6 +114,7 @@ import {
   resolveCashierSyncIndicatorState,
   type PosSyncTelemetryState,
 } from '@/lib/posSyncDiagnostics';
+import { canDirectForceCloseOrphanShift } from '@/lib/posShiftResolutionModel';
 import PosSyncInspectorDrawer from '@/components/pos/PosSyncInspectorDrawer';
 import ElianaModalScope from '@/components/ui/ElianaModalScope';
 import { usePosKeyboardNavigation } from '@/hooks/pos/usePosKeyboardNavigation';
@@ -595,6 +596,12 @@ export default function PosAppShell({
   }, []);
   const [showExitModal, setShowExitModal] = useState(false);
   const [forceBlankCashierAfterCut, setForceBlankCashierAfterCut] = useState(false);
+  const [orphanSesionActiva, setOrphanSesionActiva] = useState<SesionCaja | null>(null);
+  const [resumedOrphanDate, setResumedOrphanDate] = useState<string | null>(null);
+  const resumedOrphanDateRef = useRef<string | null>(null);
+  useEffect(() => {
+    resumedOrphanDateRef.current = resumedOrphanDate;
+  }, [resumedOrphanDate]);
   const [standbyMode, setStandbyMode] = useState(false);
   const [bootSplashDone, setBootSplashDone] = useState(false);
   const [showCancelarTicketModal, setShowCancelarTicketModal] = useState(false);
@@ -873,7 +880,13 @@ export default function PosAppShell({
       }, 0);
     }
     if (!staleness.skipCashFields) {
-      setSesionActiva((data.sesionActiva as SesionCaja) || null);
+      const nextSes = (data.sesionActiva as SesionCaja) || null;
+      setSesionActiva(nextSes);
+      if (data.orphanSesionActiva && typeof data.orphanSesionActiva === 'object') {
+        setOrphanSesionActiva(data.orphanSesionActiva as SesionCaja);
+      } else if (nextSes || !resumedOrphanDateRef.current) {
+        setOrphanSesionActiva(null);
+      }
       if (Array.isArray(data.sesionesHoy)) setSesionesHoy(data.sesionesHoy as SesionCajaResumenHoy[]);
       else if (Array.isArray(data.sesiones)) setSesionesHoy(data.sesiones as SesionCajaResumenHoy[]);
       if (data.resumenTurnoCaja && typeof data.resumenTurnoCaja === 'object') {
@@ -940,13 +953,20 @@ export default function PosAppShell({
   }, [syncCatalogoAndBoundCaja, persistSnapshotPreservingCatalogs]);
 
   const fetchPosState = useCallback(
-    async (scope: 'live' | 'full' = 'live', opts?: { force?: boolean }) => {
+    async (scope: 'live' | 'full' = 'live', opts?: { force?: boolean; fechaOverride?: string }) => {
       const rt = posRuntimeRef.current;
+      const effectiveFecha =
+        opts?.fechaOverride || resumedOrphanDateRef.current || getColombiaDateStr();
       if (rt.isLanHostedWeb) {
         const fetchStartedAtMs = Date.now();
         const myFetchSeq = ++fetchSeqRef.current;
         try {
-          const lanData = await lanGetState(rt.posConfig.ipCajaPrincipal, rt.cajaNombre);
+          const lanData = await lanGetState(
+            rt.posConfig.ipCajaPrincipal,
+            rt.cajaNombre,
+            undefined,
+            effectiveFecha
+          );
           if (lanData) {
             applyPosPayload(lanData, fetchStartedAtMs, { scope: 'lan', fetchSeq: myFetchSeq });
             setIsOnline(false);
@@ -980,7 +1000,8 @@ export default function PosAppShell({
         const cur = posRuntimeRef.current;
         const myFetchSeq = ++fetchSeqRef.current;
         const fetchStartedAtMs = Date.now();
-        const fechaHoy = getColombiaDateStr();
+        const fechaHoy =
+          opts?.fechaOverride || resumedOrphanDateRef.current || getColombiaDateStr();
         const shouldReadLocalLan =
           cur.posConfig.rolTerminal === 'PRINCIPAL' ||
           (isTauriDesktop() && cur.effectiveLanHost === '127.0.0.1:4545');
@@ -1036,7 +1057,12 @@ export default function PosAppShell({
                 void syncBidirectionalFnRef.current?.();
               }
               if (shouldReadLocalLan) {
-                const lanPendingView = await lanGetState(cur.effectiveLanHost, cur.cajaNombre);
+                const lanPendingView = await lanGetState(
+                  cur.effectiveLanHost,
+                  cur.cajaNombre,
+                  undefined,
+                  fechaHoy
+                );
                 if (lanPendingView) {
                   applyPosPayload(lanPendingView, fetchStartedAtMs, {
                     persistSnapshot: true,
@@ -4138,7 +4164,9 @@ export default function PosAppShell({
         user.name &&
         sesionActiva.cajero_nombre.toLowerCase() === user.name.toLowerCase());
 
-    if (!isShiftOwner) {
+    const canManageResumedOrphan =
+      Boolean(resumedOrphanDate) && canDirectForceCloseOrphanShift(user);
+    if (!isShiftOwner && !canManageResumedOrphan) {
       return (
         <div
           data-pos-theme={themeMode}
@@ -4185,154 +4213,232 @@ export default function PosAppShell({
   }
 
   if (!isComanderoMode && !sesionActiva) {
+    const canDirectForceClose = canDirectForceCloseOrphanShift(user);
     return (
-      <PosOpenShiftGate
-        cajaNombre={cajaNombre}
-        boundCaja={boundCaja}
-        cajasLibres={cajasLibres}
-        deviceId={deviceId}
-        ipLocal={ipLocal}
-        jornadaCerradaTotal={jornadaCerradaTotal}
-        authenticatedUser={user}
-        canReturnToHub={userCanAccessHub}
-        onLogoutUser={handleCloseUserSessionOnly}
-        defaultCashierUsername={user?.username || ''}
-        forceBlankCredentials={forceBlankCashierAfterCut}
-        errorMsg={shiftError}
-        busyAction={busyAction}
-        isStandaloneDesktop={isStandaloneDesktop}
-        themeMode={themeMode}
-        onToggleTheme={toggleThemeMode}
-        onMinimizeDesktop={() => void minimizeDesktopApp()}
-        onCloseDesktop={() => void closeDesktopApp()}
-        onExitWithoutOpen={goDashboard}
-        onOpenShift={async (payload) => {
-          setBusyAction(true);
-          setShiftError(null);
-          lastMutationAtRef.current = Date.now();
-          try {
-            let data: any = null;
-            const shiftSesionId = generatePosUuid();
-            const shiftPayload = {
-              ...payload,
-              sesion_id: shiftSesionId,
-            };
-            const openShiftOffline = async () => {
-              const offlineCashier = user?.username
-                ? { username: user.username, name: user.name || user.username }
-                : await authenticateOffline(
+      <>
+        <PosOpenShiftGate
+          cajaNombre={cajaNombre}
+          boundCaja={boundCaja}
+          cajasLibres={cajasLibres}
+          deviceId={deviceId}
+          ipLocal={ipLocal}
+          jornadaCerradaTotal={jornadaCerradaTotal}
+          orphanSesion={orphanSesionActiva}
+          canDirectForceClose={canDirectForceClose}
+          onResumeOrphanShiftForCut={async (orphan) => {
+            const targetFecha = String(orphan.fecha || '').trim();
+            if (!targetFecha) return;
+            setShiftError(null);
+            resumedOrphanDateRef.current = targetFecha;
+            setResumedOrphanDate(targetFecha);
+            setOrphanSesionActiva(null);
+            setSesionActiva(orphan);
+            setActiveTab('CORTE');
+            await fetchPosState('full', { force: true, fechaOverride: targetFecha });
+          }}
+          authenticatedUser={user}
+          canReturnToHub={userCanAccessHub}
+          onLogoutUser={handleCloseUserSessionOnly}
+          defaultCashierUsername={user?.username || ''}
+          forceBlankCredentials={forceBlankCashierAfterCut}
+          errorMsg={shiftError}
+          busyAction={busyAction}
+          isStandaloneDesktop={isStandaloneDesktop}
+          themeMode={themeMode}
+          onToggleTheme={toggleThemeMode}
+          onMinimizeDesktop={() => void minimizeDesktopApp()}
+          onCloseDesktop={() => void closeDesktopApp()}
+          onExitWithoutOpen={goDashboard}
+          onOpenShift={async (payload) => {
+            setBusyAction(true);
+            setShiftError(null);
+            lastMutationAtRef.current = Date.now();
+            try {
+              let effectivePayload = { ...payload };
+              if (
+                effectivePayload.forzar_cierre_previo &&
+                !effectivePayload.supervisor_pin &&
+                !canDirectForceClose
+              ) {
+                setBusyAction(false);
+                const pin = await requestSupervisorPin(
+                  'Forzar cierre del turno anterior y abrir hoy'
+                );
+                if (!pin) return;
+                setBusyAction(true);
+                const verifyRes = await verifyAdminSettingsAccess(pin, {
+                  operarios,
+                  lanHost: effectiveLanHost,
+                });
+                if (!verifyRes.ok) {
+                  throw new Error(
+                    verifyRes.code === 'INSUFFICIENT_PERMISSIONS'
+                      ? 'El PIN ingresado no pertenece a un Administrador o Gestor autorizado.'
+                      : 'PIN o contraseña de supervisor incorrectos.'
+                  );
+                }
+                effectivePayload = {
+                  ...effectivePayload,
+                  supervisor_pin: pin,
+                  autorizado_por: verifyRes.authorizerName || undefined,
+                };
+              }
+
+              let data: any = null;
+              const shiftSesionId = generatePosUuid();
+              const shiftPayload = {
+                ...effectivePayload,
+                sesion_id: shiftSesionId,
+              };
+              const openShiftOffline = async () => {
+                const offlineCashier = user?.username
+                  ? { username: user.username, name: user.name || user.username }
+                  : await authenticateOffline(
                     payload.cashier_username,
                     payload.cashier_password,
                     operarios
                   );
-              if (!offlineCashier) {
-                throw new Error('Usuario o contraseña del cajero incorrectos (validación offline).');
-              }
-              return lanPostAction(effectiveLanHost, {
-                action: 'ABRIR_TURNO_CAJA',
-                ...shiftPayload,
-                cajero_nombre: offlineCashier.name.toUpperCase(),
-                usuario_username: offlineCashier.username.toLowerCase(),
-              });
-            };
-
-            if (
-              !navigator.onLine ||
-              !isOnline ||
-              lanConnected ||
-              isLanHostedWeb ||
-              getPosCloudCircuitState().isOpen
-            ) {
-              data = await openShiftOffline();
-            } else {
-              try {
-                const res = await posFetch('/api/pos', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ action: 'ABRIR_TURNO_CAJA', ...shiftPayload }),
-                  timeoutMs: 3500,
+                if (!offlineCashier) {
+                  throw new Error('Usuario o contraseña del cajero incorrectos (validación offline).');
+                }
+                return lanPostAction(effectiveLanHost, {
+                  action: 'ABRIR_TURNO_CAJA',
+                  ...shiftPayload,
+                  cajero_nombre: offlineCashier.name.toUpperCase(),
+                  usuario_username: offlineCashier.username.toLowerCase(),
                 });
-                const parsed = await parseJsonSafe<Record<string, unknown>>(res);
-                if (!parsed.ok) {
-                  const pErr = parsed.error as Error & { status?: number; body?: unknown };
-                  pErr.status = res.status;
-                  pErr.body = parsed.rawText;
-                  throw pErr;
-                }
-                if (!res.ok && isRetriableCloudOutageError(null, res.status, parsed.data)) {
-                  const oErr = new Error(String(parsed.data?.error || `HTTP ${res.status}`)) as Error & {
-                    status?: number;
-                    body?: unknown;
-                  };
-                  oErr.status = res.status;
-                  oErr.body = parsed.data;
-                  throw oErr;
-                }
-                recordPosCloudSuccess();
-                data = parsed.data;
-              } catch (err: unknown) {
-                const errWithMeta = err as { status?: number; body?: unknown; message?: string } | null;
-                if (
-                  err instanceof PosCloudUnavailableError ||
-                  isRetriableCloudOutageError(err, errWithMeta?.status, errWithMeta?.body)
-                ) {
-                  recordPosCloudFailure(errWithMeta?.message || 'open_shift_outage', {
-                    kind: 'mutation',
+              };
+
+              if (
+                !navigator.onLine ||
+                !isOnline ||
+                lanConnected ||
+                isLanHostedWeb ||
+                getPosCloudCircuitState().isOpen
+              ) {
+                data = await openShiftOffline();
+              } else {
+                try {
+                  const res = await posFetch('/api/pos', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'ABRIR_TURNO_CAJA', ...shiftPayload }),
+                    timeoutMs: 3500,
                   });
-                  setIsOnline(false);
-                  setLanConnected(true);
-                  data = await openShiftOffline();
-                } else {
-                  throw err;
+                  const parsed = await parseJsonSafe<Record<string, unknown>>(res);
+                  if (!parsed.ok) {
+                    const pErr = parsed.error as Error & { status?: number; body?: unknown };
+                    pErr.status = res.status;
+                    pErr.body = parsed.rawText;
+                    throw pErr;
+                  }
+                  if (!res.ok && isRetriableCloudOutageError(null, res.status, parsed.data)) {
+                    const oErr = new Error(String(parsed.data?.error || `HTTP ${res.status}`)) as Error & {
+                      status?: number;
+                      body?: unknown;
+                    };
+                    oErr.status = res.status;
+                    oErr.body = parsed.data;
+                    throw oErr;
+                  }
+                  recordPosCloudSuccess();
+                  data = parsed.data;
+                } catch (err: unknown) {
+                  const errWithMeta = err as { status?: number; body?: unknown; message?: string } | null;
+                  if (
+                    err instanceof PosCloudUnavailableError ||
+                    isRetriableCloudOutageError(err, errWithMeta?.status, errWithMeta?.body)
+                  ) {
+                    recordPosCloudFailure(errWithMeta?.message || 'open_shift_outage', {
+                      kind: 'mutation',
+                    });
+                    setIsOnline(false);
+                    setLanConnected(true);
+                    data = await openShiftOffline();
+                  } else {
+                    throw err;
+                  }
                 }
               }
-            }
-            if (!data?.success) throw new Error(data?.error || 'Error abriendo turno');
-            lastMutationAtRef.current = Date.now();
-            setForceBlankCashierAfterCut(false);
-            if (data.authUser && onSwitchDesktopSession) {
-              onSwitchDesktopSession(data.authUser, data.authToken);
-            }
-            setBoundTerminalCajaNombre(payload.caja_nombre);
-            const matchedCaja =
-              (boundCaja?.id === payload.caja_id ? boundCaja : null) ||
-              cajasCatalogo.find((c) => c.id === payload.caja_id) ||
-              cajasLibres.find((c) => c.id === payload.caja_id);
-            const nextRol: ElianaPosConfig['rolTerminal'] = matchedCaja
-              ? matchedCaja.tipo_terminal === 'COMANDERO_SALON'
-                ? 'COMANDERO'
-                : matchedCaja.es_principal
-                  ? 'PRINCIPAL'
-                  : 'SECUNDARIA'
-              : posConfig.rolTerminal;
-            const nextCfg = { ...posConfig, nombreCaja: payload.caja_nombre, rolTerminal: nextRol };
-            setPosConfig(nextCfg);
-            saveElianaPosConfig(nextCfg);
-            void syncLanNodeConfigToRust(nextCfg);
-            void refreshTerminalCajas(payload.device_id, payload.ip_local, { timeoutMs: 3000 });
-            const isLocalShift =
-              Boolean(data?.lan) ||
-              Boolean(data?.offline) ||
-              !isOnline ||
-              lanConnected ||
-              getPosCloudCircuitState().isOpen;
-            if (isLocalShift) {
-              const freshLan = await lanGetState(effectiveLanHost, payload.caja_nombre);
-              if (freshLan) {
-                applyPosPayload(freshLan, Date.now(), { persistSnapshot: true, scope: 'lan' });
+              if (!data?.success) {
+                if (data?.code === 'ORPHAN_OPEN_SHIFT_PREVIOUS_DATE' && data?.orphan_sesion) {
+                  setOrphanSesionActiva(data.orphan_sesion as SesionCaja);
+                }
+                throw new Error(data?.error || 'Error abriendo turno');
               }
-            } else {
-              await fetchPosState();
+              lastMutationAtRef.current = Date.now();
+              setForceBlankCashierAfterCut(false);
+              setOrphanSesionActiva(null);
+              resumedOrphanDateRef.current = null;
+              setResumedOrphanDate(null);
+              if (data.authUser && onSwitchDesktopSession) {
+                onSwitchDesktopSession(data.authUser, data.authToken);
+              }
+              setBoundTerminalCajaNombre(effectivePayload.caja_nombre);
+              const matchedCaja =
+                (boundCaja?.id === effectivePayload.caja_id ? boundCaja : null) ||
+                cajasCatalogo.find((c) => c.id === effectivePayload.caja_id) ||
+                cajasLibres.find((c) => c.id === effectivePayload.caja_id);
+              const nextRol: ElianaPosConfig['rolTerminal'] = matchedCaja
+                ? matchedCaja.tipo_terminal === 'COMANDERO_SALON'
+                  ? 'COMANDERO'
+                  : matchedCaja.es_principal
+                    ? 'PRINCIPAL'
+                    : 'SECUNDARIA'
+                : posConfig.rolTerminal;
+              const nextCfg = {
+                ...posConfig,
+                nombreCaja: effectivePayload.caja_nombre,
+                rolTerminal: nextRol,
+              };
+              setPosConfig(nextCfg);
+              saveElianaPosConfig(nextCfg);
+              void syncLanNodeConfigToRust(nextCfg);
+              void refreshTerminalCajas(payload.device_id, payload.ip_local, { timeoutMs: 3000 });
+              const isLocalShift =
+                Boolean(data?.lan) ||
+                Boolean(data?.offline) ||
+                !isOnline ||
+                lanConnected ||
+                getPosCloudCircuitState().isOpen;
+              if (isLocalShift) {
+                const freshLan = await lanGetState(
+                  effectiveLanHost,
+                  effectivePayload.caja_nombre,
+                  undefined,
+                  getColombiaDateStr()
+                );
+                if (freshLan) {
+                  applyPosPayload(freshLan, Date.now(), { persistSnapshot: true, scope: 'lan' });
+                }
+              } else {
+                await fetchPosState();
+              }
+              notify('ok', `Turno abierto en ${effectivePayload.caja_nombre}.`);
+            } catch (e: unknown) {
+              const msg = e instanceof Error ? e.message : 'Credenciales inválidas';
+              setShiftError(msg);
+            } finally {
+              setBusyAction(false);
             }
-            notify('ok', `Turno abierto en ${payload.caja_nombre}.`);
-          } catch (e: unknown) {
-            const msg = e instanceof Error ? e.message : 'Credenciales inválidas';
-            setShiftError(msg);
-          } finally {
-            setBusyAction(false);
-          }
-        }}
-      />
+          }}
+        />
+        {supervisorPrompt && (
+          <PosSupervisorPinModal
+            actionLabel={supervisorPrompt.actionLabel}
+            onConfirm={(pin) => {
+              const res = supervisorPrompt.resolve;
+              setSupervisorPrompt(null);
+              res(pin);
+            }}
+            onCancel={() => {
+              const res = supervisorPrompt.resolve;
+              setSupervisorPrompt(null);
+              res(null);
+            }}
+          />
+        )}
+      </>
     );
   }
 
@@ -6618,6 +6724,17 @@ export default function PosAppShell({
 
       {/* ==================== CORTE DE CAJA (3 COLUMNAS CONSERVADAS) ==================== */}
       {activeTab === 'CORTE' && (
+        <div className="flex-1 min-h-0 flex flex-col">
+          {resumedOrphanDate && (
+            <div className="shrink-0 px-4 py-2 bg-amber-50 border-b border-amber-300 text-amber-950 text-xs font-bold flex items-center justify-between gap-2">
+              <span>
+                Cerrando turno pendiente del {resumedOrphanDate} — Al completar el Corte Z volverás a la apertura de hoy.
+              </span>
+              <span className="font-mono text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-amber-200/80 text-amber-950">
+                Modo regularización
+              </span>
+            </div>
+          )}
         <PosCashCutView
           config={posConfig}
           cajaNombre={cajaNombre}
@@ -6670,13 +6787,34 @@ export default function PosAppShell({
                 !isOnline ||
                 lanConnected ||
                 getPosCloudCircuitState().isOpen;
+              const wasResumingOrphan = Boolean(resumedOrphanDateRef.current);
+              if (tipo === 'CIERRE_TOTAL_CAJA' && wasResumingOrphan) {
+                resumedOrphanDateRef.current = null;
+                setResumedOrphanDate(null);
+                setOrphanSesionActiva(null);
+                setSesionActiva(null);
+              }
+              const refreshFecha = getColombiaDateStr();
               if (isLocalCierre) {
-                const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
+                const freshLan = await lanGetState(
+                  effectiveLanHost,
+                  cajaNombre,
+                  undefined,
+                  wasResumingOrphan && tipo === 'CIERRE_TOTAL_CAJA'
+                    ? refreshFecha
+                    : resumedOrphanDateRef.current || refreshFecha
+                );
                 if (freshLan) {
                   applyPosPayload(freshLan, Date.now(), { persistSnapshot: true, scope: 'lan' });
                 }
               } else {
-                await fetchPosState();
+                await fetchPosState('full', {
+                  force: true,
+                  fechaOverride:
+                    wasResumingOrphan && tipo === 'CIERRE_TOTAL_CAJA'
+                      ? refreshFecha
+                      : resumedOrphanDateRef.current || refreshFecha,
+                });
               }
               notify('ok', `${tipo === 'CIERRE_TOTAL_CAJA' ? 'Cierre Total (Z)' : 'Cierre Parcial (X)'} ejecutado.`);
               return (res.resumen as CierreResumen) || null;
@@ -6688,6 +6826,7 @@ export default function PosAppShell({
             }
           }}
         />
+        </div>
       )}
 
       {/* ==================== MODAL F12: COBRAR O CONSUMO INTERNO ==================== */}

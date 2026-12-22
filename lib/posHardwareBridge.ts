@@ -1327,12 +1327,14 @@ export async function lanSyncSnapshot(ipCajaPrincipal: string, snapshot: unknown
 export async function lanGetState<T = Record<string, unknown>>(
   ipCajaPrincipal: string,
   cajaNombre?: string,
-  sinceVersion?: number
+  sinceVersion?: number,
+  fecha?: string
 ): Promise<T | null> {
   try {
     const params = new URLSearchParams();
     if (cajaNombre) params.set('caja', cajaNombre);
     if (typeof sinceVersion === 'number' && sinceVersion > 0) params.set('since_version', String(sinceVersion));
+    if (fecha && fecha.trim()) params.set('fecha', fecha.trim());
     const qs = params.toString() ? `?${params.toString()}` : '';
     const res = await fetch(`${normalizeLanBaseUrl(ipCajaPrincipal)}/lan/state${qs}`, {
       headers: getLanHeaders(),

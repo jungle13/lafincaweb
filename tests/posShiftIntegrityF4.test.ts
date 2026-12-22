@@ -193,6 +193,19 @@ vi.mock('@/lib/authServer', () => ({
     cargo: 'Administración',
     permissions: { acceso_admin_total: true, acceso_pos_caja: true },
   }),
+  resolveVerifiedRequestSession: async () => ({
+    session: {
+      username: 'eliana',
+      name: 'ELIANA',
+      role: 'ADMIN',
+      cargo: 'Administración',
+      permissions: { acceso_admin_total: true, acceso_pos_caja: true },
+      iat: 0,
+      exp: 9999999999,
+    },
+    source: 'cookie',
+    deviceToken: null,
+  }),
 }));
 
 vi.mock('@/services/libroCajaService', () => ({

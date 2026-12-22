@@ -301,6 +301,7 @@ export interface InventarioMovimiento {
 
 export interface SesionCaja {
   id: string;
+  fecha?: string;
   caja_nombre: string;
   sesion_caja_id?: string | null;
   cajero_nombre: string;

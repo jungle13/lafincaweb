@@ -4,6 +4,10 @@ import React, { useEffect, useState } from 'react';
 import { Lock, LogOut, Minimize2, Monitor, Moon, Power, ShieldAlert, ShieldCheck, Sun, Unlock, X } from 'lucide-react';
 import type { PosCaja, SesionCaja } from './types';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import {
+  extractOrphanOpenShiftInfo,
+  formatOrphanShiftBannerMessage,
+} from '@/lib/posShiftResolutionModel';
 
 interface PosOpenShiftGateProps {
   cajaNombre: string;
@@ -12,6 +16,9 @@ interface PosOpenShiftGateProps {
   deviceId: string;
   ipLocal: string;
   jornadaCerradaTotal: boolean;
+  orphanSesion?: SesionCaja | null;
+  canDirectForceClose?: boolean;
+  onResumeOrphanShiftForCut?: (sesion: SesionCaja) => Promise<void> | void;
   authenticatedUser?: { username: string; name: string; role: string } | null;
   canReturnToHub?: boolean;
   onLogoutUser?: () => void;
@@ -33,6 +40,9 @@ interface PosOpenShiftGateProps {
     efectivo_inicial: number;
     device_id: string;
     ip_local: string;
+    forzar_cierre_previo?: boolean;
+    supervisor_pin?: string;
+    autorizado_por?: string;
   }) => Promise<void>;
   onExitWithoutOpen: () => void;
 }
@@ -44,6 +54,9 @@ export function PosOpenShiftGate({
   deviceId,
   ipLocal,
   jornadaCerradaTotal,
+  orphanSesion = null,
+  canDirectForceClose = false,
+  onResumeOrphanShiftForCut,
   authenticatedUser = null,
   canReturnToHub = true,
   onLogoutUser,
@@ -66,6 +79,17 @@ export function PosOpenShiftGate({
   );
   const [cashierPassword, setCashierPassword] = useState('');
   const [baseInicial, setBaseInicial] = useState('200000');
+  const [confirmForceCloseOpen, setConfirmForceCloseOpen] = useState(false);
+
+  const orphanInfo = orphanSesion
+    ? extractOrphanOpenShiftInfo(orphanSesion as unknown as Record<string, unknown>)
+    : null;
+
+  useEffect(() => {
+    if (!orphanSesion) {
+      setConfirmForceCloseOpen(false);
+    }
+  }, [orphanSesion]);
 
   useEffect(() => {
     if (forceBlankCredentials) {
@@ -86,12 +110,11 @@ export function PosOpenShiftGate({
 
   const hasInheritedUser = Boolean(authenticatedUser?.username);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (jornadaCerradaTotal || !activeCajaObj) return;
-    if (!boundCaja && !password.trim()) return;
+  const buildCurrentOpenPayload = (forceClose?: boolean) => {
+    if (!activeCajaObj) return null;
+    if (!boundCaja && !password.trim()) return null;
     if (hasInheritedUser) {
-      await onOpenShift({
+      return {
         caja_id: activeCajaObj.id,
         caja_nombre: activeCajaObj.nombre,
         password: password.trim(),
@@ -100,11 +123,11 @@ export function PosOpenShiftGate({
         efectivo_inicial: Number(baseInicial || 0),
         device_id: deviceId,
         ip_local: ipLocal,
-      });
-      return;
+        ...(forceClose ? { forzar_cierre_previo: true } : {}),
+      };
     }
-    if (!cashierUsername.trim() || !cashierPassword.trim()) return;
-    await onOpenShift({
+    if (!cashierUsername.trim() || !cashierPassword.trim()) return null;
+    return {
       caja_id: activeCajaObj.id,
       caja_nombre: activeCajaObj.nombre,
       password: password.trim(),
@@ -113,7 +136,22 @@ export function PosOpenShiftGate({
       efectivo_inicial: Number(baseInicial || 0),
       device_id: deviceId,
       ip_local: ipLocal,
-    });
+      ...(forceClose ? { forzar_cierre_previo: true } : {}),
+    };
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (jornadaCerradaTotal) return;
+    const payload = buildCurrentOpenPayload(false);
+    if (!payload) return;
+    await onOpenShift(payload);
+  };
+
+  const handleConfirmForceClose = async () => {
+    const payload = buildCurrentOpenPayload(true);
+    if (!payload) return;
+    await onOpenShift(payload);
   };
 
   return (
@@ -189,6 +227,72 @@ export function PosOpenShiftGate({
             {errorMsg && (
               <div className="p-2.5 rounded-md bg-red-50 border border-red-200 text-red-800 font-semibold">
                 {errorMsg}
+              </div>
+            )}
+
+            {orphanSesion && orphanInfo && (
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5 text-amber-950">
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <div className="font-extrabold text-xs text-amber-950">
+                      Turno pendiente de cierre del {orphanInfo.fecha}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-amber-900">
+                      {formatOrphanShiftBannerMessage(orphanInfo)}
+                    </p>
+                  </div>
+                </div>
+
+                {!confirmForceCloseOpen ? (
+                  <div className="flex flex-col gap-2 pt-1">
+                    {onResumeOrphanShiftForCut && (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void onResumeOrphanShiftForCut(orphanSesion)}
+                        className="w-full py-2.5 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer text-center"
+                      >
+                        Retomar turno del {orphanInfo.fecha} para cerrarlo (Corte Z)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => setConfirmForceCloseOpen(true)}
+                      className="w-full py-2 px-3 rounded-lg border border-amber-400 bg-white hover:bg-amber-100 disabled:opacity-50 text-amber-950 text-[11px] font-bold cursor-pointer text-center"
+                    >
+                      Forzar cierre del turno anterior y abrir hoy
+                    </button>
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-lg bg-white border border-red-200 space-y-2.5">
+                    <p className="text-[11px] text-zinc-800 leading-relaxed">
+                      Se cerrará administrativamente el <b>Turno #{orphanInfo.numero_turno}</b> del <b>{orphanInfo.fecha}</b> dejando constancia en la <b>bitácora de auditoría</b> para revisión, y se abrirá inmediatamente el turno de hoy con el monto inicial indicado.
+                      {!canDirectForceClose && (
+                        <> Se solicitará <b>PIN de Supervisor o Administrador</b> para autorizarlo.</>
+                      )}
+                    </p>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => void handleConfirmForceClose()}
+                        className="flex-1 py-2 px-3 rounded-lg bg-red-700 hover:bg-red-800 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        Confirmar cierre administrativo y abrir hoy
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => setConfirmForceCloseOpen(false)}
+                        className="py-2 px-3 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-700 text-[11px] font-semibold cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

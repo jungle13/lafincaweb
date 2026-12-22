@@ -15,11 +15,17 @@ import {
   getAuthEnforcementMode,
   getServerUsersMap,
   normalizeSystemRole,
+  resolveVerifiedRequestSession,
   signAdminAccessToken,
   signAuthToken,
   validateAdminCredentials,
   verifyAuthToken,
 } from '@/lib/authServer';
+import {
+  canDirectForceCloseOrphanShift,
+  extractOrphanOpenShiftInfo,
+  formatOrphanShiftConflictMessage,
+} from '@/lib/posShiftResolutionModel';
 import { verifyStrictAnnulmentAuthorizerPin, verifySupervisorPin } from '@/lib/supervisorAuth';
 import { formatColombiaTime, getColombiaDateStr, sanitizeColombiaTimeToIso } from '@/lib/dateUtils';
 import { createLogger } from '@/lib/logger';
@@ -616,6 +622,34 @@ export async function GET(request: Request) {
         (s: any) => s.estado === 'ABIERTA' && (s.caja_nombre || 'Caja 1').toLowerCase() === cajaNombre.toLowerCase()
       ) || null;
 
+    let orphanSesionActiva: Record<string, unknown> | null = null;
+    if (!sesionActiva) {
+      const { data: orphanCandidates } = await supabase
+        .from('libro_caja_sesiones')
+        .select('*')
+        .eq('estado', 'ABIERTA')
+        .lt('fecha', fecha)
+        .order('fecha', { ascending: false })
+        .order('hora_apertura', { ascending: false })
+        .limit(10);
+
+      const matchedOrphan = (orphanCandidates || []).find((s: any) => {
+        if (pingDeviceId) {
+          const matchedCaja = (cajasCatalogo || []).find((c: any) => c.device_id === pingDeviceId);
+          if (matchedCaja?.id && s?.caja_id) {
+            return String(s.caja_id).trim().toLowerCase() === String(matchedCaja.id).trim().toLowerCase();
+          }
+        }
+        return (
+          String(s?.caja_nombre || 'Caja 1').trim().toLowerCase() ===
+          cajaNombre.trim().toLowerCase()
+        );
+      });
+      if (matchedOrphan) {
+        orphanSesionActiva = matchedOrphan as Record<string, unknown>;
+      }
+    }
+
     const activeSesionId = sesionActiva?.id ? String(sesionActiva.id).trim() : '';
     const matchesActiveScope = (row: { sesion_caja_id?: string | null; sesion_id?: string | null; caja_nombre?: string | null }) => {
       if (activeSesionId) {
@@ -931,6 +965,7 @@ export async function GET(request: Request) {
       sesiones: sesiones || [],
       sesionesHoy,
       sesionActiva,
+      orphanSesionActiva,
       jornadaCerradaTotal,
       salidasDiaCaja,
       abonosCreditoHoy,
@@ -1794,24 +1829,104 @@ export async function POST(request: NextRequest) {
         const isOlderOrphan = String(newestOpen.fecha || '') < targetFecha;
 
         if (forzarCierrePrevio || (isOutboxReplay && isOlderOrphan)) {
-          const tag = '[AUTO-CIERRE AUDITORIA F4: TURNO HUERFANO]';
+          let authorizerName = String(body.autorizado_por || '').trim();
+          if (forzarCierrePrevio && !fromOutboxBatchGlobal) {
+            let authorizedForForceClose = false;
+            const verifiedReq = await resolveVerifiedRequestSession(request);
+            if (verifiedReq.session && canDirectForceCloseOrphanShift(verifiedReq.session)) {
+              authorizedForForceClose = true;
+              authorizerName = verifiedReq.session.name || verifiedReq.session.username;
+            }
+            if (!authorizedForForceClose && rawUser && (cashierPass || rawPass)) {
+              const candPass = cashierPass || rawPass;
+              const { data: authRows } = await supabase
+                .from('libro_caja_usuarios')
+                .select('username, nombre_cajero, rol, rol_sistema, pos_pin, password_pin, password_sistema, activo')
+                .ilike('username', rawUser)
+                .eq('activo', true)
+                .limit(1);
+              const authUser = authRows?.[0];
+              if (authUser) {
+                const validPin = String(authUser.pos_pin || authUser.password_pin || '').trim();
+                const validSys = String(authUser.password_sistema || '').trim();
+                if (candPass === validPin || candPass === validSys) {
+                  const candRole = normalizeSystemRole(authUser.rol_sistema || authUser.rol, authUser.username);
+                  if (canDirectForceCloseOrphanShift({ username: authUser.username, role: candRole })) {
+                    authorizedForForceClose = true;
+                    authorizerName = String(authUser.nombre_cajero || authUser.username).trim();
+                  }
+                }
+              } else {
+                const adminCred = validateAdminCredentials(rawUser, candPass);
+                if (adminCred) {
+                  authorizedForForceClose = true;
+                  authorizerName = adminCred.name;
+                }
+              }
+            }
+            const supPin = String(body.supervisor_pin || '').trim();
+            if (!authorizedForForceClose && supPin) {
+              const pinRes = await verifySupervisorPin(supPin);
+              if (pinRes.ok) {
+                authorizedForForceClose = true;
+                authorizerName = pinRes.supervisorName;
+              }
+            }
+            if (!authorizedForForceClose) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  code: 'FORBIDDEN_FORCE_CLOSE_PREVIOUS_SHIFT',
+                  error:
+                    'Solo un Administrador o Supervisor con PIN válido puede forzar el cierre de un turno anterior.',
+                },
+                { status: 403 }
+              );
+            }
+          }
+          if (!authorizerName) {
+            authorizerName = reqSession?.name || reqSession?.username || String(body.cajero_nombre || 'SYNC_OUTBOX');
+          }
+
           for (const h of huerfanasOtraFecha) {
+            const tag = `[CIERRE FORZADO ADMIN: TURNO PREVIO ${h.fecha} AUTORIZADO POR ${authorizerName}]`;
             const prevObs = String(h.observaciones || '').trim();
             const nextObs = prevObs.includes(tag)
               ? prevObs
               : `${prevObs}${prevObs ? ' ' : ''}${tag}`;
+            const nowCloseIso = new Date().toISOString();
             const patch: Record<string, unknown> = {
               estado: 'CERRADA',
-              hora_cierre: h.hora_cierre || new Date().toISOString(),
+              hora_cierre: h.hora_cierre || nowCloseIso,
               observaciones: nextObs,
             };
             if ('observaciones_cierre' in h) {
-              const prevObsCierre = String(h.observaciones_cierre || '');
+              const prevObsCierre = String(h.observaciones_cierre || '').trim();
               patch.observaciones_cierre = prevObsCierre.includes(tag)
                 ? prevObsCierre
-                : `${prevObsCierre} ${tag}`;
+                : `${prevObsCierre}${prevObsCierre ? ' ' : ''}${tag}`;
             }
             await supabase.from('libro_caja_sesiones').update(patch).eq('id', h.id);
+
+            await supabase.from('pos_auditoria_eventos').insert({
+              fecha: targetFecha,
+              caja_id: targetCajaRow?.id || h.caja_id || null,
+              caja_nombre: effectiveCajaNombre,
+              sesion_caja_id: h.id,
+              usuario_cajero: authorizerName,
+              tipo_alerta: 'CIERRE_FORZADO_TURNO_PREVIO',
+              nivel_riesgo: 'ALTO',
+              estado_revision: 'PENDIENTE_REVISION_ADMIN',
+              detalle: tag,
+              metadata: {
+                turno_cerrado_id: h.id,
+                turno_cerrado_fecha: h.fecha,
+                turno_cerrado_numero: h.numero_turno || 1,
+                cajero_original: h.cajero_nombre || h.usuario_username || null,
+                autorizado_por: authorizerName,
+                via_outbox: fromOutboxBatchGlobal,
+              },
+            });
           }
         } else if (isOutboxReplay && !isOlderOrphan) {
           // Si llega un replay antiguo cuando ya existe un turno posterior abierto, reconciliar sin atascar outbox
@@ -1823,12 +1938,19 @@ export async function POST(request: NextRequest) {
             caja: targetCajaRow,
           });
         } else {
+          const orphanInfo = extractOrphanOpenShiftInfo({
+            ...newestOpen,
+            caja_nombre: newestOpen?.caja_nombre || effectiveCajaNombre,
+          });
+          const conflictMsg = orphanInfo
+            ? formatOrphanShiftConflictMessage(orphanInfo)
+            : `La caja "${effectiveCajaNombre}" tiene un turno abierto sin cerrar de la fecha ${newestOpen.fecha} (Turno #${newestOpen.numero_turno || 1}). Retómalo para hacer Corte Z o solicita cierre administrativo autorizado.`;
           return NextResponse.json(
             {
               success: false,
               code: 'ORPHAN_OPEN_SHIFT_PREVIOUS_DATE',
               orphan_sesion: newestOpen,
-              error: `La caja "${effectiveCajaNombre}" tiene un turno abierto sin cerrar de la fecha ${newestOpen.fecha} (Turno #${newestOpen.numero_turno || 1}). Ciérralo primero o autoriza forzar_cierre_previo.`,
+              error: conflictMsg,
             },
             { status: 409 }
           );
@@ -3143,12 +3265,14 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, error: 'No se encontró sesión de caja activa para cerrar.' }, { status: 400 });
       }
 
+      const { data: existingSes } = await supabase
+        .from('libro_caja_sesiones')
+        .select('id, estado, fecha')
+        .eq('id', targetSesionId)
+        .maybeSingle();
+      const targetSesionFecha = String(existingSes?.fecha || todayStr).trim() || todayStr;
+
       if (fromOutboxBatchGlobal) {
-        const { data: existingSes } = await supabase
-          .from('libro_caja_sesiones')
-          .select('id, estado')
-          .eq('id', targetSesionId)
-          .maybeSingle();
         const existingEstado = String(existingSes?.estado || '').trim().toUpperCase();
         if (existingSes?.id && (existingEstado === 'CERRADA_PARCIAL' || existingEstado === 'CERRADA_TOTAL')) {
           if (isTotal && existingEstado === 'CERRADA_PARCIAL') {
@@ -3178,7 +3302,7 @@ export async function POST(request: NextRequest) {
       });
       if (rpcErr) throw rpcErr;
 
-      await recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
+      await recalcularHojaDiaria(targetSesionFecha, 'CAJA_MENOR').catch(() => {});
 
       return NextResponse.json({
         success: true,
