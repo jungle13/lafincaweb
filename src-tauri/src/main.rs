@@ -3,7 +3,7 @@
 mod local_db;
 mod winspool_native;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -175,6 +175,9 @@ fn clear_terminal_binding_disk(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+const RECENTLY_ACKED_OPS_TTL_MS: u64 = 12_000;
+const RECENTLY_ACKED_OPS_MAX: usize = 256;
+
 #[derive(Clone)]
 struct LanStore {
     file_path: PathBuf,
@@ -182,6 +185,7 @@ struct LanStore {
     ram_cache: Arc<RwLock<String>>,
     version_notify: Arc<(Mutex<u64>, Condvar)>,
     local_db: Option<local_db::LocalPosDb>,
+    recently_acked_ops: Arc<Mutex<VecDeque<(u64, serde_json::Value)>>>,
 }
 
 const DEFAULT_EMPTY_LAN_STATE: &str = r#"{"success":true,"mesas":[],"ordenes":[],"productos":[],"clientes":[],"sesiones":[],"sesionesPorCaja":{},"salidasDiaCaja":0,"salidasPorCaja":{},"jornadaCerradaPorCaja":{},"eventosTurno":[],"creditosClientes":[],"devolucionesDia":[],"pendingOps":[],"idMap":{},"lanVersion":1}"#;
@@ -523,6 +527,7 @@ impl LanStore {
             ram_cache: Arc::new(RwLock::new(initial_raw)),
             version_notify: Arc::new((Mutex::new(initial_ver), Condvar::new())),
             local_db,
+            recently_acked_ops: Arc::new(Mutex::new(VecDeque::new())),
         }
     }
 
@@ -987,17 +992,34 @@ impl LanStore {
         }
     }
 
+    fn effective_state_fingerprint(root: &serde_json::Value) -> String {
+        let mut normalized = root.clone();
+        if let Some(obj) = normalized.as_object_mut() {
+            obj.remove("lanVersion");
+            obj.remove("syncedAt");
+            obj.remove("snapshot_fetched_at_ms");
+        }
+        normalized.to_string()
+    }
+
     fn write_state(&self, content: &str) {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let existing_raw = self.read_raw_cached();
         let existing_root = serde_json::from_str::<serde_json::Value>(&existing_raw).ok();
+        let prev_fingerprint = existing_root
+            .as_ref()
+            .map(Self::effective_state_fingerprint);
 
         if let Ok(mut next_root) = serde_json::from_str::<serde_json::Value>(content) {
             let mut preserved_ops: Vec<serde_json::Value> = Vec::new();
             let mut preserved_id_map = serde_json::Map::new();
             let mut next_ver: u64 = 1;
+            let mut snapshot_fetched_at_ms: Option<u64> = None;
 
             if let Some(obj) = next_root.as_object_mut() {
+                snapshot_fetched_at_ms = obj
+                    .remove("snapshot_fetched_at_ms")
+                    .and_then(|v| v.as_u64());
                 if let Some(prev) = existing_root.as_ref().and_then(|v| v.as_object()) {
                     next_ver = prev.get("lanVersion").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
                     // Preservar pendingOps, pendingPeripheralSync, idMap y catálogos estáticos si el snapshot entrante (scope=live) los omite
@@ -1127,12 +1149,33 @@ impl LanStore {
                 obj.insert("syncedAt".to_string(), serde_json::json!(now_millis().to_string()));
             }
 
-            // Re-aplicar encima únicamente las operaciones locales aún pendientes de subir a Cloud
-            // para evitar que el estado de LAN se congele cuando hay pendingOps activas.
-            if !preserved_ops.is_empty() {
+            // Re-aplicar primero operaciones recién confirmadas (recently_acked_ops, TTL 12_000 ms)
+            // para evitar que un snapshot Cloud atrasado resucite órdenes anuladas o ítems eliminados,
+            // y luego re-aplicar las operaciones aún pendientes (pendingOps).
+            let now_ms_u64 = now_millis() as u64;
+            let active_recently_acked: Vec<serde_json::Value> = {
+                if let Ok(mut ack_q) = self.recently_acked_ops.lock() {
+                    ack_q.retain(|(acked_at, _)| {
+                        now_ms_u64.saturating_sub(*acked_at) <= RECENTLY_ACKED_OPS_TTL_MS
+                    });
+                    ack_q
+                        .iter()
+                        .filter(|(acked_at, _)| {
+                            snapshot_fetched_at_ms
+                                .map(|fetched| fetched <= acked_at.saturating_add(2_000))
+                                .unwrap_or(true)
+                        })
+                        .map(|(_, op)| op.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            };
+
+            if !active_recently_acked.is_empty() || !preserved_ops.is_empty() {
                 let mut deleted_item_ids: HashSet<String> = HashSet::new();
                 let mut deleted_group_instance_ids: HashSet<String> = HashSet::new();
-                for op in &preserved_ops {
+                for op in active_recently_acked.iter().chain(preserved_ops.iter()) {
                     let act = op.get("action").and_then(|v| v.as_str()).unwrap_or("");
                     if act == "ANULAR_ITEM_ORDEN" || act == "ELIMINAR_ITEM_PENDIENTE" {
                         if let Some(id) = op.get("item_id").and_then(|v| v.as_str()) {
@@ -1154,6 +1197,15 @@ impl LanStore {
                             }
                         }
                     }
+                }
+                for op in &active_recently_acked {
+                    Self::apply_pending_overlay(
+                        &mut next_root,
+                        op,
+                        &preserved_id_map,
+                        &deleted_item_ids,
+                        &deleted_group_instance_ids,
+                    );
                 }
                 for op in &preserved_ops {
                     Self::apply_pending_overlay(
@@ -1179,6 +1231,14 @@ impl LanStore {
                 &preserved_id_map,
                 &active_fecha,
             );
+
+            // Cero ping-pong Cloud <-> LAN: si el estado efectivo no cambió, no incrementar lanVersion ni despertar Condvar.
+            let next_fingerprint = Self::effective_state_fingerprint(&next_root);
+            if let Some(ref prev_fp) = prev_fingerprint {
+                if *prev_fp == next_fingerprint {
+                    return;
+                }
+            }
 
             if let Ok(merged) = serde_json::to_string(&next_root) {
                 self.write_atomic(&merged);
@@ -2125,16 +2185,47 @@ impl LanStore {
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| "Caja 1".to_string());
+                let ord_creado_por = raw_op
+                    .get("creado_por_usuario")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .or_else(|| owner_name.clone());
+                let ord_caja_id = raw_op
+                    .get("caja_id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| serde_json::Value::String(s.to_string()))
+                    .unwrap_or(serde_json::Value::Null);
+                let ord_comandera_id = raw_op
+                    .get("comandera_origen_id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| serde_json::Value::String(s.to_string()))
+                    .unwrap_or(serde_json::Value::Null);
+                let ord_comandera_nombre = raw_op
+                    .get("comandera_origen_nombre")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| serde_json::Value::String(s.to_string()))
+                    .unwrap_or(serde_json::Value::Null);
                 let mut new_ord = serde_json::json!({
                     "id": target_id,
                     "consecutivo": "OFF-PEND",
                     "fecha": ord_fecha,
                     "created_at": ord_created_at,
+                    "caja_id": ord_caja_id,
                     "caja_nombre": ord_caja_nombre,
+                    "comandera_origen_id": ord_comandera_id,
+                    "comandera_origen_nombre": ord_comandera_nombre,
                     "canal_venta": canal,
                     "mesa_numero": mesa_num,
                     "mesero_nombre": owner_name.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
-                    "creado_por_usuario": owner_name.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
+                    "creado_por_usuario": ord_creado_por.map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
                     "costo_domicilio": dom,
                     "estado": "ABIERTA",
                     "subtotal_bruto": 0,
@@ -6711,12 +6802,31 @@ impl LanStore {
         let mut root: serde_json::Value =
             serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}));
         let mut remaining = 0usize;
+        let mut newly_acked: Vec<serde_json::Value> = Vec::new();
         if let Some(arr) = root.get_mut("pendingOps").and_then(|v| v.as_array_mut()) {
             arr.retain(|item| {
                 let id = item.get("op_id").and_then(|v| v.as_str()).unwrap_or("");
-                !op_ids.iter().any(|ack| ack == id)
+                let is_acked = op_ids.iter().any(|ack| ack == id);
+                if is_acked {
+                    newly_acked.push(item.clone());
+                }
+                !is_acked
             });
             remaining = arr.len();
+        }
+        if !newly_acked.is_empty() {
+            let now_ms_u64 = now_millis() as u64;
+            if let Ok(mut ack_q) = self.recently_acked_ops.lock() {
+                ack_q.retain(|(acked_at, _)| {
+                    now_ms_u64.saturating_sub(*acked_at) <= RECENTLY_ACKED_OPS_TTL_MS
+                });
+                for op in newly_acked {
+                    ack_q.push_back((now_ms_u64, op));
+                    while ack_q.len() > RECENTLY_ACKED_OPS_MAX {
+                        ack_q.pop_front();
+                    }
+                }
+            }
         }
         if let Some(ref db) = self.local_db {
             db.ack_outbox_batch(op_ids);
@@ -7533,17 +7643,48 @@ impl LanStore {
                         .filter(|s| !s.is_empty())
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| req_caja_nombre.clone());
+                    let ord_creado_por = op_json
+                        .get("creado_por_usuario")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .or_else(|| owner_name.clone());
+                    let ord_caja_id = op_json
+                        .get("caja_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| serde_json::Value::String(s.to_string()))
+                        .unwrap_or(serde_json::Value::Null);
+                    let ord_comandera_id = op_json
+                        .get("comandera_origen_id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| serde_json::Value::String(s.to_string()))
+                        .unwrap_or(serde_json::Value::Null);
+                    let ord_comandera_nombre = op_json
+                        .get("comandera_origen_nombre")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| serde_json::Value::String(s.to_string()))
+                        .unwrap_or(serde_json::Value::Null);
                     let mut new_ord = serde_json::json!({
                         "id": target_id,
                         "consecutivo": consecutivo,
                         "fecha": ord_fecha,
                         "created_at": ord_created_at,
+                        "caja_id": ord_caja_id,
                         "caja_nombre": ord_caja_nombre,
+                        "comandera_origen_id": ord_comandera_id,
+                        "comandera_origen_nombre": ord_comandera_nombre,
                         "canal_venta": canal,
                         "mesa_numero": mesa_num,
                         "cajero_nombre": op_json.get("cajero_nombre").cloned().unwrap_or(serde_json::json!("Cajero")),
                         "mesero_nombre": owner_name.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
-                        "creado_por_usuario": owner_name.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
+                        "creado_por_usuario": ord_creado_por.map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
                         "cliente_nombre": op_json.get("cliente_nombre").cloned().unwrap_or(serde_json::Value::Null),
                         "cliente_telefono": op_json.get("cliente_telefono").cloned().unwrap_or(serde_json::Value::Null),
                         "cliente_direccion": op_json.get("cliente_direccion").cloned().unwrap_or(serde_json::Value::Null),
@@ -15582,6 +15723,188 @@ mod tests {
         assert_eq!(ops[0]["action"], "ACTUALIZAR_ESTADO_COCINA");
         assert_eq!(ops[1]["action"], "ACTUALIZAR_ESTADO_DOMICILIO");
         assert_eq!(ops[2]["action"], "FACTURAR_ORDEN");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn lan_write_state_preserves_recently_acked_ops_and_tombstones() {
+        let tmp_dir = std::env::temp_dir().join(format!("la_finca_reb01_ack_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let tmp_json = tmp_dir.join("lan_state.json");
+        let initial = serde_json::json!({
+            "success": true,
+            "lanVersion": 1,
+            "fecha": "2026-12-22",
+            "mesas": [],
+            "ordenes": [
+                {
+                    "id": "ord-1",
+                    "consecutivo": "POS-001",
+                    "fecha": "2026-12-22",
+                    "estado": "ABIERTA",
+                    "items": [
+                        { "id": "item-1", "nombre_producto": "Asado", "cantidad": 1, "precio_unitario": 20000, "subtotal": 20000, "estado_comanda": "PENDIENTE" },
+                        { "id": "item-2", "nombre_producto": "Jugo", "cantidad": 1, "precio_unitario": 5000, "subtotal": 5000, "estado_comanda": "PENDIENTE" }
+                    ]
+                },
+                {
+                    "id": "ord-2",
+                    "consecutivo": "POS-002",
+                    "fecha": "2026-12-22",
+                    "estado": "ABIERTA",
+                    "items": []
+                }
+            ]
+        });
+        std::fs::write(&tmp_json, initial.to_string()).unwrap();
+        let store = LanStore::new(tmp_json, None);
+
+        let r1 = store.apply_and_queue_action(serde_json::json!({
+            "action": "ANULAR_ORDEN",
+            "orden_id": "ord-2",
+            "motivo": "Error"
+        }));
+        assert_eq!(r1["success"], true);
+
+        let r2 = store.apply_and_queue_action(serde_json::json!({
+            "action": "ELIMINAR_ITEM_PENDIENTE",
+            "orden_id": "ord-1",
+            "item_id": "item-1"
+        }));
+        assert_eq!(r2["success"], true);
+
+        let pending: serde_json::Value = serde_json::from_str(&store.read_pending_ops()).unwrap();
+        let op_ids: Vec<String> = pending["pendingOps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|op| op.get("op_id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
+        assert_eq!(op_ids.len(), 2);
+        let remaining = store.ack_pending_ops(&op_ids);
+        assert_eq!(remaining, 0);
+
+        // Ahora llega un snapshot Cloud atrasado donde ord-2 sigue ABIERTA e item-1 sigue PENDIENTE
+        let stale_cloud = serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-22",
+            "mesas": [],
+            "ordenes": [
+                {
+                    "id": "ord-1",
+                    "consecutivo": "POS-001",
+                    "fecha": "2026-12-22",
+                    "estado": "ABIERTA",
+                    "items": [
+                        { "id": "item-1", "nombre_producto": "Asado", "cantidad": 1, "precio_unitario": 20000, "subtotal": 20000, "estado_comanda": "PENDIENTE" },
+                        { "id": "item-2", "nombre_producto": "Jugo", "cantidad": 1, "precio_unitario": 5000, "subtotal": 5000, "estado_comanda": "PENDIENTE" }
+                    ]
+                },
+                {
+                    "id": "ord-2",
+                    "consecutivo": "POS-002",
+                    "fecha": "2026-12-22",
+                    "estado": "ABIERTA",
+                    "items": []
+                }
+            ]
+        });
+        store.write_state(&stale_cloud.to_string());
+
+        let after: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+        let ordenes = after["ordenes"].as_array().unwrap();
+        let ord2 = ordenes.iter().find(|o| o["id"] == "ord-2");
+        assert!(
+            ord2.is_none() || ord2.unwrap()["estado"] == "ANULADA",
+            "ord-2 no debe resucitar como ABIERTA"
+        );
+        let ord1 = ordenes.iter().find(|o| o["id"] == "ord-1").unwrap();
+        let item1 = ord1["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|it| it["id"] == "item-1");
+        assert!(
+            item1.is_none() || item1.unwrap()["estado_comanda"] == "ANULADO",
+            "item-1 no debe resucitar como PENDIENTE"
+        );
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn lan_write_state_skips_version_bump_when_effective_state_unchanged() {
+        let tmp_dir = std::env::temp_dir().join(format!("la_finca_reb01_ver_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let tmp_json = tmp_dir.join("lan_state.json");
+        let store = LanStore::new(tmp_json, None);
+
+        let cloud_snap = serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-22",
+            "catalogVersion": "cv1:abc",
+            "mesas": [{ "id": "m1", "numero": 1, "estado": "LIBRE" }],
+            "ordenes": [],
+            "turnoActivo": { "id": "ses-1", "estado": "ABIERTA" }
+        });
+        store.write_state(&cloud_snap.to_string());
+        let ver_after_first = store.current_version();
+
+        // Snapshot idéntico -> no debe incrementar lanVersion
+        store.write_state(&cloud_snap.to_string());
+        assert_eq!(store.current_version(), ver_after_first);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn lan_create_order_preserves_origin_terminal_fields() {
+        let tmp_dir = std::env::temp_dir().join(format!("la_finca_reb01_orig_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let tmp_json = tmp_dir.join("lan_state.json");
+        let store = LanStore::new(tmp_json, None);
+
+        let r1 = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": "550e8400-e29b-41d4-a716-446655440001",
+            "canal_venta": "SALON_MESA",
+            "mesa_numero": 4,
+            "caja_id": "caja-cmd-1",
+            "caja_nombre": "Comandera Salon",
+            "comandera_origen_id": "cmd-01",
+            "comandera_origen_nombre": "Comandera 1",
+            "creado_por_usuario": "mesero_ana",
+            "mesero_nombre": "Ana",
+            "items": [
+                { "id": "it-1", "nombre_producto": "Choclo", "cantidad": 1, "precio_unitario": 12000 }
+            ]
+        }));
+        assert_eq!(r1["success"], true);
+
+        // Segundo ítem enviado desde otra caja/usuario no debe sobrescribir los campos de origen
+        let r2 = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": "550e8400-e29b-41d4-a716-446655440001",
+            "canal_venta": "SALON_MESA",
+            "mesa_numero": 4,
+            "caja_id": "caja-principal",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "comandera_origen_id": "otro-cmd",
+            "comandera_origen_nombre": "Otra",
+            "creado_por_usuario": "otro_usuario",
+            "items": [
+                { "id": "it-2", "nombre_producto": "Limonada", "cantidad": 1, "precio_unitario": 5000 }
+            ]
+        }));
+        assert_eq!(r2["success"], true);
+
+        let ord = &r2["orden"];
+        assert_eq!(ord["items"].as_array().unwrap().len(), 2);
+        assert_eq!(ord["caja_id"], "caja-cmd-1");
+        assert_eq!(ord["caja_nombre"], "Comandera Salon");
+        assert_eq!(ord["comandera_origen_id"], "cmd-01");
+        assert_eq!(ord["comandera_origen_nombre"], "Comandera 1");
+        assert_eq!(ord["creado_por_usuario"], "mesero_ana");
+
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
