@@ -1036,7 +1036,7 @@ export default function PosCashCutView({
           <div className="flex items-center gap-3 flex-wrap">
             <div>
               <h2 className="text-base font-bold text-zinc-950">
-                Corte y Cuadre de Caja — {cajaNombre}
+                Corte de Caja — {cajaNombre}
               </h2>
               <p className="text-xs text-zinc-500">
                 Turno #{sesionActiva?.numero_turno || 1} • Cajero: {sesionActiva?.cajero_nombre || cajeroNombre}
@@ -1094,7 +1094,7 @@ export default function PosCashCutView({
                 className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <Eye className="w-3.5 h-3.5 text-zinc-700" />
-                Ver cifras esperadas / Modo Supervisor
+                Ver cifras
               </button>
             )}
 
@@ -1105,7 +1105,7 @@ export default function PosCashCutView({
                 className="px-3.5 py-2 rounded-md bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <EyeOff className="w-3.5 h-3.5" />
-                Ocultar cifras (Volver a modo ciego)
+                Ocultar
               </button>
             )}
 
@@ -1143,17 +1143,17 @@ export default function PosCashCutView({
               </div>
               <div>
                 <h3 className="text-sm sm:text-base font-extrabold text-zinc-950">
-                  Declaración de Arqueo Ciego
+                  Arqueo de caja
                 </h3>
                 <p className="text-xs text-zinc-500 mt-0.5">
-                  Cuenta y registra físicamente los valores de cada medio de pago. Los montos esperados permanecen ocultos hasta sellar el cierre.
+                  Registra los valores contados por medio de pago.
                 </p>
               </div>
             </div>
 
             <div className="space-y-2">
               <label className="text-xs font-bold text-zinc-800 block">
-                Selecciona el Tipo de Cierre para {cajaNombre}
+                Tipo de cierre
               </label>
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <button
@@ -1238,13 +1238,13 @@ export default function PosCashCutView({
             <div className="space-y-3">
               <div>
                 <label className="text-xs font-semibold text-zinc-700 block mb-1">
-                  Efectivo físico contado en cajón ($ COP) *
+                  Efectivo en cajón *
                 </label>
                 <CurrencyInput
                   value={efectivoRaw}
                   onValueChange={(_num, rawDigits) => setEfectivoRaw(rawDigits)}
-                  placeholder="Ingresa el efectivo contado (ej. 0 o 850.000)"
-                  aria-label="Efectivo físico contado en cajón"
+                  placeholder="Ej. 0 o 850.000"
+                  aria-label="Efectivo en cajón"
                   className="w-full px-3 py-2 border border-zinc-300 rounded-md text-sm font-bold text-zinc-900 tabular-nums"
                 />
               </div>
@@ -1252,24 +1252,24 @@ export default function PosCashCutView({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-semibold text-zinc-700 block mb-1">
-                    Vouchers Datáfono ($ COP) *
+                    Datáfono *
                   </label>
                   <CurrencyInput
                     value={datafonoRaw}
                     onValueChange={(_num, rawDigits) => setDatafonoRaw(rawDigits)}
-                    placeholder="Ingresa el total (ej. 0)"
-                    aria-label="Vouchers Datáfono"
+                    placeholder="Ej. 0"
+                    aria-label="Datáfono"
                     className="w-full px-3 py-2 border border-zinc-300 rounded-md text-sm font-bold text-zinc-900 tabular-nums"
                   />
                 </div>
                 <div>
                   <label className="text-xs font-semibold text-zinc-700 block mb-1">
-                    Transferencias ($ COP) *
+                    Transferencias *
                   </label>
                   <CurrencyInput
                     value={transferenciaRaw}
                     onValueChange={(_num, rawDigits) => setTransferenciaRaw(rawDigits)}
-                    placeholder="Ingresa el total (ej. 0)"
+                    placeholder="Ej. 0"
                     aria-label="Transferencias"
                     className="w-full px-3 py-2 border border-zinc-300 rounded-md text-sm font-bold text-zinc-900 tabular-nums"
                   />
@@ -1279,12 +1279,12 @@ export default function PosCashCutView({
 
             <div>
               <label className="text-xs font-semibold text-zinc-700 block mb-1">
-                Observaciones del turno
+                Observaciones
               </label>
               <textarea
                 value={obsCierre}
                 onChange={(e) => setObsCierre(e.target.value)}
-                placeholder="Observaciones del turno (novedades, vales, billetes falsos, etc.)..."
+                placeholder="Novedades del turno (opcional)..."
                 rows={2}
                 className="w-full px-3 py-2 border border-zinc-300 rounded-md text-xs text-zinc-800"
               />
@@ -1292,7 +1292,7 @@ export default function PosCashCutView({
 
             {!blindValidation.valid && (
               <p className="text-[11px] text-zinc-500">
-                Debes ingresar explícitamente los 3 valores (escribe <b>0</b> si no hubo movimientos en un canal).
+                Escribe <b>0</b> si no hubo movimiento.
               </p>
             )}
 
@@ -1303,8 +1303,8 @@ export default function PosCashCutView({
               className="w-full py-2.5 rounded-md bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-bold text-xs cursor-pointer"
             >
               {modoCorte === 'DIA_Z'
-                ? 'Ejecutar Cierre Final Día (Z)'
-                : 'Ejecutar Entrega de Turno (X)'}
+                ? 'Ejecutar Cierre Z'
+                : 'Ejecutar Cierre X'}
             </button>
           </div>
         </div>
@@ -1417,7 +1417,7 @@ export default function PosCashCutView({
               {/* Selector explícito de Tipo de Cierre (X vs Z) */}
               <div className="space-y-2 pt-2 border-t border-zinc-200">
                 <label className="text-xs font-bold text-zinc-800 block">
-                  Selecciona el Tipo de Cierre para {cajaNombre}
+                  Tipo de cierre
                 </label>
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <button
@@ -1502,7 +1502,7 @@ export default function PosCashCutView({
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label className="text-xs font-semibold text-zinc-700">
-                      Efectivo físico contado en cajón ($ COP) *
+                      Efectivo en cajón *
                     </label>
                   </div>
                   <CurrencyInput
@@ -1516,7 +1516,7 @@ export default function PosCashCutView({
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="text-[11px] font-semibold text-zinc-600 block mb-1">
-                      Vouchers Datáfono ($) *
+                      Datáfono *
                     </label>
                     <CurrencyInput
                       value={datafonoRaw}
@@ -1527,7 +1527,7 @@ export default function PosCashCutView({
                   </div>
                   <div>
                     <label className="text-[11px] font-semibold text-zinc-600 block mb-1">
-                      Transferencias ($) *
+                      Transferencias *
                     </label>
                     <CurrencyInput
                       value={transferenciaRaw}
@@ -1541,7 +1541,7 @@ export default function PosCashCutView({
                 <textarea
                   value={obsCierre}
                   onChange={(e) => setObsCierre(e.target.value)}
-                  placeholder="Observaciones del turno (novedades, vales, billetes falsos, etc.)..."
+                  placeholder="Observaciones (opcional)..."
                   rows={2}
                   className="w-full px-3 py-2 border border-zinc-300 rounded-md text-xs text-zinc-800"
                 />
@@ -1553,8 +1553,8 @@ export default function PosCashCutView({
                   className="w-full py-2.5 rounded-md bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-bold text-xs cursor-pointer"
                 >
                   {modoCorte === 'DIA_Z'
-                    ? 'Ejecutar Cierre Final de Caja (Z)'
-                    : 'Ejecutar Entrega de Turno (X)'}
+                    ? 'Ejecutar Cierre Z'
+                    : 'Ejecutar Cierre X'}
                 </button>
               </div>
 
@@ -2031,13 +2031,13 @@ export default function PosCashCutView({
               </p>
               <div className="rounded-lg border border-zinc-200 bg-zinc-50 divide-y divide-zinc-200 tabular-nums">
                 <div className="px-3 py-2 flex justify-between">
-                  <span className="text-zinc-600 font-semibold">Efectivo físico contado:</span>
+                  <span className="text-zinc-600 font-semibold">Efectivo en cajón:</span>
                   <span className="font-extrabold text-zinc-950">
                     ${formatMoney(blindValidation.efectivo)}
                   </span>
                 </div>
                 <div className="px-3 py-2 flex justify-between">
-                  <span className="text-zinc-600 font-semibold">Vouchers Datáfono:</span>
+                  <span className="text-zinc-600 font-semibold">Datáfono:</span>
                   <span className="font-extrabold text-zinc-950">
                     ${formatMoney(blindValidation.datafono)}
                   </span>

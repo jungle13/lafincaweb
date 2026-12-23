@@ -789,6 +789,34 @@ export default function PosAppShell({
     onForceCloseWebExit: goDashboard,
   });
 
+  const [showButtonShortcuts, setShowButtonShortcuts] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const stored = window.localStorage.getItem('eliana_pos_show_button_shortcuts');
+        if (stored === '0' || stored === 'false') return false;
+        if (stored === '1' || stored === 'true') return true;
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return showShortcuts;
+  });
+
+  const handleToggleButtonShortcuts = useCallback(() => {
+    setShowButtonShortcuts((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('eliana_pos_show_button_shortcuts', next ? '1' : '0');
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return next;
+    });
+    handleToggleShowShortcuts();
+  }, [handleToggleShowShortcuts]);
+
   const cajaNombre = boundCaja?.nombre || posConfig.nombreCaja || 'CAJA PRINCIPAL';
   const cajeroNombre =
     isComanderoMode && activeWaiter
@@ -3793,6 +3821,7 @@ export default function PosAppShell({
     handleCambiarCantidadItem,
     handleCambiarTicketDireccion,
     onCloseForeignPreview: handleCloseForeignPreview,
+    onToggleCatalog: () => setTouchMode((v) => !v),
     executePosAction,
     fetchPosState,
   });
@@ -4540,7 +4569,7 @@ export default function PosAppShell({
       mods.push({ key: 'VENTAS_DIA', fKey: 'F5', label: 'Ventas / Dev.', icon: Receipt });
     }
     if (perms.canManageCreditsPortfolio) {
-      mods.push({ key: 'CARTERA', label: 'Cartera', icon: UserCheck });
+      mods.push({ key: 'CARTERA', fKey: 'SHIFT+F5', label: 'Cartera', icon: UserCheck });
     }
     if (perms.canManageClientsModule) {
       mods.push({ key: 'CLIENTES', fKey: 'Shift+F9', label: 'Clientes', icon: Users });
@@ -5279,7 +5308,7 @@ export default function PosAppShell({
   return (
     <div
       data-pos-theme={themeMode}
-      data-hide-shortcuts={showShortcuts ? undefined : 'true'}
+      data-hide-shortcuts={showButtonShortcuts ? undefined : 'true'}
       className="eliana-pos-editorial fixed inset-0 z-[9999] w-full h-dvh-safe bg-zinc-100 text-zinc-900 flex flex-col overflow-hidden select-none font-sans"
     >
       <PosBusyIndicator visible={busyAction || loading} />
@@ -5407,18 +5436,14 @@ export default function PosAppShell({
             <button
               type="button"
               onClick={() => setShowMoreToolsMenu((v) => !v)}
-              title="Más herramientas"
-              className="w-8 h-8 flex items-center justify-center bg-white border border-zinc-300 text-zinc-700 cursor-pointer"
+              title="Más opciones"
+              aria-label="Más opciones"
+              className="relative w-8 h-8 flex items-center justify-center bg-white border border-zinc-300 text-zinc-700 cursor-pointer"
             >
               <MoreVertical className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={toggleThemeMode}
-              title={themeMode === 'DARK' ? 'Modo Claro' : 'Modo Oscuro'}
-              className="w-8 h-8 border border-zinc-300 bg-white text-zinc-800 flex items-center justify-center cursor-pointer"
-            >
-              {themeMode === 'DARK' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+              {cashierDisplayResult.hiddenCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-blue-600" />
+              )}
             </button>
             {perms.canUnbindOrExitTerminalFromHeader && (
               <button
@@ -5486,7 +5511,7 @@ export default function PosAppShell({
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
-                {tab.fKey && (
+                {showButtonShortcuts && tab.fKey && (
                   <span
                     className={`eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border ${
                       active
@@ -5551,14 +5576,16 @@ export default function PosAppShell({
               type="button"
               data-testid="comandero-switch-waiter-btn"
               onClick={handleCloseUserSessionOnly}
-              title="Cerrar Sesión / Pantalla de Descanso (F4)"
-              className="px-3 h-8 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-300 text-sky-900 font-bold flex items-center gap-1.5 cursor-pointer transition"
+              title="Cerrar sesión (F4)"
+              aria-label="Cerrar sesión"
+              className="px-2.5 h-8 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-300 text-sky-900 font-bold flex items-center gap-1.5 cursor-pointer transition"
             >
-              <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-sky-300 bg-white text-sky-800">
-                F4
-              </span>
+              {showButtonShortcuts && (
+                <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-sky-300 bg-white text-sky-800">
+                  F4
+                </span>
+              )}
               <UserCheck className="w-3.5 h-3.5 text-sky-700" />
-              <span className="hidden lg:inline">Cerrar Sesión</span>
             </button>
           ) : activeTab !== 'CORTE' ? (
             <button
@@ -5566,40 +5593,15 @@ export default function PosAppShell({
               title="Abrir Caja Registradora (F10)"
               className="px-3 h-8 rounded-lg bg-amber-500 hover:bg-amber-400 border border-amber-600 text-zinc-950 font-bold flex items-center gap-1.5 cursor-pointer shadow-xs transition"
             >
-              <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-amber-700/30 bg-white/75 text-zinc-900">
-                F10
-              </span>
+              {showButtonShortcuts && (
+                <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-amber-700/30 bg-white/75 text-zinc-900">
+                  F10
+                </span>
+              )}
               <Unlock className="w-3.5 h-3.5 text-zinc-950" />
               <span className="hidden lg:inline">Cajón</span>
             </button>
           ) : null}
-
-          {perms.canConfigureTicketVisibilityFilter && (
-            <button
-              type="button"
-              data-testid="pos-cashier-eye-filter-btn"
-              onClick={() => setShowTicketVisibilityModal(true)}
-              title={
-                resolvedCashierFilter.isFilteringActive
-                  ? `Filtro visual activo: ${resolvedCashierFilter.activeAxesSummary.join(' · ')}`
-                  : 'Filtrar vista de tickets abiertos (solo visual)'
-              }
-              className={`px-2.5 h-8 rounded-lg border font-bold flex items-center gap-1.5 cursor-pointer transition shrink-0 ${
-                resolvedCashierFilter.isFilteringActive
-                  ? 'bg-blue-600 hover:bg-blue-700 border-blue-700 text-white shadow-xs'
-                  : 'bg-white hover:bg-zinc-100 border-zinc-300 text-zinc-800'
-              }`}
-            >
-              <Eye className="w-4 h-4" />
-              {resolvedCashierFilter.isFilteringActive ? (
-                <span className="text-[11px] whitespace-nowrap">
-                  Vista filtrada · {cashierDisplayResult.visibleCount} de {cashierDisplayResult.totalOpenCount}
-                </span>
-              ) : (
-                <span className="hidden xl:inline text-xs">Vista</span>
-              )}
-            </button>
-          )}
 
           {isStandaloneDesktop && hasPendingUpdate && onInstallAndRestart && (
             <button
@@ -5630,13 +5632,16 @@ export default function PosAppShell({
             <button
               type="button"
               onClick={() => setShowMoreToolsMenu((v) => !v)}
-              title="Más opciones y módulos (Cocina, Productos, Inventario, Módulos, Configuración)"
-              className="relative px-2.5 h-8 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-bold flex items-center gap-1.5 cursor-pointer"
+              title="Más opciones"
+              aria-label="Más opciones"
+              className="relative w-8 h-8 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-bold flex items-center justify-center cursor-pointer"
             >
               <MoreVertical className="w-4 h-4" />
-              <span className="hidden xl:inline text-xs">Más</span>
-              {hasPendingUpdate && (
-                <span className="w-2 h-2 rounded-full bg-blue-600 animate-pulse" />
+              {(cashierDisplayResult.hiddenCount > 0 || hasPendingUpdate) && (
+                <span
+                  data-testid="pos-more-menu-dot"
+                  className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-blue-600"
+                />
               )}
             </button>
           </div>
@@ -5653,28 +5658,20 @@ export default function PosAppShell({
             </button>
           )}
 
-          <button
-            type="button"
-            data-testid="pos-theme-toggle"
-            onClick={toggleThemeMode}
-            title={themeMode === 'DARK' ? 'Cambiar a Modo Claro' : 'Cambiar a Modo Oscuro'}
-            className="w-8 h-8 border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 flex items-center justify-center cursor-pointer shrink-0"
-          >
-            {themeMode === 'DARK' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
-          </button>
-
           {!perms.isComandero && (
             <button
               type="button"
               onClick={handleCloseUserSessionOnly}
-              title="Cerrar Sesión de Usuario sin cerrar la caja (Alt+L)"
-              className="px-2.5 py-1.5 rounded-lg bg-[#0E244D] hover:bg-[#16346B] text-white font-semibold flex items-center gap-1.5 cursor-pointer"
+              title="Cerrar sesión (Alt+L)"
+              aria-label="Cerrar sesión"
+              className="px-2.5 h-8 rounded-lg bg-[#0E244D] hover:bg-[#16346B] text-white font-semibold flex items-center gap-1.5 cursor-pointer"
             >
-              <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-white/25 bg-white/10 text-white">
-                ALT+L
-              </span>
+              {showButtonShortcuts && (
+                <span className="eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border border-white/25 bg-white/10 text-white">
+                  ALT+L
+                </span>
+              )}
               <Lock className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline text-xs">Cerrar Sesión</span>
             </button>
           )}
 
@@ -5712,7 +5709,7 @@ export default function PosAppShell({
                         <Icon className="w-4 h-4" />
                         <span>{mod.label}</span>
                       </span>
-                      {mod.fKey && (
+                      {showButtonShortcuts && mod.fKey && (
                         <span className={`eliana-kbd text-[10px] font-mono px-1 py-0.5 border ${active ? 'border-white/30 text-white' : 'border-zinc-200 bg-zinc-50 text-zinc-500'}`}>
                           {mod.fKey}
                         </span>
@@ -5739,20 +5736,44 @@ export default function PosAppShell({
                 )}
               </button>
             )}
+            {perms.canConfigureTicketVisibilityFilter && (
+              <button
+                type="button"
+                data-testid="pos-cashier-eye-filter-btn"
+                onClick={() => {
+                  setShowMoreToolsMenu(false);
+                  setShowTicketVisibilityModal(true);
+                }}
+                className={`w-full px-3.5 py-2 text-left text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer ${
+                  resolvedCashierFilter.isFilteringActive
+                    ? 'text-blue-700 bg-blue-50 hover:bg-blue-100'
+                    : 'text-zinc-700 hover:bg-zinc-100'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Eye className="w-4 h-4" />
+                  <span>
+                    {resolvedCashierFilter.isFilteringActive
+                      ? `Filtro de tickets · ${cashierDisplayResult.visibleCount} de ${cashierDisplayResult.totalOpenCount}`
+                      : 'Filtro de tickets'}
+                  </span>
+                </span>
+                {cashierDisplayResult.hiddenCount > 0 && (
+                  <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0" />
+                )}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => { setShowMoreToolsMenu(false); setTouchMode((v) => !v); }}
+              data-testid="pos-theme-toggle"
+              onClick={() => {
+                setShowMoreToolsMenu(false);
+                toggleThemeMode();
+              }}
               className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
             >
-              {touchMode ? <MonitorSmartphone className="w-4 h-4" /> : <Keyboard className="w-4 h-4" />}
-              {touchMode ? 'Ocultar panel derecho' : 'Mostrar panel derecho'}
-            </button>
-            <button
-              type="button"
-              onClick={() => { setShowMoreToolsMenu(false); void handlePesarGramera(); }}
-              className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
-            >
-              <Scale className="w-4 h-4" /> Leer Gramera
+              {themeMode === 'DARK' ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4" />}
+              {themeMode === 'DARK' ? 'Modo claro' : 'Modo oscuro'}
             </button>
             <button
               type="button"
@@ -5799,8 +5820,8 @@ export default function PosAppShell({
                 <input
                   type="checkbox"
                   data-testid="toggle-show-shortcuts-checkbox"
-                  checked={posConfig.mostrarAtajosTeclado !== false}
-                  onChange={handleToggleShowShortcuts}
+                  checked={showButtonShortcuts}
+                  onChange={handleToggleButtonShortcuts}
                   className="w-3.5 h-3.5 accent-zinc-900 cursor-pointer"
                 />
               </label>
@@ -5823,10 +5844,13 @@ export default function PosAppShell({
             )}
             <button
               type="button"
-              onClick={() => { setShowMoreToolsMenu(false); void fetchPosState(); }}
+              onClick={() => {
+                setShowMoreToolsMenu(false);
+                void syncBidirectionalWithCloud({ forceNow: true });
+              }}
               className="w-full px-3.5 py-2 text-left text-xs font-semibold text-zinc-700 hover:bg-zinc-100 flex items-center gap-2 cursor-pointer"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} /> Sincronizar Datos
+              <RefreshCw className={`w-4 h-4 ${loading || showSyncingBadge ? 'animate-spin' : ''}`} /> Sincronizar
             </button>
             <button
               type="button"
@@ -5942,18 +5966,26 @@ export default function PosAppShell({
               <button type="submit" disabled={!perms.canMutateActiveTicket} className="px-3 lg:px-4 h-9 lg:py-1.5 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer shrink-0">
                 <Plus className="w-3.5 h-3.5" />
                 <span className="hidden lg:inline-flex items-center gap-1">
-                  <span className="eliana-kbd px-1 py-0.5 bg-white/15 border border-white/25 text-[10px] font-mono">ENTER</span>
+                  {showButtonShortcuts && (
+                    <span className="eliana-kbd px-1 py-0.5 bg-white/15 border border-white/25 text-[10px] font-mono">ENTER</span>
+                  )}
                   <span>Agregar</span>
                 </span>
                 <span className="lg:hidden">Agregar</span>
               </button>
               <button
                 type="button"
+                data-testid="pos-toggle-catalog-btn"
                 onClick={() => setTouchMode((v) => !v)}
-                title={touchMode ? 'Ocultar panel catálogo derecho' : 'Mostrar panel catálogo derecho'}
+                title={touchMode ? 'Ocultar catálogo (Shift+F7)' : 'Mostrar catálogo (Shift+F7)'}
                 className="hidden lg:flex h-9 px-2.5 border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-700 font-mono text-[10.5px] font-bold items-center gap-1.5 cursor-pointer shrink-0"
               >
                 {touchMode ? <MonitorSmartphone className="w-3.5 h-3.5" /> : <Boxes className="w-3.5 h-3.5" />}
+                {showButtonShortcuts && (
+                  <span className="eliana-kbd px-1 py-0.5 bg-zinc-100 border border-zinc-200 text-[10px] font-mono text-zinc-700">
+                    SHIFT+F7
+                  </span>
+                )}
                 <span>{touchMode ? 'Ocultar Catálogo' : 'Mostrar Catálogo'}</span>
               </button>
               {ordenActiva?.cliente_nombre && (
@@ -5993,7 +6025,6 @@ export default function PosAppShell({
               {[
                 { key: 'F7', label: 'Entradas', icon: ArrowDownCircle, onClick: () => setCashFlowModal('ENTRADA'), disabled: false },
                 { key: 'F8', label: 'Salidas', icon: ArrowUpCircle, onClick: () => setCashFlowModal('SALIDA'), disabled: false },
-                { key: 'CARTERA', badge: 'Shift+F5', label: 'Cartera', icon: UserCheck, onClick: () => setActiveTab('CARTERA'), disabled: false },
                 {
                   key: 'DEL',
                   label: 'Borrar Art.',
@@ -6007,7 +6038,6 @@ export default function PosAppShell({
               ]
                 .filter((btn) => {
                   if (btn.key === 'F7' || btn.key === 'F8') return perms.canManageCashFlowF7F8;
-                  if (btn.key === 'CARTERA') return perms.canManageCreditsPortfolio;
                   if (btn.key === 'DEL') return perms.canMutateActiveTicket;
                   return true;
                 })
@@ -6021,9 +6051,11 @@ export default function PosAppShell({
                     className="px-2.5 py-1 border border-zinc-200 bg-white hover:bg-zinc-100 disabled:opacity-40 text-xs font-medium text-zinc-700 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Icon className="w-3.5 h-3.5 text-zinc-500" />
-                    <span className="eliana-kbd px-1 py-0.5 bg-zinc-100 border border-zinc-200 text-[10px] font-mono font-semibold text-zinc-700">
-                      {'badge' in btn && btn.badge ? btn.badge : btn.key}
-                    </span>
+                    {showButtonShortcuts && (
+                      <span className="eliana-kbd px-1 py-0.5 bg-zinc-100 border border-zinc-200 text-[10px] font-mono font-semibold text-zinc-700">
+                        {btn.key}
+                      </span>
+                    )}
                     <span>{btn.label}</span>
                   </button>
                 );
@@ -6122,9 +6154,11 @@ export default function PosAppShell({
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Nuevo Ticket</span>
-              <span className="eliana-kbd px-1 py-0.5 bg-zinc-100 border border-zinc-200 text-[9.5px] font-mono text-zinc-500">
-                SHIFT+ENTER
-              </span>
+              {showButtonShortcuts && (
+                <span className="eliana-kbd px-1 py-0.5 bg-zinc-100 border border-zinc-200 text-[9.5px] font-mono text-zinc-500">
+                  SHIFT+ENTER
+                </span>
+              )}
             </button>
           </div>
 
@@ -7086,9 +7120,11 @@ export default function PosAppShell({
                     {!perms.isComandero && (
                       <button onClick={() => void requestEnviarComanda(false)} disabled={!ordenActiva || busyAction} className="px-2.5 py-1.5 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-40 text-xs font-bold text-zinc-700 flex items-center gap-1.5 cursor-pointer">
                         <ChefHat className="w-3.5 h-3.5 text-zinc-600" />
-                        <span className="eliana-kbd px-1 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono font-bold text-zinc-600">
-                          F6
-                        </span>
+                        {showButtonShortcuts && (
+                          <span className="eliana-kbd px-1 py-0.5 rounded bg-zinc-100 border border-zinc-200 text-[10px] font-mono font-bold text-zinc-600">
+                            F6
+                          </span>
+                        )}
                         <span>Comandar</span>
                       </button>
                     )}
@@ -7099,18 +7135,22 @@ export default function PosAppShell({
                     >
                       <Receipt className="w-3.5 h-3.5 text-indigo-700" />
                       <span>Precuenta</span>
-                      <span className="eliana-kbd px-1 py-0.5 rounded bg-white border border-indigo-200 text-[10px] font-mono font-bold text-indigo-700">
-                        ALT+P
-                      </span>
+                      {showButtonShortcuts && (
+                        <span className="eliana-kbd px-1 py-0.5 rounded bg-white border border-indigo-200 text-[10px] font-mono font-bold text-indigo-700">
+                          ALT+P
+                        </span>
+                      )}
                     </button>
                   </>
                 )}
                 {perms.canMutateActiveTicket && (
                   <button onClick={handleEliminarTicket} disabled={!ordenActiva || busyAction} className="px-2.5 py-1 rounded-md border border-zinc-300 bg-white hover:bg-red-50 hover:border-red-300 disabled:opacity-40 text-xs font-semibold text-red-700 flex items-center gap-1.5 cursor-pointer">
                     <span>Eliminar</span>
-                    <span className="eliana-kbd px-1 py-0.5 rounded bg-red-50 border border-red-200 text-[10px] font-mono font-semibold text-red-600">
-                      SHIFT+DEL
-                    </span>
+                    {showButtonShortcuts && (
+                      <span className="eliana-kbd px-1 py-0.5 rounded bg-red-50 border border-red-200 text-[10px] font-mono font-semibold text-red-600">
+                        SHIFT+DEL
+                      </span>
+                    )}
                   </button>
                 )}
               </div>
@@ -7130,13 +7170,17 @@ export default function PosAppShell({
                   className="px-6 py-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-base flex items-center gap-2 cursor-pointer"
                 >
                   <ChefHat className="w-5 h-5" />
-                  <span className="eliana-kbd px-1.5 py-0.5 rounded bg-white/15 border border-white/25 text-xs font-mono">F6</span>
+                  {showButtonShortcuts && (
+                    <span className="eliana-kbd px-1.5 py-0.5 rounded bg-white/15 border border-white/25 text-xs font-mono">F6</span>
+                  )}
                   <span>{isForeignComanderoOrder ? 'Solo Lectura' : 'Enviar Comanda'}</span>
                 </button>
               ) : (
                 <button onClick={() => void requestAbrirModalCobro()} disabled={!ordenActiva || itemsActivos.length === 0 || busyAction} className="px-6 py-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold text-base flex items-center gap-2 cursor-pointer">
                   <CreditCard className="w-5 h-5" />
-                  <span className="eliana-kbd px-1.5 py-0.5 rounded bg-white/15 border border-white/25 text-xs font-mono">F12</span>
+                  {showButtonShortcuts && (
+                    <span className="eliana-kbd px-1.5 py-0.5 rounded bg-white/15 border border-white/25 text-xs font-mono">F12</span>
+                  )}
                   <span>Cobrar</span>
                 </button>
               )}

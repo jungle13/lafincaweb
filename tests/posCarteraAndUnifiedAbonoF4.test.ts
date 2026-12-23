@@ -216,7 +216,7 @@ describe('WP-F4-07 — Cartera Integral, Abono Unificado sobre F12 y Tirilla en 
       resolve(process.cwd(), 'components/pos/PosAppShell.tsx'),
       'utf8'
     );
-    expect(shellSrc).toContain("badge: 'Shift+F5'");
+    expect(shellSrc).toContain("fKey: 'SHIFT+F5'");
     expect(shellSrc).toContain("openCreateClientInModule({ returnTo: 'CARTERA' })");
     expect(shellSrc).toContain('cliente_id: cliente_id || null');
     expect(shellSrc).toContain('buildAbonoCarteraThermalPayload');

@@ -304,6 +304,12 @@
   }
 }
 
+html[data-hide-shortcuts="true"] .eliana-pos-editorial .eliana-kbd,
+.eliana-pos-editorial[data-hide-shortcuts="true"] .eliana-kbd,
+[data-hide-shortcuts="true"] .eliana-kbd {
+  display: none !important;
+}
+
 .eliana-pos-editorial .eliana-touch-scroll {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;

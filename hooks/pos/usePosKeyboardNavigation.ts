@@ -95,6 +95,7 @@ export interface UsePosKeyboardNavigationContext {
   onSelectCategoryTab?: (cat: string) => void;
   onEscapeComposerToTodas?: () => void;
   onCloseForeignPreview?: () => void;
+  onToggleCatalog?: () => void;
   zonasDisponibles: string[];
   zonaFiltro: string;
   setZonaFiltro: React.Dispatch<React.SetStateAction<string>>;
@@ -510,7 +511,12 @@ export function createPosKeyDownHandler(
       e.preventDefault();
       return;
     }
-    if (e.key === 'F7') {
+    if (e.key === 'F7' && e.shiftKey) {
+      e.preventDefault();
+      ctx.onToggleCatalog?.();
+      return;
+    }
+    if (e.key === 'F7' && !e.shiftKey) {
       e.preventDefault();
       if (ctx.perms ? ctx.perms.canManageCashFlowF7F8 : !ctx.isComanderoMode) {
         ctx.setCashFlowModal('ENTRADA');

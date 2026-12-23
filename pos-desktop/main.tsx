@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactDOM from 'react-dom/client';
+import { Minus, X } from 'lucide-react';
 import './desktop.css';
 import localManifestJson from '@/config/pos-release-manifest.json';
 import PosAppShell from '@/components/pos/PosAppShell';
@@ -734,44 +735,43 @@ function DesktopAuthGate() {
       onSubmit={handleLogin}
       loading={submitting}
       error={errorMsg || undefined}
-      terminalBadge={`${terminalBinding.cajaNombre} (${terminalBinding.esPrincipal ? 'Principal' : 'Auxiliar'})`}
+      terminalLabel={`${terminalBinding.cajaNombre} (${terminalBinding.esPrincipal ? 'Principal' : 'Auxiliar'})`}
       usernamePlaceholder="Ej: admin, eliana, arturo"
       passwordPlaceholder="••••"
-      submitLabel="Ingresar al Sistema"
+      submitLabel="Ingresar"
       topLeftSlot={
-        <>
-          <span className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E2E8F0] font-mono text-[10px] font-bold uppercase tracking-wider text-slate-700 shadow-xs">
-            {terminalBinding.cajaNombre} ({terminalBinding.esPrincipal ? 'Principal' : 'Auxiliar'})
-          </span>
-          {binaryUpdateAvailable && (
-            <button
-              type="button"
-              disabled={installingUpdate}
-              onClick={() => void handleInstallAndRestart()}
-              className="px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 disabled:opacity-70 text-white font-mono text-[10px] font-bold uppercase tracking-wider cursor-pointer shadow-xs"
-            >
-              {installingUpdate
-                ? 'Actualizando...'
-                : `Actualizar a v${binaryUpdateVersion || hubState.targetVersion}`}
-            </button>
-          )}
-        </>
+        binaryUpdateAvailable ? (
+          <button
+            type="button"
+            disabled={installingUpdate}
+            onClick={() => void handleInstallAndRestart()}
+            className="px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 disabled:opacity-70 text-white font-mono text-[10px] font-bold uppercase tracking-wider cursor-pointer shadow-xs"
+          >
+            {installingUpdate
+              ? 'Actualizando...'
+              : `Actualizar a v${binaryUpdateVersion || hubState.targetVersion}`}
+          </button>
+        ) : undefined
       }
       windowControlsSlot={
         <>
           <button
             type="button"
             onClick={() => void minimizeDesktopApp()}
-            className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 font-mono text-[10px] uppercase tracking-wider cursor-pointer shadow-xs"
+            title="Minimizar"
+            aria-label="Minimizar"
+            className="w-8 h-8 rounded-lg bg-white border border-[#E2E8F0] hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer shadow-xs transition"
           >
-            Minimizar
+            <Minus className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={() => void closeDesktopApp()}
-            className="px-2.5 py-1.5 rounded-lg bg-white border border-red-200 hover:bg-red-50 text-red-700 font-mono text-[10px] uppercase tracking-wider cursor-pointer shadow-xs"
+            title="Cerrar"
+            aria-label="Cerrar"
+            className="w-8 h-8 rounded-lg bg-white border border-[#E2E8F0] hover:bg-red-50 hover:border-red-200 hover:text-red-600 text-slate-600 flex items-center justify-center cursor-pointer shadow-xs transition"
           >
-            Cerrar
+            <X className="w-4 h-4" />
           </button>
         </>
       }

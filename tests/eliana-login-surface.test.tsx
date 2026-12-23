@@ -10,7 +10,7 @@ function readRepoFile(relPath: string): string {
 }
 
 describe('WP-REB-05 — ElianaLoginSurface unificado (Web + Desktop)', () => {
-  it('renderiza estética clara #F8FAFC / #FFFFFF, marca, toggle de contraseña y slots', () => {
+  it('renderiza tarjeta única minimalista #F8FAFC / #FFFFFF, marca, toggle de contraseña y slots', () => {
     const html = renderToStaticMarkup(
       React.createElement(ElianaLoginSurface, {
         username: 'admin',
@@ -18,20 +18,29 @@ describe('WP-REB-05 — ElianaLoginSurface unificado (Web + Desktop)', () => {
         onUsernameChange: () => {},
         onPasswordChange: () => {},
         onSubmit: () => {},
+        terminalLabel: 'CAJA PRINCIPAL (Principal)',
         error: 'Credenciales inválidas',
-        windowControlsSlot: React.createElement('button', { type: 'button' }, 'Minimizar'),
+        windowControlsSlot: React.createElement('button', { type: 'button', 'aria-label': 'Minimizar' }, '_'),
         footerSlot: React.createElement('span', null, 'Servidor nube: http://localhost:3000'),
       })
     );
 
     expect(html).toContain('bg-[#F8FAFC]');
     expect(html).toContain('bg-[#FFFFFF]');
+    expect(html).toContain('max-w-md');
     expect(html).toContain('Choclos y Asados La Finca');
-    expect(html).toContain('Ingresar al Sistema');
+    expect(html).toContain('CAJA PRINCIPAL (Principal)');
+    expect(html).toContain('Iniciar sesión');
+    expect(html).toContain('Ingresar');
     expect(html).toContain('aria-label="Mostrar contraseña"');
-    expect(html).toContain('Minimizar');
+    expect(html).toContain('aria-label="Minimizar"');
     expect(html).toContain('Servidor nube: http://localhost:3000');
     expect(html).toContain('Credenciales inválidas');
+    expect(html).not.toContain('Caja y Salón en Tiempo Real');
+    expect(html).not.toContain('Operación Continua LAN + Nube');
+    expect(html).not.toContain('Control de Inventario y Tesorería');
+    expect(html).not.toContain('Plataforma Operativa POS');
+    expect(html).not.toContain('Ingresa tus credenciales autorizadas para continuar.');
     expect(html).not.toMatch(/Sistema de Gesti[oó]n y Costeo/i);
   });
 

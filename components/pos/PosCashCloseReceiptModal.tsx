@@ -125,8 +125,8 @@ export default function PosCashCloseReceiptModal({
             </div>
             <h2 className="text-base sm:text-lg font-extrabold tracking-tight">
               {isCloseZ
-                ? 'CIERRE Z — CIERRE DEFINITIVO'
-                : 'CIERRE X — ENTREGA DE TURNO'}
+                ? 'CIERRE Z — DEFINITIVO'
+                : 'CIERRE X — TURNO'}
             </h2>
             <p className="text-xs text-zinc-300">
               {receipt.cajaNombre} · Turno #{receipt.numeroTurno} · Cajero:{' '}
@@ -162,7 +162,7 @@ export default function PosCashCloseReceiptModal({
           {/* Tabla comparativa por canal */}
           <div className="border border-zinc-200 rounded-lg overflow-hidden">
             <div className="px-3 py-2 bg-zinc-100 border-b border-zinc-200 text-xs font-bold text-zinc-900">
-              Comparativo por Canal (Esperado vs Declarado)
+              Comparativo por canal
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left tabular-nums">
@@ -260,7 +260,7 @@ export default function PosCashCloseReceiptModal({
           {/* Observaciones registradas */}
           {receipt.observaciones && receipt.observaciones.trim() && (
             <div className="p-3 rounded-lg bg-white border border-zinc-200 text-xs text-zinc-700">
-              <div className="font-bold text-zinc-900 mb-0.5">Observaciones registradas</div>
+              <div className="font-bold text-zinc-900 mb-0.5">Observaciones</div>
               <p className="whitespace-pre-wrap">{receipt.observaciones}</p>
             </div>
           )}
@@ -335,7 +335,7 @@ export default function PosCashCloseReceiptModal({
             className="px-4 py-2 rounded-md bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-900 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <Printer className="w-3.5 h-3.5 text-zinc-700" />
-            {printingReceipt ? 'Imprimiendo...' : 'Imprimir Tirilla de Corte'}
+            {printingReceipt ? 'Imprimiendo...' : 'Imprimir tirilla'}
           </button>
 
           <button
@@ -346,12 +346,12 @@ export default function PosCashCloseReceiptModal({
             {isCloseZ ? (
               <>
                 <LogOut className="w-3.5 h-3.5" />
-                Finalizar y Cerrar Sesión
+                Cerrar sesión
               </>
             ) : (
               <>
                 <RefreshCw className="w-3.5 h-3.5" />
-                Abrir Nuevo Turno
+                Nuevo turno
               </>
             )}
           </button>

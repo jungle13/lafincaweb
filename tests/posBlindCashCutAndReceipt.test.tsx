@@ -193,8 +193,9 @@ describe('WP-CORTE-02 — Corte Ciego, Fix Bug A, Ojo Admin y Comprobante Inmuta
     expect(html).not.toContain('2. Cierres de Cajas y Consolidado Día');
 
     // Lo visible en Modo Ciego sí está presente
-    expect(html).toContain('Declaración de Arqueo Ciego');
-    expect(html).toContain('Ver cifras esperadas / Modo Supervisor');
+    expect(html).toContain('Arqueo de caja');
+    expect(html).toContain('Registra los valores contados por medio de pago.');
+    expect(html).toContain('Ver cifras');
     expect(html).toContain('Abrir Caja Registradora');
     expect(html).toContain('Entrega de Turno (X)');
     expect(html).toContain('Cierre Final Día (Z)');
@@ -207,7 +208,7 @@ describe('WP-CORTE-02 — Corte Ciego, Fix Bug A, Ojo Admin y Comprobante Inmuta
     }
 
     // Botón de cierre inicia deshabilitado
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Ejecutar Entrega de Turno \(X\)<\/button>/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Ejecutar Cierre X<\/button>/);
   });
 
   it('2) validateBlindCountInputs bloquea campos vacíos, acepta "0" explícito y exige confirmación pre-sellado antes de onExecuteCierre', () => {
@@ -244,7 +245,7 @@ describe('WP-CORTE-02 — Corte Ciego, Fix Bug A, Ojo Admin y Comprobante Inmuta
   it('3) Botón Ojo Admin valida vía verifyAdminSettingsAccess, preserva los 3 inputs sin auto-llenarlos y permite ocultar cifras', () => {
     expect(cashCutSource).toContain('verifyAdminSettingsAccess(cred,');
     expect(cashCutSource).toContain('ADMIN_SETTINGS_ERROR_MESSAGES[res.code]');
-    expect(cashCutSource).toContain('Ocultar cifras (Volver a modo ciego)');
+    expect(cashCutSource).toContain('Ocultar');
     expect(cashCutSource).toContain('setIsSupervisorUnlocked(true)');
     expect(cashCutSource).toContain('setIsSupervisorUnlocked(false)');
     expect(cashCutSource).toContain('const [isSupervisorUnlocked, setIsSupervisorUnlocked] = useState(false);');
@@ -273,7 +274,7 @@ describe('WP-CORTE-02 — Corte Ciego, Fix Bug A, Ojo Admin y Comprobante Inmuta
       })
     );
 
-    expect(htmlPrincipal).toContain('CIERRE Z — CIERRE DEFINITIVO');
+    expect(htmlPrincipal).toContain('CIERRE Z — DEFINITIVO');
     expect(htmlPrincipal).toContain('Esperado');
     expect(htmlPrincipal).toContain('Declarado');
     expect(htmlPrincipal).toContain('Diferencia');
@@ -281,8 +282,8 @@ describe('WP-CORTE-02 — Corte Ciego, Fix Bug A, Ojo Admin y Comprobante Inmuta
     expect(htmlPrincipal).toContain('Datáfono');
     expect(htmlPrincipal).toContain('Transferencia');
     expect(htmlPrincipal).toContain('Total Arqueo');
-    expect(htmlPrincipal).toContain('Imprimir Tirilla de Corte');
-    expect(htmlPrincipal).toContain('Finalizar y Cerrar Sesión');
+    expect(htmlPrincipal).toContain('Imprimir tirilla');
+    expect(htmlPrincipal).toContain('Cerrar sesión');
     expect(htmlPrincipal).toContain('Faltante (-$10.000)');
     expect(htmlPrincipal).toContain('Jornada Lista — Todas las cajas cerraron Z');
     expect(htmlPrincipal).toContain('Imprimir Cierre Z General del Día');
