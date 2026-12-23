@@ -14,6 +14,7 @@ import {
   Delete,
   DollarSign,
   Eye,
+  EyeOff,
   Flame,
   History,
   Keyboard,
@@ -52,6 +53,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
+import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
 import PosTableActionsDropdown, { type TableActionOption } from './PosTableActionsDropdown';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import {
@@ -581,6 +583,8 @@ export default function PosAppShell({
   const ventaMostradorBtnRef = useRef<HTMLButtonElement | null>(null);
   const zonaBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const mesaCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const smartSuggestionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const meseroOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const mesaSearchInputRef = useRef<HTMLInputElement | null>(null);
   const lastMesaDigitAtRef = useRef<number>(0);
   const pendingScrollMesaNumRef = useRef<number | null>(null);
@@ -658,6 +662,7 @@ export default function PosAppShell({
   }, [showCreditosModal]);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showTicketVisibilityModal, setShowTicketVisibilityModal] = useState(false);
+  const [showAllFilteredTickets, setShowAllFilteredTickets] = useState(false);
   const [sessionCreatedOrderIds, setSessionCreatedOrderIds] = useState<Set<string>>(() => new Set());
   const markSessionCreatedOrderId = useCallback((orderId: string) => {
     if (!orderId) return;
@@ -2633,14 +2638,148 @@ export default function PosAppShell({
     ]
   );
 
+  const cashierFilterStorageKey = useMemo(
+    () => buildCashierTicketFilterStorageKey(boundCaja?.id, user?.username || cajeroNombre),
+    [boundCaja?.id, user?.username, cajeroNombre]
+  );
+  const [manualCashierFilter, setManualCashierFilter] =
+    useState<CashierTicketVisibilityFilter | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(cashierFilterStorageKey);
+      if (!raw) {
+        setManualCashierFilter(null);
+        return;
+      }
+      setManualCashierFilter(sanitizeCashierTicketFilter(JSON.parse(raw)));
+    } catch {
+      setManualCashierFilter(null);
+    }
+  }, [cashierFilterStorageKey]);
+
+  const handleApplyManualCashierFilter = useCallback(
+    (nextFilter: CashierTicketVisibilityFilter) => {
+      const sanitized = sanitizeCashierTicketFilter(nextFilter);
+      setManualCashierFilter(sanitized);
+      try {
+        localStorage.setItem(cashierFilterStorageKey, JSON.stringify(sanitized));
+      } catch {
+        // Ignorar cuota de almacenamiento llena
+      }
+    },
+    [cashierFilterStorageKey]
+  );
+
+  const handleRestoreCajaDefaultFilter = useCallback(() => {
+    setManualCashierFilter(null);
+    try {
+      localStorage.removeItem(cashierFilterStorageKey);
+    } catch {
+      // Ignorar
+    }
+  }, [cashierFilterStorageKey]);
+
+  const resolvedCashierFilter = useMemo(
+    () =>
+      resolveEffectiveCashierTicketFilter({
+        manualSessionFilter: !isComanderoMode ? manualCashierFilter : null,
+        cajaWebPreset: !isComanderoMode ? boundCaja?.ticket_visibility_filter ?? null : null,
+      }),
+    [isComanderoMode, manualCashierFilter, boundCaja?.ticket_visibility_filter]
+  );
+
+  useEffect(() => {
+    if (!resolvedCashierFilter.isFilteringActive && showAllFilteredTickets) {
+      setShowAllFilteredTickets(false);
+    }
+  }, [resolvedCashierFilter.isFilteringActive, showAllFilteredTickets]);
+
+  const cashierDisplayResult = useMemo(() => {
+    if (isComanderoMode) {
+      return {
+        visibleOrders: ticketVisibility.visibleStripOrders,
+        totalOpenCount: ticketVisibility.visibleStripOrders.length,
+        visibleCount: ticketVisibility.visibleStripOrders.length,
+        hiddenCount: 0,
+      };
+    }
+    return filterOrdersForCashierDisplay({
+      openOrders: ticketVisibility.visibleStripOrders,
+      filter: resolvedCashierFilter.effectiveFilter,
+      currentCajaId: boundCaja?.id ?? null,
+      currentCajaNombre: cajaNombre,
+      sessionCreatedOrderIds,
+      resolveCanonicalOrderId: (id) =>
+        intentStoreRef.current?.resolveCanonicalOrderId(id) ?? id,
+      cajasCatalogo,
+      operarios,
+    });
+  }, [
+    isComanderoMode,
+    ticketVisibility.visibleStripOrders,
+    resolvedCashierFilter.effectiveFilter,
+    boundCaja?.id,
+    cajaNombre,
+    sessionCreatedOrderIds,
+    cajasCatalogo,
+    operarios,
+  ]);
+
+  const ordenesAbiertasStrip = useMemo(() => {
+    if (
+      !isComanderoMode &&
+      resolvedCashierFilter.isFilteringActive &&
+      showAllFilteredTickets
+    ) {
+      return ticketVisibility.visibleStripOrders;
+    }
+    return cashierDisplayResult.visibleOrders;
+  }, [
+    isComanderoMode,
+    resolvedCashierFilter.isFilteringActive,
+    showAllFilteredTickets,
+    ticketVisibility.visibleStripOrders,
+    cashierDisplayResult.visibleOrders,
+  ]);
+
+  const filteredHiddenOrderIds = useMemo(() => {
+    if (isComanderoMode || cashierDisplayResult.hiddenCount === 0) {
+      return new Set<string>();
+    }
+    const visibleIds = new Set(cashierDisplayResult.visibleOrders.map((o) => o.id));
+    const hidden = new Set<string>();
+    for (const o of ordenesAbiertas) {
+      if (!visibleIds.has(o.id)) hidden.add(o.id);
+    }
+    return hidden;
+  }, [isComanderoMode, cashierDisplayResult, ordenesAbiertas]);
+
+  const effectiveActiveOrderId = useMemo(() => {
+    if (isComanderoMode) return ticketVisibility.nextActiveOrderId;
+    if (showAllFilteredTickets || !resolvedCashierFilter.isFilteringActive) {
+      return ticketVisibility.nextActiveOrderId;
+    }
+    const candidateId = ordenActivaId ?? ticketVisibility.nextActiveOrderId;
+    if (candidateId && ordenesAbiertasStrip.some((o) => o.id === candidateId)) {
+      return candidateId;
+    }
+    return ordenesAbiertasStrip[0]?.id ?? null;
+  }, [
+    isComanderoMode,
+    showAllFilteredTickets,
+    resolvedCashierFilter.isFilteringActive,
+    ordenActivaId,
+    ticketVisibility.nextActiveOrderId,
+    ordenesAbiertasStrip,
+  ]);
+
   const ordenActiva = useMemo(
     () =>
-      ticketVisibility.nextActiveOrderId
-        ? ticketVisibility.visibleStripOrders.find(
-            (o) => o.id === ticketVisibility.nextActiveOrderId
-          ) || null
+      effectiveActiveOrderId
+        ? ordenesAbiertasStrip.find((o) => o.id === effectiveActiveOrderId) || null
         : null,
-    [ticketVisibility.nextActiveOrderId, ticketVisibility.visibleStripOrders]
+    [effectiveActiveOrderId, ordenesAbiertasStrip]
   );
 
   activeOrdenIdSyncRef.current = ordenActiva?.id || null;
@@ -2649,12 +2788,12 @@ export default function PosAppShell({
     if (ticketVisibility.nextExplicitForeignPreviewOrderId !== explicitForeignPreviewOrderId) {
       setExplicitForeignPreviewOrderId(ticketVisibility.nextExplicitForeignPreviewOrderId);
     }
-    if (ticketVisibility.nextActiveOrderId !== ordenActivaId) {
-      activeOrdenIdSyncRef.current = ticketVisibility.nextActiveOrderId;
-      setOrdenActivaId(ticketVisibility.nextActiveOrderId);
+    if (effectiveActiveOrderId !== ordenActivaId) {
+      activeOrdenIdSyncRef.current = effectiveActiveOrderId;
+      setOrdenActivaId(effectiveActiveOrderId);
     }
   }, [
-    ticketVisibility.nextActiveOrderId,
+    effectiveActiveOrderId,
     ticketVisibility.nextExplicitForeignPreviewOrderId,
     ordenActivaId,
     explicitForeignPreviewOrderId,
@@ -2740,102 +2879,6 @@ export default function PosAppShell({
     const fromMesas = Array.from(new Set(mesas.map((m) => m.zona).filter(Boolean)));
     return ['Todas', ...fromMesas];
   }, [zonasReales, mesas]);
-
-  const cashierFilterStorageKey = useMemo(
-    () => buildCashierTicketFilterStorageKey(boundCaja?.id, user?.username || cajeroNombre),
-    [boundCaja?.id, user?.username, cajeroNombre]
-  );
-  const [manualCashierFilter, setManualCashierFilter] =
-    useState<CashierTicketVisibilityFilter | null>(null);
-
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(cashierFilterStorageKey);
-      if (!raw) {
-        setManualCashierFilter(null);
-        return;
-      }
-      setManualCashierFilter(sanitizeCashierTicketFilter(JSON.parse(raw)));
-    } catch {
-      setManualCashierFilter(null);
-    }
-  }, [cashierFilterStorageKey]);
-
-  const handleApplyManualCashierFilter = useCallback(
-    (nextFilter: CashierTicketVisibilityFilter) => {
-      const sanitized = sanitizeCashierTicketFilter(nextFilter);
-      setManualCashierFilter(sanitized);
-      try {
-        localStorage.setItem(cashierFilterStorageKey, JSON.stringify(sanitized));
-      } catch {
-        // Ignorar cuota de almacenamiento llena
-      }
-    },
-    [cashierFilterStorageKey]
-  );
-
-  const handleRestoreCajaDefaultFilter = useCallback(() => {
-    setManualCashierFilter(null);
-    try {
-      localStorage.removeItem(cashierFilterStorageKey);
-    } catch {
-      // Ignorar
-    }
-  }, [cashierFilterStorageKey]);
-
-  const resolvedCashierFilter = useMemo(
-    () =>
-      resolveEffectiveCashierTicketFilter({
-        manualSessionFilter: !isComanderoMode ? manualCashierFilter : null,
-        cajaWebPreset: !isComanderoMode ? boundCaja?.ticket_visibility_filter ?? null : null,
-      }),
-    [isComanderoMode, manualCashierFilter, boundCaja?.ticket_visibility_filter]
-  );
-
-  const cashierDisplayResult = useMemo(() => {
-    if (isComanderoMode) {
-      return {
-        visibleOrders: ticketVisibility.visibleStripOrders,
-        totalOpenCount: ticketVisibility.visibleStripOrders.length,
-        visibleCount: ticketVisibility.visibleStripOrders.length,
-        hiddenCount: 0,
-      };
-    }
-    return filterOrdersForCashierDisplay({
-      openOrders: ticketVisibility.visibleStripOrders,
-      filter: resolvedCashierFilter.effectiveFilter,
-      currentCajaId: boundCaja?.id ?? null,
-      currentCajaNombre: cajaNombre,
-      sessionCreatedOrderIds,
-      resolveCanonicalOrderId: (id) =>
-        intentStoreRef.current?.resolveCanonicalOrderId(id) ?? id,
-      cajasCatalogo,
-      operarios,
-    });
-  }, [
-    isComanderoMode,
-    ticketVisibility.visibleStripOrders,
-    resolvedCashierFilter.effectiveFilter,
-    boundCaja?.id,
-    cajaNombre,
-    sessionCreatedOrderIds,
-    cajasCatalogo,
-    operarios,
-  ]);
-
-  const ordenesAbiertasStrip = cashierDisplayResult.visibleOrders;
-
-  const filteredHiddenOrderIds = useMemo(() => {
-    if (isComanderoMode || cashierDisplayResult.hiddenCount === 0) {
-      return new Set<string>();
-    }
-    const visibleIds = new Set(cashierDisplayResult.visibleOrders.map((o) => o.id));
-    const hidden = new Set<string>();
-    for (const o of ordenesAbiertas) {
-      if (!visibleIds.has(o.id)) hidden.add(o.id);
-    }
-    return hidden;
-  }, [isComanderoMode, cashierDisplayResult, ordenesAbiertas]);
 
   const ordenByIdMap = useMemo(() => {
     const m = new Map<string, PosOrden>();
@@ -3852,7 +3895,10 @@ export default function PosAppShell({
         setMesasNavZone('TABLES');
         setFocusedMesaIndex(idxInFiltered);
         window.requestAnimationFrame(() => {
-          mesaCardRefs.current[idxInFiltered]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          ensureElementVisibleInScrollContainer(mesaCardRefs.current[idxInFiltered], {
+            behavior: 'smooth',
+            marginPx: 10,
+          });
         });
         return;
       }
@@ -3902,9 +3948,36 @@ export default function PosAppShell({
     setMesasNavZone('TABLES');
     setFocusedMesaIndex(idx);
     window.requestAnimationFrame(() => {
-      mesaCardRefs.current[idx]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      ensureElementVisibleInScrollContainer(mesaCardRefs.current[idx], {
+        behavior: 'smooth',
+        marginPx: 10,
+      });
     });
   }, [mesasFiltradas, setFocusedMesaIndex, setMesasNavZone]);
+
+  useEffect(() => {
+    if (activeTab !== 'MESAS' || mesasNavZone !== 'TABLES') return;
+    ensureElementVisibleInScrollContainer(mesaCardRefs.current[focusedMesaIndex], {
+      behavior: 'smooth',
+      marginPx: 10,
+    });
+  }, [activeTab, mesasNavZone, focusedMesaIndex, mesasFiltradas.length]);
+
+  useEffect(() => {
+    if (!captureInput.trim() || touchMode) return;
+    ensureElementVisibleInScrollContainer(smartSuggestionRefs.current[smartSearchIdx], {
+      behavior: 'smooth',
+      marginPx: 8,
+    });
+  }, [smartSearchIdx, captureInput, touchMode, smartSuggestions.length]);
+
+  useEffect(() => {
+    if (!showAsignarMeseroModal) return;
+    ensureElementVisibleInScrollContainer(meseroOptionRefs.current[focusedMeseroIdx], {
+      behavior: 'smooth',
+      marginPx: 8,
+    });
+  }, [showAsignarMeseroModal, focusedMeseroIdx, meserosServicio.length]);
 
   const openCompoundProductInGroups = useCallback(
     (prod: ProductoVenta, batchQty?: 1 | 2 | 3 | 4 | 5) => {
@@ -5987,8 +6060,17 @@ export default function PosAppShell({
                         return (
                           <button
                             key={p.id}
+                            ref={(el) => {
+                              smartSuggestionRefs.current[idx] = el;
+                            }}
                             type="button"
-                            onMouseEnter={() => setSmartSearchIdx(idx)}
+                            onMouseEnter={(e) => {
+                              setSmartSearchIdx(idx);
+                              ensureElementVisibleInScrollContainer(e.currentTarget, {
+                                behavior: 'smooth',
+                                marginPx: 8,
+                              });
+                            }}
                             onMouseDown={(e) => {
                               e.preventDefault();
                               void handleAgregarProducto(p, 1);
@@ -6120,32 +6202,53 @@ export default function PosAppShell({
                   </button>
                 );
               })}
+              {perms.canConfigureTicketVisibilityFilter &&
+                resolvedCashierFilter.isFilteringActive && (
+                  <button
+                    type="button"
+                    data-testid="toggle-show-all-filtered-tickets"
+                    aria-pressed={showAllFilteredTickets}
+                    onClick={() => setShowAllFilteredTickets((prev) => !prev)}
+                    title={
+                      showAllFilteredTickets
+                        ? 'Volver a aplicar tu filtro visual guardado'
+                        : cashierDisplayResult.hiddenCount > 0
+                          ? `Hay ${cashierDisplayResult.hiddenCount} ticket(s) abierto(s) oculto(s) por tu filtro visual`
+                          : 'Mostrar temporalmente todos los tickets abiertos'
+                    }
+                    className={`px-2.5 py-1 border text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      showAllFilteredTickets
+                        ? 'border-blue-700 bg-blue-600 hover:bg-blue-700 text-white shadow-xs'
+                        : cashierDisplayResult.hiddenCount > 0
+                          ? 'border-amber-500 bg-amber-100 hover:bg-amber-200 text-amber-950 shadow-xs'
+                          : 'border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700'
+                    }`}
+                  >
+                    {showAllFilteredTickets ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                        <span>Ocultar filtrados</span>
+                      </>
+                    ) : cashierDisplayResult.hiddenCount > 0 ? (
+                      <>
+                        <Eye className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                        <span>Mostrar todo</span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[10px] font-bold leading-none tabular-nums">
+                          {cashierDisplayResult.hiddenCount}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                        <span>Mostrar todo</span>
+                      </>
+                    )}
+                  </button>
+                )}
             </div>
           </div>
 
           <div ref={ticketStripRef} className="bg-zinc-200/80 border-b border-zinc-300 px-3 pt-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0">
-            {perms.canConfigureTicketVisibilityFilter &&
-              cashierDisplayResult.visibleCount === 0 &&
-              cashierDisplayResult.totalOpenCount > 0 && (
-                <div className="mb-1.5 px-3 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs font-semibold flex items-center gap-2 shrink-0">
-                  <span>
-                    Hay {cashierDisplayResult.totalOpenCount} tickets abiertos ocultos por tu filtro visual.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleApplyManualCashierFilter({
-                        ...DEFAULT_CASHIER_TICKET_FILTER,
-                        alwaysShowNewLocalTickets:
-                          resolvedCashierFilter.effectiveFilter.alwaysShowNewLocalTickets,
-                      })
-                    }
-                    className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer whitespace-nowrap"
-                  >
-                    Mostrar todos ({cashierDisplayResult.totalOpenCount})
-                  </button>
-                </div>
-              )}
             {ordenesAbiertasStrip.map((ord) => {
               const isSelected = ordenActiva?.id === ord.id;
               const canalTabColor =
@@ -8892,8 +8995,18 @@ export default function PosAppShell({
                 return (
                   <button
                     key={op.id}
+                    ref={(el) => {
+                      meseroOptionRefs.current[opIdx] = el;
+                    }}
                     type="button"
                     disabled={busyAction}
+                    onMouseEnter={(e) => {
+                      setFocusedMeseroIdx(opIdx);
+                      ensureElementVisibleInScrollContainer(e.currentTarget, {
+                        behavior: 'smooth',
+                        marginPx: 8,
+                      });
+                    }}
                     onClick={() => {
                       const targetOrdenId = ordenActiva.id;
                       const targetMesaNum = ordenActiva.mesa_numero;

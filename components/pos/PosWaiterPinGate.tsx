@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Lock, Maximize2, Minimize2, Moon, Power, Settings, Sun, UserCheck, UtensilsCrossed, X } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { hashWaiterPin } from '@/lib/posMultiTerminal';
+import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
 import type { DesktopUpdateProgress } from '@/lib/posHardwareBridge';
 import type { OperarioPos } from './types';
 
@@ -70,6 +71,7 @@ export default function PosWaiterPinGate({
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const pinInputRef = useRef<HTMLInputElement | null>(null);
+  const waiterCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const verifyingRef = useRef(false);
   const digitBufferRef = useRef('');
   const digitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -85,6 +87,14 @@ export default function PosWaiterPinGate({
       }
     };
   }, [pendingWaiter]);
+
+  useEffect(() => {
+    if (pendingWaiter || meserosList.length === 0) return;
+    ensureElementVisibleInScrollContainer(waiterCardRefs.current[focusedIdx], {
+      behavior: 'smooth',
+      marginPx: 10,
+    });
+  }, [focusedIdx, pendingWaiter, meserosList.length]);
 
   const clearPendingWaiter = () => {
     verifyingRef.current = false;
@@ -428,8 +438,18 @@ export default function PosWaiterPinGate({
                 {meserosList.map((op, idx) => (
                   <button
                     key={op.id}
+                    ref={(el) => {
+                      waiterCardRefs.current[idx] = el;
+                    }}
                     type="button"
                     data-testid={`waiter-card-${idx}`}
+                    data-scroll-item-index={idx}
+                    onMouseEnter={(e) => {
+                      ensureElementVisibleInScrollContainer(e.currentTarget, {
+                        behavior: 'smooth',
+                        marginPx: 10,
+                      });
+                    }}
                     onClick={() => handleChooseWaiter(op)}
                     className={`p-3 border text-left transition cursor-pointer flex flex-col gap-1 ${
                       focusedIdx === idx

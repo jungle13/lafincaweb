@@ -276,4 +276,71 @@ describe('WP-REB-04: posCashierTicketFilter & terminal capabilities', () => {
     const migrationFiles = fs.existsSync(migrationsDir) ? fs.readdirSync(migrationsDir) : [];
     expect(migrationFiles.some((f) => /reb_04|ticket_visibility/i.test(f))).toBe(false);
   });
+
+  it('WP-UX-03: elimina el banner amarillo, aísla ordenActiva y ubica el botón termómetro Mostrar todo junto a Borrar Art.', () => {
+    const root = process.cwd();
+    const shellSrc = fs.readFileSync(path.join(root, 'components/pos/PosAppShell.tsx'), 'utf8');
+
+    // 1. Ausencia del banner amarillo en la barra de pestañas
+    expect(shellSrc).not.toContain('tickets abiertos ocultos por tu filtro visual');
+    expect(shellSrc).not.toContain('Mostrar todos ({cashierDisplayResult.totalOpenCount})');
+
+    // 2. Presencia del botón termómetro Mostrar todo junto a Borrar Art. y toggle temporal no destructivo
+    const borrarIdx = shellSrc.indexOf("label: 'Borrar Art.'");
+    const toggleIdx = shellSrc.indexOf('data-testid="toggle-show-all-filtered-tickets"');
+    const stripIdx = shellSrc.indexOf('ref={ticketStripRef}');
+    expect(borrarIdx).toBeGreaterThan(-1);
+    expect(toggleIdx).toBeGreaterThan(borrarIdx);
+    expect(stripIdx).toBeGreaterThan(toggleIdx);
+    expect(shellSrc).toContain('aria-pressed={showAllFilteredTickets}');
+    expect(shellSrc).toContain('setShowAllFilteredTickets((prev) => !prev)');
+    expect(shellSrc).toContain('Ocultar filtrados');
+    expect(shellSrc).toContain('Mostrar todo');
+    expect(shellSrc).toContain('cashierDisplayResult.hiddenCount > 0');
+    expect(shellSrc).toContain('border-amber-500 bg-amber-100');
+    expect(shellSrc).toContain('EyeOff');
+    // No sobrescribe configuración guardada al presionar el botón
+    const toggleBlock = shellSrc.slice(toggleIdx, stripIdx);
+    expect(toggleBlock).not.toContain('handleApplyManualCashierFilter');
+    expect(toggleBlock).not.toContain('localStorage');
+
+    // 3. Aislamiento estricto de ordenActiva cuando showAllFilteredTickets === false
+    expect(shellSrc).toContain('const effectiveActiveOrderId = useMemo(');
+    expect(shellSrc).toContain('if (showAllFilteredTickets || !resolvedCashierFilter.isFilteringActive)');
+    expect(shellSrc).toContain('if (candidateId && ordenesAbiertasStrip.some((o) => o.id === candidateId))');
+    expect(shellSrc).toContain('return ordenesAbiertasStrip[0]?.id ?? null;');
+    expect(shellSrc).toContain('ordenesAbiertasStrip.find((o) => o.id === effectiveActiveOrderId) || null');
+
+    // Simulación lógica: cuando el filtro oculta todos los tickets abiertos, ordenActiva es null
+    const hiddenOrder = makeOrder({ id: 'mesa-8', canal_venta: 'SALON_MESA', mesa_numero: 8 });
+    const filtered = filterOrdersForCashierDisplay({
+      openOrders: [hiddenOrder],
+      filter: { ...DEFAULT_CASHIER_TICKET_FILTER, channels: ['DOMICILIOS'] },
+    });
+    expect(filtered.hiddenCount).toBe(1);
+    expect(filtered.visibleOrders).toHaveLength(0);
+
+    const resolveActive = (
+      showAll: boolean,
+      candidateId: string | null,
+      visibleOrders: PosOrden[],
+      allOpen: PosOrden[]
+    ) => {
+      const strip = showAll ? allOpen : visibleOrders;
+      if (showAll) return candidateId ?? strip[0]?.id ?? null;
+      if (candidateId && strip.some((o) => o.id === candidateId)) return candidateId;
+      return strip[0]?.id ?? null;
+    };
+
+    // Oculto por defecto => null (MESA 8 no se renderiza)
+    expect(resolveActive(false, 'mesa-8', filtered.visibleOrders, [hiddenOrder])).toBeNull();
+    // Toggle ON => visible temporalmente
+    expect(resolveActive(true, 'mesa-8', filtered.visibleOrders, [hiddenOrder])).toBe('mesa-8');
+    // Toggle OFF => vuelve a ocultarse inmediatamente
+    expect(resolveActive(false, 'mesa-8', filtered.visibleOrders, [hiddenOrder])).toBeNull();
+
+    // Cero imports next/* en components/pos/PosAppShell.tsx y finales LF
+    expect(shellSrc).not.toMatch(/from\s+['"]next\//);
+    expect(shellSrc).not.toContain('\r\n');
+  });
 });

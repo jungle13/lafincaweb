@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
 import {
   ArrowRightLeft,
   Bike,
@@ -104,14 +105,14 @@ export default function PosTableActionsDropdown({
       const next = (activeIdx + 1) % Math.max(1, options.length);
       setActiveIdx(next);
       itemRefs.current[next]?.focus();
-      itemRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+      ensureElementVisibleInScrollContainer(itemRefs.current[next], { behavior: 'smooth', marginPx: 6 });
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
       const prev = (activeIdx - 1 + options.length) % Math.max(1, options.length);
       setActiveIdx(prev);
       itemRefs.current[prev]?.focus();
-      itemRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
+      ensureElementVisibleInScrollContainer(itemRefs.current[prev], { behavior: 'smooth', marginPx: 6 });
     } else if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();

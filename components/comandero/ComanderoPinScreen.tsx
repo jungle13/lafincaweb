@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChefHat, Download, Lock, Moon, RefreshCw, Settings, Sun, UserCheck, X } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import { getComanderoTheme, getTransportBadgeInfo } from '@/components/comandero/comanderoTheme';
 import { hashWaiterPin } from '@/lib/posMultiTerminal';
+import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
 import type { ConnectionTransportMode } from '@/lib/comanderoLanClient';
 import type { OperarioPos } from '@/components/pos/types';
 
@@ -47,6 +48,8 @@ export default function ComanderoPinScreen({
   }, [operarios]);
 
   const [selectedWaiter, setSelectedWaiter] = useState<OperarioPos | null>(null);
+  const [focusedIdx, setFocusedIdx] = useState(0);
+  const waiterCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [pin, setPin] = useState('');
   const [rememberDevice, setRememberDevice] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -85,6 +88,53 @@ export default function ComanderoPinScreen({
     setPin('');
     setErrorMsg(null);
   };
+
+  useEffect(() => {
+    if (selectedWaiter || meseros.length === 0) return;
+    ensureElementVisibleInScrollContainer(waiterCardRefs.current[focusedIdx], {
+      behavior: 'smooth',
+      marginPx: 10,
+    });
+  }, [focusedIdx, selectedWaiter, meseros.length]);
+
+  useEffect(() => {
+    if (selectedWaiter || meseros.length === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const cols = typeof window !== 'undefined' && window.innerWidth >= 640 ? 3 : 2;
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setFocusedIdx((i) => Math.min(meseros.length - 1, i + 1));
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setFocusedIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setFocusedIdx((i) => Math.min(meseros.length - 1, i + cols));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setFocusedIdx((i) => Math.max(0, i - cols));
+      } else if (e.key === 'Enter') {
+        const w = meseros[focusedIdx];
+        if (w) {
+          e.preventDefault();
+          handleChooseWaiter(w);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedWaiter, meseros, focusedIdx, rememberDevice]);
 
   const handleDigitPress = (d: string) => {
     if (!selectedWaiter || verifying) return;
@@ -281,9 +331,22 @@ export default function ComanderoPinScreen({
                 {meseros.map((m, idx) => (
                   <button
                     key={m.id}
+                    ref={(el) => {
+                      waiterCardRefs.current[idx] = el;
+                    }}
                     type="button"
+                    data-scroll-item-index={idx}
+                    onMouseEnter={(e) => {
+                      setFocusedIdx(idx);
+                      ensureElementVisibleInScrollContainer(e.currentTarget, {
+                        behavior: 'smooth',
+                        marginPx: 10,
+                      });
+                    }}
                     onClick={() => handleChooseWaiter(m)}
-                    className={`p-4 border-r border-b ${t.border} ${t.surface} active:opacity-80 text-left flex flex-col justify-between min-h-[86px] cursor-pointer`}
+                    className={`p-4 border-r border-b ${t.border} ${
+                      focusedIdx === idx ? `${t.panel} ring-2 ring-inset ring-blue-500` : t.surface
+                    } active:opacity-80 text-left flex flex-col justify-between min-h-[86px] cursor-pointer`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <span className={`font-bold text-sm ${t.text} leading-snug line-clamp-2`}>

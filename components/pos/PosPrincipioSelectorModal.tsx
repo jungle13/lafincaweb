@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Utensils, X } from 'lucide-react';
 import { getPrincipioOptionsList } from '@/lib/menuDelDiaClassifier';
+import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
 
 interface PosPrincipioSelectorModalProps {
   isOpen: boolean;
@@ -73,25 +74,25 @@ export default function PosPrincipioSelectorModal({
         e.stopPropagation();
         const next = Math.min(options.length - 1, focusedIdx + 1);
         setFocusedIdx(next);
-        btnRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+        ensureElementVisibleInScrollContainer(btnRefs.current[next], { behavior: 'smooth', marginPx: 8 });
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         e.stopPropagation();
         const prev = Math.max(0, focusedIdx - 1);
         setFocusedIdx(prev);
-        btnRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
+        ensureElementVisibleInScrollContainer(btnRefs.current[prev], { behavior: 'smooth', marginPx: 8 });
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         e.stopPropagation();
         const next = Math.min(options.length - 1, focusedIdx + cols);
         setFocusedIdx(next);
-        btnRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+        ensureElementVisibleInScrollContainer(btnRefs.current[next], { behavior: 'smooth', marginPx: 8 });
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         e.stopPropagation();
         const prev = Math.max(0, focusedIdx - cols);
         setFocusedIdx(prev);
-        btnRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
+        ensureElementVisibleInScrollContainer(btnRefs.current[prev], { behavior: 'smooth', marginPx: 8 });
       } else if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();

@@ -5,6 +5,7 @@ import { Check, Plus, Trash2, UserPlus, X } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { openCashDrawer } from '@/lib/posHardwareBridge';
+import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
 import { normalizePhoneDigits, normalizeSearchText, searchPosClientes, type PosClienteLike } from '@/lib/posClientesUtils';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import { useElianaNavLayer } from '@/components/ui/ElianaModalScope';
@@ -701,7 +702,7 @@ function PosVentaCheckoutInner({
       if (document.activeElement instanceof HTMLElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')) {
         document.activeElement.blur();
       }
-      itemRowRefs.current[focusedItemIdx]?.scrollIntoView({ block: 'nearest' });
+      ensureElementVisibleInScrollContainer(itemRowRefs.current[focusedItemIdx], { behavior: 'smooth', marginPx: 8 });
     } else if (
       focusZone === 'RIGHT_PROPINA' ||
       focusZone === 'RIGHT_METODO' ||

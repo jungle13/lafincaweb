@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
 import {
   Ban,
   ChevronDown,
@@ -376,7 +377,7 @@ export default function PosSalesHistoryView({
         e.preventDefault();
         const nextIdx = Math.min(ticketsFiltrados.length - 1, focusedListIdx + 1);
         setFocusedListIdx(nextIdx);
-        ticketBtnRefs.current[nextIdx]?.scrollIntoView({ block: 'nearest' });
+        ensureElementVisibleInScrollContainer(ticketBtnRefs.current[nextIdx], { behavior: 'smooth', marginPx: 8 });
         if (ordenActiva) setSelectedOrdenId(ticketsFiltrados[nextIdx].id);
         return;
       }
@@ -384,7 +385,7 @@ export default function PosSalesHistoryView({
         e.preventDefault();
         const prevIdx = Math.max(0, focusedListIdx - 1);
         setFocusedListIdx(prevIdx);
-        ticketBtnRefs.current[prevIdx]?.scrollIntoView({ block: 'nearest' });
+        ensureElementVisibleInScrollContainer(ticketBtnRefs.current[prevIdx], { behavior: 'smooth', marginPx: 8 });
         if (ordenActiva) setSelectedOrdenId(ticketsFiltrados[prevIdx].id);
         return;
       }

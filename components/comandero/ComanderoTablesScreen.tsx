@@ -8,6 +8,7 @@ import { formatMoney } from '@/lib/formatters';
 import { formatDurationHMS } from '@/lib/empresaConfig';
 import type { ConnectionTransportMode } from '@/lib/comanderoLanClient';
 import { hasActiveModalNavLayer } from '@/lib/elianaKeyboardNavEngine';
+import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
 import {
   findMatchingTableIndex,
   getComanderoMesaGridColumns,
@@ -156,7 +157,7 @@ export default function ComanderoTablesScreen({
         setFocusZone('TABLES');
         setFocusedTableIdx(idxInFiltered);
         window.requestAnimationFrame(() => {
-          mesaRefs.current[idxInFiltered]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          ensureElementVisibleInScrollContainer(mesaRefs.current[idxInFiltered], { behavior: 'smooth', marginPx: 10 });
         });
         return;
       }
@@ -190,7 +191,7 @@ export default function ComanderoTablesScreen({
     setFocusZone('TABLES');
     setFocusedTableIdx(idx);
     window.requestAnimationFrame(() => {
-      mesaRefs.current[idx]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      ensureElementVisibleInScrollContainer(mesaRefs.current[idx], { behavior: 'smooth', marginPx: 10 });
     });
   }, [mesasFiltradas, zonaFiltro]);
 
@@ -313,9 +314,9 @@ export default function ComanderoTablesScreen({
           });
         } else {
           window.requestAnimationFrame(() => {
-            mesaRefs.current[next.tableIdx]?.scrollIntoView({
-              block: 'nearest',
+            ensureElementVisibleInScrollContainer(mesaRefs.current[next.tableIdx], {
               behavior: 'smooth',
+              marginPx: 10,
             });
           });
         }

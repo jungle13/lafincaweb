@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { Download, Edit3, Layers, PackagePlus, Search, Trash2, Utensils, X } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
+import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
 import type { MenuDelDiaStep } from '@/lib/menuDelDiaClassifier';
 import type { ElianaPosConfig } from '@/lib/posConfig';
 import type { PosCategoria, ProductoVenta } from './types';
@@ -150,11 +151,11 @@ export default function PosProductsModule({
           searchInputRef.current?.blur();
           setFocusArea('CARDS');
           setFocusedIdx(0);
-          cardRefs.current[0]?.scrollIntoView({ block: 'nearest' });
+          cardRefs.current[0] && ensureElementVisibleInScrollContainer(cardRefs.current[0], { behavior: 'smooth', marginPx: 8 });
         } else {
           const next = Math.min(filtrados.length - 1, focusedIdx + cols);
           setFocusedIdx(next);
-          cardRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+          ensureElementVisibleInScrollContainer(cardRefs.current[next], { behavior: 'smooth', marginPx: 8 });
         }
         return;
       }
@@ -167,7 +168,7 @@ export default function PosProductsModule({
         } else {
           const prev = focusedIdx - cols;
           setFocusedIdx(prev);
-          cardRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
+          ensureElementVisibleInScrollContainer(cardRefs.current[prev], { behavior: 'smooth', marginPx: 8 });
         }
         return;
       }
@@ -176,7 +177,7 @@ export default function PosProductsModule({
         e.preventDefault();
         const next = Math.min(filtrados.length - 1, focusedIdx + 1);
         setFocusedIdx(next);
-        cardRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+        ensureElementVisibleInScrollContainer(cardRefs.current[next], { behavior: 'smooth', marginPx: 8 });
         return;
       }
 
@@ -184,7 +185,7 @@ export default function PosProductsModule({
         e.preventDefault();
         const prev = Math.max(0, focusedIdx - 1);
         setFocusedIdx(prev);
-        cardRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
+        ensureElementVisibleInScrollContainer(cardRefs.current[prev], { behavior: 'smooth', marginPx: 8 });
         return;
       }
 
