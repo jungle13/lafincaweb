@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { normalizePosActionAlias } from '@/lib/posLanRouting';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
+import { computeChannelArqueoSummary } from '@/lib/posCashCloseCore';
 import {
   fetchHierarchyTree,
   normalizeInsumoKey,
@@ -794,7 +795,25 @@ export async function GET(request: Request) {
         .filter((d: any) => d.metodo_reembolso === 'EFECTIVO' && matchSes(d))
         .reduce((a: number, d: any) => a + Number(d.valor_devuelto || 0), 0);
       const baseIni = Number(s.efectivo_inicial || 0);
-      const efEsp = Math.max(0, Math.round(baseIni + vEf + abEf + entEf - salSes - devEf));
+      const isClosed = String(s.estado || '').trim().toUpperCase() !== 'ABIERTA';
+      const arqueo = computeChannelArqueoSummary({
+        estadoSesion: s.estado,
+        baseInicial: baseIni,
+        ventasEfectivo: vEf,
+        ventasDatafono: vDat,
+        ventasTransferencia: vTrf,
+        ventasCredito: vCred,
+        abonosEfectivo: abEf,
+        abonosDatafono: abDat,
+        abonosTransferencia: abTrf,
+        entradasEfectivoF7: entEf,
+        salidasEfectivoF8: salSes,
+        devolucionesEfectivo: devEf,
+        totalPropinas: vProp,
+        efectivoDeclarado: s.efectivo_cierre !== null && s.efectivo_cierre !== undefined ? Number(s.efectivo_cierre) : null,
+        datafonoDeclarado: s.valor_datafonos !== null && s.valor_datafonos !== undefined ? Number(s.valor_datafonos) : null,
+        transferenciaDeclarada: s.valor_otros_medios !== null && s.valor_otros_medios !== undefined ? Number(s.valor_otros_medios) : null,
+      });
       return {
         ...s,
         ventas_efectivo: vEf,
@@ -802,14 +821,22 @@ export async function GET(request: Request) {
         ventas_transferencia: vTrf,
         ventas_credito: vCred,
         total_propinas: vProp,
-        total_vendido: vEf + vDat + vTrf + vCred,
+        total_vendido: arqueo.totalVendido,
         abonos_efectivo: abEf,
         abonos_datafono: abDat,
         abonos_transferencia: abTrf,
         entradas_efectivo: entEf,
         devoluciones_efectivo: devEf,
         total_salidas_calc: salSes,
-        efectivo_esperado: efEsp,
+        efectivo_esperado: arqueo.efectivo.esperado,
+        datafono_esperado: arqueo.datafono.esperado,
+        transferencia_esperada: arqueo.transferencia.esperado,
+        diferencia_cuadre: isClosed ? arqueo.efectivo.diferencia : s.diferencia_cuadre,
+        diferencia_efectivo: isClosed ? arqueo.efectivo.diferencia : null,
+        diferencia_datafono: isClosed ? arqueo.datafono.diferencia : null,
+        diferencia_transferencia: isClosed ? arqueo.transferencia.diferencia : null,
+        diferencia_total: isClosed ? arqueo.totalDiferencia : null,
+        estado_cuadre: isClosed ? arqueo.estadoCuadreTotal : null,
       };
     });
 
@@ -3341,12 +3368,48 @@ export async function POST(request: NextRequest) {
       });
       if (rpcErr) throw rpcErr;
 
+      const rawResumen = (resumenObj && typeof resumenObj === 'object' ? resumenObj : {}) as Record<string, unknown>;
+      const arqueo = computeChannelArqueoSummary({
+        estadoSesion: isTotal ? 'CERRADA_TOTAL' : 'CERRADA_PARCIAL',
+        baseInicial: Number(rawResumen.baseInicial ?? rawResumen.efectivo_inicial ?? 0),
+        ventasEfectivo: Number(rawResumen.ventasEfectivo ?? 0),
+        ventasDatafono: Number(rawResumen.ventasDatafono ?? 0),
+        ventasTransferencia: Number(rawResumen.ventasTransf ?? rawResumen.ventasTransferencia ?? 0),
+        ventasCredito: Number(rawResumen.ventasCredito ?? 0),
+        abonosEfectivo: Number(rawResumen.totalAbonosEfectivo ?? rawResumen.abonosEfectivo ?? 0),
+        abonosDatafono: Number(rawResumen.totalAbonosDatafono ?? rawResumen.abonosDatafono ?? 0),
+        abonosTransferencia: Number(rawResumen.totalAbonosTransferencia ?? rawResumen.abonosTransferencia ?? 0),
+        entradasEfectivoF7: Number(rawResumen.totalEntradasEfectivo ?? rawResumen.entradasEfectivo ?? 0),
+        salidasEfectivoF8: Number(rawResumen.totalSalidasCaja ?? rawResumen.totalSalidas ?? 0),
+        devolucionesEfectivo: Number(rawResumen.totalDevolucionesEfectivo ?? rawResumen.devolucionesEfectivo ?? 0),
+        efectivoDeclarado: Number(efectivo_contado ?? 0),
+        datafonoDeclarado: Number(datafonos_contados ?? 0),
+        transferenciaDeclarada: Number(transferencias_contadas ?? 0),
+      });
+
+      const enrichedResumen = {
+        ...rawResumen,
+        efectivoEsperado: arqueo.efectivo.esperado,
+        efectivoContado: arqueo.efectivo.declarado,
+        diferenciaEfectivo: arqueo.efectivo.diferencia,
+        datafonoEsperado: arqueo.datafono.esperado,
+        transferenciaEsperada: arqueo.transferencia.esperado,
+        datafono_esperado: arqueo.datafono.esperado,
+        transferencia_esperada: arqueo.transferencia.esperado,
+        diferencia_efectivo: arqueo.efectivo.diferencia,
+        diferencia_datafono: arqueo.datafono.diferencia,
+        diferencia_transferencia: arqueo.transferencia.diferencia,
+        diferencia_total: arqueo.totalDiferencia,
+        estado_cuadre: arqueo.estadoCuadreTotal,
+        arqueo,
+      };
+
       await recalcularHojaDiaria(targetSesionFecha, 'CAJA_MENOR').catch(() => {});
 
       return NextResponse.json({
         success: true,
-        resumen: resumenObj,
-        resumenCuadre: resumenObj,
+        resumen: enrichedResumen,
+        resumenCuadre: enrichedResumen,
       });
     }
 

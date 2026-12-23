@@ -479,6 +479,13 @@ export interface CierreResumen {
   efectivoEsperado: number;
   efectivoContado: number;
   diferenciaEfectivo: number;
+  datafono_esperado?: number;
+  transferencia_esperada?: number;
+  diferencia_efectivo?: number;
+  diferencia_datafono?: number;
+  diferencia_transferencia?: number;
+  diferencia_total?: number;
+  estado_cuadre?: 'EXACTO' | 'SOBRANTE' | 'FALTANTE';
 }
 
 export interface SesionCajaResumenHoy extends SesionCaja {
@@ -502,6 +509,13 @@ export interface SesionCajaResumenHoy extends SesionCaja {
   entradas_efectivo?: number;
   devoluciones_efectivo?: number;
   efectivo_esperado?: number;
+  datafono_esperado?: number;
+  transferencia_esperada?: number;
+  diferencia_efectivo?: number;
+  diferencia_datafono?: number;
+  diferencia_transferencia?: number;
+  diferencia_total?: number;
+  estado_cuadre?: 'EXACTO' | 'SOBRANTE' | 'FALTANTE';
 }
 
 export interface ResumenTurnoCaja {

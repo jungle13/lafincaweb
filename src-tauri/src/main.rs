@@ -4985,22 +4985,53 @@ impl LanStore {
             .unwrap_or("");
 
         let ses_id = Self::resolve_active_session_id_for_caja(root, req_caja_nombre, op_json);
+        let matches_target_session = |s: &serde_json::Value| -> bool {
+            let id_match = !ses_id.is_empty()
+                && s.get("id").and_then(|v| v.as_str()) == Some(&ses_id);
+            if id_match {
+                return true;
+            }
+            let estado_ok = s.get("estado").and_then(|e| e.as_str()) == Some("ABIERTA");
+            let caja_match = s
+                .get("caja_nombre")
+                .and_then(|c| c.as_str())
+                .map(|c| c.trim().eq_ignore_ascii_case(req_caja_nombre.trim()))
+                .unwrap_or(false);
+            estado_ok && caja_match
+        };
+        let extract_base_inicial = |s: &serde_json::Value| -> Option<f64> {
+            s.get("efectivo_inicial")
+                .or_else(|| s.get("base_inicial"))
+                .and_then(|v| v.as_f64())
+        };
         let base_inicial = root
-            .get("sesiones")
+            .get("sesionesHoy")
             .and_then(|v| v.as_array())
-            .and_then(|arr| {
-                arr.iter().find(|s| {
-                    (!ses_id.is_empty() && s.get("id").and_then(|v| v.as_str()) == Some(&ses_id))
-                        || (s.get("estado").and_then(|e| e.as_str()) == Some("ABIERTA")
-                            && s.get("caja_nombre")
-                                .and_then(|c| c.as_str())
-                                .map(|c| c.eq_ignore_ascii_case(req_caja_nombre))
-                                .unwrap_or(false))
-                })
+            .and_then(|arr| arr.iter().find(|s| matches_target_session(s)))
+            .and_then(extract_base_inicial)
+            .or_else(|| {
+                root.get("sesiones")
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| arr.iter().find(|s| matches_target_session(s)))
+                    .and_then(extract_base_inicial)
             })
-            .or_else(|| root.get("sesionActiva"))
-            .and_then(|s| s.get("efectivo_inicial").or_else(|| s.get("base_inicial")))
-            .and_then(|v| v.as_f64())
+            .or_else(|| {
+                root.get("sesionesPorCaja")
+                    .and_then(|v| v.as_object())
+                    .and_then(|m| {
+                        m.iter()
+                            .find(|(k, v)| {
+                                k.trim().eq_ignore_ascii_case(req_caja_nombre.trim())
+                                    || matches_target_session(v)
+                            })
+                            .and_then(|(_, v)| extract_base_inicial(v))
+                    })
+            })
+            .or_else(|| {
+                root.get("sesionActiva")
+                    .filter(|s| !s.is_null() && matches_target_session(s))
+                    .and_then(extract_base_inicial)
+            })
             .unwrap_or(0.0);
 
         let totals = Self::compute_shift_totals_on_root(root, &ses_id, req_caja_nombre, base_inicial);
@@ -5019,7 +5050,17 @@ impl LanStore {
         let entradas_ef = totals["totalEntradasEfectivo"].as_f64().unwrap_or(0.0);
         let dev_ef = totals["totalDevolucionesEfectivo"].as_f64().unwrap_or(0.0);
         let ef_esperado = totals["efectivoEsperado"].as_f64().unwrap_or(0.0);
-        let diferencia = ef_contado - ef_esperado;
+        let diferencia = (ef_contado - ef_esperado).round();
+        let diferencia_dat = (dat_contado - dat_esperado).round();
+        let diferencia_trf = (trf_contado - trf_esperada).round();
+        let diferencia_total = (diferencia + diferencia_dat + diferencia_trf).round();
+        let estado_cuadre = if diferencia_total.abs() < 0.5 {
+            "EXACTO"
+        } else if diferencia_total > 0.0 {
+            "SOBRANTE"
+        } else {
+            "FALTANTE"
+        };
 
         if let Some(obj) = root.as_object_mut() {
             let mut closed_sesion_fecha: Option<String> = None;
@@ -5059,8 +5100,15 @@ impl LanStore {
                             s_obj.insert("entradas_efectivo".to_string(), serde_json::json!(entradas_ef));
                             s_obj.insert("devoluciones_efectivo".to_string(), serde_json::json!(dev_ef));
                             s_obj.insert("efectivo_esperado".to_string(), serde_json::json!(ef_esperado));
+                            s_obj.insert("datafono_esperado".to_string(), serde_json::json!(dat_esperado));
+                            s_obj.insert("transferencia_esperada".to_string(), serde_json::json!(trf_esperada));
                             s_obj.insert("efectivo_cierre".to_string(), serde_json::json!(ef_contado));
                             s_obj.insert("diferencia_cuadre".to_string(), serde_json::json!(diferencia));
+                            s_obj.insert("diferencia_efectivo".to_string(), serde_json::json!(diferencia));
+                            s_obj.insert("diferencia_datafono".to_string(), serde_json::json!(diferencia_dat));
+                            s_obj.insert("diferencia_transferencia".to_string(), serde_json::json!(diferencia_trf));
+                            s_obj.insert("diferencia_total".to_string(), serde_json::json!(diferencia_total));
+                            s_obj.insert("estado_cuadre".to_string(), serde_json::json!(estado_cuadre));
                             s_obj.insert("valor_datafonos".to_string(), serde_json::json!(dat_contado));
                             s_obj.insert("valor_otros_medios".to_string(), serde_json::json!(trf_contado));
                             s_obj.insert("hora_cierre".to_string(), serde_json::json!(hora_cierre));
@@ -5135,7 +5183,15 @@ impl LanStore {
             "totalSalidasCaja": total_salidas,
             "efectivoEsperado": ef_esperado,
             "efectivoContado": ef_contado,
-            "diferenciaEfectivo": diferencia
+            "diferenciaEfectivo": diferencia,
+            "datafono_esperado": dat_esperado,
+            "transferencia_esperada": trf_esperada,
+            "diferencia_efectivo": diferencia,
+            "diferencia_datafono": diferencia_dat,
+            "diferencia_transferencia": diferencia_trf,
+            "diferencia_total": diferencia_total,
+            "diferencia_cuadre": diferencia,
+            "estado_cuadre": estado_cuadre
         }))
     }
 
@@ -5447,6 +5503,8 @@ impl LanStore {
 
             let total_vend = v_ef + v_dat + v_trf + v_cred;
             let ef_esp = round_cop_50((base_ini + v_ef + ab_ef + ent_ef - sal_ses - dev_ef).max(0.0));
+            let dat_esp = (v_dat + ab_dat).max(0.0).round();
+            let trf_esp = (v_trf + ab_trf).max(0.0).round();
 
             if let Some(s_obj) = s.as_object_mut() {
                 s_obj.insert("ventas_efectivo".to_string(), serde_json::json!(v_ef));
@@ -5466,6 +5524,46 @@ impl LanStore {
                 s_obj.insert("devoluciones_efectivo".to_string(), serde_json::json!(dev_ef));
                 s_obj.insert("total_salidas_calc".to_string(), serde_json::json!(sal_ses));
                 s_obj.insert("efectivo_esperado".to_string(), serde_json::json!(ef_esp));
+                s_obj.insert("datafono_esperado".to_string(), serde_json::json!(dat_esp));
+                s_obj.insert("transferencia_esperada".to_string(), serde_json::json!(trf_esp));
+
+                let estado_ses = s_obj
+                    .get("estado")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ABIERTA")
+                    .trim()
+                    .to_ascii_uppercase();
+                if estado_ses != "ABIERTA" {
+                    let ef_cierre = s_obj
+                        .get("efectivo_cierre")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    let dat_cierre = s_obj
+                        .get("valor_datafonos")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    let trf_cierre = s_obj
+                        .get("valor_otros_medios")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    let dif_ef = (ef_cierre - ef_esp).round();
+                    let dif_dat = (dat_cierre - dat_esp).round();
+                    let dif_trf = (trf_cierre - trf_esp).round();
+                    let dif_total = (dif_ef + dif_dat + dif_trf).round();
+                    let estado_cuadre = if dif_total.abs() < 0.5 {
+                        "EXACTO"
+                    } else if dif_total > 0.0 {
+                        "SOBRANTE"
+                    } else {
+                        "FALTANTE"
+                    };
+                    s_obj.insert("diferencia_cuadre".to_string(), serde_json::json!(dif_ef));
+                    s_obj.insert("diferencia_efectivo".to_string(), serde_json::json!(dif_ef));
+                    s_obj.insert("diferencia_datafono".to_string(), serde_json::json!(dif_dat));
+                    s_obj.insert("diferencia_transferencia".to_string(), serde_json::json!(dif_trf));
+                    s_obj.insert("diferencia_total".to_string(), serde_json::json!(dif_total));
+                    s_obj.insert("estado_cuadre".to_string(), serde_json::json!(estado_cuadre));
+                }
             }
         }
 
@@ -16215,5 +16313,71 @@ mod tests {
         assert_eq!(ord["creado_por_usuario"], "mesero_ana");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn lan_bug_b_base_200k_ventas_0_contado_0_reports_faltante_200k() {
+        let mut root = serde_json::json!({
+            "fecha": "2026-12-22",
+            "sesionActiva": null,
+            "sesiones": [],
+            "sesionesPorCaja": {},
+            "sesionesHoy": [
+                {
+                    "id": "ses-bug-b-1",
+                    "fecha": "2026-12-22",
+                    "caja_nombre": "CAJA PRINCIPAL",
+                    "cajero_nombre": "Cajero Demo",
+                    "numero_turno": 1,
+                    "efectivo_inicial": 200000.0,
+                    "estado": "ABIERTA"
+                }
+            ],
+            "ordenes": [],
+            "salidasDia": [],
+            "devolucionesDia": [],
+            "alertas": [],
+            "creditosMovs": []
+        });
+
+        let cierre_op = serde_json::json!({
+            "action": "CIERRE_PARCIAL_TURNO",
+            "sesion_id": "ses-bug-b-1",
+            "efectivo_contado": 0.0,
+            "datafonos_contados": 0.0,
+            "transferencias_contadas": 0.0,
+            "observaciones": "Prueba Bug B"
+        });
+
+        let res = LanStore::apply_cierre_turno_on_root(
+            &mut root,
+            &cierre_op,
+            "CAJA PRINCIPAL",
+            false,
+            "2026-12-22T18:00:00-05:00",
+        )
+        .expect("cierre parcial debe ejecutarse");
+
+        assert_eq!(res["efectivoEsperado"], 200000.0);
+        assert_eq!(res["efectivoContado"], 0.0);
+        assert_eq!(res["diferenciaEfectivo"], -200000.0);
+        assert_eq!(res["diferencia_cuadre"], -200000.0);
+        assert_eq!(res["estado_cuadre"], "FALTANTE");
+
+        let ses_hoy = &root["sesionesHoy"].as_array().unwrap()[0];
+        assert_eq!(ses_hoy["efectivo_esperado"], 200000.0);
+        assert_eq!(ses_hoy["efectivo_cierre"], 0.0);
+        assert_eq!(ses_hoy["diferencia_cuadre"], -200000.0);
+        assert_eq!(ses_hoy["diferencia_total"], -200000.0);
+        assert_eq!(ses_hoy["estado_cuadre"], "FALTANTE");
+
+        // Simular registro histórico corrupto con diferencia_cuadre = 0 y verificar recompute
+        root["sesionesHoy"][0]["diferencia_cuadre"] = serde_json::json!(0.0);
+        LanStore::recompute_consolidado_and_flujo_on_root(&mut root, "CAJA PRINCIPAL");
+        let ses_recomp = &root["sesionesHoy"].as_array().unwrap()[0];
+        assert_eq!(ses_recomp["efectivo_esperado"], 200000.0);
+        assert_eq!(ses_recomp["diferencia_cuadre"], -200000.0);
+        assert_eq!(ses_recomp["diferencia_total"], -200000.0);
+        assert_eq!(ses_recomp["estado_cuadre"], "FALTANTE");
     }
 }

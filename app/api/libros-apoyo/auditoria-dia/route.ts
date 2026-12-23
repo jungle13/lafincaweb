@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import { AUTH_COOKIE_NAME, normalizeSystemRole, verifyAuthToken } from '@/lib/authServer';
+import {
+  computeChannelArqueoSummary,
+  evaluateDailyZGeneralStatus,
+} from '@/lib/posCashCloseCore';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -117,9 +121,20 @@ export async function GET(req: NextRequest) {
     const abiertas = ordenes.filter((o: any) => o.estado === 'ABIERTA' || o.estado === 'PRECUENTA');
     const anuladas = ordenes.filter((o: any) => o.estado === 'ANULADA');
 
+    const isAbonoTipo = (tipo: unknown) => {
+      const t = String(tipo || '').trim().toUpperCase();
+      return t === 'ABONO' || t === 'ABONO_CREDITO';
+    };
     const entradasF7 = auditoriaEventos.filter((ev: any) => ev.tipo_alerta === 'ENTRADA_EFECTIVO_CAJA');
-    const abonosEfectivo = creditosMovs.filter(
-      (m: any) => m.tipo === 'ABONO_CREDITO' && String(m.metodo_pago || 'EFECTIVO').toUpperCase() === 'EFECTIVO'
+    const abonosAll = creditosMovs.filter((m: any) => isAbonoTipo(m.tipo));
+    const abonosEfectivo = abonosAll.filter(
+      (m: any) => String(m.metodo_pago || 'EFECTIVO').toUpperCase() === 'EFECTIVO'
+    );
+    const abonosDatafono = abonosAll.filter(
+      (m: any) => String(m.metodo_pago || '').toUpperCase() === 'DATAFONO'
+    );
+    const abonosTransferencia = abonosAll.filter(
+      (m: any) => String(m.metodo_pago || '').toUpperCase() === 'TRANSFERENCIA'
     );
 
     const resumenMediosPago = {
@@ -134,6 +149,8 @@ export async function GET(req: NextRequest) {
       totalSalidas: salidas.reduce((a: number, s: any) => a + Number(s.valor_pagado || 0), 0),
       totalEntradas: entradasF7.reduce((a: number, e: any) => a + Number(e.valor_afectado || 0), 0),
       totalAbonosEfectivo: abonosEfectivo.reduce((a: number, c: any) => a + Number(c.monto || 0), 0),
+      totalAbonosDatafono: abonosDatafono.reduce((a: number, c: any) => a + Number(c.monto || 0), 0),
+      totalAbonosTransferencia: abonosTransferencia.reduce((a: number, c: any) => a + Number(c.monto || 0), 0),
       cantidadFacturadas: facturadas.length,
       cantidadAbiertas: abiertas.length,
       cantidadAnuladas: anuladas.length,
@@ -179,7 +196,9 @@ export async function GET(req: NextRequest) {
         const salTurno = salidas.filter((r: any) => matchScope(r, sesCaja.length === 1 ? undefined : s.id));
         const entTurno = entradasF7.filter((e: any) => matchScope(e, sesCaja.length === 1 ? undefined : s.id));
         const devTurno = devoluciones.filter((d: any) => matchScope(d, sesCaja.length === 1 ? undefined : s.id));
-        const abTurno = abonosEfectivo.filter((c: any) => matchScope(c, sesCaja.length === 1 ? undefined : s.id));
+        const abTurnoEf = abonosEfectivo.filter((c: any) => matchScope(c, sesCaja.length === 1 ? undefined : s.id));
+        const abTurnoDat = abonosDatafono.filter((c: any) => matchScope(c, sesCaja.length === 1 ? undefined : s.id));
+        const abTurnoTrf = abonosTransferencia.filter((c: any) => matchScope(c, sesCaja.length === 1 ? undefined : s.id));
 
         const baseInicial = Number(s.efectivo_inicial || 0);
         const vEfectivo = ordsTurno.reduce((a: number, o: any) => a + Number(o.pago_efectivo || 0), 0);
@@ -187,12 +206,32 @@ export async function GET(req: NextRequest) {
         const vDatafono = ordsTurno.reduce((a: number, o: any) => a + Number(o.pago_datafono || 0), 0);
         const vCredito = ordsTurno.reduce((a: number, o: any) => a + Number(o.pago_credito || 0), 0);
         const totEnt = entTurno.reduce((a: number, e: any) => a + Number(e.valor_afectado || 0), 0);
-        const totAb = abTurno.reduce((a: number, c: any) => a + Number(c.monto || 0), 0);
+        const totAb = abTurnoEf.reduce((a: number, c: any) => a + Number(c.monto || 0), 0);
+        const totAbDat = abTurnoDat.reduce((a: number, c: any) => a + Number(c.monto || 0), 0);
+        const totAbTrf = abTurnoTrf.reduce((a: number, c: any) => a + Number(c.monto || 0), 0);
         const totSal = salTurno.reduce((a: number, r: any) => a + Number(r.valor_pagado || 0), 0);
         const totDev = devTurno.reduce((a: number, d: any) => a + Number(d.valor_devuelto ?? d.monto_devuelto ?? 0), 0);
-        const efectivoEsperado = Math.round(baseInicial + vEfectivo + totAb + totEnt - totSal - totDev);
-        const efectivoContado = s.estado === 'ABIERTA' ? null : Number(s.efectivo_cierre ?? 0);
-        const descuadre = efectivoContado !== null ? Math.round(efectivoContado - efectivoEsperado) : null;
+
+        const arqueo = computeChannelArqueoSummary({
+          estadoSesion: s.estado,
+          baseInicial,
+          ventasEfectivo: vEfectivo,
+          ventasDatafono: vDatafono,
+          ventasTransferencia: vTransf,
+          ventasCredito: vCredito,
+          abonosEfectivo: totAb,
+          abonosDatafono: totAbDat,
+          abonosTransferencia: totAbTrf,
+          entradasEfectivoF7: totEnt,
+          salidasEfectivoF8: totSal,
+          devolucionesEfectivo: totDev,
+          efectivoDeclarado: s.estado === 'ABIERTA' ? null : Number(s.efectivo_cierre ?? 0),
+          datafonoDeclarado: s.estado === 'ABIERTA' ? null : Number(s.valor_datafonos ?? 0),
+          transferenciaDeclarada: s.estado === 'ABIERTA' ? null : Number(s.valor_otros_medios ?? 0),
+        });
+        const efectivoEsperado = arqueo.efectivo.esperado;
+        const efectivoContado = s.estado === 'ABIERTA' ? null : arqueo.efectivo.declarado;
+        const descuadre = s.estado === 'ABIERTA' ? null : arqueo.efectivo.diferencia;
 
         return {
           ...s,
@@ -204,11 +243,21 @@ export async function GET(req: NextRequest) {
           cantidadTickets: ordsTurno.length,
           totalEntradas: totEnt,
           totalAbonosEfectivo: totAb,
+          totalAbonosDatafono: totAbDat,
+          totalAbonosTransferencia: totAbTrf,
           totalSalidas: totSal,
           totalDevoluciones: totDev,
           efectivoEsperado,
           efectivoContado,
           descuadre,
+          diferencia_cuadre: s.estado === 'ABIERTA' ? s.diferencia_cuadre : arqueo.efectivo.diferencia,
+          datafono_esperado: arqueo.datafono.esperado,
+          transferencia_esperada: arqueo.transferencia.esperado,
+          diferencia_efectivo: s.estado === 'ABIERTA' ? null : arqueo.efectivo.diferencia,
+          diferencia_datafono: s.estado === 'ABIERTA' ? null : arqueo.datafono.diferencia,
+          diferencia_transferencia: s.estado === 'ABIERTA' ? null : arqueo.transferencia.diferencia,
+          diferencia_total: s.estado === 'ABIERTA' ? null : arqueo.totalDiferencia,
+          estado_cuadre: s.estado === 'ABIERTA' ? null : arqueo.estadoCuadreTotal,
         };
       });
 
@@ -233,7 +282,19 @@ export async function GET(req: NextRequest) {
       const totalAb = abCaja.reduce((a: number, c: any) => a + Number(c.monto || 0), 0);
       const totalSal = salCaja.reduce((a: number, r: any) => a + Number(r.valor_pagado || 0), 0);
       const totalDev = devCaja.reduce((a: number, d: any) => a + Number(d.valor_devuelto ?? d.monto_devuelto ?? 0), 0);
-      const efectivoEsperadoCaja = Math.round(totalBase + totalEf + totalAb + totalEnt - totalSal - totalDev);
+      const efectivoEsperadoCaja = computeChannelArqueoSummary({
+        baseInicial: totalBase,
+        ventasEfectivo: totalEf,
+        ventasDatafono: totalDat,
+        ventasTransferencia: totalTrf,
+        ventasCredito: totalCred,
+        abonosEfectivo: totalAb,
+        abonosDatafono: 0,
+        abonosTransferencia: 0,
+        entradasEfectivoF7: totalEnt,
+        salidasEfectivoF8: totalSal,
+        devolucionesEfectivo: totalDev,
+      }).efectivo.esperado;
 
       const turnoAbierto = turnosDetalle.find((t: any) => t.estado === 'ABIERTA');
 
@@ -304,10 +365,23 @@ export async function GET(req: NextRequest) {
     const sumaCajasPorComandas = cajasResumen.reduce((a, c) => a + c.cobradoDeComandas, 0);
     const sumaCajasDirecto = cajasResumen.reduce((a, c) => a + c.cobradoDirectoEnCaja, 0);
 
+    const dailyZGeneralStatus = evaluateDailyZGeneralStatus({
+      fecha,
+      cajasCatalog: cajasCatalog,
+      sesionesHoy: sesiones,
+      ordenesHoy: ordenes,
+      salidasCaja: salidas,
+      devolucionesDia: devoluciones,
+      alertas: auditoriaEventos,
+      creditosMovs,
+    });
+
     return NextResponse.json({
       success: true,
       fecha,
       resumenMediosPago,
+      dailyZGeneralStatus,
+      fiscalConsolidadoDian: dailyZGeneralStatus.fiscalConsolidadoDian,
       cajasResumen,
       comanderasResumen,
       conciliacionComanderasVsCajas: {

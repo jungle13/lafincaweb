@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { assertPeriodOpen } from '@/lib/accountingPeriodGuard';
 import { CAJA_MENOR_TIPOS_CONTABLES } from '@/lib/colombianTaxEngine';
+import { computeChannelArqueoSummary } from '@/lib/posCashCloseCore';
 import {
   obtenerDatosLibroCaja,
   recalcularHojaDiaria,
@@ -578,13 +579,102 @@ export async function POST(req: NextRequest) {
 
       const esParcial = String(tipo_cierre).toUpperCase() === 'PARCIAL';
       const nuevoEstado = esParcial ? 'CERRADA_PARCIAL' : 'CERRADA_TOTAL';
+      const targetFechaCalc = String(fecha || targetSesion.fecha || getColombiaDateStr()).trim();
+
+      // Calcular efectivoEsperado real de la sesión para persistir diferencia_cuadre exacta (fix Bug B)
+      const [ordRes, regRes, audRes, devRes, credRes] = await Promise.all([
+        supabase
+          .from('pos_ordenes')
+          .select('pago_efectivo, pago_datafono, pago_transferencia, pago_credito, sesion_caja_id, caja_nombre')
+          .eq('fecha', targetFechaCalc)
+          .eq('estado', 'FACTURADA')
+          .neq('metodo_pago', 'CONSUMO_INTERNO'),
+        supabase
+          .from('libro_caja_registros')
+          .select('valor_pagado, clasificacion, sesion_id, caja_nombre')
+          .eq('fecha', targetFechaCalc),
+        supabase
+          .from('pos_auditoria_eventos')
+          .select('valor_afectado, tipo_alerta, sesion_caja_id, caja_nombre')
+          .eq('fecha', targetFechaCalc)
+          .eq('tipo_alerta', 'ENTRADA_EFECTIVO_CAJA'),
+        supabase
+          .from('pos_devoluciones')
+          .select('valor_devuelto, metodo_reembolso, sesion_caja_id, caja_nombre')
+          .eq('fecha', targetFechaCalc),
+        supabase
+          .from('pos_creditos_movimientos')
+          .select('monto, tipo, metodo_pago, sesion_caja_id, caja_nombre')
+          .eq('fecha', targetFechaCalc),
+      ]);
+
+      const sesCajaLower = String(targetSesion.caja_nombre || '').trim().toLowerCase();
+      const matchSesRow = (row: { sesion_caja_id?: string | null; sesion_id?: string | null; caja_nombre?: string | null }) => {
+        const sid = row.sesion_caja_id || row.sesion_id;
+        if (sid) return sid === targetSesion.id;
+        return sesCajaLower ? String(row.caja_nombre || '').trim().toLowerCase() === sesCajaLower : false;
+      };
+
+      const vEf = (ordRes.data || []).filter(matchSesRow).reduce((a: number, o: any) => a + Number(o.pago_efectivo || 0), 0);
+      const vDat = (ordRes.data || []).filter(matchSesRow).reduce((a: number, o: any) => a + Number(o.pago_datafono || 0), 0);
+      const vTrf = (ordRes.data || []).filter(matchSesRow).reduce((a: number, o: any) => a + Number(o.pago_transferencia || 0), 0);
+      const vCred = (ordRes.data || []).filter(matchSesRow).reduce((a: number, o: any) => a + Number(o.pago_credito || 0), 0);
+      const salSes = (regRes.data || [])
+        .filter((r: any) => String(r.clasificacion || '').toLowerCase() !== 'ajuste' && matchSesRow(r))
+        .reduce((a: number, r: any) => a + Number(r.valor_pagado || 0), 0);
+      const entEf = (audRes.data || []).filter(matchSesRow).reduce((a: number, e: any) => a + Number(e.valor_afectado || 0), 0);
+      const devEf = (devRes.data || [])
+        .filter((d: any) => String(d.metodo_reembolso || '').toUpperCase() === 'EFECTIVO' && matchSesRow(d))
+        .reduce((a: number, d: any) => a + Number(d.valor_devuelto || 0), 0);
+      const abMovs = (credRes.data || []).filter((m: any) => {
+        const t = String(m.tipo || '').toUpperCase();
+        return (t === 'ABONO' || t === 'ABONO_CREDITO') && matchSesRow(m);
+      });
+      const abEf = abMovs
+        .filter((m: any) => String(m.metodo_pago || 'EFECTIVO').toUpperCase() === 'EFECTIVO')
+        .reduce((a: number, m: any) => a + Number(m.monto || 0), 0);
+      const abDat = abMovs
+        .filter((m: any) => String(m.metodo_pago || '').toUpperCase() === 'DATAFONO')
+        .reduce((a: number, m: any) => a + Number(m.monto || 0), 0);
+      const abTrf = abMovs
+        .filter((m: any) => String(m.metodo_pago || '').toUpperCase() === 'TRANSFERENCIA')
+        .reduce((a: number, m: any) => a + Number(m.monto || 0), 0);
+
+      const efectivoCierreNum = Number(efectivo_cierre ?? 0);
+      const datafonosNum =
+        valor_datafonos !== undefined && valor_datafonos !== null
+          ? Number(valor_datafonos)
+          : Number(targetSesion.valor_datafonos ?? 0);
+      const otrosMediosNum =
+        valor_otros_medios !== undefined && valor_otros_medios !== null
+          ? Number(valor_otros_medios)
+          : Number(targetSesion.valor_otros_medios ?? 0);
+
+      const arqueo = computeChannelArqueoSummary({
+        estadoSesion: nuevoEstado,
+        baseInicial: Number(targetSesion.efectivo_inicial || 0),
+        ventasEfectivo: vEf,
+        ventasDatafono: vDat,
+        ventasTransferencia: vTrf,
+        ventasCredito: vCred,
+        abonosEfectivo: abEf,
+        abonosDatafono: abDat,
+        abonosTransferencia: abTrf,
+        entradasEfectivoF7: entEf,
+        salidasEfectivoF8: salSes,
+        devolucionesEfectivo: devEf,
+        efectivoDeclarado: efectivoCierreNum,
+        datafonoDeclarado: datafonosNum,
+        transferenciaDeclarada: otrosMediosNum,
+      });
 
       const { data: updatedSesion, error } = await supabase
         .from('libro_caja_sesiones')
         .update({
-          efectivo_cierre: Number(efectivo_cierre || 0),
-          valor_datafonos: esParcial ? 0 : Number(valor_datafonos || 0),
-          valor_otros_medios: esParcial ? 0 : Number(valor_otros_medios || 0),
+          efectivo_cierre: efectivoCierreNum,
+          valor_datafonos: datafonosNum,
+          valor_otros_medios: otrosMediosNum,
+          diferencia_cuadre: arqueo.efectivo.diferencia,
           estado: nuevoEstado,
           tipo_cierre: esParcial ? 'PARCIAL' : 'TOTAL',
           hora_cierre: new Date().toISOString(),
