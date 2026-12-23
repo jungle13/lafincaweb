@@ -745,7 +745,7 @@ function DesktopAuthGate() {
             type="button"
             disabled={installingUpdate}
             onClick={() => void handleInstallAndRestart()}
-            className="px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 disabled:opacity-70 text-white font-mono text-[10px] font-bold uppercase tracking-wider cursor-pointer shadow-xs"
+            className="px-2.5 py-1.5 rounded-none bg-[#18181B] hover:bg-[#27272A] disabled:opacity-70 text-white font-mono text-[10px] font-semibold uppercase tracking-wider cursor-pointer"
           >
             {installingUpdate
               ? 'Actualizando...'
@@ -760,7 +760,7 @@ function DesktopAuthGate() {
             onClick={() => void minimizeDesktopApp()}
             title="Minimizar"
             aria-label="Minimizar"
-            className="w-8 h-8 rounded-lg bg-white border border-[#E2E8F0] hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer shadow-xs transition"
+            className="w-8 h-8 rounded-none bg-white border border-[#D4D4D8] hover:bg-[#FAFAFA] text-[#52525B] hover:text-[#18181B] flex items-center justify-center cursor-pointer transition-colors"
           >
             <Minus className="w-4 h-4" />
           </button>
@@ -769,7 +769,7 @@ function DesktopAuthGate() {
             onClick={() => void closeDesktopApp()}
             title="Cerrar"
             aria-label="Cerrar"
-            className="w-8 h-8 rounded-lg bg-white border border-[#E2E8F0] hover:bg-red-50 hover:border-red-200 hover:text-red-600 text-slate-600 flex items-center justify-center cursor-pointer shadow-xs transition"
+            className="w-8 h-8 rounded-none bg-white border border-[#D4D4D8] hover:bg-red-50 hover:border-red-300 hover:text-red-600 text-[#52525B] flex items-center justify-center cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -790,7 +790,7 @@ function DesktopAuthGate() {
                 type="text"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
-                className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-[11px] font-mono text-slate-800 outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-blue-600/20"
+                className="flex-1 h-8 px-2 rounded-none border border-[#D4D4D8] bg-white text-[11px] font-mono text-[#18181B] outline-none focus:border-[#2563EB]"
               />
               <button
                 type="button"
@@ -806,7 +806,7 @@ function DesktopAuthGate() {
                   }
                   setShowServerCfg(false);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white font-mono text-[10px] font-bold uppercase cursor-pointer"
+                className="h-8 px-3 rounded-none bg-[#18181B] hover:bg-[#27272A] text-white font-mono text-[10px] font-semibold uppercase cursor-pointer"
               >
                 Guardar
               </button>

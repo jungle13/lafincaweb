@@ -61,39 +61,46 @@ export default function ElianaLoginSurface({
   const resolvedTerminalLabel = (terminalLabel || terminalBadge || '').trim();
 
   return (
-    <div className="min-h-screen w-full overflow-y-auto bg-[#F8FAFC] text-slate-900 flex flex-col items-center justify-center px-4 py-8 relative select-none">
+    <div className="eliana-pos-editorial min-h-screen w-full overflow-y-auto bg-[#F4F4F5] text-[#18181B] flex flex-col items-center justify-center p-4 relative select-none">
       {(topLeftSlot || windowControlsSlot) && (
-        <div className="fixed top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none z-10">
-          <div className="flex items-center gap-2 pointer-events-auto">{topLeftSlot}</div>
-          <div className="flex items-center gap-1.5 ml-auto pointer-events-auto">{windowControlsSlot}</div>
+        <div className="fixed top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none z-10">
+          <div className="flex items-center gap-1.5 pointer-events-auto">{topLeftSlot}</div>
+          <div className="flex items-center gap-1 ml-auto pointer-events-auto">{windowControlsSlot}</div>
         </div>
       )}
 
-      <div className="w-full max-w-md rounded-2xl border border-[#E2E8F0] bg-[#FFFFFF] shadow-[0_8px_30px_-12px_rgba(15,23,42,0.12)] p-7 sm:p-8">
-        <div className="flex flex-col items-center text-center mb-6 space-y-2.5">
-          <ElianaBrandLogo variant="horizontal" theme="light" size="md" />
-          <p className="text-xs font-semibold text-slate-600">{badgeLabel}</p>
-          {resolvedTerminalLabel && (
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-slate-50 border border-[#E2E8F0] font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              {resolvedTerminalLabel}
+      <div className="w-full max-w-[380px] rounded-none border border-[#D4D4D8] bg-[#FFFFFF] shadow-none">
+        {/* Cabecera Editorial 1px compacta */}
+        <div className="px-5 py-4 border-b border-[#E4E4E7] bg-[#FAFAFA] flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-3">
+            <ElianaBrandLogo variant="horizontal" theme="light" size="sm" />
+            <span className="text-[10px] font-mono uppercase tracking-[0.08em] text-[#71717A] shrink-0">
+              Acceso
             </span>
-          )}
+          </div>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <p className="text-[11px] font-medium text-[#52525B] leading-tight">
+              {badgeLabel}
+            </p>
+            {resolvedTerminalLabel && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-none bg-[#FFFFFF] border border-[#E4E4E7] font-mono text-[10px] font-semibold uppercase tracking-[0.04em] text-[#52525B]">
+                {resolvedTerminalLabel}
+              </span>
+            )}
+          </div>
         </div>
 
-        <h1 className="text-lg font-bold tracking-tight text-slate-900 text-center mb-5">
-          Iniciar sesión
-        </h1>
-
-        <form onSubmit={onSubmit} className="space-y-4">
+        {/* Formulario compacto */}
+        <form onSubmit={onSubmit} className="p-5 space-y-3.5">
           <div>
             <label
               htmlFor="eliana-login-username"
-              className="block text-xs font-semibold text-slate-700 mb-1.5"
+              className="block text-[11px] font-semibold uppercase tracking-[0.04em] text-[#52525B] mb-1"
             >
               Usuario
             </label>
             <div className="relative flex items-center">
-              <User className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
+              <User className="w-3.5 h-3.5 text-[#71717A] absolute left-2.5 pointer-events-none" />
               <input
                 id="eliana-login-username"
                 type="text"
@@ -103,7 +110,7 @@ export default function ElianaLoginSurface({
                 autoFocus
                 autoComplete="username"
                 disabled={loading}
-                className="w-full pl-10 pr-3.5 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-xl text-slate-900 placeholder-slate-400 outline-none transition focus:border-[#2563EB] focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50 disabled:text-slate-500"
+                className="w-full h-9 pl-8 pr-2.5 text-[13px] bg-[#FFFFFF] border border-[#D4D4D8] rounded-none text-[#18181B] placeholder-[#A1A1AA] outline-none transition-colors focus:border-[#2563EB] disabled:bg-[#FAFAFA] disabled:text-[#71717A]"
               />
             </div>
           </div>
@@ -111,12 +118,12 @@ export default function ElianaLoginSurface({
           <div>
             <label
               htmlFor="eliana-login-password"
-              className="block text-xs font-semibold text-slate-700 mb-1.5"
+              className="block text-[11px] font-semibold uppercase tracking-[0.04em] text-[#52525B] mb-1"
             >
               Contraseña
             </label>
             <div className="relative flex items-center">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
+              <Lock className="w-3.5 h-3.5 text-[#71717A] absolute left-2.5 pointer-events-none" />
               <input
                 id="eliana-login-password"
                 type={showPassword ? 'text' : 'password'}
@@ -125,16 +132,16 @@ export default function ElianaLoginSurface({
                 placeholder={passwordPlaceholder}
                 autoComplete="current-password"
                 disabled={loading}
-                className="w-full pl-10 pr-11 py-2.5 text-sm bg-white border border-[#E2E8F0] rounded-xl text-slate-900 placeholder-slate-400 outline-none transition focus:border-[#2563EB] focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50 disabled:text-slate-500"
+                className="w-full h-9 pl-8 pr-9 text-[13px] bg-[#FFFFFF] border border-[#D4D4D8] rounded-none text-[#18181B] placeholder-[#A1A1AA] outline-none transition-colors focus:border-[#2563EB] disabled:bg-[#FAFAFA] disabled:text-[#71717A]"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword((prev) => !prev)}
                 disabled={loading}
                 aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                className="absolute right-2.5 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer disabled:opacity-50"
+                className="absolute right-0 top-0 h-9 w-9 flex items-center justify-center border-l border-[#E4E4E7] rounded-none text-[#71717A] hover:text-[#18181B] hover:bg-[#FAFAFA] transition-colors cursor-pointer disabled:opacity-50"
               >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
               </button>
             </div>
           </div>
@@ -142,9 +149,9 @@ export default function ElianaLoginSurface({
           {error && (
             <div
               role="alert"
-              className="flex items-start gap-2 p-2.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-medium"
+              className="flex items-start gap-2 px-2.5 py-2 bg-red-50 border border-red-300 rounded-none text-[12px] text-red-800 font-medium leading-snug"
             >
-              <AlertCircle className="w-4 h-4 shrink-0 text-red-500 mt-0.5" />
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 text-red-600 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
@@ -152,11 +159,11 @@ export default function ElianaLoginSurface({
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-2.5 px-4 bg-[#2563EB] hover:bg-blue-700 active:bg-blue-800 text-white text-sm font-semibold rounded-xl shadow-xs transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+            className="w-full h-9 px-3 bg-[#18181B] hover:bg-[#27272A] active:bg-black text-white text-[13px] font-semibold rounded-none transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed mt-1"
           >
             {loading ? (
               <>
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 <span>Ingresando...</span>
               </>
             ) : (
@@ -166,7 +173,7 @@ export default function ElianaLoginSurface({
         </form>
 
         {footerSlot && (
-          <div className="mt-5 pt-4 border-t border-[#E2E8F0]">
+          <div className="px-5 py-2.5 border-t border-[#E4E4E7] bg-[#FAFAFA] text-[11px] text-[#52525B]">
             {footerSlot}
           </div>
         )}

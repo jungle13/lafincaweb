@@ -2212,7 +2212,7 @@ export default function LibrosApoyoContent({
                 action: 'CREATE_SHEET',
                 fecha: newSheetDate,
                 responsable_caja: cajeroActivo,
-                base_inicial: 200000,
+                base_inicial: 600000,
               }),
             });
             invalidateCache(CACHE_KEY);

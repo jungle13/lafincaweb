@@ -89,7 +89,7 @@ export function PosOpenShiftGate({
     forceBlankCredentials ? '' : defaultCashierUsername
   );
   const [cashierPassword, setCashierPassword] = useState('');
-  const [baseInicial, setBaseInicial] = useState('200000');
+  const [baseInicial, setBaseInicial] = useState('600000');
   const [confirmForceCloseOpen, setConfirmForceCloseOpen] = useState(false);
 
   const orphanInfo = orphanSesion
