@@ -3436,9 +3436,11 @@ export default function PosAppShell({
         setDomClienteEncontrado(null);
         return;
       }
-      // Búsqueda telefónica 100% offline-first en memoria sobre clientesDomicilioCache
+      // Búsqueda telefónica 100% offline-first en memoria sobre clientesDomicilioCache (solo activos)
       const localMatch = clientesDomicilioCache.find(
-        (c) => (c.telefono_normalizado || (c.telefono || '').replace(/\D/g, '')) === digits
+        (c) =>
+          c.activo !== false &&
+          (c.telefono_normalizado || (c.telefono || '').replace(/\D/g, '')) === digits
       );
       if (localMatch) {
         setDomClienteEncontrado(localMatch);
