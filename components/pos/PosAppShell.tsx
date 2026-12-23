@@ -78,6 +78,7 @@ import {
   closeDesktopApp,
   exportLocalBackupNow,
   openCashDrawer,
+  printSalesReportRawText,
   printThermalTicket,
   classifyRemotePrintJob,
   executeClaimedRemotePrintJob,
@@ -201,6 +202,17 @@ import {
 } from '@/lib/terminalIdentity';
 import { usePosShiftAndHardware } from '@/hooks/pos/usePosShiftAndHardware';
 import PosCashCutView from '@/components/pos/PosCashCutView';
+import PosCashCloseReceiptModal from '@/components/pos/PosCashCloseReceiptModal';
+import {
+  buildDailyZGeneralThermalTicket,
+  buildTurnoCloseThermalTicket,
+  computeChannelArqueoSummary,
+  evaluateDailyZGeneralStatus,
+  type DailyZGeneralStatus,
+  type SealedTurnoCloseReceipt,
+  type ThermalEmpresaHeader,
+} from '@/lib/posCashCloseCore';
+import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 import PosClientsModuleView, { type PosClientsReturnContext } from '@/components/pos/PosClientsModuleView';
 import PosCreditsPortfolioView, { buildAbonoCarteraThermalPayload, mergeOptimisticCreditCargo } from '@/components/pos/PosCreditsPortfolioView';
 import { normalizePhoneDigits } from '@/lib/posClientesUtils';
@@ -486,6 +498,10 @@ export default function PosAppShell({
   const [movimientosInventario, setMovimientosInventario] = useState<InventarioMovimiento[]>([]);
   const [jornadaCerradaTotal, setJornadaCerradaTotal] = useState(false);
   const [shiftError, setShiftError] = useState<string | null>(null);
+  const [sealedCloseReceipt, setSealedCloseReceipt] = useState<SealedTurnoCloseReceipt | null>(null);
+  const [sealedCloseDailyZStatus, setSealedCloseDailyZStatus] = useState<DailyZGeneralStatus | null>(null);
+  const [printingSealedReceipt, setPrintingSealedReceipt] = useState(false);
+  const [printingSealedDailyZ, setPrintingSealedDailyZ] = useState(false);
   const [offlineQueue, setOfflineQueue] = useState<OfflineOp[]>([]);
 
   // Blindaje de velocidad, idempotencia y circuit breaker
@@ -5083,6 +5099,80 @@ export default function PosAppShell({
             }}
           />
         )}
+        {sealedCloseReceipt && (
+          <PosCashCloseReceiptModal
+            receipt={sealedCloseReceipt}
+            esCajaPrincipal={Boolean(
+              boundCaja?.es_principal || posConfig.rolTerminal === 'PRINCIPAL'
+            )}
+            dailyZStatus={sealedCloseDailyZStatus}
+            printingReceipt={printingSealedReceipt}
+            printingDailyZ={printingSealedDailyZ}
+            onPrintReceipt={async () => {
+              setPrintingSealedReceipt(true);
+              try {
+                const anchoMm: 58 | 80 = posConfig.anchoTicketMm === 80 ? 80 : 58;
+                const cols = anchoMm === 80 ? 42 : 32;
+                const emp = empresaConfigRef.current || loadCachedEmpresaConfig();
+                const empHeader: ThermalEmpresaHeader = {
+                  nombreComercial: emp?.nombre_comercial || emp?.razon_social || 'ELIANA POS',
+                  razonSocial: emp?.razon_social,
+                  nit: emp?.nit,
+                  regimen: emp?.lema_fiscal,
+                  direccion: emp?.direccion,
+                  telefono: emp?.telefono,
+                };
+                const rawText = buildTurnoCloseThermalTicket(sealedCloseReceipt, empHeader, cols);
+                await printSalesReportRawText({
+                  title: `CIERRE ${sealedCloseReceipt.closeKind} - ${sealedCloseReceipt.cajaNombre}`,
+                  rawText,
+                  anchoMm,
+                  consecutivo: `CIERRE-${sealedCloseReceipt.closeKind}-T${sealedCloseReceipt.numeroTurno}-${sealedCloseReceipt.fecha}`,
+                  configOverride: posConfig,
+                });
+              } finally {
+                setPrintingSealedReceipt(false);
+              }
+            }}
+            onPrintDailyZGeneral={async () => {
+              if (!sealedCloseDailyZStatus) return;
+              setPrintingSealedDailyZ(true);
+              try {
+                const anchoMm: 58 | 80 = posConfig.anchoTicketMm === 80 ? 80 : 58;
+                const cols = anchoMm === 80 ? 42 : 32;
+                const emp = empresaConfigRef.current || loadCachedEmpresaConfig();
+                const empHeader: ThermalEmpresaHeader = {
+                  nombreComercial: emp?.nombre_comercial || emp?.razon_social || 'ELIANA POS',
+                  razonSocial: emp?.razon_social,
+                  nit: emp?.nit,
+                  regimen: emp?.lema_fiscal,
+                  horaEmision: new Date().toLocaleTimeString('es-CO', {
+                    timeZone: 'America/Bogota',
+                    hour12: false,
+                  }),
+                };
+                const rawText = buildDailyZGeneralThermalTicket(sealedCloseDailyZStatus, empHeader, cols);
+                await printSalesReportRawText({
+                  title: `CIERRE Z GENERAL - ${sealedCloseDailyZStatus.fecha}`,
+                  rawText,
+                  anchoMm,
+                  consecutivo: `Z-GENERAL-${sealedCloseDailyZStatus.fecha}`,
+                  configOverride: posConfig,
+                });
+              } finally {
+                setPrintingSealedDailyZ(false);
+              }
+            }}
+            onPrimaryAction={() => {
+              const wasZ = sealedCloseReceipt.closeKind === 'Z';
+              setSealedCloseReceipt(null);
+              setSealedCloseDailyZStatus(null);
+              if (wasZ) {
+                handleCloseUserSessionOnly();
+              }
+            }}
+          />
+        )}
       </>
     );
   }
@@ -7619,14 +7709,135 @@ export default function PosAppShell({
           ordenesTurno={ordenesFacturadasHoy}
           domiciliosAbiertos={ordenesAbiertas}
           busyAction={busyAction}
+          operarios={operarios}
+          effectiveLanHost={effectiveLanHost}
+          cajasCatalog={cajasCatalogo}
+          empresaHeader={{
+            nombreComercial:
+              empresaConfigRef.current?.nombre_comercial ||
+              empresaConfigRef.current?.razon_social ||
+              'ELIANA POS',
+            razonSocial: empresaConfigRef.current?.razon_social,
+            nit: empresaConfigRef.current?.nit,
+            regimen: empresaConfigRef.current?.lema_fiscal,
+          }}
+          fechaJornada={resumedOrphanDate || getColombiaDateStr()}
+          creditosMovsHoy={abonosCreditoHoy}
+          devolucionesDiaHoy={devolucionesDia as unknown as Array<Record<string, unknown>>}
           onExecuteCierre={async (tipo, contado, obs, datafonosContados, transfContadas) => {
             setBusyAction(true);
             try {
+              const datDeclared = Number(datafonosContados ?? 0);
+              const trfDeclared = Number(transfContadas ?? 0);
+              const activeSesSnapshot = sesionActiva;
+              const fechaCierre = resumedOrphanDateRef.current || getColombiaDateStr();
+              const closeKind: 'X' | 'Z' = tipo === 'CIERRE_TOTAL_CAJA' ? 'Z' : 'X';
+              const esPrincipalSnap = Boolean(
+                boundCaja?.es_principal || posConfig.rolTerminal === 'PRINCIPAL'
+              );
+              const scopedOrdenesSnap = ordenesFacturadasHoy.filter((o) => {
+                if (o.metodo_pago === 'CONSUMO_INTERNO') return false;
+                const sid = (o as unknown as { sesion_caja_id?: string | null }).sesion_caja_id;
+                if (activeSesSnapshot?.id && sid) return sid === activeSesSnapshot.id;
+                return String(o.caja_nombre || '').toLowerCase() === cajaNombre.toLowerCase();
+              });
+              const baseInicialSnap = Number(
+                activeSesSnapshot?.base_inicial ?? activeSesSnapshot?.efectivo_inicial ?? 0
+              );
+              const arqueoPre = computeChannelArqueoSummary({
+                estadoSesion: closeKind === 'Z' ? 'CERRADA_TOTAL' : 'CERRADA_PARCIAL',
+                baseInicial: baseInicialSnap,
+                ventasEfectivo: Number(resumenDia.totalEfectivo || 0),
+                ventasDatafono: Number(resumenDia.totalDatafono || 0),
+                ventasTransferencia: Number(resumenDia.totalTransferencia || 0),
+                ventasCredito: Number(resumenDia.totalCredito || 0),
+                abonosEfectivo: Number(abonosEfectivoHoy || 0),
+                abonosDatafono: Number(abonosDatafonoHoy || 0),
+                abonosTransferencia: Number(abonosTransferenciaHoy || 0),
+                entradasEfectivoF7: Number(entradasEfectivoHoy || 0),
+                salidasEfectivoF8: Number(salidasDiaCaja || 0),
+                devolucionesEfectivo: Number(devolucionesEfectivoHoy || 0),
+                totalPropinas: Number(resumenDia.totalPropinas || 0),
+                efectivoDeclarado: Number(contado || 0),
+                datafonoDeclarado: datDeclared,
+                transferenciaDeclarada: trfDeclared,
+              });
+              let baseGrav8 = 0;
+              let impo8 = 0;
+              let excl0 = 0;
+              let prop0 = 0;
+              if (scopedOrdenesSnap.length > 0) {
+                for (const o of scopedOrdenesSnap) {
+                  const brk = calcularDiscriminacionImpoconsumo({
+                    items: (o.items || [])
+                      .filter((it) => it.estado_comanda !== 'ANULADO')
+                      .map((it) => ({
+                        subtotal: Number(it.subtotal || 0),
+                        tarifaImpoconsumo: it.tarifa_impuesto ?? 8,
+                      })),
+                    descuento: Number(o.descuento || 0),
+                    costoDomicilio: Number(o.costo_domicilio || 0),
+                    propina: Number(o.propina || 0),
+                  });
+                  baseGrav8 += brk.baseGravable8;
+                  impo8 += brk.impoconsumo8;
+                  excl0 += brk.excluido0;
+                  prop0 += brk.propina0;
+                }
+              } else {
+                const tv = arqueoPre.totalVendido;
+                baseGrav8 = Math.round(tv / 1.08);
+                impo8 = Math.max(0, tv - baseGrav8);
+                prop0 = Math.round(Number(resumenDia.totalPropinas || 0));
+              }
+              const sealedReceipt: SealedTurnoCloseReceipt = {
+                sesionId: String(activeSesSnapshot?.id || ''),
+                fecha: fechaCierre,
+                closeKind,
+                cajaId: boundCaja?.id || null,
+                cajaNombre,
+                esCajaPrincipal: esPrincipalSnap,
+                numeroTurno: Number(activeSesSnapshot?.numero_turno || 1),
+                cajeroNombre: activeSesSnapshot?.cajero_nombre || cajeroNombre,
+                horaApertura: activeSesSnapshot?.hora_apertura || null,
+                horaCierre: new Date().toISOString(),
+                cantidadFacturas: Number(resumenDia.cantidadFacturas || scopedOrdenesSnap.length),
+                cantidadAnuladas: eventosTurno.filter(
+                  (ev) =>
+                    ev.tipo_alerta === 'ANULACION_ORDEN_COMPLETA' ||
+                    ev.tipo_alerta === 'ITEM_BORRADO_POST_COMANDA'
+                ).length,
+                entradasEfectivoF7: Number(entradasEfectivoHoy || 0),
+                salidasEfectivoF8: Number(salidasDiaCaja || 0),
+                devolucionesEfectivo: Number(devolucionesEfectivoHoy || 0),
+                ventasEfectivo: Number(resumenDia.totalEfectivo || 0),
+                ventasDatafono: Number(resumenDia.totalDatafono || 0),
+                ventasTransferencia: Number(resumenDia.totalTransferencia || 0),
+                ventasCredito: Number(resumenDia.totalCredito || 0),
+                abonosEfectivo: Number(abonosEfectivoHoy || 0),
+                abonosDatafono: Number(abonosDatafonoHoy || 0),
+                abonosTransferencia: Number(abonosTransferenciaHoy || 0),
+                propinasTotal: Number(resumenDia.totalPropinas || 0),
+                consumosInternosTotal: consumosInternosHoy.reduce(
+                  (a, b) => a + Number(b.gran_total || 0),
+                  0
+                ),
+                arqueo: arqueoPre,
+                fiscalDian: {
+                  baseGravable8: baseGrav8,
+                  impoconsumo8: impo8,
+                  excluido0: excl0,
+                  propina0: prop0,
+                  totalVentasGravadasMasExcluidas: baseGrav8 + impo8 + excl0,
+                },
+                observaciones: String(obs || '').trim(),
+              };
+
               const res = await executePosAction(tipo, {
                 sesion_id: sesionActiva?.id,
                 efectivo_contado: contado,
-                datafonos_contados: datafonosContados ?? resumenDia.totalDatafono,
-                transferencias_contadas: transfContadas ?? resumenDia.totalTransferencia,
+                datafonos_contados: datDeclared,
+                transferencias_contadas: trfDeclared,
                 observaciones: obs,
               });
               if (tipo === 'CIERRE_PARCIAL_TURNO') {
@@ -7649,27 +7860,66 @@ export default function PosAppShell({
                 setSesionActiva(null);
               }
               const refreshFecha = getColombiaDateStr();
+              const targetFechaForRefresh =
+                wasResumingOrphan && tipo === 'CIERRE_TOTAL_CAJA'
+                  ? refreshFecha
+                  : resumedOrphanDateRef.current || refreshFecha;
+
+              let updatedSesionesForZ: Array<Record<string, unknown>> = sesionesHoy.map((s) =>
+                activeSesSnapshot?.id && s.id === activeSesSnapshot.id
+                  ? {
+                      ...s,
+                      estado: closeKind === 'Z' ? 'CERRADA_TOTAL' : 'CERRADA_PARCIAL',
+                      tipo_cierre: closeKind === 'Z' ? 'TOTAL' : 'PARCIAL',
+                      efectivo_cierre: contado,
+                      valor_datafonos: datDeclared,
+                      valor_otros_medios: trfDeclared,
+                      observaciones: obs,
+                    }
+                  : (s as unknown as Record<string, unknown>)
+              );
+
               if (isLocalCierre) {
                 const freshLan = await lanGetState(
                   effectiveLanHost,
                   cajaNombre,
                   undefined,
-                  wasResumingOrphan && tipo === 'CIERRE_TOTAL_CAJA'
-                    ? refreshFecha
-                    : resumedOrphanDateRef.current || refreshFecha
+                  targetFechaForRefresh
                 );
                 if (freshLan) {
+                  if (Array.isArray((freshLan as { sesionesHoy?: unknown[] }).sesionesHoy)) {
+                    updatedSesionesForZ = (freshLan as { sesionesHoy: Array<Record<string, unknown>> }).sesionesHoy;
+                  }
                   applyPosPayload(freshLan, Date.now(), { persistSnapshot: true, scope: 'lan' });
                 }
               } else {
                 await fetchPosState('full', {
                   force: true,
-                  fechaOverride:
-                    wasResumingOrphan && tipo === 'CIERRE_TOTAL_CAJA'
-                      ? refreshFecha
-                      : resumedOrphanDateRef.current || refreshFecha,
+                  fechaOverride: targetFechaForRefresh,
                 });
               }
+
+              const nextDailyZStatus = evaluateDailyZGeneralStatus({
+                fecha: fechaCierre,
+                cajasCatalog: cajasCatalogo.map((c) => ({
+                  id: c.id,
+                  nombre: c.nombre,
+                  tipo_terminal: c.tipo_terminal,
+                  es_principal: c.es_principal,
+                  turno_abierto:
+                    c.id === boundCaja?.id ? false : Boolean(c.turno_abierto),
+                })),
+                sesionesHoy: updatedSesionesForZ,
+                ordenesHoy: ordenesFacturadasHoy as unknown as Array<Record<string, unknown>>,
+                salidasCaja: [],
+                devolucionesDia: devolucionesDia as unknown as Array<Record<string, unknown>>,
+                alertas: eventosTurno as unknown as Array<Record<string, unknown>>,
+                creditosMovs: abonosCreditoHoy,
+              });
+
+              // Conserva el comprobante sellado sobre PosOpenShiftGate (cero expulsión abrupta)
+              setSealedCloseReceipt(sealedReceipt);
+              setSealedCloseDailyZStatus(nextDailyZStatus);
               notify('ok', `${tipo === 'CIERRE_TOTAL_CAJA' ? 'Cierre Total (Z)' : 'Cierre Parcial (X)'} ejecutado.`);
               return (res.resumen as CierreResumen) || null;
             } catch (e: unknown) {

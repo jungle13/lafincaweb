@@ -31,11 +31,14 @@ describe('WP-F4-08 — Rediseño limpio y blindajes de PosCashCutView', () => {
     expect((source.match(/<span>Abonos<\/span>/g) || []).length).toBeGreaterThanOrEqual(2);
     expect((source.match(/<span>Total Esperado<\/span>/g) || []).length).toBeGreaterThanOrEqual(2);
 
-    // Prellenado y fallback de cierre alineados a datafonoEsperado y transferenciaEsperada
-    expect(source).toContain('value={datafonosContados !== null ? datafonosContados : datafonoEsperado}');
-    expect(source).toContain('value={transfContadas !== null ? transfContadas : transferenciaEsperada}');
-    expect(source).toContain('const datVal = datafonosContados !== null ? datafonosContados : datafonoEsperado;');
-    expect(source).toContain('const trfVal = transfContadas !== null ? transfContadas : transferenciaEsperada;');
+    // Contrato de arqueo ciego sin pre-llenado ni fallback a datafonoEsperado/transferenciaEsperada
+    expect(source).toContain("const [efectivoRaw, setEfectivoRaw] = useState<string>('');");
+    expect(source).toContain("const [datafonoRaw, setDatafonoRaw] = useState<string>('');");
+    expect(source).toContain("const [transferenciaRaw, setTransferenciaRaw] = useState<string>('');");
+    expect(source).not.toContain('value={datafonosContados !== null ? datafonosContados : datafonoEsperado}');
+    expect(source).not.toContain('value={transfContadas !== null ? transfContadas : transferenciaEsperada}');
+    expect(source).not.toContain('const datVal = datafonosContados !== null ? datafonosContados : datafonoEsperado;');
+    expect(source).not.toContain('const trfVal = transfContadas !== null ? transfContadas : transferenciaEsperada;');
   });
 
   it('compacta a 4 KPIs superiores y preserva WP-F3-06, WP-08 y WP-F4-01', () => {

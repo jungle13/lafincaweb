@@ -2,15 +2,35 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { AlertTriangle, CheckCircle2, Download, Printer, ShieldCheck, Unlock } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  Eye,
+  EyeOff,
+  Lock,
+  Printer,
+  ShieldCheck,
+  Unlock,
+} from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import type { ElianaPosConfig } from '@/lib/posConfig';
 import { getMotivoLabelAnulacion } from '@/lib/posConfig';
-import { openCashDrawer, printThermalTicket } from '@/lib/posHardwareBridge';
+import { openCashDrawer, printSalesReportRawText, printThermalTicket } from '@/lib/posHardwareBridge';
 import { sortSesionesByActiveCaja } from '@/lib/posMultiTerminal';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
+import { verifyAdminSettingsAccess } from '@/lib/posApiClient';
+import {
+  buildTurnoCloseThermalTicket,
+  computeChannelArqueoSummary,
+  evaluateDailyZGeneralStatus,
+  validateBlindCountInputs,
+  type DailyZGeneralStatus,
+  type SealedTurnoCloseReceipt,
+  type ThermalEmpresaHeader,
+} from '@/lib/posCashCloseCore';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import type {
   CierreResumen,
@@ -23,6 +43,20 @@ import type {
   SesionCaja,
   SesionCajaResumenHoy,
 } from './types';
+
+const ADMIN_SETTINGS_ERROR_MESSAGES: Record<
+  'INVALID_CREDENTIALS' | 'INSUFFICIENT_PERMISSIONS' | 'NO_CONNECTION',
+  string
+> = {
+  INVALID_CREDENTIALS: 'Contraseña o PIN incorrecto.',
+  INSUFFICIENT_PERMISSIONS:
+    'Este usuario no tiene permisos de administración (requiere ADMIN o GESTOR).',
+  NO_CONNECTION: 'Sin conexión con Caja Principal ni Servidor para validar permisos.',
+};
+
+type VerifyAdminOperarios = NonNullable<
+  Parameters<typeof verifyAdminSettingsAccess>[1]
+>['operarios'];
 
 interface PosCashCutViewProps {
   config: ElianaPosConfig;
@@ -47,6 +81,20 @@ interface PosCashCutViewProps {
   ordenesTurno?: PosOrden[];
   domiciliosAbiertos?: PosOrden[];
   busyAction: boolean;
+  operarios?: VerifyAdminOperarios;
+  effectiveLanHost?: string | null;
+  cajasCatalog?: Array<{
+    id?: string | null;
+    nombre?: string | null;
+    tipo_terminal?: string | null;
+    es_principal?: boolean | null;
+    turno_abierto?: boolean | null;
+  }>;
+  empresaHeader?: ThermalEmpresaHeader;
+  fechaJornada?: string;
+  dailyZStatusOverride?: DailyZGeneralStatus | null;
+  creditosMovsHoy?: Array<Record<string, unknown>>;
+  devolucionesDiaHoy?: Array<Record<string, unknown>>;
   onOpenDrawerForCount?: () => Promise<void> | void;
   onExecuteCierre: (
     tipo: 'CIERRE_PARCIAL_TURNO' | 'CIERRE_TOTAL_CAJA',
@@ -305,18 +353,81 @@ export default function PosCashCutView({
   ordenesTurno = [],
   domiciliosAbiertos = [],
   busyAction,
+  operarios,
+  effectiveLanHost,
+  cajasCatalog,
+  empresaHeader,
+  fechaJornada,
+  dailyZStatusOverride,
+  creditosMovsHoy,
+  devolucionesDiaHoy,
   onOpenDrawerForCount,
   onExecuteCierre,
 }: PosCashCutViewProps) {
   const [vistaTab, setVistaTab] = useState<'MI_TURNO' | 'CONSOLIDADO_CAJAS'>('MI_TURNO');
   const [modoCorte, setModoCorte] = useState<'CAJERO_X' | 'DIA_Z'>('CAJERO_X');
-  const [efectivoContado, setEfectivoContado] = useState<number>(0);
-  const [efectivoTouched, setEfectivoTouched] = useState(false);
-  const [datafonosContados, setDatafonosContados] = useState<number | null>(null);
-  const [transfContadas, setTransfContadas] = useState<number | null>(null);
+  // Fix Bug A: 3 strings inicializados estrictamente vacíos (cero pre-llenado)
+  const [efectivoRaw, setEfectivoRaw] = useState<string>('');
+  const [datafonoRaw, setDatafonoRaw] = useState<string>('');
+  const [transferenciaRaw, setTransferenciaRaw] = useState<string>('');
   const [obsCierre, setObsCierre] = useState('');
   const [confirmadoDomiciliosX, setConfirmadoDomiciliosX] = useState(false);
+  const [showConfirmSealModal, setShowConfirmSealModal] = useState(false);
   const [ultimoCierreResumen, setUltimoCierreResumen] = useState<CierreResumen | null>(null);
+
+  // Botón Ojo Admin: siempre bloqueado (Modo Ciego) al montar en CAJA_PRINCIPAL y CAJA_AUXILIAR
+  const [isSupervisorUnlocked, setIsSupervisorUnlocked] = useState(false);
+  const [showEyeAuthModal, setShowEyeAuthModal] = useState(false);
+  const [eyeUsername, setEyeUsername] = useState('');
+  const [eyeCredential, setEyeCredential] = useState('');
+  const [eyeShowSecret, setEyeShowSecret] = useState(false);
+  const [eyeError, setEyeError] = useState<string | null>(null);
+  const [eyeVerifying, setEyeVerifying] = useState(false);
+
+  const blindValidation = useMemo(
+    () =>
+      validateBlindCountInputs({
+        efectivoRaw,
+        datafonoRaw,
+        transferenciaRaw,
+      }),
+    [efectivoRaw, datafonoRaw, transferenciaRaw]
+  );
+
+  const isShiftOpen = !sesionActiva || String(sesionActiva.estado || 'ABIERTA').toUpperCase() === 'ABIERTA';
+  const isBlindMode = isShiftOpen && !isSupervisorUnlocked;
+
+  const dailyZStatus = useMemo<DailyZGeneralStatus>(() => {
+    if (dailyZStatusOverride) return dailyZStatusOverride;
+    return evaluateDailyZGeneralStatus({
+      fecha: fechaJornada || getColombiaDateStr(),
+      cajasCatalog: cajasCatalog || [],
+      sesionesHoy: sesionesHoy as unknown as Array<Record<string, unknown>>,
+      ordenesHoy: ordenesTurno as unknown as Array<Record<string, unknown>>,
+      salidasCaja: [],
+      devolucionesDia: devolucionesDiaHoy || [],
+      alertas: eventosTurno as unknown as Array<Record<string, unknown>>,
+      creditosMovs: creditosMovsHoy || [],
+    });
+  }, [
+    dailyZStatusOverride,
+    fechaJornada,
+    cajasCatalog,
+    sesionesHoy,
+    ordenesTurno,
+    devolucionesDiaHoy,
+    eventosTurno,
+    creditosMovsHoy,
+  ]);
+
+  const canShowConsolidatedTab =
+    isSupervisorUnlocked || (canViewAllCajas && dailyZStatus.isZGeneralReady);
+
+  useEffect(() => {
+    if (!canShowConsolidatedTab && vistaTab === 'CONSOLIDADO_CAJAS') {
+      setVistaTab('MI_TURNO');
+    }
+  }, [canShowConsolidatedTab, vistaTab]);
 
   const domiciliosPorCobrar = useMemo(
     () => getDomiciliosPorCobrar([...domiciliosAbiertos, ...ordenesTurno]),
@@ -557,45 +668,152 @@ export default function PosCashCutView({
   };
 
   const handleImprimirSesionRemota = async (s: SesionCajaResumenHoy) => {
-    const tv = Number(s.total_vendido || 0);
+    const arqueoSesion = computeChannelArqueoSummary({
+      estadoSesion: s.estado,
+      baseInicial: Number(s.efectivo_inicial ?? s.base_inicial ?? 0),
+      ventasEfectivo: Number(s.ventas_efectivo || 0),
+      ventasDatafono: Number(s.ventas_datafono || 0),
+      ventasTransferencia: Number(s.ventas_transferencia || 0),
+      ventasCredito: Number(s.ventas_credito || 0),
+      abonosEfectivo: Number(s.abonos_efectivo || 0),
+      abonosDatafono: Number(s.abonos_datafono || 0),
+      abonosTransferencia: Number(s.abonos_transferencia || 0),
+      entradasEfectivoF7: Number(s.entradas_efectivo || 0),
+      salidasEfectivoF8: Number(s.total_salidas_calc ?? s.total_salidas ?? 0),
+      devolucionesEfectivo: Number(s.devoluciones_efectivo || 0),
+      totalPropinas: Number(s.total_propinas || 0),
+      efectivoDeclarado: s.efectivo_cierre !== undefined ? Number(s.efectivo_cierre) : null,
+      datafonoDeclarado: s.valor_datafonos !== undefined ? Number(s.valor_datafonos) : null,
+      transferenciaDeclarada: s.valor_otros_medios !== undefined ? Number(s.valor_otros_medios) : null,
+    });
+    const tv = arqueoSesion.totalVendido;
     const b8 = Math.round(tv / 1.08);
-    await printThermalTicket({
-      titulo: `COPIA CIERRE ${s.tipo_cierre || 'X'} — ${s.caja_nombre}`,
-      subtitulo: `Turno #${s.numero_turno} • ${s.estado}`,
-      consecutivo: `COPIA-T${s.numero_turno}-${getColombiaDateStr()}`,
-      fecha: s.hora_cierre ? formatColombiaTime(s.hora_cierre) : getColombiaDateStr(),
-      caja: s.caja_nombre,
-      cajero: s.cajero_nombre,
-      canal: 'MOSTRADOR_LLEVAR',
-      items: [
-        { nombre: 'Base Inicial', cantidad: 1, precioUnitario: Number(s.efectivo_inicial || 0), subtotal: Number(s.efectivo_inicial || 0) },
-        { nombre: 'Ventas Efectivo', cantidad: 1, precioUnitario: Number(s.ventas_efectivo || 0), subtotal: Number(s.ventas_efectivo || 0) },
-        { nombre: 'Datáfono', cantidad: 1, precioUnitario: Number(s.ventas_datafono || 0), subtotal: Number(s.ventas_datafono || 0) },
-        { nombre: 'Transferencias', cantidad: 1, precioUnitario: Number(s.ventas_transferencia || 0), subtotal: Number(s.ventas_transferencia || 0) },
-        { nombre: 'Salidas Caja (F8)', cantidad: 1, precioUnitario: -Number(s.total_salidas_calc ?? s.total_salidas ?? 0), subtotal: -Number(s.total_salidas_calc ?? s.total_salidas ?? 0) },
-        { nombre: 'Efectivo Contado', cantidad: 1, precioUnitario: Number(s.efectivo_cierre || 0), subtotal: Number(s.efectivo_cierre || 0) },
-      ],
-      subtotal: tv,
-      propina: Number(s.total_propinas || 0),
-      total: Number(s.efectivo_esperado || 0),
-      isCorteCaja: true,
-      resumenImpoconsumo: {
+    const closeKind =
+      String(s.tipo_cierre || '').toUpperCase() === 'TOTAL' ||
+      String(s.estado || '').toUpperCase() === 'CERRADA_TOTAL'
+        ? 'Z'
+        : 'X';
+    const receipt: SealedTurnoCloseReceipt = {
+      sesionId: s.id,
+      fecha: s.fecha || fechaJornada || getColombiaDateStr(),
+      closeKind,
+      cajaId: (s as unknown as { caja_id?: string | null }).caja_id ?? null,
+      cajaNombre: s.caja_nombre,
+      esCajaPrincipal: false,
+      numeroTurno: Number(s.numero_turno || 1),
+      cajeroNombre: s.cajero_nombre,
+      horaApertura: s.hora_apertura ? formatColombiaTime(s.hora_apertura) : null,
+      horaCierre: s.hora_cierre ? formatColombiaTime(s.hora_cierre) : getColombiaDateStr(),
+      cantidadFacturas: 0,
+      cantidadAnuladas: 0,
+      entradasEfectivoF7: Number(s.entradas_efectivo || 0),
+      salidasEfectivoF8: Number(s.total_salidas_calc ?? s.total_salidas ?? 0),
+      devolucionesEfectivo: Number(s.devoluciones_efectivo || 0),
+      ventasEfectivo: Number(s.ventas_efectivo || 0),
+      ventasDatafono: Number(s.ventas_datafono || 0),
+      ventasTransferencia: Number(s.ventas_transferencia || 0),
+      ventasCredito: Number(s.ventas_credito || 0),
+      abonosEfectivo: Number(s.abonos_efectivo || 0),
+      abonosDatafono: Number(s.abonos_datafono || 0),
+      abonosTransferencia: Number(s.abonos_transferencia || 0),
+      propinasTotal: Number(s.total_propinas || 0),
+      consumosInternosTotal: 0,
+      arqueo: arqueoSesion,
+      fiscalDian: {
         baseGravable8: b8,
         impoconsumo8: Math.max(0, tv - b8),
         excluido0: 0,
         propina0: Number(s.total_propinas || 0),
+        totalVentasGravadasMasExcluidas: tv,
       },
-      footer: `Diferencia: $${Math.round(Number(s.diferencia_cuadre || 0)).toLocaleString('es-CO')}`,
+      observaciones: String(s.observaciones || '').trim(),
+    };
+    const anchoMm: 58 | 80 = config.anchoTicketMm === 80 ? 80 : 58;
+    const cols = anchoMm === 80 ? 42 : 32;
+    const rawText = buildTurnoCloseThermalTicket(
+      receipt,
+      empresaHeader || { nombreComercial: 'ELIANA POS' },
+      cols
+    );
+    await printSalesReportRawText({
+      title: `COPIA CIERRE ${closeKind} - ${s.caja_nombre}`,
+      rawText,
+      anchoMm,
+      consecutivo: `COPIA-T${s.numero_turno}-${receipt.fecha}`,
+      configOverride: config,
     });
   };
 
-  const handleRunCierre = async () => {
-    if (!efectivoTouched || !domicilioCutGuard.allowed) return;
+  const handleOpenConfirmSeal = () => {
+    if (!blindValidation.valid || !domicilioCutGuard.allowed || busyAction) return;
+    setShowConfirmSealModal(true);
+  };
+
+  const handleConfirmAndSealCierre = async () => {
+    if (
+      !blindValidation.valid ||
+      blindValidation.efectivo === null ||
+      blindValidation.datafono === null ||
+      blindValidation.transferencia === null ||
+      !domicilioCutGuard.allowed
+    ) {
+      return;
+    }
+    setShowConfirmSealModal(false);
     const tipo = modoCorte === 'DIA_Z' ? 'CIERRE_TOTAL_CAJA' : 'CIERRE_PARCIAL_TURNO';
-    const datVal = datafonosContados !== null ? datafonosContados : datafonoEsperado;
-    const trfVal = transfContadas !== null ? transfContadas : transferenciaEsperada;
-    const res = await onExecuteCierre(tipo, Number(efectivoContado || 0), obsCierre, datVal, trfVal);
+    const res = await onExecuteCierre(
+      tipo,
+      blindValidation.efectivo,
+      obsCierre,
+      blindValidation.datafono,
+      blindValidation.transferencia
+    );
     if (res) setUltimoCierreResumen(res);
+  };
+
+  const handleVerifyEyeAdmin = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cred = eyeCredential.trim();
+    if (!cred) {
+      setEyeError('Ingresa la contraseña o PIN de administrador.');
+      return;
+    }
+    setEyeVerifying(true);
+    setEyeError(null);
+    try {
+      const res = await verifyAdminSettingsAccess(cred, {
+        username: eyeUsername.trim() || undefined,
+        operarios,
+        lanHost: effectiveLanHost,
+      });
+      if (!res.ok) {
+        setEyeError(
+          res.code !== 'OK'
+            ? ADMIN_SETTINGS_ERROR_MESSAGES[res.code] || 'No se pudo validar la autorización.'
+            : 'No se pudo validar la autorización.'
+        );
+        return;
+      }
+      // Revela cifras esperadas SIN alterar los 3 campos de conteo
+      setIsSupervisorUnlocked(true);
+      setShowEyeAuthModal(false);
+      setEyeCredential('');
+      setEyeUsername('');
+      setEyeShowSecret(false);
+      setEyeError(null);
+    } catch {
+      setEyeError('Error validando credenciales de supervisor.');
+    } finally {
+      setEyeVerifying(false);
+    }
+  };
+
+  const formatSignedCOP = (amount: number): string => {
+    const n = Math.round(Number(amount || 0));
+    const abs = Math.abs(n).toLocaleString('es-CO');
+    if (n > 0) return `+$${abs}`;
+    if (n < 0) return `-$${abs}`;
+    return '$0';
   };
 
   const flujoTurnoSaneado = useMemo(
@@ -626,7 +844,7 @@ export default function PosCashCutView({
               {sesionActiva?.hora_apertura ? ` • Apertura: ${formatColombiaTime(sesionActiva.hora_apertura)}` : ''}
             </p>
           </div>
-          {canViewAllCajas && (
+          {canShowConsolidatedTab && (
             <div className="flex bg-white border border-zinc-300 rounded-md p-0.5 text-xs">
               <button
                 type="button"
@@ -663,26 +881,234 @@ export default function PosCashCutView({
               F10
             </span>
           </button>
-          <button
-            type="button"
-            onClick={handleImprimirCorte}
-            className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5 text-zinc-600" />
-            Imprimir Corte
-          </button>
-          <button
-            type="button"
-            onClick={handleExportExcel}
-            className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5 text-zinc-600" />
-            Exportar Corte (.xlsx)
-          </button>
+
+          {isShiftOpen && !isSupervisorUnlocked && (
+            <button
+              type="button"
+              onClick={() => {
+                setEyeError(null);
+                setEyeCredential('');
+                setEyeUsername('');
+                setEyeShowSecret(false);
+                setShowEyeAuthModal(true);
+              }}
+              className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5 text-zinc-700" />
+              Ver cifras esperadas / Modo Supervisor
+            </button>
+          )}
+
+          {isSupervisorUnlocked && (
+            <button
+              type="button"
+              onClick={() => setIsSupervisorUnlocked(false)}
+              className="px-3.5 py-2 rounded-md bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <EyeOff className="w-3.5 h-3.5" />
+              Ocultar cifras (Volver a modo ciego)
+            </button>
+          )}
+
+          {!isBlindMode && (
+            <>
+              <button
+                type="button"
+                onClick={handleImprimirCorte}
+                className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-zinc-600" />
+                Imprimir Corte
+              </button>
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-zinc-600" />
+                Exportar Corte (.xlsx)
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {vistaTab === 'MI_TURNO' ? (
+      {vistaTab === 'MI_TURNO' && isBlindMode ? (
+        /* MODO CIEGO POR DEFECTO — Cero cifras esperadas en el DOM */
+        <div className="max-w-xl mx-auto w-full py-2 sm:py-4">
+          <div className="bg-white rounded-xl border border-zinc-200 shadow-xs p-4 sm:p-6 space-y-4">
+            <div className="flex items-start gap-2.5 pb-3 border-b border-zinc-200">
+              <div className="p-2 rounded-lg bg-zinc-900 text-white shrink-0">
+                <Lock className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-extrabold text-zinc-950">
+                  Declaración de Arqueo Ciego
+                </h3>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  Cuenta y registra físicamente los valores de cada medio de pago. Los montos esperados permanecen ocultos hasta sellar el cierre.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-zinc-800 block">
+                Selecciona el Tipo de Cierre para {cajaNombre}
+              </label>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setModoCorte('CAJERO_X')}
+                  className={`p-2.5 rounded-md border text-left cursor-pointer ${
+                    modoCorte === 'CAJERO_X'
+                      ? 'bg-zinc-900 text-white border-zinc-900'
+                      : 'bg-zinc-50 text-zinc-700 border-zinc-300 hover:border-zinc-400'
+                  }`}
+                >
+                  <div className="font-bold">Entrega de Turno (X)</div>
+                  <div className={`text-[10px] mt-0.5 ${modoCorte === 'CAJERO_X' ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                    Relevo de cajero; permite abrir otro turno hoy.
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModoCorte('DIA_Z')}
+                  className={`p-2.5 rounded-md border text-left cursor-pointer ${
+                    modoCorte === 'DIA_Z'
+                      ? 'bg-zinc-900 text-white border-zinc-900'
+                      : 'bg-zinc-50 text-zinc-700 border-zinc-300 hover:border-zinc-400'
+                  }`}
+                >
+                  <div className="font-bold">Cierre Final Día (Z)</div>
+                  <div className={`text-[10px] mt-0.5 ${modoCorte === 'DIA_Z' ? 'text-zinc-300' : 'text-zinc-500'}`}>
+                    Cierra definitivamente esta caja por hoy.
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            {domiciliosPorCobrar.length > 0 && (
+              <div
+                className={`p-3 rounded-lg border text-xs space-y-2 ${
+                  modoCorte === 'DIA_Z'
+                    ? 'bg-red-50 border-red-300 text-red-950'
+                    : 'bg-amber-50 border-amber-300 text-amber-950'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      modoCorte === 'DIA_Z' ? 'text-red-600' : 'text-amber-600'
+                    }`}
+                  />
+                  <div className="space-y-0.5">
+                    <div className="font-bold">
+                      {domiciliosPorCobrar.length} domicilio(s) contraentrega por cobrar
+                    </div>
+                    <p className="text-[11px] leading-snug">
+                      {modoCorte === 'DIA_Z'
+                        ? 'Corte Z bloqueado: debes liquidar o anular cada domicilio pendiente (EN_DOMICILIO_POR_COBRAR) antes del cierre definitivo.'
+                        : 'Estas órdenes seguirán abiertas y se traspasarán al siguiente turno al confirmar.'}
+                    </p>
+                  </div>
+                </div>
+                {modoCorte === 'CAJERO_X' && (
+                  <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer select-none pt-1 border-t border-amber-200/80">
+                    <input
+                      type="checkbox"
+                      checked={confirmadoDomiciliosX}
+                      onChange={(e) => setConfirmadoDomiciliosX(e.target.checked)}
+                      className="rounded border-amber-400"
+                    />
+                    Confirmo entregar el turno con {domiciliosPorCobrar.length} domicilio(s) contraentrega pendientes.
+                  </label>
+                )}
+              </div>
+            )}
+
+            {modoCorte === 'DIA_Z' && mesasAbiertasCount > 0 && (
+              <div className="p-2 rounded bg-amber-50 border border-amber-300 text-amber-900 text-[11px] flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+                <span>
+                  Hay <b>{mesasAbiertasCount}</b> mesa(s) abierta(s) en el salón. Verifica si deben cobrarse antes del Corte Z.
+                </span>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs font-semibold text-zinc-700 block mb-1">
+                  Efectivo físico contado en cajón ($ COP) *
+                </label>
+                <CurrencyInput
+                  value={efectivoRaw}
+                  onValueChange={(_num, rawDigits) => setEfectivoRaw(rawDigits)}
+                  placeholder="Ingresa el efectivo contado (ej. 0 o 850.000)"
+                  aria-label="Efectivo físico contado en cajón"
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-md text-sm font-bold text-zinc-900 tabular-nums"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700 block mb-1">
+                    Vouchers Datáfono ($ COP) *
+                  </label>
+                  <CurrencyInput
+                    value={datafonoRaw}
+                    onValueChange={(_num, rawDigits) => setDatafonoRaw(rawDigits)}
+                    placeholder="Ingresa el total (ej. 0)"
+                    aria-label="Vouchers Datáfono"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-md text-sm font-bold text-zinc-900 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-zinc-700 block mb-1">
+                    Transferencias ($ COP) *
+                  </label>
+                  <CurrencyInput
+                    value={transferenciaRaw}
+                    onValueChange={(_num, rawDigits) => setTransferenciaRaw(rawDigits)}
+                    placeholder="Ingresa el total (ej. 0)"
+                    aria-label="Transferencias"
+                    className="w-full px-3 py-2 border border-zinc-300 rounded-md text-sm font-bold text-zinc-900 tabular-nums"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-zinc-700 block mb-1">
+                Observaciones del turno
+              </label>
+              <textarea
+                value={obsCierre}
+                onChange={(e) => setObsCierre(e.target.value)}
+                placeholder="Observaciones del turno (novedades, vales, billetes falsos, etc.)..."
+                rows={2}
+                className="w-full px-3 py-2 border border-zinc-300 rounded-md text-xs text-zinc-800"
+              />
+            </div>
+
+            {!blindValidation.valid && (
+              <p className="text-[11px] text-zinc-500">
+                Debes ingresar explícitamente los 3 valores (escribe <b>0</b> si no hubo movimientos en un canal).
+              </p>
+            )}
+
+            <button
+              type="button"
+              onClick={handleOpenConfirmSeal}
+              disabled={busyAction || !blindValidation.valid || !domicilioCutGuard.allowed}
+              className="w-full py-2.5 rounded-md bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-bold text-xs cursor-pointer"
+            >
+              {modoCorte === 'DIA_Z'
+                ? 'Ejecutar Cierre Final Día (Z)'
+                : 'Ejecutar Entrega de Turno (X)'}
+            </button>
+          </div>
+        </div>
+      ) : vistaTab === 'MI_TURNO' ? (
         <>
           {/* Franja Superior: 4 KPIs Operativos de Alto Contraste */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 tabular-nums">
@@ -880,11 +1306,8 @@ export default function PosCashCutView({
                     </label>
                   </div>
                   <CurrencyInput
-                    value={efectivoTouched ? efectivoContado : ''}
-                    onValueChange={(num) => {
-                      setEfectivoContado(num);
-                      setEfectivoTouched(true);
-                    }}
+                    value={efectivoRaw}
+                    onValueChange={(_num, rawDigits) => setEfectivoRaw(rawDigits)}
                     placeholder="Ej. 850.000"
                     className="w-full px-3 py-2 border border-zinc-300 rounded-md text-sm font-bold text-zinc-900 tabular-nums"
                   />
@@ -893,23 +1316,23 @@ export default function PosCashCutView({
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="text-[11px] font-semibold text-zinc-600 block mb-1">
-                      Vouchers Datáfono ($)
+                      Vouchers Datáfono ($) *
                     </label>
                     <CurrencyInput
-                      value={datafonosContados !== null ? datafonosContados : datafonoEsperado}
-                      onValueChange={(num) => setDatafonosContados(num)}
-                      allowEmpty={false}
+                      value={datafonoRaw}
+                      onValueChange={(_num, rawDigits) => setDatafonoRaw(rawDigits)}
+                      placeholder="Ej. 0"
                       className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md text-xs font-bold text-zinc-900 tabular-nums"
                     />
                   </div>
                   <div>
                     <label className="text-[11px] font-semibold text-zinc-600 block mb-1">
-                      Transferencias ($)
+                      Transferencias ($) *
                     </label>
                     <CurrencyInput
-                      value={transfContadas !== null ? transfContadas : transferenciaEsperada}
-                      onValueChange={(num) => setTransfContadas(num)}
-                      allowEmpty={false}
+                      value={transferenciaRaw}
+                      onValueChange={(_num, rawDigits) => setTransferenciaRaw(rawDigits)}
+                      placeholder="Ej. 0"
                       className="w-full px-2.5 py-1.5 border border-zinc-300 rounded-md text-xs font-bold text-zinc-900 tabular-nums"
                     />
                   </div>
@@ -925,8 +1348,8 @@ export default function PosCashCutView({
 
                 <button
                   type="button"
-                  onClick={handleRunCierre}
-                  disabled={busyAction || !efectivoTouched || !domicilioCutGuard.allowed}
+                  onClick={handleOpenConfirmSeal}
+                  disabled={busyAction || !blindValidation.valid || !domicilioCutGuard.allowed}
                   className="w-full py-2.5 rounded-md bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white font-bold text-xs cursor-pointer"
                 >
                   {modoCorte === 'DIA_Z'
@@ -1178,6 +1601,32 @@ export default function PosCashCutView({
       ) : (
         /* VISTA 2: Supervisión de Cierres de Cajas (Auxiliar + Principal) y Consolidado Global */
         <div className="space-y-4">
+          {dailyZStatus.isZGeneralReady ? (
+            <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-300 flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2 text-emerald-950 text-xs sm:text-sm font-extrabold">
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span>Jornada Lista — Todas las cajas cerraron Z</span>
+              </div>
+              <span className="text-[11px] font-semibold text-emerald-800">
+                {dailyZStatus.closedZBoxesCount} caja(s) con Cierre Z definitivo
+              </span>
+            </div>
+          ) : (
+            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 flex items-start gap-2.5 text-amber-950 text-xs">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-extrabold">
+                  Consolidado Parcial en Curso — Faltan {dailyZStatus.pendingZBoxNames.length} caja(s) por Cierre Z
+                </div>
+                {dailyZStatus.pendingZBoxNames.length > 0 && (
+                  <div className="text-[11px] mt-0.5">
+                    Cajas pendientes: <b>{dailyZStatus.pendingZBoxNames.join(', ')}</b>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2 tabular-nums">
             <div className="col-span-2 sm:col-span-2 lg:col-span-1 p-3 rounded-lg bg-zinc-900 text-white">
               <div className="text-[11px] uppercase tracking-wider text-zinc-300 font-semibold">
@@ -1224,7 +1673,31 @@ export default function PosCashCutView({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 tabular-nums">
                 {sesionesOrdenadas.map((s) => {
                   const isClosed = s.estado !== 'ABIERTA';
-                  const diff = Number(s.diferencia_cuadre || 0);
+                  const arqueoCard = computeChannelArqueoSummary({
+                    estadoSesion: s.estado,
+                    baseInicial: Number(s.efectivo_inicial ?? s.base_inicial ?? 0),
+                    ventasEfectivo: Number(s.ventas_efectivo || 0),
+                    ventasDatafono: Number(s.ventas_datafono || 0),
+                    ventasTransferencia: Number(s.ventas_transferencia || 0),
+                    ventasCredito: Number(s.ventas_credito || 0),
+                    abonosEfectivo: Number(s.abonos_efectivo || 0),
+                    abonosDatafono: Number(s.abonos_datafono || 0),
+                    abonosTransferencia: Number(s.abonos_transferencia || 0),
+                    entradasEfectivoF7: Number(s.entradas_efectivo || 0),
+                    salidasEfectivoF8: Number(s.total_salidas_calc ?? s.total_salidas ?? 0),
+                    devolucionesEfectivo: Number(s.devoluciones_efectivo || 0),
+                    totalPropinas: Number(s.total_propinas || 0),
+                    efectivoDeclarado: s.efectivo_cierre !== undefined && s.efectivo_cierre !== null
+                      ? Number(s.efectivo_cierre)
+                      : null,
+                    datafonoDeclarado: s.valor_datafonos !== undefined && s.valor_datafonos !== null
+                      ? Number(s.valor_datafonos)
+                      : null,
+                    transferenciaDeclarada: s.valor_otros_medios !== undefined && s.valor_otros_medios !== null
+                      ? Number(s.valor_otros_medios)
+                      : null,
+                  });
+                  const diff = arqueoCard.efectivo.diferencia;
                   const salidasVal = Number(s.total_salidas_calc ?? s.total_salidas ?? 0);
                   return (
                     <div key={s.id} className="p-3.5 rounded-lg border border-zinc-300 bg-zinc-50 space-y-2.5 text-xs">
@@ -1282,12 +1755,12 @@ export default function PosCashCutView({
                       <div className="pt-2 border-t border-zinc-200 flex items-center justify-between flex-wrap gap-2">
                         <div>
                           <span className="text-zinc-600">Esperado: </span>
-                          <b className="text-zinc-950">{formatMoney(Number(s.efectivo_esperado || 0))}</b>
+                          <b className="text-zinc-950">{formatMoney(arqueoCard.efectivo.esperado)}</b>
                           {isClosed && (
                             <>
                               <span className="text-zinc-400 mx-1.5">|</span>
                               <span className="text-zinc-600">Contado: </span>
-                              <b className="text-zinc-950">{formatMoney(Number(s.efectivo_cierre || 0))}</b>
+                              <b className="text-zinc-950">{formatMoney(arqueoCard.efectivo.declarado)}</b>
                             </>
                           )}
                         </div>
@@ -1306,8 +1779,8 @@ export default function PosCashCutView({
                               {diff === 0
                                 ? 'Cuadre Exacto ($0)'
                                 : diff > 0
-                                  ? `Sobrante (+${formatMoney(diff)})`
-                                  : `Faltante (${formatMoney(diff)})`}
+                                  ? `Sobrante (${formatSignedCOP(diff)})`
+                                  : `Faltante (${formatSignedCOP(diff)})`}
                             </span>
                             <button
                               type="button"
@@ -1334,6 +1807,156 @@ export default function PosCashCutView({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Diálogo compacto de confirmación pre-sellado inmutable */}
+      {showConfirmSealModal && blindValidation.valid && (
+        <div
+          className="fixed inset-0 z-[10060] bg-zinc-950/70 backdrop-blur-xs flex items-center justify-center p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar sellado de cierre de caja"
+        >
+          <div className="w-full max-w-md bg-white rounded-xl border border-zinc-300 shadow-2xl overflow-hidden">
+            <div className="px-4 py-3 bg-zinc-900 text-white flex items-center gap-2">
+              <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+              <h3 className="text-sm font-extrabold">
+                Confirmar {modoCorte === 'DIA_Z' ? 'Cierre Final (Z)' : 'Entrega de Turno (X)'}
+              </h3>
+            </div>
+            <div className="p-4 space-y-3 text-xs">
+              <p className="text-zinc-700 leading-snug">
+                Una vez confirmado, los valores declarados quedan sellados y no podrán modificarse.
+              </p>
+              <div className="rounded-lg border border-zinc-200 bg-zinc-50 divide-y divide-zinc-200 tabular-nums">
+                <div className="px-3 py-2 flex justify-between">
+                  <span className="text-zinc-600 font-semibold">Efectivo físico contado:</span>
+                  <span className="font-extrabold text-zinc-950">
+                    ${formatMoney(blindValidation.efectivo)}
+                  </span>
+                </div>
+                <div className="px-3 py-2 flex justify-between">
+                  <span className="text-zinc-600 font-semibold">Vouchers Datáfono:</span>
+                  <span className="font-extrabold text-zinc-950">
+                    ${formatMoney(blindValidation.datafono)}
+                  </span>
+                </div>
+                <div className="px-3 py-2 flex justify-between">
+                  <span className="text-zinc-600 font-semibold">Transferencias:</span>
+                  <span className="font-extrabold text-zinc-950">
+                    ${formatMoney(blindValidation.transferencia)}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmSealModal(false)}
+                  className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-semibold cursor-pointer"
+                >
+                  Volver a revisar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmAndSealCierre()}
+                  disabled={busyAction}
+                  className="px-3.5 py-2 rounded-md bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-white font-bold cursor-pointer"
+                >
+                  Confirmar y Sellar Cierre
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Botón Ojo Admin — Desbloqueo efímero de cifras esperadas */}
+      {showEyeAuthModal && (
+        <div
+          className="fixed inset-0 z-[10060] bg-zinc-950/70 backdrop-blur-xs flex items-center justify-center p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Autorización de supervisor para ver cifras esperadas"
+        >
+          <form
+            onSubmit={handleVerifyEyeAdmin}
+            className="w-full max-w-sm bg-white rounded-xl border border-zinc-300 shadow-2xl overflow-hidden"
+          >
+            <div className="px-4 py-3 bg-zinc-900 text-white flex items-center gap-2">
+              <Eye className="w-4 h-4 text-sky-400 shrink-0" />
+              <h3 className="text-sm font-extrabold">Autorización de Supervisor</h3>
+            </div>
+            <div className="p-4 space-y-3 text-xs">
+              <p className="text-zinc-600 leading-snug">
+                Ingresa credenciales de un Administrador o Gestor para mostrar las cifras esperadas temporalmente.
+              </p>
+              <div>
+                <label className="font-semibold text-zinc-700 block mb-1">
+                  Usuario Admin (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={eyeUsername}
+                  onChange={(e) => setEyeUsername(e.target.value)}
+                  placeholder="Ej. admin o eliana"
+                  autoComplete="off"
+                  className="w-full px-3 py-2 border border-zinc-300 rounded-md text-xs text-zinc-900"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-zinc-700 block mb-1">
+                  Contraseña o PIN Admin *
+                </label>
+                <div className="relative">
+                  <input
+                    type={eyeShowSecret ? 'text' : 'password'}
+                    value={eyeCredential}
+                    onChange={(e) => setEyeCredential(e.target.value)}
+                    placeholder="Contraseña o PIN"
+                    autoFocus
+                    className="w-full pl-3 pr-9 py-2 border border-zinc-300 rounded-md text-xs text-zinc-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setEyeShowSecret((v) => !v)}
+                    aria-label={eyeShowSecret ? 'Ocultar contraseña o PIN' : 'Mostrar contraseña o PIN'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-900 cursor-pointer p-1"
+                  >
+                    {eyeShowSecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+
+              {eyeError && (
+                <div className="p-2 rounded bg-red-50 border border-red-300 text-red-800 text-[11px] font-semibold">
+                  {eyeError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEyeAuthModal(false);
+                    setEyeCredential('');
+                    setEyeUsername('');
+                    setEyeError(null);
+                  }}
+                  className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 font-semibold cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={eyeVerifying || !eyeCredential.trim()}
+                  className="px-3.5 py-2 rounded-md bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-white font-bold cursor-pointer"
+                >
+                  {eyeVerifying ? 'Validando...' : 'Desbloquear vista'}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
     </div>
