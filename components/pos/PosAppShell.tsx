@@ -4611,6 +4611,63 @@ export default function PosAppShell({
   // Temporizador en vivo del turno abierto (HH:MM:SS)
   // Cronómetro de turno aislado en <PosLiveDuration /> (0 re-renders en PosAppShell)
 
+  const handleConfirmExitApp = useCallback(() => {
+    setShowExitModal(false);
+    setShowMoreToolsMenu(false);
+    clearDesktopAuthSession();
+    if (isStandaloneDesktop || isTauriDesktop()) {
+      void closeDesktopApp();
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      void fetch('/api/auth/logout', { method: 'POST' }).finally(() => {
+        window.location.href = '/';
+      });
+    }
+  }, [isStandaloneDesktop]);
+
+  // En Desktop Tauri standalone, sincronizar turno abierto y abrir el modal simple ante la X nativa.
+  useEffect(() => {
+    if (!isStandaloneDesktop || !isTauriDesktop() || typeof window === 'undefined') return;
+    const isOpen = !isComanderoMode && sesionActiva?.estado === 'ABIERTA';
+    const w = window as unknown as {
+      __TAURI__?: {
+        core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+        event?: { listen?: (event: string, cb: () => void) => Promise<() => void> };
+      };
+      __TAURI_INTERNALS__?: {
+        invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+      };
+    };
+    const invokeFn = w.__TAURI__?.core?.invoke || w.__TAURI_INTERNALS__?.invoke;
+    if (invokeFn) {
+      void invokeFn('set_open_shift_state', { isOpen }).catch(() => {});
+    }
+  }, [isStandaloneDesktop, isComanderoMode, sesionActiva?.estado]);
+
+  useEffect(() => {
+    if (!isStandaloneDesktop || !isTauriDesktop() || typeof window === 'undefined') return;
+    let unlistenFn: (() => void) | null = null;
+    const w = window as unknown as {
+      __TAURI__?: {
+        event?: { listen?: (event: string, cb: () => void) => Promise<() => void> };
+      };
+    };
+    if (w.__TAURI__?.event?.listen) {
+      w.__TAURI__.event
+        .listen('eliana-close-requested', () => {
+          setShowExitModal(true);
+        })
+        .then((unlisten) => {
+          unlistenFn = unlisten;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      if (unlistenFn) unlistenFn();
+    };
+  }, [isStandaloneDesktop]);
+
   const handleCloseUserSessionOnly = useCallback(() => {
     setShowExitModal(false);
     setShowMoreToolsMenu(false);
@@ -5450,9 +5507,10 @@ export default function PosAppShell({
                 type="button"
                 onClick={() => setShowExitModal(true)}
                 title="Salir"
+                aria-label="Salir"
                 className="w-8 h-8 bg-white hover:bg-red-50 border border-zinc-300 text-zinc-800 hover:text-red-700 flex items-center justify-center cursor-pointer"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             )}
           </div>
@@ -5646,18 +5704,6 @@ export default function PosAppShell({
             </button>
           </div>
 
-          {isStandaloneDesktop && (
-            <button
-              type="button"
-              onClick={() => void minimizeDesktopApp()}
-              title="Minimizar ventana"
-              aria-label="Minimizar ventana"
-              className="w-8 h-8 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-700 flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <Minimize2 className="w-4 h-4" />
-            </button>
-          )}
-
           {!perms.isComandero && (
             <button
               type="button"
@@ -5675,13 +5721,27 @@ export default function PosAppShell({
             </button>
           )}
 
+          {isStandaloneDesktop && (
+            <button
+              type="button"
+              onClick={() => void minimizeDesktopApp()}
+              title="Minimizar"
+              aria-label="Minimizar"
+              className="w-8 h-8 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-700 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+          )}
+
           {perms.canUnbindOrExitTerminalFromHeader && (
             <button
+              type="button"
               onClick={() => setShowExitModal(true)}
-              className="px-3 py-1.5 rounded-lg bg-white hover:bg-red-50 border border-zinc-300 hover:border-red-300 text-zinc-800 hover:text-red-700 font-semibold flex items-center gap-1 cursor-pointer"
+              title="Salir"
+              aria-label="Salir"
+              className="w-8 h-8 rounded-lg bg-white hover:bg-red-50 border border-zinc-300 hover:border-red-300 text-zinc-800 hover:text-red-700 flex items-center justify-center cursor-pointer shrink-0"
             >
-              <LogOut className="w-4 h-4" />
-              <span>Salir</span>
+              <X className="w-4 h-4" />
             </button>
           )}
         </div>
@@ -9191,18 +9251,8 @@ export default function PosAppShell({
 
       {showExitModal && (
         <PosExitConfirmModal
-          sesionActiva={sesionActiva}
-          canReturnToHub={userCanAccessHub}
           onClose={() => setShowExitModal(false)}
-          onGoToCutAndClose={() => {
-            setShowExitModal(false);
-            setActiveTab('CORTE');
-          }}
-          onLeaveOpenAndExit={() => {
-            setShowExitModal(false);
-            goDashboard();
-          }}
-          onLogoutUserWithoutClosingShift={handleCloseUserSessionOnly}
+          onConfirmExit={handleConfirmExitApp}
         />
       )}
 

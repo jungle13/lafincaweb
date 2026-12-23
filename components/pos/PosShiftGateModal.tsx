@@ -508,79 +508,50 @@ export function PosOpenShiftGate({
 }
 
 interface PosExitConfirmModalProps {
-  sesionActiva: SesionCaja | null;
-  canReturnToHub?: boolean;
   onClose: () => void;
-  onGoToCutAndClose: () => void;
-  onLeaveOpenAndExit: () => void;
-  onLogoutUserWithoutClosingShift?: () => void;
+  onConfirmExit: () => void;
 }
 
 export function PosExitConfirmModal({
-  sesionActiva,
-  canReturnToHub = true,
   onClose,
-  onGoToCutAndClose,
-  onLeaveOpenAndExit,
-  onLogoutUserWithoutClosingShift,
+  onConfirmExit,
 }: PosExitConfirmModalProps) {
   return (
-    <div className="fixed inset-0 z-[10000] bg-zinc-950/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+    <div
+      data-testid="pos-exit-confirm-modal"
+      className="fixed inset-0 z-[10000] bg-zinc-950/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+    >
       <div className="bg-white rounded-xl border border-zinc-300 max-w-md w-full p-5 space-y-4 shadow-2xl">
         <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
-          <h3 className="font-bold text-base text-zinc-950">Salir de ELIANA POS</h3>
-          <button onClick={onClose} className="p-1 text-zinc-500 hover:text-zinc-900 cursor-pointer">
+          <h3 className="font-bold text-base text-zinc-950">¿Está seguro que desea salir?</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cancelar"
+            className="p-1 text-zinc-500 hover:text-zinc-900 cursor-pointer"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <p className="text-xs text-zinc-700 leading-relaxed">
-          {sesionActiva ? (
-            <>
-              Actualmente tienes el <b>Turno #{sesionActiva.numero_turno}</b> abierto en <b>{sesionActiva.caja_nombre}</b>. ¿Qué deseas hacer antes de volver al panel administrativo?
-            </>
-          ) : (
-            'No hay turno abierto en este momento. ¿Deseas salir al panel administrativo?'
-          )}
+          No se cierra caja y cuando vuelva a ingresar le pedirá credenciales de esta sesión.
         </p>
 
-        <div className="space-y-2">
-          {sesionActiva && (
-            <button
-              onClick={onGoToCutAndClose}
-              className="w-full py-2.5 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <ShieldCheck className="w-4 h-4" />
-              Ir a Corte de Caja y Cerrar Turno (X / Z)
-            </button>
-          )}
-
-          {canReturnToHub !== false && (
-            <button
-              onClick={onLeaveOpenAndExit}
-              className="w-full py-2.5 px-3 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              {sesionActiva ? 'Dejar Turno Abierto y Salir al Panel' : 'Salir al Panel'}
-            </button>
-          )}
-
-          {onLogoutUserWithoutClosingShift && (
-            <button
-              type="button"
-              onClick={onLogoutUserWithoutClosingShift}
-              className="w-full py-2.5 px-3 rounded-lg bg-[#0E244D] hover:bg-[#16346B] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Lock className="w-4 h-4" />
-              Cerrar Sesión de Usuario (Dejar Caja Abierta)
-            </button>
-          )}
-
+        <div className="flex items-center justify-end gap-2 pt-1">
           <button
+            type="button"
             onClick={onClose}
-            className="w-full py-2 rounded-lg text-xs font-semibold text-zinc-500 hover:text-zinc-800 cursor-pointer"
+            className="px-4 py-2 rounded-lg bg-white hover:bg-zinc-100 border border-zinc-300 text-zinc-800 text-xs font-semibold cursor-pointer"
           >
             Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={onConfirmExit}
+            className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+          >
+            Sí, cerrar
           </button>
         </div>
       </div>
