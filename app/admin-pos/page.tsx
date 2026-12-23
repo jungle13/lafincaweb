@@ -16,8 +16,10 @@ import {
   ShieldAlert,
   Unlink,
   Printer,
+  ShieldCheck,
 } from 'lucide-react';
 import AdminDispositivosCocinaTab from '@/components/admin-pos/AdminDispositivosCocinaTab';
+import AdminPosCierresZTab from '@/components/admin-pos/AdminPosCierresZTab';
 import AdminUsuariosPersonalPanel from '@/components/admin-pos/AdminUsuariosPersonalPanel';
 import AdminClientesPanel from '@/components/admin-pos/AdminClientesPanel';
 import PosCategoriasManagerPanel from '@/components/admin-pos/PosCategoriasManagerPanel';
@@ -228,6 +230,7 @@ export default function AdminPosPage() {
               { id: 'MESAS', label: `Zonas (${zonas.length}) y Mesas (${mesas.length})`, icon: MapPin },
               { id: 'CLIENTES', label: `Clientes (${clientes.length})`, icon: UserCheck },
               { id: 'CATEGORIAS', label: `Categorías (${categorias.length})`, icon: Tags },
+              { id: 'CIERRES_Z', label: 'Cierres y Z General', icon: ShieldCheck },
             ] as const
           ).map((t, idx) => {
             const Icon = t.icon;
@@ -549,6 +552,11 @@ export default function AdminPosPage() {
             {/* TAB 4: CATEGORÍAS DE ALIMENTOS */}
             {tab === 'CATEGORIAS' && (
               <PosCategoriasManagerPanel onChanged={loadAll} />
+            )}
+
+            {/* TAB 5: CIERRES Y Z GENERAL */}
+            {tab === 'CIERRES_Z' && (
+              <AdminPosCierresZTab notify={notify} />
             )}
           </>
         )}

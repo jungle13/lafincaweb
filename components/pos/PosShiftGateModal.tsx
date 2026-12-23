@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Lock, LogOut, Minimize2, Monitor, Moon, Power, ShieldAlert, ShieldCheck, Sun, Unlock, X } from 'lucide-react';
+import { FileSpreadsheet, Lock, LogOut, Minimize2, Monitor, Moon, Power, Printer, ShieldAlert, ShieldCheck, Sun, Unlock, X } from 'lucide-react';
 import type { PosCaja, SesionCaja } from './types';
+import type { DailyZGeneralStatus } from '@/lib/posCashCloseCore';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import {
   extractOrphanOpenShiftInfo,
@@ -16,6 +17,11 @@ interface PosOpenShiftGateProps {
   deviceId: string;
   ipLocal: string;
   jornadaCerradaTotal: boolean;
+  isPrincipalCaja?: boolean;
+  dailyZStatus?: DailyZGeneralStatus | null;
+  printingDailyZ?: boolean;
+  onPrintDailyZGeneral?: () => Promise<void> | void;
+  onOpenDailyConsolidated?: () => void;
   orphanSesion?: SesionCaja | null;
   canDirectForceClose?: boolean;
   onResumeOrphanShiftForCut?: (sesion: SesionCaja) => Promise<void> | void;
@@ -54,6 +60,11 @@ export function PosOpenShiftGate({
   deviceId,
   ipLocal,
   jornadaCerradaTotal,
+  isPrincipalCaja = false,
+  dailyZStatus = null,
+  printingDailyZ = false,
+  onPrintDailyZGeneral,
+  onOpenDailyConsolidated,
   orphanSesion = null,
   canDirectForceClose = false,
   onResumeOrphanShiftForCut,
@@ -213,14 +224,55 @@ export function PosOpenShiftGate({
         </div>
 
         {jornadaCerradaTotal ? (
-          <div className="p-3.5 rounded-lg bg-zinc-50 border border-zinc-300 text-xs space-y-1.5 text-zinc-700">
-            <div className="flex items-center gap-1.5 font-bold text-zinc-950">
-              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
-              Jornada del día cerrada totalmente (Corte Z)
+          <div className="space-y-3">
+            <div className="p-3.5 rounded-lg bg-zinc-50 border border-zinc-300 text-xs space-y-1.5 text-zinc-700">
+              <div className="flex items-center gap-1.5 font-bold text-zinc-950">
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                Jornada del día cerrada totalmente (Corte Z)
+              </div>
+              <p className="leading-relaxed">
+                La caja <b>{cajaNombre}</b> ya realizó su arqueo y cierre total del día. Para abrir un nuevo turno hoy, un Administrador debe autorizar <b>Reabrir (Admin)</b> desde <b>Libro de Caja</b>.
+              </p>
             </div>
-            <p className="leading-relaxed">
-              La caja <b>{cajaNombre}</b> ya realizó su arqueo y cierre total del día. Para abrir un nuevo turno hoy, un Administrador debe autorizar <b>Reabrir (Admin)</b> desde <b>Libro de Caja</b>.
-            </p>
+
+            {isPrincipalCaja && dailyZStatus?.isZGeneralReady && (
+              <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-300 space-y-2.5 text-xs">
+                <div className="flex items-start gap-2">
+                  <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-extrabold text-emerald-950 text-sm">
+                      Jornada Lista — Todas las cajas cerraron Z
+                    </div>
+                    <p className="text-emerald-900/90 mt-0.5 leading-snug">
+                      Consulta o imprime el Cierre Z General consolidado de hoy sin abrir un turno nuevo ni pedir PIN.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-2">
+                  {onPrintDailyZGeneral && (
+                    <button
+                      type="button"
+                      disabled={printingDailyZ}
+                      onClick={() => void onPrintDailyZGeneral()}
+                      className="w-full py-2.5 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      {printingDailyZ ? 'Imprimiendo...' : 'Imprimir Cierre Z General de Hoy'}
+                    </button>
+                  )}
+                  {onOpenDailyConsolidated && (
+                    <button
+                      type="button"
+                      onClick={onOpenDailyConsolidated}
+                      className="w-full py-2.5 px-3 rounded-lg bg-white hover:bg-emerald-100 border border-emerald-400 text-emerald-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      Ver Consolidado / Exportar (.xlsx)
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-3 text-xs">

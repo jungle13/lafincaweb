@@ -4,7 +4,8 @@ export type AdminPosTab =
   | 'USUARIOS'
   | 'MESAS'
   | 'CLIENTES'
-  | 'CATEGORIAS';
+  | 'CATEGORIAS'
+  | 'CIERRES_Z';
 
 export const VALID_ADMIN_POS_TABS: readonly AdminPosTab[] = [
   'CAJAS',
@@ -13,6 +14,7 @@ export const VALID_ADMIN_POS_TABS: readonly AdminPosTab[] = [
   'MESAS',
   'CLIENTES',
   'CATEGORIAS',
+  'CIERRES_Z',
 ];
 
 export interface ResolvedAdminPosTab {

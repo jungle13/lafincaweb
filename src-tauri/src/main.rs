@@ -14658,6 +14658,7 @@ mod tests {
         let expected_categories = [
             "Comprobantes_de_Pago",
             "Abonos",
+            "Cortes",
             "Cierres_y_Tickets",
             "Comandas",
             "Precuentas",

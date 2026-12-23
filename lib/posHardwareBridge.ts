@@ -600,6 +600,7 @@ export function formatSalidaEfectivoThermalTicket(
 export type PrintablePdfCategory =
   | 'Comprobantes_de_Pago'
   | 'Abonos'
+  | 'Cortes'
   | 'Cierres_y_Tickets'
   | 'Comandas'
   | 'Precuentas';
@@ -610,6 +611,11 @@ export function inferPdfCategoryFromTitle(title: string): PrintablePdfCategory {
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
     .trim();
+
+  // 0. Cierre Z General consolidado (subcarpeta dedicada Cortes/)
+  if (up.includes('CIERRE Z GENERAL')) {
+    return 'Cortes';
+  }
 
   // 1. Abonos (precedencia máxima para evitar colisión con "COMPROBANTE")
   if (
@@ -2509,6 +2515,49 @@ export async function printSalesReportRawText(params: {
       prefix: params.title,
     },
     { allowDuplicate: true }
+  );
+  return { ok: res.ok, mode: res.mode, error: res.error };
+}
+
+export async function printCashCloseThermalTicket(params: {
+  title: string;
+  rawText: string;
+  consecutivo: string;
+  categoria?: PrintablePdfCategory;
+  anchoMm?: 58 | 80;
+  configOverride?: ElianaPosConfig;
+  printerIpOverride?: string;
+  targetLanHost?: string | null;
+  isLocalToCurrentTerminal?: boolean;
+}): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string }> {
+  const baseCfg = params.configOverride || loadElianaPosConfig();
+  const effectiveAncho: 58 | 80 =
+    params.anchoMm === 80 || params.anchoMm === 58
+      ? params.anchoMm
+      : baseCfg.anchoTicketMm === 80
+        ? 80
+        : 58;
+  const cfg: ElianaPosConfig = {
+    ...baseCfg,
+    anchoTicketMm: effectiveAncho,
+  };
+  const effectiveCategoria: PrintablePdfCategory =
+    params.categoria || inferPdfCategoryFromTitle(params.title);
+  const res = await sendRawTicketOutput(
+    params.title,
+    params.rawText,
+    cfg,
+    params.printerIpOverride,
+    {
+      categoria: effectiveCategoria,
+      consecutivo: params.consecutivo,
+      prefix: params.title,
+    },
+    {
+      allowDuplicate: true,
+      targetLanHost: params.targetLanHost,
+      isLocalToCurrentTerminal: params.isLocalToCurrentTerminal,
+    }
   );
   return { ok: res.ok, mode: res.mode, error: res.error };
 }

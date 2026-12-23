@@ -28,7 +28,15 @@ import {
 } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { formatMoney } from '@/lib/formatters';
-import { printThermalTicket } from '@/lib/posHardwareBridge';
+import {
+  printCashCloseThermalTicket,
+  printThermalTicket,
+} from '@/lib/posHardwareBridge';
+import {
+  buildDailyZGeneralThermalTicket,
+  type DailyZGeneralStatus,
+  type ThermalEmpresaHeader,
+} from '@/lib/posCashCloseCore';
 import { loadCachedEmpresaConfig } from '@/lib/empresaConfig';
 
 interface TurnoDetalle {
@@ -148,6 +156,7 @@ interface TicketAuditoria {
 interface AuditoriaDiaResponse {
   success: boolean;
   fecha: string;
+  dailyZGeneralStatus?: DailyZGeneralStatus;
   resumenMediosPago: {
     totalEfectivo: number;
     totalTransferencia: number;
@@ -611,6 +620,37 @@ export default function LibroCajaAuditoriaView({
 
         <div className="flex items-center gap-1.5 flex-wrap">
           {headerExtraActions}
+          <button
+            type="button"
+            disabled={!data?.dailyZGeneralStatus}
+            onClick={() => {
+              const zStatus = data?.dailyZGeneralStatus;
+              if (!zStatus) return;
+              const emp = loadCachedEmpresaConfig();
+              const empHeader: ThermalEmpresaHeader = {
+                nombreComercial: emp?.nombre_comercial || emp?.razon_social || 'ELIANA POS',
+                razonSocial: emp?.razon_social,
+                nit: emp?.nit,
+                regimen: emp?.lema_fiscal,
+                horaEmision: new Date().toLocaleTimeString('es-CO', {
+                  timeZone: 'America/Bogota',
+                  hour12: false,
+                }),
+              };
+              const rawText = buildDailyZGeneralThermalTicket(zStatus, empHeader, 42);
+              void printCashCloseThermalTicket({
+                title: `CIERRE Z GENERAL DEL DIA - ${zStatus.fecha}`,
+                rawText,
+                categoria: 'Cortes',
+                anchoMm: 80,
+                consecutivo: `Z-GENERAL-${zStatus.fecha}`,
+              });
+            }}
+            className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 rounded-lg text-xs font-bold flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Imprimir Cierre Z General</span>
+          </button>
           <button
             type="button"
             onClick={() => {

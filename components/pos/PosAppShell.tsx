@@ -78,6 +78,7 @@ import {
   closeDesktopApp,
   exportLocalBackupNow,
   openCashDrawer,
+  printCashCloseThermalTicket,
   printSalesReportRawText,
   printThermalTicket,
   classifyRemotePrintJob,
@@ -502,6 +503,7 @@ export default function PosAppShell({
   const [sealedCloseDailyZStatus, setSealedCloseDailyZStatus] = useState<DailyZGeneralStatus | null>(null);
   const [printingSealedReceipt, setPrintingSealedReceipt] = useState(false);
   const [printingSealedDailyZ, setPrintingSealedDailyZ] = useState(false);
+  const [readOnlyDailyCloseView, setReadOnlyDailyCloseView] = useState(false);
   const [offlineQueue, setOfflineQueue] = useState<OfflineOp[]>([]);
 
   // Blindaje de velocidad, idempotencia y circuit breaker
@@ -4875,6 +4877,114 @@ export default function PosAppShell({
 
   if (!isComanderoMode && !sesionActiva) {
     const canDirectForceClose = canDirectForceCloseOrphanShift(user);
+    const isPrincipalCajaNow = Boolean(
+      boundCaja?.es_principal || posConfig.rolTerminal === 'PRINCIPAL'
+    );
+    const gateDailyZStatus =
+      sealedCloseDailyZStatus ||
+      evaluateDailyZGeneralStatus({
+        fecha: resumedOrphanDate || getColombiaDateStr(),
+        cajasCatalog: cajasCatalogo,
+        sesionesHoy: sesionesHoy as unknown as Array<Record<string, unknown>>,
+        ordenesHoy: ordenesFacturadasHoy as unknown as Array<Record<string, unknown>>,
+        salidasCaja: [],
+        devolucionesDia: devolucionesDia as unknown as Array<Record<string, unknown>>,
+        alertas: eventosTurno as unknown as Array<Record<string, unknown>>,
+        creditosMovs: abonosCreditoHoy,
+      });
+
+    const handlePrintDailyZFromGate = async (targetStatus?: DailyZGeneralStatus | null) => {
+      const st = targetStatus || gateDailyZStatus;
+      if (!isPrincipalCajaNow || !st?.isZGeneralReady) return;
+      setPrintingSealedDailyZ(true);
+      try {
+        const anchoMm: 58 | 80 = posConfig.anchoTicketMm === 80 ? 80 : 58;
+        const cols = anchoMm === 80 ? 42 : 32;
+        const emp = empresaConfigRef.current || loadCachedEmpresaConfig();
+        const empHeader: ThermalEmpresaHeader = {
+          nombreComercial: emp?.nombre_comercial || emp?.razon_social || 'ELIANA POS',
+          razonSocial: emp?.razon_social,
+          nit: emp?.nit,
+          regimen: emp?.lema_fiscal,
+          horaEmision: new Date().toLocaleTimeString('es-CO', {
+            timeZone: 'America/Bogota',
+            hour12: false,
+          }),
+        };
+        const rawText = buildDailyZGeneralThermalTicket(st, empHeader, cols);
+        await printCashCloseThermalTicket({
+          title: `CIERRE Z GENERAL DEL DIA - ${st.fecha}`,
+          rawText,
+          categoria: 'Cortes',
+          anchoMm,
+          consecutivo: `Z-GENERAL-${st.fecha}`,
+          configOverride: posConfig,
+        });
+      } finally {
+        setPrintingSealedDailyZ(false);
+      }
+    };
+
+    if (readOnlyDailyCloseView && isPrincipalCajaNow && gateDailyZStatus.isZGeneralReady) {
+      return (
+        <div
+          data-pos-theme={themeMode}
+          className="eliana-pos-editorial fixed inset-0 z-[10000] w-full h-dvh-safe bg-zinc-100 text-zinc-900 flex flex-col overflow-hidden select-none font-sans"
+        >
+          <PosCashCutView
+            config={posConfig}
+            cajaNombre={cajaNombre}
+            cajeroNombre={cajeroNombre}
+            canViewAllCajas={true}
+            mesasAbiertasCount={0}
+            sesionActiva={null}
+            resumenDia={resumenDia}
+            consolidadoDia={consolidadoDiaVivo}
+            sesionesHoy={sesionesHoy}
+            salidasDiaCaja={salidasDiaCaja}
+            abonosEfectivoHoy={abonosEfectivoHoy}
+            abonosDatafonoHoy={abonosDatafonoHoy}
+            abonosTransferenciaHoy={abonosTransferenciaHoy}
+            entradasEfectivoHoy={entradasEfectivoHoy}
+            devolucionesEfectivoHoy={devolucionesEfectivoHoy}
+            corteDepartamentos={corteDepartamentos}
+            flujoEfectivoDetallado={flujoEfectivoDetallado}
+            consumosInternosHoy={consumosInternosHoy}
+            eventosTurno={eventosTurno}
+            ordenesTurno={ordenesFacturadasHoy}
+            domiciliosAbiertos={[]}
+            busyAction={busyAction || printingSealedDailyZ}
+            operarios={operarios}
+            effectiveLanHost={effectiveLanHost}
+            cajasCatalog={cajasCatalogo}
+            empresaHeader={{
+              nombreComercial:
+                empresaConfigRef.current?.nombre_comercial ||
+                empresaConfigRef.current?.razon_social ||
+                'ELIANA POS',
+              razonSocial: empresaConfigRef.current?.razon_social,
+              nit: empresaConfigRef.current?.nit,
+              regimen: empresaConfigRef.current?.lema_fiscal,
+            }}
+            fechaJornada={gateDailyZStatus.fecha}
+            dailyZStatusOverride={gateDailyZStatus}
+            creditosMovsHoy={abonosCreditoHoy}
+            devolucionesDiaHoy={devolucionesDia as unknown as Array<Record<string, unknown>>}
+            readOnlyDailyClosedMode={true}
+            onPrintDailyZGeneral={() => handlePrintDailyZFromGate(gateDailyZStatus)}
+            onBackFromDailyClosed={() => setReadOnlyDailyCloseView(false)}
+            onLogoutFromDailyClosed={() => {
+              setReadOnlyDailyCloseView(false);
+              setSealedCloseReceipt(null);
+              setSealedCloseDailyZStatus(null);
+              handleCloseUserSessionOnly();
+            }}
+            onExecuteCierre={async () => null}
+          />
+        </div>
+      );
+    }
+
     return (
       <>
         <PosOpenShiftGate
@@ -4884,6 +4994,15 @@ export default function PosAppShell({
           deviceId={deviceId}
           ipLocal={ipLocal}
           jornadaCerradaTotal={jornadaCerradaTotal}
+          isPrincipalCaja={isPrincipalCajaNow}
+          dailyZStatus={gateDailyZStatus}
+          printingDailyZ={printingSealedDailyZ}
+          onPrintDailyZGeneral={() => handlePrintDailyZFromGate(gateDailyZStatus)}
+          onOpenDailyConsolidated={
+            isPrincipalCajaNow && gateDailyZStatus.isZGeneralReady
+              ? () => setReadOnlyDailyCloseView(true)
+              : undefined
+          }
           orphanSesion={orphanSesionActiva}
           canDirectForceClose={canDirectForceClose}
           onResumeOrphanShiftForCut={async (orphan) => {
@@ -5102,10 +5221,8 @@ export default function PosAppShell({
         {sealedCloseReceipt && (
           <PosCashCloseReceiptModal
             receipt={sealedCloseReceipt}
-            esCajaPrincipal={Boolean(
-              boundCaja?.es_principal || posConfig.rolTerminal === 'PRINCIPAL'
-            )}
-            dailyZStatus={sealedCloseDailyZStatus}
+            esCajaPrincipal={isPrincipalCajaNow}
+            dailyZStatus={gateDailyZStatus}
             printingReceipt={printingSealedReceipt}
             printingDailyZ={printingSealedDailyZ}
             onPrintReceipt={async () => {
@@ -5123,9 +5240,10 @@ export default function PosAppShell({
                   telefono: emp?.telefono,
                 };
                 const rawText = buildTurnoCloseThermalTicket(sealedCloseReceipt, empHeader, cols);
-                await printSalesReportRawText({
+                await printCashCloseThermalTicket({
                   title: `CIERRE ${sealedCloseReceipt.closeKind} - ${sealedCloseReceipt.cajaNombre}`,
                   rawText,
+                  categoria: 'Cierres_y_Tickets',
                   anchoMm,
                   consecutivo: `CIERRE-${sealedCloseReceipt.closeKind}-T${sealedCloseReceipt.numeroTurno}-${sealedCloseReceipt.fecha}`,
                   configOverride: posConfig,
@@ -5134,39 +5252,20 @@ export default function PosAppShell({
                 setPrintingSealedReceipt(false);
               }
             }}
-            onPrintDailyZGeneral={async () => {
-              if (!sealedCloseDailyZStatus) return;
-              setPrintingSealedDailyZ(true);
-              try {
-                const anchoMm: 58 | 80 = posConfig.anchoTicketMm === 80 ? 80 : 58;
-                const cols = anchoMm === 80 ? 42 : 32;
-                const emp = empresaConfigRef.current || loadCachedEmpresaConfig();
-                const empHeader: ThermalEmpresaHeader = {
-                  nombreComercial: emp?.nombre_comercial || emp?.razon_social || 'ELIANA POS',
-                  razonSocial: emp?.razon_social,
-                  nit: emp?.nit,
-                  regimen: emp?.lema_fiscal,
-                  horaEmision: new Date().toLocaleTimeString('es-CO', {
-                    timeZone: 'America/Bogota',
-                    hour12: false,
-                  }),
-                };
-                const rawText = buildDailyZGeneralThermalTicket(sealedCloseDailyZStatus, empHeader, cols);
-                await printSalesReportRawText({
-                  title: `CIERRE Z GENERAL - ${sealedCloseDailyZStatus.fecha}`,
-                  rawText,
-                  anchoMm,
-                  consecutivo: `Z-GENERAL-${sealedCloseDailyZStatus.fecha}`,
-                  configOverride: posConfig,
-                });
-              } finally {
-                setPrintingSealedDailyZ(false);
-              }
-            }}
+            onPrintDailyZGeneral={() => handlePrintDailyZFromGate(gateDailyZStatus)}
+            onOpenDailyConsolidated={
+              isPrincipalCajaNow && gateDailyZStatus.isZGeneralReady
+                ? () => {
+                    setSealedCloseReceipt(null);
+                    setReadOnlyDailyCloseView(true);
+                  }
+                : undefined
+            }
             onPrimaryAction={() => {
               const wasZ = sealedCloseReceipt.closeKind === 'Z';
               setSealedCloseReceipt(null);
               setSealedCloseDailyZStatus(null);
+              setReadOnlyDailyCloseView(false);
               if (wasZ) {
                 handleCloseUserSessionOnly();
               }

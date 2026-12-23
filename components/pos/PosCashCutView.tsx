@@ -4,11 +4,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   Download,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   Lock,
+  LogOut,
   Printer,
   ShieldCheck,
   Unlock,
@@ -18,11 +21,16 @@ import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import type { ElianaPosConfig } from '@/lib/posConfig';
 import { getMotivoLabelAnulacion } from '@/lib/posConfig';
-import { openCashDrawer, printSalesReportRawText, printThermalTicket } from '@/lib/posHardwareBridge';
+import {
+  openCashDrawer,
+  printCashCloseThermalTicket,
+  printThermalTicket,
+} from '@/lib/posHardwareBridge';
 import { sortSesionesByActiveCaja } from '@/lib/posMultiTerminal';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 import { verifyAdminSettingsAccess } from '@/lib/posApiClient';
 import {
+  buildDailyZGeneralThermalTicket,
   buildTurnoCloseThermalTicket,
   computeChannelArqueoSummary,
   evaluateDailyZGeneralStatus,
@@ -95,6 +103,11 @@ interface PosCashCutViewProps {
   dailyZStatusOverride?: DailyZGeneralStatus | null;
   creditosMovsHoy?: Array<Record<string, unknown>>;
   devolucionesDiaHoy?: Array<Record<string, unknown>>;
+  readOnlyDailyClosedMode?: boolean;
+  onPrintDailyZGeneral?: () => Promise<void> | void;
+  onExportDailyZGeneralExcel?: () => void;
+  onLogoutFromDailyClosed?: () => void;
+  onBackFromDailyClosed?: () => void;
   onOpenDrawerForCount?: () => Promise<void> | void;
   onExecuteCierre: (
     tipo: 'CIERRE_PARCIAL_TURNO' | 'CIERRE_TOTAL_CAJA',
@@ -361,10 +374,18 @@ export default function PosCashCutView({
   dailyZStatusOverride,
   creditosMovsHoy,
   devolucionesDiaHoy,
+  readOnlyDailyClosedMode = false,
+  onPrintDailyZGeneral,
+  onExportDailyZGeneralExcel,
+  onLogoutFromDailyClosed,
+  onBackFromDailyClosed,
   onOpenDrawerForCount,
   onExecuteCierre,
 }: PosCashCutViewProps) {
-  const [vistaTab, setVistaTab] = useState<'MI_TURNO' | 'CONSOLIDADO_CAJAS'>('MI_TURNO');
+  const [vistaTab, setVistaTab] = useState<'MI_TURNO' | 'CONSOLIDADO_CAJAS'>(
+    readOnlyDailyClosedMode ? 'CONSOLIDADO_CAJAS' : 'MI_TURNO'
+  );
+  const [printingDailyZLocal, setPrintingDailyZLocal] = useState(false);
   const [modoCorte, setModoCorte] = useState<'CAJERO_X' | 'DIA_Z'>('CAJERO_X');
   // Fix Bug A: 3 strings inicializados estrictamente vacíos (cero pre-llenado)
   const [efectivoRaw, setEfectivoRaw] = useState<string>('');
@@ -421,13 +442,17 @@ export default function PosCashCutView({
   ]);
 
   const canShowConsolidatedTab =
-    isSupervisorUnlocked || (canViewAllCajas && dailyZStatus.isZGeneralReady);
+    readOnlyDailyClosedMode ||
+    isSupervisorUnlocked ||
+    (canViewAllCajas && dailyZStatus.isZGeneralReady);
 
   useEffect(() => {
-    if (!canShowConsolidatedTab && vistaTab === 'CONSOLIDADO_CAJAS') {
+    if (readOnlyDailyClosedMode && vistaTab !== 'CONSOLIDADO_CAJAS') {
+      setVistaTab('CONSOLIDADO_CAJAS');
+    } else if (!canShowConsolidatedTab && vistaTab === 'CONSOLIDADO_CAJAS') {
       setVistaTab('MI_TURNO');
     }
-  }, [canShowConsolidatedTab, vistaTab]);
+  }, [readOnlyDailyClosedMode, canShowConsolidatedTab, vistaTab]);
 
   const domiciliosPorCobrar = useMemo(
     () => getDomiciliosPorCobrar([...domiciliosAbiertos, ...ordenesTurno]),
@@ -735,13 +760,132 @@ export default function PosCashCutView({
       empresaHeader || { nombreComercial: 'ELIANA POS' },
       cols
     );
-    await printSalesReportRawText({
+    await printCashCloseThermalTicket({
       title: `COPIA CIERRE ${closeKind} - ${s.caja_nombre}`,
       rawText,
+      categoria: 'Cierres_y_Tickets',
       anchoMm,
       consecutivo: `COPIA-T${s.numero_turno}-${receipt.fecha}`,
       configOverride: config,
     });
+  };
+
+  const handlePrintDailyZInternal = async () => {
+    if (onPrintDailyZGeneral) {
+      await onPrintDailyZGeneral();
+      return;
+    }
+    setPrintingDailyZLocal(true);
+    try {
+      const anchoMm: 58 | 80 = config.anchoTicketMm === 80 ? 80 : 58;
+      const cols = anchoMm === 80 ? 42 : 32;
+      const rawText = buildDailyZGeneralThermalTicket(
+        dailyZStatus,
+        empresaHeader || {
+          nombreComercial: 'ELIANA POS',
+          horaEmision: new Date().toLocaleTimeString('es-CO', {
+            timeZone: 'America/Bogota',
+            hour12: false,
+          }),
+        },
+        cols
+      );
+      await printCashCloseThermalTicket({
+        title: `CIERRE Z GENERAL DEL DIA - ${dailyZStatus.fecha}`,
+        rawText,
+        categoria: 'Cortes',
+        anchoMm,
+        consecutivo: `Z-GENERAL-${dailyZStatus.fecha}`,
+        configOverride: config,
+      });
+    } finally {
+      setPrintingDailyZLocal(false);
+    }
+  };
+
+  const handleExportConsolidatedExcel = () => {
+    if (onExportDailyZGeneralExcel) {
+      onExportDailyZGeneralExcel();
+      return;
+    }
+    const wb = XLSX.utils.book_new();
+    const g = dailyZStatus.totalesGlobales;
+    const d = dailyZStatus.fiscalConsolidadoDian;
+    const wsResumen = XLSX.utils.json_to_sheet([
+      { Concepto: 'Fecha Jornada', Valor: dailyZStatus.fecha },
+      { Concepto: 'Total Vendido Global', Valor: g.totalVendidoGlobal },
+      { Concepto: 'Ventas Efectivo Global', Valor: g.ventasEfectivoGlobal },
+      { Concepto: 'Ventas Datáfono Global', Valor: g.ventasDatafonoGlobal },
+      { Concepto: 'Ventas Transferencia Global', Valor: g.ventasTransferenciaGlobal },
+      { Concepto: 'Ventas Crédito Global', Valor: g.ventasCreditoGlobal },
+      { Concepto: 'Abonos Cartera Global', Valor: g.abonosCarteraGlobal },
+      { Concepto: 'Bases Iniciales Global', Valor: g.baseInicialGlobal },
+      { Concepto: 'Entradas F7 Global', Valor: g.entradasF7Global },
+      { Concepto: 'Salidas F8 Global', Valor: g.salidasF8Global },
+      { Concepto: 'Devoluciones Global', Valor: g.devolucionesGlobal },
+      { Concepto: 'Propinas Global', Valor: g.propinasGlobal },
+      { Concepto: 'Efectivo Esperado Global', Valor: g.efectivoEsperadoGlobal },
+      { Concepto: 'Efectivo Declarado Global', Valor: g.efectivoDeclaradoGlobal },
+      { Concepto: 'Diferencia Efectivo Global', Valor: g.diferenciaEfectivoGlobal },
+      { Concepto: 'Datáfono Esperado Global', Valor: g.datafonoEsperadoGlobal },
+      { Concepto: 'Datáfono Declarado Global', Valor: g.datafonoDeclaradoGlobal },
+      { Concepto: 'Diferencia Datáfono Global', Valor: g.diferenciaDatafonoGlobal },
+      { Concepto: 'Transferencia Esperada Global', Valor: g.transferenciaEsperadaGlobal },
+      { Concepto: 'Transferencia Declarada Global', Valor: g.transferenciaDeclaradaGlobal },
+      { Concepto: 'Diferencia Transferencia Global', Valor: g.diferenciaTransferenciaGlobal },
+      { Concepto: 'DIFERENCIA NETA CONSOLIDADA', Valor: g.diferenciaNetaGlobal },
+      { Concepto: 'DIAN Base Gravable 8%', Valor: d.baseGravable8 },
+      { Concepto: 'DIAN Impoconsumo 8%', Valor: d.impoconsumo8 },
+      { Concepto: 'DIAN Excluido 0%', Valor: d.excluido0 },
+    ]);
+    XLSX.utils.book_append_sheet(wb, wsResumen, 'Consolidado Z General');
+
+    if (sesionesOrdenadas.length > 0) {
+      const wsCajas = XLSX.utils.json_to_sheet(
+        sesionesOrdenadas.map((s) => {
+          const aq = computeChannelArqueoSummary({
+            estadoSesion: s.estado,
+            baseInicial: Number(s.efectivo_inicial ?? s.base_inicial ?? 0),
+            ventasEfectivo: Number(s.ventas_efectivo || 0),
+            ventasDatafono: Number(s.ventas_datafono || 0),
+            ventasTransferencia: Number(s.ventas_transferencia || 0),
+            ventasCredito: Number(s.ventas_credito || 0),
+            abonosEfectivo: Number(s.abonos_efectivo || 0),
+            abonosDatafono: Number(s.abonos_datafono || 0),
+            abonosTransferencia: Number(s.abonos_transferencia || 0),
+            entradasEfectivoF7: Number(s.entradas_efectivo || 0),
+            salidasEfectivoF8: Number(s.total_salidas_calc ?? s.total_salidas ?? 0),
+            devolucionesEfectivo: Number(s.devoluciones_efectivo || 0),
+            totalPropinas: Number(s.total_propinas || 0),
+            efectivoDeclarado: s.efectivo_cierre !== undefined && s.efectivo_cierre !== null ? Number(s.efectivo_cierre) : null,
+            datafonoDeclarado: s.valor_datafonos !== undefined && s.valor_datafonos !== null ? Number(s.valor_datafonos) : null,
+            transferenciaDeclarada: s.valor_otros_medios !== undefined && s.valor_otros_medios !== null ? Number(s.valor_otros_medios) : null,
+          });
+          return {
+            Caja: s.caja_nombre,
+            Turno: s.numero_turno,
+            Cajero: s.cajero_nombre,
+            Estado: s.estado,
+            Base: aq.baseInicial,
+            TotalVendido: aq.totalVendido,
+            EfectivoEsperado: aq.efectivo.esperado,
+            EfectivoDeclarado: aq.efectivo.declarado,
+            DiferenciaEfectivo: aq.efectivo.diferencia,
+            DatafonoEsperado: aq.datafono.esperado,
+            DatafonoDeclarado: aq.datafono.declarado,
+            DiferenciaDatafono: aq.datafono.diferencia,
+            TransferenciaEsperada: aq.transferencia.esperado,
+            TransferenciaDeclarada: aq.transferencia.declarado,
+            DiferenciaTransferencia: aq.transferencia.diferencia,
+            DiferenciaTotal: aq.totalDiferencia,
+            Observaciones: s.observaciones || '',
+          };
+        })
+      );
+      XLSX.utils.book_append_sheet(wb, wsCajas, 'Cierres Por Caja');
+    }
+
+    XLSX.writeFile(wb, `Cierre_Z_General_${dailyZStatus.fecha}.xlsx`);
   };
 
   const handleOpenConfirmSeal = () => {
@@ -833,107 +977,163 @@ export default function PosCashCutView({
   return (
     <div className="flex-1 min-h-0 p-2.5 sm:p-4 overflow-y-auto bg-zinc-100 space-y-4 safe-area-pb">
       {/* Cabecera y Navegación de Vistas */}
-      <div className="flex items-center justify-between flex-wrap gap-2">
-        <div className="flex items-center gap-3 flex-wrap">
-          <div>
-            <h2 className="text-base font-bold text-zinc-950">
-              Corte y Cuadre de Caja — {cajaNombre}
-            </h2>
-            <p className="text-xs text-zinc-500">
-              Turno #{sesionActiva?.numero_turno || 1} • Cajero: {sesionActiva?.cajero_nombre || cajeroNombre}
-              {sesionActiva?.hora_apertura ? ` • Apertura: ${formatColombiaTime(sesionActiva.hora_apertura)}` : ''}
-            </p>
-          </div>
-          {canShowConsolidatedTab && (
-            <div className="flex bg-white border border-zinc-300 rounded-md p-0.5 text-xs">
+      {readOnlyDailyClosedMode ? (
+        <div className="flex items-center justify-between flex-wrap gap-2 bg-white border border-zinc-200 rounded-lg p-3.5">
+          <div className="flex items-center gap-3 flex-wrap">
+            {onBackFromDailyClosed && (
               <button
                 type="button"
-                onClick={() => setVistaTab('MI_TURNO')}
-                className={`px-3 py-1.5 rounded font-semibold cursor-pointer ${
-                  vistaTab === 'MI_TURNO' ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-900'
-                }`}
+                onClick={onBackFromDailyClosed}
+                className="px-2.5 py-1.5 rounded-md border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-zinc-800 text-xs font-semibold flex items-center gap-1 cursor-pointer"
               >
-                1. Cuadre de Mi Turno Actual
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Volver
               </button>
-              <button
-                type="button"
-                onClick={() => setVistaTab('CONSOLIDADO_CAJAS')}
-                className={`px-3 py-1.5 rounded font-semibold cursor-pointer flex items-center gap-1.5 ${
-                  vistaTab === 'CONSOLIDADO_CAJAS' ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-900'
-                }`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                2. Cierres de Cajas y Consolidado Día ({sesionesOrdenadas.length})
-              </button>
+            )}
+            <div>
+              <h2 className="text-base font-bold text-zinc-950 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                Cierre Z General — Jornada Cerrada ({dailyZStatus.fecha})
+              </h2>
+              <p className="text-xs text-zinc-500">
+                Modo solo lectura · 2. Cierres de Cajas y Consolidado Día ({sesionesOrdenadas.length})
+              </p>
             </div>
-          )}
-        </div>
+          </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => void handleManualOpenDrawer()}
-            className="px-3.5 py-2 rounded-md bg-amber-500 hover:bg-amber-400 border border-amber-600 text-zinc-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <Unlock className="w-3.5 h-3.5 text-zinc-950" />
-            <span>Abrir Caja Registradora</span>
-            <span className="eliana-kbd px-1 py-0.5 bg-white/70 border border-amber-700/30 text-[10px] font-mono">
-              F10
-            </span>
-          </button>
-
-          {isShiftOpen && !isSupervisorUnlocked && (
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={() => {
-                setEyeError(null);
-                setEyeCredential('');
-                setEyeUsername('');
-                setEyeShowSecret(false);
-                setShowEyeAuthModal(true);
-              }}
-              className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              onClick={() => void handlePrintDailyZInternal()}
+              disabled={printingDailyZLocal}
+              className="px-3.5 py-2 rounded-md bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
-              <Eye className="w-3.5 h-3.5 text-zinc-700" />
-              Ver cifras esperadas / Modo Supervisor
+              <Printer className="w-3.5 h-3.5" />
+              {printingDailyZLocal ? 'Imprimiendo...' : 'Imprimir Cierre Z General del Día'}
             </button>
-          )}
-
-          {isSupervisorUnlocked && (
             <button
               type="button"
-              onClick={() => setIsSupervisorUnlocked(false)}
-              className="px-3.5 py-2 rounded-md bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              onClick={handleExportConsolidatedExcel}
+              className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-900 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
-              <EyeOff className="w-3.5 h-3.5" />
-              Ocultar cifras (Volver a modo ciego)
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+              Exportar Consolidado (.xlsx)
             </button>
-          )}
-
-          {!isBlindMode && (
-            <>
+            {onLogoutFromDailyClosed && (
               <button
                 type="button"
-                onClick={handleImprimirCorte}
-                className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                onClick={onLogoutFromDailyClosed}
+                className="px-3.5 py-2 rounded-md bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                <Printer className="w-3.5 h-3.5 text-zinc-600" />
-                Imprimir Corte
+                <LogOut className="w-3.5 h-3.5" />
+                Cerrar Sesión
               </button>
-              <button
-                type="button"
-                onClick={handleExportExcel}
-                className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 text-zinc-600" />
-                Exportar Corte (.xlsx)
-              </button>
-            </>
-          )}
+            )}
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-3 flex-wrap">
+            <div>
+              <h2 className="text-base font-bold text-zinc-950">
+                Corte y Cuadre de Caja — {cajaNombre}
+              </h2>
+              <p className="text-xs text-zinc-500">
+                Turno #{sesionActiva?.numero_turno || 1} • Cajero: {sesionActiva?.cajero_nombre || cajeroNombre}
+                {sesionActiva?.hora_apertura ? ` • Apertura: ${formatColombiaTime(sesionActiva.hora_apertura)}` : ''}
+              </p>
+            </div>
+            {canShowConsolidatedTab && (
+              <div className="flex bg-white border border-zinc-300 rounded-md p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setVistaTab('MI_TURNO')}
+                  className={`px-3 py-1.5 rounded font-semibold cursor-pointer ${
+                    vistaTab === 'MI_TURNO' ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  1. Cuadre de Mi Turno Actual
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVistaTab('CONSOLIDADO_CAJAS')}
+                  className={`px-3 py-1.5 rounded font-semibold cursor-pointer flex items-center gap-1.5 ${
+                    vistaTab === 'CONSOLIDADO_CAJAS' ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  2. Cierres de Cajas y Consolidado Día ({sesionesOrdenadas.length})
+                </button>
+              </div>
+            )}
+          </div>
 
-      {vistaTab === 'MI_TURNO' && isBlindMode ? (
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => void handleManualOpenDrawer()}
+              className="px-3.5 py-2 rounded-md bg-amber-500 hover:bg-amber-400 border border-amber-600 text-zinc-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Unlock className="w-3.5 h-3.5 text-zinc-950" />
+              <span>Abrir Caja Registradora</span>
+              <span className="eliana-kbd px-1 py-0.5 bg-white/70 border border-amber-700/30 text-[10px] font-mono">
+                F10
+              </span>
+            </button>
+
+            {isShiftOpen && !isSupervisorUnlocked && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEyeError(null);
+                  setEyeCredential('');
+                  setEyeUsername('');
+                  setEyeShowSecret(false);
+                  setShowEyeAuthModal(true);
+                }}
+                className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Eye className="w-3.5 h-3.5 text-zinc-700" />
+                Ver cifras esperadas / Modo Supervisor
+              </button>
+            )}
+
+            {isSupervisorUnlocked && (
+              <button
+                type="button"
+                onClick={() => setIsSupervisorUnlocked(false)}
+                className="px-3.5 py-2 rounded-md bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <EyeOff className="w-3.5 h-3.5" />
+                Ocultar cifras (Volver a modo ciego)
+              </button>
+            )}
+
+            {!isBlindMode && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleImprimirCorte}
+                  className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5 text-zinc-600" />
+                  Imprimir Corte
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  className="px-3.5 py-2 rounded-md bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-zinc-600" />
+                  Exportar Corte (.xlsx)
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!readOnlyDailyClosedMode && vistaTab === 'MI_TURNO' && isBlindMode ? (
         /* MODO CIEGO POR DEFECTO — Cero cifras esperadas en el DOM */
         <div className="max-w-xl mx-auto w-full py-2 sm:py-4">
           <div className="bg-white rounded-xl border border-zinc-200 shadow-xs p-4 sm:p-6 space-y-4">
@@ -1108,7 +1308,7 @@ export default function PosCashCutView({
             </button>
           </div>
         </div>
-      ) : vistaTab === 'MI_TURNO' ? (
+      ) : !readOnlyDailyClosedMode && vistaTab === 'MI_TURNO' ? (
         <>
           {/* Franja Superior: 4 KPIs Operativos de Alto Contraste */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 tabular-nums">
