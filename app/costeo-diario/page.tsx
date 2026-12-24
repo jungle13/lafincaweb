@@ -387,6 +387,7 @@ function mapCategoryToGroupId(catName: string): string {
   if (c.includes('bebida') || c.includes('licor') || c.includes('cerveza') || c.includes('gaseosa')) return 'bebidas';
   if (c.includes('verdura') || c.includes('hortaliza') || c.includes('fruta')) return 'verduras';
   if (c.includes('grano') || c.includes('abarrote') || c.includes('lacteo') || c.includes('huevo')) return 'granos';
+  if (c.includes('aseo') || c.includes('limpieza')) return 'aseo';
   if (c.includes('desechable') || c.includes('empaque')) return 'desechables';
   return 'carnes';
 }
@@ -2721,6 +2722,9 @@ export default function CosteoDiarioPage() {
     if (mappedGroupId === 'bebidas' || inferred.category.includes('Bebidas')) {
       return { targetCatId: 'bebidas', catNameToSave: 'Bebidas' };
     }
+    if (mappedGroupId === 'aseo' || rawCat.includes('aseo') || rawCat.includes('limpieza')) {
+      return { targetCatId: 'aseo', catNameToSave: 'Aseo y Limpieza' };
+    }
     if (mappedGroupId === 'desechables' || inferred.category.includes('Desechables')) {
       return { targetCatId: 'desechables', catNameToSave: 'Desechables y Empaques' };
     }
@@ -2797,6 +2801,7 @@ export default function CosteoDiarioPage() {
       if (targetCatId === 'verduras' && (cNorm.includes('verdura') || cNorm.includes('fruver'))) return true;
       if (targetCatId === 'granos' && (cNorm.includes('grano') || cNorm.includes('abarrote'))) return true;
       if (targetCatId === 'bebidas' && (cNorm.includes('bebida') || cNorm.includes('licor'))) return true;
+      if (targetCatId === 'aseo' && (cNorm.includes('aseo') || cNorm.includes('limpieza'))) return true;
       if (targetCatId === 'desechables' && (cNorm.includes('desechable') || cNorm.includes('empaque'))) return true;
       if (targetCatId === 'consumos_insumos' && (c.id === 'consumos_insumos' || cNorm.includes('insumos y carne'))) return true;
       if (targetCatId === 'consumos_productos' && (c.id === 'consumos_productos' || cNorm.includes('productos para la venta'))) return true;
@@ -3090,6 +3095,7 @@ export default function CosteoDiarioPage() {
             if (targetCatId === 'carnes' && (cNorm.includes('carne') || cNorm.includes('prote'))) return true;
             if (targetCatId === 'granos' && (cNorm.includes('grano') || cNorm.includes('abarrote') || cNorm.includes('lacteo'))) return true;
             if (targetCatId === 'bebidas' && (cNorm.includes('bebida') || cNorm.includes('licor') || cNorm.includes('cerveza') || cNorm.includes('gaseosa'))) return true;
+            if (targetCatId === 'aseo' && (cNorm.includes('aseo') || cNorm.includes('limpieza'))) return true;
             if (targetCatId === 'desechables' && (cNorm.includes('desechable') || cNorm.includes('empaque'))) return true;
             return false;
           });
@@ -3100,7 +3106,8 @@ export default function CosteoDiarioPage() {
               carnes: 'Carnes y Proteínas',
               granos: 'Granos y Abarrotes',
               bebidas: 'Bebidas',
-              desechables: 'Desechables y Empaques'
+              desechables: 'Desechables y Empaques',
+              aseo: 'Aseo y Limpieza'
             };
             const newCat: CategoryGroup = {
               id: targetCatId,
@@ -3368,6 +3375,7 @@ Trucha 8`;
         if (targetCatId === 'carnes' && (cNorm.includes('carne') || cNorm.includes('prote'))) return true;
         if (targetCatId === 'granos' && (cNorm.includes('grano') || cNorm.includes('abarrote') || cNorm.includes('lacteo'))) return true;
         if (targetCatId === 'bebidas' && (cNorm.includes('bebida') || cNorm.includes('licor') || cNorm.includes('cerveza') || cNorm.includes('gaseosa'))) return true;
+        if (targetCatId === 'aseo' && (cNorm.includes('aseo') || cNorm.includes('limpieza'))) return true;
         if (targetCatId === 'desechables' && (cNorm.includes('desechable') || cNorm.includes('empaque'))) return true;
         return false;
       });
@@ -3378,7 +3386,8 @@ Trucha 8`;
           carnes: 'Carnes y Proteínas',
           granos: 'Granos y Abarrotes',
           bebidas: 'Bebidas',
-          desechables: 'Desechables y Empaques'
+          desechables: 'Desechables y Empaques',
+          aseo: 'Aseo y Limpieza'
         };
         const newCat: CategoryGroup = {
           id: targetCatId,
@@ -4254,6 +4263,7 @@ Trucha 8`;
                             { id: 'VERDURAS', label: '🥬 Verduras' },
                             { id: 'GRANOS', label: '🌾 Granos' },
                             { id: 'DESECHABLES', label: '📦 Desechables' },
+                            { id: 'ASEO', label: '🧹 Aseo' },
                             { id: 'BEBIDAS', label: '🥤 Bebidas' },
                             { id: 'HUEVOS', label: '🥚 Lácteos/Huevos' }
                           ].map(pill => (

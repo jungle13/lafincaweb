@@ -323,7 +323,8 @@ function resolveStandardCategory(rawCat: string, rawName: string): string {
     name.includes('costilla') || name.includes('tocino') || name.includes('chicharron') ||
     name.includes('chorizo') || name.includes('morcilla') || name.includes('trucha') ||
     name.includes('tilapia') || name.includes('salmon') || name.includes('sobrebarriga') ||
-    name.includes('churrasco') || name.includes('punta de anca') || name.includes('baby')
+    name.includes('churrasco') || name.includes('punta de anca') || name.includes('baby') ||
+    name.includes('albondig') || name.includes('albóndig')
   ) {
     return 'Carnes y Proteínas';
   }
@@ -347,7 +348,19 @@ function resolveStandardCategory(rawCat: string, rawName: string): string {
     return 'Bebidas';
   }
 
-  // 4. Desechables y Empaques
+  // 4. Aseo y Limpieza (separada de Verduras y de Desechables)
+  if (
+    cat.includes('aseo') || cat.includes('limpieza') ||
+    name.includes('papel higi') || name.includes('pato tanque') ||
+    name.includes('sabra') || (name.includes('toalla') && (name.includes('mano') || name.includes(' z'))) ||
+    name.includes('jabon') || name.includes('jabón') || name.includes('detergente') ||
+    name.includes('cloro') || name.includes('hipoclorito') || name.includes('desinfectante') ||
+    name.includes('ambientador') || name.includes('escoba') || name.includes('trapero')
+  ) {
+    return 'Aseo y Limpieza';
+  }
+
+  // 5. Desechables y Empaques
   if (
     cat.includes('desechable') || cat.includes('empaque') ||
     name.includes('vaso') || name.includes('servilleta') || name.includes('contenedor')
@@ -544,6 +557,7 @@ export async function GET(request: Request) {
       { id: 'granos', name: 'Granos y Abarrotes' },
       { id: 'bebidas', name: 'Bebidas' },
       { id: 'desechables', name: 'Desechables y Empaques' },
+      { id: 'aseo', name: 'Aseo y Limpieza' },
       { id: 'consumos_insumos', name: 'Consumido del Catálogo de Insumos y Carne' },
       { id: 'consumos_productos', name: 'Consumido de Productos para la Venta' }
     ];
