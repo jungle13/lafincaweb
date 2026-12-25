@@ -249,7 +249,8 @@ export function loadElianaPosConfig(): ElianaPosConfig {
   try {
     const raw = localStorage.getItem(POS_CONFIG_STORAGE_KEY);
     if (!raw) return DEFAULT_ELIANA_POS_CONFIG;
-    const parsed = JSON.parse(raw) as Partial<ElianaPosConfig>;
+    const parsed = JSON.parse(raw) as Partial<ElianaPosConfig> | null;
+    if (!parsed || typeof parsed !== 'object') return DEFAULT_ELIANA_POS_CONFIG;
     let anchoTicketMm: 80 | 58 = parsed.anchoTicketMm === 80 ? 80 : 58;
     let needsPersist = false;
     let migrated58 = false;

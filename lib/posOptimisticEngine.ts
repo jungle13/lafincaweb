@@ -10,7 +10,7 @@ import {
   deserializeGroupInstanceFromItem,
 } from '@/lib/posGroupComposerEngine';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
-import { stripSplitParentTag } from '@/lib/posSplitBillingEngine';
+import { stripSplitParentTag } from '@/lib/posSplitTagUtils';
 
 /**
  * Genera un UUID v4 canónico RFC4122 para órdenes e ítems nacidos en 0ms en el cliente,

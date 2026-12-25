@@ -4,6 +4,7 @@ import path from 'path';
 
 export default defineConfig({
   root: path.resolve(__dirname, 'pos-desktop'),
+  publicDir: path.resolve(__dirname, 'public'),
   plugins: [react()],
   css: {
     postcss: path.resolve(__dirname, 'postcss.config.mjs'),

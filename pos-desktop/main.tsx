@@ -103,14 +103,6 @@ function DesktopAuthGate() {
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [isOnline, setIsOnline] = useState(true);
 
-  const performUnifiedDesktopLogout = useCallback(() => {
-    clearDesktopAuthSession();
-    void posFetch('/api/auth/logout', { method: 'POST', timeoutMs: 3000 }).catch(() => {});
-    setViewMode('HUB');
-    setSession(null);
-    setPassword('');
-    setIsStandby(true);
-  }, []);
   const [showLauncherSettings, setShowLauncherSettings] = useState(false);
   const [showHardwareSettings, setShowHardwareSettings] = useState(false);
   const [syncedWebMap, setSyncedWebMap] = useState(() => getSyncedWebModuleVersions());
@@ -126,6 +118,15 @@ function DesktopAuthGate() {
     usuario_username?: string | null;
     numero_turno?: number;
   } | null>(null);
+
+  const performUnifiedDesktopLogout = useCallback(() => {
+    clearDesktopAuthSession();
+    void posFetch('/api/auth/logout', { method: 'POST', timeoutMs: 3000 }).catch(() => {});
+    setViewMode('HUB');
+    setSession(null);
+    setPassword('');
+    setIsStandby(true);
+  }, []);
 
   const checkUpdates = useCallback(async (versionOverride?: string): Promise<boolean> => {
     if (versionOverride && versionOverride.trim()) {
@@ -274,24 +275,37 @@ function DesktopAuthGate() {
           );
         }
 
-        const ver = await getDesktopAppVersion();
+        let ver: string | null = null;
+        try {
+          ver = await getDesktopAppVersion();
+        } catch (verErr) {
+          console.warn('[ELIANA bootstrap] getDesktopAppVersion falló:', verErr);
+        }
         if (ver && active) {
           installedVersionRef.current = ver;
           setInstalledVersion(ver);
         }
         if (active && finalCfg.autoCheckUpdates !== false) {
-          const ok = await checkUpdates(ver || installedVersionRef.current);
+          let ok = false;
+          try {
+            ok = await checkUpdates(ver || installedVersionRef.current);
+          } catch (updErr) {
+            console.warn('[ELIANA bootstrap] checkUpdates falló:', updErr);
+            ok = false;
+          }
           if (!ok && active) {
             clearRetryTimers();
             const t1 = setTimeout(() => {
-              if (active) void checkUpdates();
+              if (active) void checkUpdates().catch(() => {});
             }, 6000);
             const t2 = setTimeout(() => {
-              if (active) void checkUpdates();
+              if (active) void checkUpdates().catch(() => {});
             }, 20000);
             updateRetryTimersRef.current = [t1, t2];
           }
         }
+      } catch (bootErr) {
+        console.error('[ELIANA bootstrap] Error inesperado en arranque:', bootErr);
       } finally {
         if (active) setChecking(false);
       }
@@ -917,12 +931,172 @@ function WebLanComanderoBootstrap() {
   );
 }
 
-const isLanWebOrComanderoRoute =
-  typeof window !== 'undefined' &&
-  (!isTauriDesktop() || window.location.pathname.startsWith('/comandero'));
+export function clearDesktopUiCacheOnly(): void {
+  if (typeof window === 'undefined') return;
+  clearDesktopAuthSession();
+  const uiCacheKeys = [
+    'eliana_pos_ticket_nav_mode',
+    'eliana_comandero_operarios_cache_v1',
+    'eliana_synced_web_modules_v1',
+    'eliana_pos_cashier_ticket_filter_v1',
+    'eliana_pos_ui_scale_v1',
+  ];
+  for (const key of uiCacheKeys) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      // ignore storage errors
+    }
+  }
+}
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    {isLanWebOrComanderoRoute ? <WebLanComanderoBootstrap /> : <DesktopAuthGate />}
-  </React.StrictMode>
-);
+export interface DesktopRootErrorBoundaryProps {
+  children: React.ReactNode;
+  onRetry?: () => void;
+}
+
+interface DesktopRootErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+  stack: string;
+}
+
+export class DesktopRootErrorBoundary extends React.Component<
+  DesktopRootErrorBoundaryProps,
+  DesktopRootErrorBoundaryState
+> {
+  constructor(props: DesktopRootErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false, message: '', stack: '' };
+  }
+
+  static getDerivedStateFromError(error: Error): DesktopRootErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error?.message || String(error || 'Error desconocido al iniciar ELIANA POS.'),
+      stack: error?.stack || '',
+    };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    console.error('[ELIANA DesktopRootErrorBoundary]', error, info?.componentStack);
+    if (info?.componentStack && !this.state.stack.includes(info.componentStack)) {
+      this.setState((prev) => ({
+        ...prev,
+        stack: `${prev.stack}\n${info.componentStack}`.trim(),
+      }));
+    }
+  }
+
+  private handleRetry = (): void => {
+    this.setState({ hasError: false, message: '', stack: '' });
+    this.props.onRetry?.();
+  };
+
+  private handleResetCacheAndReload = (): void => {
+    clearDesktopUiCacheOnly();
+    if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+      window.location.reload();
+    }
+  };
+
+  render() {
+    if (!this.state.hasError) {
+      return this.props.children;
+    }
+    const stackPreview = this.state.stack
+      ? this.state.stack.split('\n').slice(0, 8).join('\n')
+      : '';
+    return (
+      <div className="min-h-screen w-full bg-[#F4F4F5] text-[#18181B] flex items-center justify-center p-4 font-sans">
+        <div
+          role="alert"
+          className="w-full max-w-xl bg-white border border-red-300 p-5 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-zinc-200 pb-2">
+            <h1 className="font-mono text-xs font-bold uppercase tracking-wider text-red-700">
+              Error de arranque — ELIANA POS Desktop
+            </h1>
+            <button
+              type="button"
+              onClick={() => void closeDesktopApp()}
+              className="px-2 py-1 border border-zinc-300 bg-white hover:bg-zinc-100 font-mono text-[10px] font-bold uppercase cursor-pointer"
+            >
+              Cerrar
+            </button>
+          </div>
+          <p className="text-sm font-semibold text-zinc-900 break-words">
+            {this.state.message}
+          </p>
+          {stackPreview && (
+            <pre className="max-h-48 overflow-auto bg-zinc-50 border border-zinc-200 p-2.5 text-[10px] font-mono text-zinc-700 whitespace-pre-wrap break-all">
+              {stackPreview}
+            </pre>
+          )}
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={this.handleRetry}
+              className="px-3.5 py-2 bg-[#18181B] hover:bg-[#27272A] text-white font-mono text-[11px] font-bold uppercase cursor-pointer"
+            >
+              Reintentar
+            </button>
+            <button
+              type="button"
+              onClick={this.handleResetCacheAndReload}
+              className="px-3.5 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 font-mono text-[11px] font-bold uppercase cursor-pointer"
+            >
+              Restablecer caché local y recargar
+            </button>
+          </div>
+          <p className="text-[11px] text-zinc-500">
+            Tus ventas locales y base de datos SQLite no se modifican con estas acciones.
+          </p>
+        </div>
+      </div>
+    );
+  }
+}
+
+export function DesktopAppRoot({ forceLanComandero }: { forceLanComandero?: boolean } = {}) {
+  const isLanWebOrComanderoRoute =
+    typeof forceLanComandero === 'boolean'
+      ? forceLanComandero
+      : typeof window !== 'undefined' &&
+        (!isTauriDesktop() || window.location.pathname.startsWith('/comandero'));
+
+  return (
+    <DesktopRootErrorBoundary>
+      {isLanWebOrComanderoRoute ? <WebLanComanderoBootstrap /> : <DesktopAuthGate />}
+    </DesktopRootErrorBoundary>
+  );
+}
+
+const BOOT_GUARD_WINDOW_MS = 10_000;
+const bootStartedAtMs = Date.now();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('error', (event) => {
+    const withinBoot = Date.now() - bootStartedAtMs <= BOOT_GUARD_WINDOW_MS;
+    console.error(
+      withinBoot ? '[ELIANA boot window.error]' : '[ELIANA window.error]',
+      event.error || event.message
+    );
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    const withinBoot = Date.now() - bootStartedAtMs <= BOOT_GUARD_WINDOW_MS;
+    console.error(
+      withinBoot ? '[ELIANA boot unhandledrejection]' : '[ELIANA unhandledrejection]',
+      event.reason
+    );
+  });
+}
+
+const rootElement = typeof document !== 'undefined' ? document.getElementById('root') : null;
+if (rootElement) {
+  ReactDOM.createRoot(rootElement).render(
+    <React.StrictMode>
+      <DesktopAppRoot />
+    </React.StrictMode>
+  );
+}

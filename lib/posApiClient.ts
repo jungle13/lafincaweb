@@ -200,12 +200,16 @@ export function getCachedOfflineSession(): CachedSessionUser | null {
   try {
     const raw = localStorage.getItem(OFFLINE_SESSION_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as CachedSessionUser;
-    // Vigencia de 14 días para operación offline
-    if (Date.now() - (parsed.cachedAt || 0) > 14 * 24 * 60 * 60 * 1000) {
+    const parsed = JSON.parse(raw) as Partial<CachedSessionUser> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.username !== 'string' || !parsed.username.trim()) {
       return null;
     }
-    return parsed;
+    // Vigencia de 14 días para operación offline
+    if (Date.now() - Number(parsed.cachedAt || 0) > 14 * 24 * 60 * 60 * 1000) {
+      return null;
+    }
+    return parsed as CachedSessionUser;
   } catch {
     return null;
   }
@@ -213,10 +217,14 @@ export function getCachedOfflineSession(): CachedSessionUser | null {
 
 export function clearDesktopAuthSession() {
   if (typeof window === 'undefined') return;
-  localStorage.removeItem(DESKTOP_TOKEN_KEY);
-  localStorage.removeItem(OFFLINE_SESSION_KEY);
-  localStorage.removeItem('eliana_auth_session');
-  localStorage.removeItem('la_finca_auth_session');
+  try {
+    localStorage.removeItem(DESKTOP_TOKEN_KEY);
+    localStorage.removeItem(OFFLINE_SESSION_KEY);
+    localStorage.removeItem('eliana_auth_session');
+    localStorage.removeItem('la_finca_auth_session');
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export async function sha256Hex(input: string): Promise<string> {
