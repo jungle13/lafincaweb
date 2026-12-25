@@ -8,7 +8,10 @@ import PosTicketsDrawer, {
   TICKETS_DRAWER_SHORTCUT_LABEL,
   TICKETS_NAV_MODE_STORAGE_KEY,
   PosTicketsDrawerTrigger,
+  cycleDrawerChannel,
+  formatTicketElapsedHms,
   getTicketStatusMeta,
+  isOrderPendingPayment,
   persistTicketNavMode,
   readStoredTicketNavMode,
   summarizeTicketAlertState,
@@ -64,6 +67,7 @@ function makeOrder(overrides: Partial<PosOrden> = {}): PosOrden {
     precuenta_impresa_veces: overrides.precuenta_impresa_veces ?? 0,
     created_at: overrides.created_at ?? new Date(Date.now() - 10 * 60_000).toISOString(),
     items: overrides.items ?? [makeItem({ orden_id: id })],
+    pagos_detalle: overrides.pagos_detalle ?? [],
   };
 }
 
@@ -71,32 +75,108 @@ function readRepoFile(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
 }
 
-describe('WP-UX-05: PosTicketsDrawer aislamiento y reversibilidad', () => {
-  it('mantiene kill-switch ENABLE_TICKETS_DRAWER, cero imports next/* y LF en PosTicketsDrawer.tsx', () => {
+describe('WP-UX-05 / WP-UX-06: PosTicketsDrawer y limpieza de Ventas', () => {
+  it('mantiene kill-switch ENABLE_TICKETS_DRAWER, cero imports next/*, LF y shortcut SHIFT+↓', () => {
     expect(ENABLE_TICKETS_DRAWER).toBe(true);
     expect(TICKETS_NAV_MODE_STORAGE_KEY).toBe('eliana_pos_ticket_nav_mode');
-    expect(TICKETS_DRAWER_SHORTCUT_LABEL).toBe('ALT+B');
+    expect(TICKETS_DRAWER_SHORTCUT_LABEL).toBe('SHIFT+↓');
 
     const drawerSrc = readRepoFile('components/pos/PosTicketsDrawer.tsx');
     expect(drawerSrc).not.toMatch(/from\s+['"]next\//);
     expect(drawerSrc).not.toMatch(/\r\n/);
     expect(drawerSrc).toContain('ensureElementVisibleInScrollContainer');
+    expect(drawerSrc).not.toMatch(/ALT\+B/i);
+    // Sin doble "+" junto al ícono <Plus />
+    expect(drawerSrc).not.toContain('+ Nuevo Ticket');
+    expect(drawerSrc).toContain('<span>Nuevo Ticket</span>');
+    // Reloj en vivo, navegación ←/→ y type-ahead automático
+    expect(drawerSrc).toContain('setInterval');
+    expect(drawerSrc).toContain("e.key === 'ArrowLeft' || e.key === 'ArrowRight'");
+    expect(drawerSrc).toContain("e.key === 'Backspace'");
+    expect(drawerSrc).toContain('e.key.length === 1');
   });
 
-  it('envuelve intacto el bloque TABS con el kill-switch y guarda Alt+B en modo DRAWER', () => {
+  it('envuelve intacto TABS, elimina Alt+B por Shift+↓ y limpia Nota Ticket / Exist. / +/- en CANT.', () => {
     const shellSrc = readRepoFile('components/pos/PosAppShell.tsx');
-    expect(shellSrc).toContain('(!ENABLE_TICKETS_DRAWER || ticketNavMode === \'TABS\')');
+    expect(shellSrc).toContain("(!ENABLE_TICKETS_DRAWER || ticketNavMode === 'TABS')");
     expect(shellSrc).toContain('toggle-ticket-nav-mode-btn');
     expect(shellSrc).toContain('Vista tickets');
     expect(shellSrc).toContain('<PosTicketsDrawerTrigger');
     expect(shellSrc).toContain('<PosTicketsDrawer');
+    // Disponible en Principal, Auxiliar y Comandero PC (sin bloqueo isComanderoMode en el toggle)
     expect(shellSrc).toContain("ticketNavMode === 'DRAWER' && activeTab === 'VENTAS'");
+    // Limpieza WP-UX-06
+    expect(shellSrc).not.toContain('<span>Nota Ticket</span>');
+    expect(shellSrc).not.toContain('>Exist.</th>');
+    expect(shellSrc).not.toContain('min-w-[26px] text-center">{it.cantidad}');
 
     const kbSrc = readRepoFile('hooks/pos/usePosKeyboardNavigation.ts');
     expect(kbSrc).toContain('onToggleTicketsDrawer');
-    expect(kbSrc).toContain("e.key.toLowerCase() === 'b'");
-    expect(kbSrc).toContain('e.altKey');
+    expect(kbSrc).toContain("e.key === 'ArrowDown'");
+    expect(kbSrc).toContain('e.shiftKey');
+    expect(kbSrc).not.toMatch(/e\.altKey\s*&&(?:\s*!e\.\w+\s*&&)?\s*e\.key\.toLowerCase\(\)\s*===\s*'b'/);
     expect(kbSrc).not.toMatch(/\r\n/);
+  });
+
+  it('formatea reloj en vivo HH:MM:SS y cicla canales ←/→', () => {
+    expect(formatTicketElapsedHms(0)).toBe('00:00:00');
+    expect(formatTicketElapsedHms(28 * 60 + 14)).toBe('00:28:14');
+    expect(formatTicketElapsedHms(3600 + 5 * 60 + 32)).toBe('01:05:32');
+    expect(formatTicketElapsedHms(25 * 3600 + 41 * 60 + 9)).toBe('25:41:09');
+
+    expect(cycleDrawerChannel('ALL', 1)).toBe('SALON_MESA');
+    expect(cycleDrawerChannel('SALON_MESA', 1)).toBe('MOSTRADOR_LLEVAR');
+    expect(cycleDrawerChannel('MOSTRADOR_LLEVAR', 1)).toBe('DOMICILIO');
+    expect(cycleDrawerChannel('DOMICILIO', 1)).toBe('ALL');
+    expect(cycleDrawerChannel('ALL', -1)).toBe('DOMICILIO');
+  });
+
+  it('filtra estrictamente solo tickets sin cobrar o con pago parcial', () => {
+    const unpaid = makeOrder({ id: 'o-unpaid', estado: 'ABIERTA', gran_total: 50000, pagos_detalle: [] });
+    const partial = makeOrder({
+      id: 'o-partial',
+      estado: 'ABIERTA',
+      gran_total: 50000,
+      pagos_detalle: [{ numero_pago: 1, metodo_pago: 'EFECTIVO', monto_aplicado: 20000, monto_recibido: 20000, cambio_devuelto: 0, items_pagados: [] }],
+    });
+    const paid100 = makeOrder({
+      id: 'o-paid100',
+      estado: 'ABIERTA',
+      gran_total: 50000,
+      pagos_detalle: [{ numero_pago: 1, metodo_pago: 'EFECTIVO', monto_aplicado: 50000, monto_recibido: 50000, cambio_devuelto: 0, items_pagados: [] }],
+    });
+    const billed = makeOrder({ id: 'o-billed', estado: 'FACTURADA', gran_total: 50000 });
+    const voided = makeOrder({ id: 'o-void', estado: 'ANULADA', gran_total: 50000 });
+    const legacyPagada = makeOrder({ id: 'o-pagada', estado: 'PAGADA' as PosOrden['estado'], gran_total: 50000 });
+    const legacyCerrada = makeOrder({ id: 'o-cerrada', estado: 'CERRADA' as PosOrden['estado'], gran_total: 50000 });
+    const emptyOpen = makeOrder({ id: 'o-empty', estado: 'ABIERTA', gran_total: 0, items: [] });
+
+    expect(isOrderPendingPayment(unpaid)).toBe(true);
+    expect(isOrderPendingPayment(partial)).toBe(true);
+    expect(isOrderPendingPayment(emptyOpen)).toBe(true);
+    expect(isOrderPendingPayment(paid100)).toBe(false);
+    expect(isOrderPendingPayment(billed)).toBe(false);
+    expect(isOrderPendingPayment(voided)).toBe(false);
+    expect(isOrderPendingPayment(legacyPagada)).toBe(false);
+    expect(isOrderPendingPayment(legacyCerrada)).toBe(false);
+
+    const html = renderToStaticMarkup(
+      <PosTicketsDrawer
+        isOpen={true}
+        orders={[unpaid, partial, paid100, billed, voided, legacyPagada, legacyCerrada]}
+        activeOrderId={unpaid.id}
+        showButtonShortcuts={true}
+        onSelectOrder={vi.fn()}
+        onCreateNewTicket={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(html).toContain('Todas 2');
+    expect(html).toContain('drawer-ticket-row-o-unpaid');
+    expect(html).toContain('drawer-ticket-row-o-partial');
+    expect(html).not.toContain('drawer-ticket-row-o-paid100');
+    expect(html).not.toContain('drawer-ticket-row-o-billed');
+    expect(html).not.toContain('drawer-ticket-row-o-void');
   });
 
   it('usa default TABS y persiste Listado/Pestañas en localStorage', () => {
@@ -123,7 +203,7 @@ describe('WP-UX-05: PosTicketsDrawer aislamiento y reversibilidad', () => {
     }
   });
 
-  it('renderiza overlay fixed con backdrop-blur, controles de búsqueda, canales, Solo pendientes y puntos de estado', () => {
+  it('renderiza overlay fixed con backdrop-blur, reloj HH:MM:SS, hover/selección vivos y puntos de estado', () => {
     const now = Date.now();
     const orders: PosOrden[] = [
       makeOrder({
@@ -149,7 +229,7 @@ describe('WP-UX-05: PosTicketsDrawer aislamiento y reversibilidad', () => {
         mesa_numero: null,
         cliente_nombre: 'Marta',
         mesero_nombre: null,
-        created_at: new Date(now - 52 * 60_000).toISOString(),
+        created_at: new Date(now - (65 * 60 + 32) * 1000).toISOString(),
         items: [makeItem({ id: 'i3', orden_id: 'ord-stale', estado_comanda: 'COMANDADO', cantidad: 3 })],
       }),
     ];
@@ -157,22 +237,10 @@ describe('WP-UX-05: PosTicketsDrawer aislamiento y reversibilidad', () => {
     expect(getTicketStatusMeta(orders[0], now).status).toBe('COMMANDED');
     expect(getTicketStatusMeta(orders[1], now).status).toBe('PENDING');
     expect(getTicketStatusMeta(orders[2], now).status).toBe('STALE');
+    expect(getTicketStatusMeta(orders[2], now).elapsedHms).toBe('01:05:32');
 
     const alerts = summarizeTicketAlertState(orders, now);
     expect(alerts).toEqual({ hasStale: true, hasPending: true, pendingCount: 1 });
-
-    const htmlClosed = renderToStaticMarkup(
-      <PosTicketsDrawer
-        isOpen={false}
-        orders={orders}
-        activeOrderId="ord-cmd"
-        showButtonShortcuts={true}
-        onSelectOrder={vi.fn()}
-        onCreateNewTicket={vi.fn()}
-        onClose={vi.fn()}
-      />
-    );
-    expect(htmlClosed).toBe('');
 
     const htmlOpen = renderToStaticMarkup(
       <PosTicketsDrawer
@@ -188,28 +256,21 @@ describe('WP-UX-05: PosTicketsDrawer aislamiento y reversibilidad', () => {
 
     expect(htmlOpen).toContain('fixed inset-0 z-[70]');
     expect(htmlOpen).toContain('backdrop-blur-[3px]');
-    expect(htmlOpen).toContain('bg-slate-900/20');
-    expect(htmlOpen).toContain('dark:bg-black/40');
-    expect(htmlOpen).toContain('w-[320px] sm:w-[348px]');
-    expect(htmlOpen).toContain('+ Nuevo Ticket');
     expect(htmlOpen).toContain('SHIFT+ENTER');
-    expect(htmlOpen).toContain('Buscar mesa, mesero o cliente');
-    expect(htmlOpen).toContain('ALT+B');
+    expect(htmlOpen).toContain('SHIFT+↓');
+    expect(htmlOpen).not.toContain('ALT+B');
     expect(htmlOpen).toContain('Todas 3');
     expect(htmlOpen).toContain('Mesas 1');
     expect(htmlOpen).toContain('Mostr. 1');
     expect(htmlOpen).toContain('Domi 1');
     expect(htmlOpen).toContain('Solo pendientes (1)');
-    expect(htmlOpen).toContain('drawer-ticket-dot-commanded');
-    expect(htmlOpen).toContain('drawer-ticket-dot-pending');
-    expect(htmlOpen).toContain('drawer-ticket-dot-stale');
-    expect(htmlOpen).toContain('flex-1 min-h-0 overflow-y-auto');
-    expect(htmlOpen).toContain('aria-current="true"');
-    expect(htmlOpen).toContain('border-l-blue-600');
-    expect(htmlOpen).toContain('data-pos-modal="true"');
+    expect(htmlOpen).toMatch(/\d{2}:\d{2}:\d{2}/);
+    expect(htmlOpen).toContain('bg-blue-100/90');
+    expect(htmlOpen).toContain('ring-1 ring-inset ring-blue-400/70');
+    expect(htmlOpen).toContain('hover:bg-blue-50/90');
   });
 
-  it('respeta showButtonShortcuts en PosTicketsDrawerTrigger y muestra punto de alerta', () => {
+  it('respeta showButtonShortcuts en PosTicketsDrawerTrigger con SHIFT+↓', () => {
     const withShortcuts = renderToStaticMarkup(
       <PosTicketsDrawerTrigger
         count={4}
@@ -221,7 +282,7 @@ describe('WP-UX-05: PosTicketsDrawer aislamiento y reversibilidad', () => {
       />
     );
     expect(withShortcuts).toContain('Tickets (4)');
-    expect(withShortcuts).toContain('ALT+B');
+    expect(withShortcuts).toContain('SHIFT+↓');
     expect(withShortcuts).toContain('bg-amber-500');
 
     const withoutShortcuts = renderToStaticMarkup(

@@ -7,18 +7,25 @@ import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility
 import type { PosOrden } from './types';
 
 /**
- * Kill-switch centralizado de WP-UX-05.
+ * Kill-switch centralizado de WP-UX-05 / WP-UX-06.
  * Si se cambia a `false`, el POS opera 100% con la barra horizontal original de pestañas (TABS),
- * oculta la opción en `⋮`, oculta el botón `Tickets (N)` y desactiva el atajo `Alt+B`.
+ * oculta la opción en `⋮`, oculta el botón `Tickets (N)` y desactiva el atajo `Shift+↓`.
  */
 export const ENABLE_TICKETS_DRAWER = true;
 
 export const TICKETS_NAV_MODE_STORAGE_KEY = 'eliana_pos_ticket_nav_mode';
-export const TICKETS_DRAWER_SHORTCUT_LABEL = 'ALT+B';
+export const TICKETS_DRAWER_SHORTCUT_LABEL = 'SHIFT+↓';
 export const TICKET_STALE_MINUTES = 45;
 
 export type TicketNavMode = 'DRAWER' | 'TABS';
 export type TicketDrawerChannelFilter = 'ALL' | 'SALON_MESA' | 'MOSTRADOR_LLEVAR' | 'DOMICILIO';
+
+export const DRAWER_CHANNEL_ORDER: ReadonlyArray<TicketDrawerChannelFilter> = [
+  'ALL',
+  'SALON_MESA',
+  'MOSTRADOR_LLEVAR',
+  'DOMICILIO',
+];
 
 export function readStoredTicketNavMode(): TicketNavMode {
   if (typeof window === 'undefined') return 'TABS';
@@ -39,10 +46,55 @@ export function persistTicketNavMode(mode: TicketNavMode): void {
   }
 }
 
+/**
+ * Formatea segundos transcurridos como reloj `HH:MM:SS` (ej. `00:28:14`, `01:05:32`).
+ */
+export function formatTicketElapsedHms(elapsedSeconds: number): string {
+  const safe = Number.isFinite(elapsedSeconds) ? Math.max(0, Math.floor(elapsedSeconds)) : 0;
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+}
+
+/**
+ * Determina si un ticket sigue pendiente de cobro total (sin cobrar o con pago parcial > 0).
+ * Excluye cualquier ticket facturado/pagado/cerrado/anulado o con saldo restante <= 0.
+ */
+export function isOrderPendingPayment(order: PosOrden): boolean {
+  const status = String(order.estado || '').toUpperCase();
+  if (
+    status === 'FACTURADA' ||
+    status === 'PAGADA' ||
+    status === 'CERRADA' ||
+    status === 'ANULADA' ||
+    status === 'DEVUELTA'
+  ) {
+    return false;
+  }
+
+  const paidFromDetail = (order.pagos_detalle || []).reduce(
+    (acc, pago) => acc + Math.max(0, Number(pago.monto_aplicado || 0)),
+    0
+  );
+  const total = Math.max(0, Number(order.gran_total || 0));
+
+  // Un ticket abierto aún vacío (total === 0) sigue pendiente de construcción/cobro.
+  if (total <= 0) {
+    return status === 'ABIERTA' || status === 'PRECUENTA';
+  }
+
+  const remaining = total - paidFromDetail;
+  return remaining > 0;
+}
+
 export interface TicketStatusMeta {
   status: 'COMMANDED' | 'PENDING' | 'STALE';
   hasPending: boolean;
   isStale: boolean;
+  elapsedSeconds: number;
+  elapsedHms: string;
   minutesElapsed: number;
   itemCount: number;
 }
@@ -54,13 +106,15 @@ export function getTicketStatusMeta(order: PosOrden, nowMs: number = Date.now())
   const itemCount = Number.isInteger(rawItemCount) ? rawItemCount : Number(rawItemCount.toFixed(1));
 
   const createdRaw = order.created_at || order.updated_at || null;
-  let minutesElapsed = 0;
+  let elapsedSeconds = 0;
   if (createdRaw) {
     const parsed = Date.parse(createdRaw);
     if (Number.isFinite(parsed)) {
-      minutesElapsed = Math.max(0, Math.floor((nowMs - parsed) / 60000));
+      elapsedSeconds = Math.max(0, Math.floor((nowMs - parsed) / 1000));
     }
   }
+  const minutesElapsed = Math.floor(elapsedSeconds / 60);
+  const elapsedHms = formatTicketElapsedHms(elapsedSeconds);
   const isStale = minutesElapsed >= TICKET_STALE_MINUTES;
   const status: TicketStatusMeta['status'] = isStale
     ? 'STALE'
@@ -68,7 +122,7 @@ export function getTicketStatusMeta(order: PosOrden, nowMs: number = Date.now())
       ? 'PENDING'
       : 'COMMANDED';
 
-  return { status, hasPending, isStale, minutesElapsed, itemCount };
+  return { status, hasPending, isStale, elapsedSeconds, elapsedHms, minutesElapsed, itemCount };
 }
 
 export function summarizeTicketAlertState(orders: PosOrden[], nowMs: number = Date.now()): {
@@ -80,6 +134,7 @@ export function summarizeTicketAlertState(orders: PosOrden[], nowMs: number = Da
   let hasPending = false;
   let pendingCount = 0;
   for (const order of orders) {
+    if (!isOrderPendingPayment(order)) continue;
     const meta = getTicketStatusMeta(order, nowMs);
     if (meta.isStale) hasStale = true;
     if (meta.hasPending) {
@@ -88,6 +143,16 @@ export function summarizeTicketAlertState(orders: PosOrden[], nowMs: number = Da
     }
   }
   return { hasStale, hasPending, pendingCount };
+}
+
+export function cycleDrawerChannel(
+  current: TicketDrawerChannelFilter,
+  delta: 1 | -1
+): TicketDrawerChannelFilter {
+  const idx = DRAWER_CHANNEL_ORDER.indexOf(current);
+  const safeIdx = idx >= 0 ? idx : 0;
+  const nextIdx = (safeIdx + delta + DRAWER_CHANNEL_ORDER.length) % DRAWER_CHANNEL_ORDER.length;
+  return DRAWER_CHANNEL_ORDER[nextIdx];
 }
 
 function defaultOrderLabel(order: PosOrden): string {
@@ -176,17 +241,33 @@ export default function PosTicketsDrawer({
   const [channelFilter, setChannelFilter] = useState<TicketDrawerChannelFilter>('ALL');
   const [onlyPending, setOnlyPending] = useState(false);
   const [focusedIndex, setFocusedIndex] = useState(0);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const nowMs = Date.now();
+
+  // Reloj en vivo HH:MM:SS activo únicamente mientras el drawer está abierto.
+  useEffect(() => {
+    if (!isOpen) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isOpen]);
+
+  // Solo tickets sin cobrar o cobrados parcialmente (saldo pendiente > 0).
+  const unpaidOrders = useMemo(
+    () => orders.filter(isOrderPendingPayment),
+    [orders]
+  );
 
   const channelCounts = useMemo(() => {
     let mesas = 0;
     let mostrador = 0;
     let domi = 0;
     let pending = 0;
-    for (const order of orders) {
+    for (const order of unpaidOrders) {
       if (order.canal_venta === 'SALON_MESA') mesas += 1;
       else if (order.canal_venta === 'DOMICILIO') domi += 1;
       else mostrador += 1;
@@ -196,17 +277,17 @@ export default function PosTicketsDrawer({
       }
     }
     return {
-      all: orders.length,
+      all: unpaidOrders.length,
       mesas,
       mostrador,
       domi,
       pending,
     };
-  }, [orders, nowMs]);
+  }, [unpaidOrders, nowMs]);
 
   const filteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return orders.filter((order) => {
+    return unpaidOrders.filter((order) => {
       if (channelFilter !== 'ALL' && order.canal_venta !== channelFilter) {
         return false;
       }
@@ -229,13 +310,13 @@ export default function PosTicketsDrawer({
         mesaStr.includes(q)
       );
     });
-  }, [orders, channelFilter, onlyPending, searchQuery, getOrderLabel, nowMs]);
+  }, [unpaidOrders, channelFilter, onlyPending, searchQuery, getOrderLabel, nowMs]);
 
   useEffect(() => {
     if (!isOpen) return;
     setSearchQuery('');
     const activeIdx = activeOrderId
-      ? orders.findIndex((order) => order.id === activeOrderId)
+      ? unpaidOrders.findIndex((order) => order.id === activeOrderId)
       : 0;
     setFocusedIndex(activeIdx >= 0 ? activeIdx : 0);
     const rafId = typeof window !== 'undefined'
@@ -248,7 +329,7 @@ export default function PosTicketsDrawer({
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [isOpen, activeOrderId, orders]);
+  }, [isOpen, activeOrderId, unpaidOrders]);
 
   useEffect(() => {
     setFocusedIndex((prev) => {
@@ -268,6 +349,8 @@ export default function PosTicketsDrawer({
   if (!isOpen) return null;
 
   const handlePanelKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const isSearchFocused = document.activeElement === searchInputRef.current;
+
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -288,6 +371,18 @@ export default function PosTicketsDrawer({
       setFocusedIndex((prev) => Math.max(0, prev - 1));
       return;
     }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const canSwitchTab = !isSearchFocused || searchQuery.length === 0;
+      if (canSwitchTab) {
+        e.preventDefault();
+        e.stopPropagation();
+        setChannelFilter((prev) =>
+          cycleDrawerChannel(prev, e.key === 'ArrowRight' ? 1 : -1)
+        );
+        setFocusedIndex(0);
+        return;
+      }
+    }
     if (e.key === 'Enter' && e.shiftKey) {
       e.preventDefault();
       e.stopPropagation();
@@ -302,6 +397,25 @@ export default function PosTicketsDrawer({
         e.stopPropagation();
         onSelectOrder(targetOrder);
         onClose();
+      }
+      return;
+    }
+    // Type-ahead: si el input no tiene foco, enfocar y capturar la tecla imprimible o Backspace.
+    if (!isSearchFocused && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        e.stopPropagation();
+        searchInputRef.current?.focus();
+        setSearchQuery((prev) => prev.slice(0, -1));
+        setFocusedIndex(0);
+        return;
+      }
+      if (e.key.length === 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        searchInputRef.current?.focus();
+        setSearchQuery((prev) => prev + e.key);
+        setFocusedIndex(0);
       }
     }
   };
@@ -336,7 +450,7 @@ export default function PosTicketsDrawer({
         <div className="p-3 border-b border-slate-200 dark:border-slate-700 space-y-2.5 shrink-0">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              Tickets abiertos ({orders.length})
+              Tickets abiertos ({unpaidOrders.length})
             </h2>
             <button
               type="button"
@@ -358,7 +472,7 @@ export default function PosTicketsDrawer({
             className="w-full py-2 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
             <Plus className="w-4 h-4" />
-            <span>+ Nuevo Ticket</span>
+            <span>Nuevo Ticket</span>
             {showButtonShortcuts && (
               <span className="px-1.5 py-0.5 rounded bg-blue-700/80 border border-blue-400/50 text-[9.5px] font-mono text-blue-50">
                 SHIFT+ENTER
@@ -380,7 +494,7 @@ export default function PosTicketsDrawer({
               }}
               placeholder="Buscar mesa, mesero o cliente"
               autoFocus
-              className="w-full pl-8 pr-14 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              className="w-full pl-8 pr-16 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             />
             {showButtonShortcuts && (
               <span className="absolute right-2 px-1 py-0.5 rounded bg-slate-200/80 dark:bg-slate-700 border border-slate-300 dark:border-slate-600 text-[9.5px] font-mono font-semibold text-slate-600 dark:text-slate-300 pointer-events-none">
@@ -436,7 +550,7 @@ export default function PosTicketsDrawer({
             </button>
 
             <span className="text-[10px] text-slate-400 dark:text-slate-500 font-medium">
-              ↑↓ · Enter · Esc
+              ↑↓←→ · Enter · Esc
             </span>
           </div>
         </div>
@@ -485,10 +599,10 @@ export default function PosTicketsDrawer({
                   }}
                   className={`w-full px-3.5 py-2.5 text-left transition-colors cursor-pointer border-l-4 ${
                     isActive
-                      ? 'bg-blue-50/90 dark:bg-blue-950/50 border-l-blue-600'
+                      ? 'bg-blue-100/90 dark:bg-blue-900/60 border-l-blue-600 ring-1 ring-inset ring-blue-400/70 dark:ring-blue-500/60'
                       : isFocused
-                        ? 'bg-slate-100/90 dark:bg-slate-800/80 border-l-transparent'
-                        : 'bg-transparent hover:bg-slate-50 dark:hover:bg-slate-800/60 border-l-transparent'
+                        ? 'bg-blue-50/90 dark:bg-slate-800/90 border-l-blue-500 ring-1 ring-inset ring-blue-300/60 dark:ring-blue-700/60'
+                        : 'bg-transparent hover:bg-blue-50/90 dark:hover:bg-slate-800/80 border-l-transparent hover:border-l-blue-500'
                   }`}
                 >
                   {/* Línea 1: punto estado + nombre cuenta + total formateado */}
@@ -507,14 +621,14 @@ export default function PosTicketsDrawer({
                     </span>
                   </div>
 
-                  {/* Línea 2: mesero/cliente + minutos transcurridos · N ítems */}
+                  {/* Línea 2: mesero/cliente + reloj HH:MM:SS · N ítems */}
                   <div className="mt-1 pl-4 flex items-center justify-between gap-2 text-[11px]">
                     <span className="text-slate-500 dark:text-slate-400 truncate">
                       {secondaryActor}
                     </span>
-                    <span className="shrink-0 tabular-nums text-slate-500 dark:text-slate-400">
+                    <span className="shrink-0 tabular-nums font-mono text-slate-500 dark:text-slate-400">
                       <span className={meta.isStale ? 'text-red-600 dark:text-red-400 font-bold' : ''}>
-                        {meta.minutesElapsed} min
+                        {meta.elapsedHms}
                       </span>
                       <span> · {meta.itemCount} {meta.itemCount === 1 ? 'ítem' : 'ítems'}</span>
                     </span>

@@ -665,14 +665,15 @@ export function createPosKeyDownHandler(
       return;
     }
 
-    // Alt+B: Abrir/cerrar panel flotante de tickets (WP-UX-05, solo activo en modo DRAWER)
+    // Shift+↓: Abrir/cerrar panel flotante de tickets (WP-UX-06, solo activo en modo DRAWER)
     if (
       !isAnyModalOpen &&
       ctx.onToggleTicketsDrawer &&
-      e.altKey &&
+      e.shiftKey &&
       !e.ctrlKey &&
+      !e.altKey &&
       !e.metaKey &&
-      e.key.toLowerCase() === 'b'
+      e.key === 'ArrowDown'
     ) {
       e.preventDefault();
       ctx.onToggleTicketsDrawer();

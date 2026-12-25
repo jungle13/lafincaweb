@@ -58,6 +58,7 @@ import PosTableActionsDropdown, { type TableActionOption } from './PosTableActio
 import PosTicketsDrawer, {
   ENABLE_TICKETS_DRAWER,
   PosTicketsDrawerTrigger,
+  isOrderPendingPayment,
   persistTicketNavMode,
   readStoredTicketNavMode,
   summarizeTicketAlertState,
@@ -2763,12 +2764,20 @@ export default function PosAppShell({
     cashierDisplayResult.visibleOrders,
   ]);
 
+  const unpaidStripOrders = useMemo(
+    () =>
+      ENABLE_TICKETS_DRAWER && ticketNavMode === 'DRAWER'
+        ? ordenesAbiertasStrip.filter(isOrderPendingPayment)
+        : ordenesAbiertasStrip,
+    [ticketNavMode, ordenesAbiertasStrip]
+  );
+
   const ticketDrawerAlerts = useMemo(
     () =>
       ENABLE_TICKETS_DRAWER && ticketNavMode === 'DRAWER'
-        ? summarizeTicketAlertState(ordenesAbiertasStrip)
+        ? summarizeTicketAlertState(unpaidStripOrders)
         : { hasStale: false, hasPending: false, pendingCount: 0 },
-    [ticketNavMode, ordenesAbiertasStrip]
+    [ticketNavMode, unpaidStripOrders]
   );
 
   const filteredHiddenOrderIds = useMemo(() => {
@@ -6203,7 +6212,7 @@ export default function PosAppShell({
             <div className="flex items-center gap-1.5 overflow-x-auto eliana-touch-scroll pb-0.5">
               {ENABLE_TICKETS_DRAWER && ticketNavMode === 'DRAWER' && (
                 <PosTicketsDrawerTrigger
-                  count={ordenesAbiertasStrip.length}
+                  count={unpaidStripOrders.length}
                   hasPending={ticketDrawerAlerts.hasPending}
                   hasStale={ticketDrawerAlerts.hasStale}
                   isOpen={showTicketsDrawer}
@@ -6211,24 +6220,6 @@ export default function PosAppShell({
                   onClick={() => setShowTicketsDrawer((prev) => !prev)}
                 />
               )}
-              <button
-                type="button"
-                disabled={!ordenActiva || isForeignComanderoOrder}
-                onClick={() => {
-                  if (!ordenActiva || isForeignComanderoOrder) return;
-                  setNotaOrdenText(ordenActiva.observaciones || '');
-                  setShowNotaOrdenModal(true);
-                }}
-                title={isForeignComanderoOrder ? 'Solo lectura en mesa ajena' : 'Nota general del ticket'}
-                className={`px-2.5 py-1 border disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
-                  ordenActiva?.observaciones?.trim()
-                    ? 'border-sky-400 bg-sky-50 text-sky-900 hover:bg-sky-100'
-                    : 'border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700'
-                }`}
-              >
-                <Pencil className="w-3.5 h-3.5 text-sky-600" />
-                <span>Nota Ticket</span>
-              </button>
               {[
                 { key: 'F7', label: 'Entradas', icon: ArrowDownCircle, onClick: () => setCashFlowModal('ENTRADA'), disabled: false },
                 { key: 'F8', label: 'Salidas', icon: ArrowUpCircle, onClick: () => setCashFlowModal('SALIDA'), disabled: false },
@@ -6853,9 +6844,8 @@ export default function PosAppShell({
                           <th className="hidden xl:table-cell py-2.5 px-3 w-24 border-r border-zinc-200 bg-sky-50/70">Código</th>
                           <th className="py-2.5 px-3">Descripción del Producto</th>
                           <th className="py-2.5 px-3 text-right w-24">Precio</th>
-                          <th className="py-2.5 px-3 text-center w-28">Cant.</th>
+                          <th className="py-2.5 px-3 text-center w-20">Cant.</th>
                           <th className="py-2.5 px-3 text-right w-28 border-x border-zinc-200 bg-emerald-50/70">Importe</th>
-                          <th className="hidden xl:table-cell py-2.5 px-3 text-right w-20">Exist.</th>
                           {posConfig.habilitaComandasCocina && <th className="py-2.5 px-3 text-center w-24">Estado</th>}
                           <th className="py-2.5 px-2 text-center w-20">Acción</th>
                         </tr>
@@ -6863,7 +6853,7 @@ export default function PosAppShell({
                       <tbody className="divide-y divide-zinc-200 text-sm">
                         {itemsActivos.length === 0 ? (
                           <tr>
-                            <td colSpan={posConfig.habilitaComandasCocina ? 8 : 7} className="py-24 text-center text-zinc-400">
+                            <td colSpan={posConfig.habilitaComandasCocina ? 7 : 6} className="py-24 text-center text-zinc-400">
                               <p className="font-semibold text-base text-zinc-600">Cuenta vacía ({getOrdenTabLabel(ordenActiva)})</p>
                               <p className="text-xs mt-1 text-zinc-500">Escanea un código, escribe un producto arriba o selecciona en el panel táctil.</p>
                             </td>
@@ -6993,19 +6983,10 @@ export default function PosAppShell({
                                   })()}
                                 </td>
                                 <td className="py-3 px-3 text-right font-semibold tabular-nums text-zinc-700">{formatMoney(it.precio_unitario)}</td>
-                                <td className="py-3 px-3">
-                                  <div className="flex items-center justify-center gap-1.5">
-                                    <button disabled={!perms.canMutateActiveTicket} onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, -1); }} className="w-8 h-8 border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center text-zinc-700 cursor-pointer">
-                                      <Minus className="w-3.5 h-3.5" />
-                                    </button>
-                                    <span className="font-extrabold text-base tabular-nums text-zinc-950 min-w-[26px] text-center">{it.cantidad}</span>
-                                    <button disabled={!perms.canMutateActiveTicket} onClick={(e) => { e.stopPropagation(); void handleCambiarCantidadItem(it, 1); }} className="w-8 h-8 border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center text-zinc-700 cursor-pointer">
-                                      <Plus className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
+                                <td className="py-3 px-3 text-center">
+                                  <span className="font-extrabold text-base tabular-nums text-zinc-950">{it.cantidad}</span>
                                 </td>
                                 <td className="py-3 px-3 text-right font-extrabold text-[15px] tabular-nums text-zinc-950 border-x border-zinc-200/80 bg-emerald-50/50">{formatMoney(it.subtotal)}</td>
-                                <td className="hidden xl:table-cell py-3 px-3 text-right font-semibold tabular-nums text-xs text-zinc-500">{stock}</td>
                                 {posConfig.habilitaComandasCocina && (
                                   <td className="py-3 px-3 text-center">
                                     <span className={`px-2 py-0.5 text-[11px] font-bold border ${it.estado_comanda === 'COMANDADO' ? 'bg-zinc-900 text-white border-zinc-900' : 'bg-zinc-100 text-zinc-700 border-zinc-200'}`}>
@@ -10126,7 +10107,7 @@ export default function PosAppShell({
       {ENABLE_TICKETS_DRAWER && ticketNavMode === 'DRAWER' && (
         <PosTicketsDrawer
           isOpen={showTicketsDrawer}
-          orders={ordenesAbiertasStrip}
+          orders={unpaidStripOrders}
           activeOrderId={ordenActiva?.id ?? null}
           showButtonShortcuts={showButtonShortcuts}
           getOrderLabel={getOrdenTabLabel}
