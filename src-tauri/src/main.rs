@@ -11210,19 +11210,77 @@ struct DesktopHttpProxyResponse {
 
 static PROXY_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
 
+fn ensure_rustls_crypto_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+}
+
+fn get_or_init_proxy_client() -> Result<reqwest::Client, String> {
+    ensure_rustls_crypto_provider();
+    if let Some(existing) = PROXY_CLIENT.get() {
+        return Ok(existing.clone());
+    }
+    let built = reqwest::Client::builder()
+        .build()
+        .map_err(|e| format!("Error inicializando cliente TLS: {}", e))?;
+    let _ = PROXY_CLIENT.set(built.clone());
+    Ok(built)
+}
+
+fn resolve_boot_crash_log_path() -> PathBuf {
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(appdata).join("com.eliana.pos");
+        let _ = std::fs::create_dir_all(&dir);
+        return dir.join("eliana_boot_crash.log");
+    }
+    std::env::temp_dir().join("eliana_boot_crash.log")
+}
+
+fn install_crash_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let ts = iso_utc_from_ms(now_millis());
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("unnamed");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        let line = format!(
+            "[{}] thread='{}' at {} | {}\n",
+            ts, thread_name, location, payload
+        );
+        let log_path = resolve_boot_crash_log_path();
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_path)
+        {
+            use std::io::Write;
+            let _ = file.write_all(line.as_bytes());
+        }
+        prev(info);
+    }));
+}
+
 #[tauri::command]
 async fn desktop_http_proxy(req: DesktopHttpProxyRequest) -> Result<DesktopHttpProxyResponse, String> {
+    ensure_rustls_crypto_provider();
     let parsed = reqwest::Url::parse(&req.url).map_err(|e| format!("URL inválida: {}", e))?;
     let scheme = parsed.scheme();
     if scheme != "https" && scheme != "http" {
         return Err("Esquema HTTP no permitido".to_string());
     }
     let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(8000).clamp(1000, 30000));
-    let client = PROXY_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    });
+    let client = get_or_init_proxy_client()?;
     let method = req
         .method
         .as_deref()
@@ -11950,6 +12008,9 @@ fn open_external_browser(url: String) -> Result<(), String> {
 }
 
 fn main() {
+    ensure_rustls_crypto_provider();
+    install_crash_panic_hook();
+
     let shift_flag = Arc::new(AtomicBool::new(false));
     let shift_flag_for_event = shift_flag.clone();
 
@@ -17517,5 +17578,20 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn desktop_http_proxy_builds_tls_client_without_updater_init() {
+        ensure_rustls_crypto_provider();
+        assert!(
+            rustls::crypto::CryptoProvider::get_default().is_some(),
+            "CryptoProvider de rustls debe estar instalado antes de construir el cliente HTTP"
+        );
+        let client = get_or_init_proxy_client().expect("Debe construir reqwest::Client sin panic");
+        let _ = client;
+        let built = reqwest::Client::builder()
+            .build()
+            .expect("TLS client debe construirse en frio sin updater.check()");
+        let _ = built;
     }
 }

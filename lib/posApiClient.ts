@@ -934,8 +934,10 @@ async function invokeDesktopHttpProxy(
     bodyStr = body.toString();
   }
 
+  const hardTimeoutMs = Math.max(1500, Number(timeoutMs || 8000) + 1200);
+  let timerId: ReturnType<typeof setTimeout> | null = null;
   try {
-    const res = await invokeFn<{ status: number; body: string; content_type: string }>('desktop_http_proxy', {
+    const invokePromise = invokeFn<{ status: number; body: string; content_type: string }>('desktop_http_proxy', {
       req: {
         url,
         method,
@@ -944,12 +946,20 @@ async function invokeDesktopHttpProxy(
         timeout_ms: timeoutMs,
       },
     });
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timerId = setTimeout(() => {
+        reject(new Error(`desktop_http_proxy timeout (${hardTimeoutMs}ms)`));
+      }, hardTimeoutMs);
+    });
+    const res = await Promise.race([invokePromise, timeoutPromise]);
     return new Response(res.body, {
       status: res.status,
       headers: { 'Content-Type': res.content_type || 'application/json' },
     });
   } catch {
     return null;
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
   }
 }
 
@@ -1102,6 +1112,16 @@ export function isRetriableCloudOutageError(
       (httpStatus >= 520 && httpStatus <= 524)
     ) {
       return true;
+    }
+    if (httpStatus === 402) {
+      const hasBusinessCode = (() => {
+        if (!bodyOrCode || typeof bodyOrCode !== 'object') return false;
+        const codeRaw = (bodyOrCode as { code?: unknown }).code;
+        if (typeof codeRaw !== 'string') return false;
+        const upper = codeRaw.trim().toUpperCase();
+        return Boolean(upper && upper !== 'DEPLOYMENT_DISABLED');
+      })();
+      if (!hasBusinessCode) return true;
     }
     if (httpStatus === 500) {
       const hasBusinessCode = (() => {

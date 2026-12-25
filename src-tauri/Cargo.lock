@@ -1881,6 +1881,7 @@ version = "2.4.0"
 dependencies = [
  "reqwest",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "serialport",

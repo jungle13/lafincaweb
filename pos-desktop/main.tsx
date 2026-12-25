@@ -166,6 +166,22 @@ function DesktopAuthGate() {
     return ok;
   }, []);
 
+  const markDesktopBootStage = useCallback((stage: string, mounted?: boolean) => {
+    if (typeof window === 'undefined') return;
+    const w = window as unknown as {
+      __ELIANA_BOOT_STAGE__?: string;
+      __ELIANA_BOOT_LOG__?: string[];
+      __ELIANA_REACT_MOUNTED__?: boolean;
+    };
+    w.__ELIANA_BOOT_STAGE__ = stage;
+    if (Array.isArray(w.__ELIANA_BOOT_LOG__)) {
+      w.__ELIANA_BOOT_LOG__.push(`${new Date().toISOString()} ${stage}`);
+    }
+    if (mounted) {
+      w.__ELIANA_REACT_MOUNTED__ = true;
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     const clearRetryTimers = () => {
@@ -175,89 +191,21 @@ function DesktopAuthGate() {
       updateRetryTimersRef.current = [];
     };
 
+    const bootHardWatchdog = setTimeout(() => {
+      if (active) {
+        markDesktopBootStage('bootstrap-hard-watchdog', true);
+        setChecking(false);
+      }
+    }, 2800);
+
     const bootstrap = async () => {
+      let finalCfg = loadElianaPosConfig();
       try {
-        const loadedCfg = loadElianaPosConfig();
+        // Fase A: hidratación local inmediata (< 50 ms) para operar offline/LAN sin esperar la nube
+        markDesktopBootStage('bootstrap-phase-a-local');
         let binding = await loadTerminalBinding();
-
-        // Si hay internet, verificar que la terminal no haya sido liberada en Admin POS
-        // y refrescar automáticamente la IP de Caja Principal si somos Auxiliar/Comandero.
-        try {
-          const devId = binding?.deviceId || getOrCreateDeviceId();
-          const ip = await getLocalIpAddress();
-          const needsToken = !getStoredDesktopToken() && !binding?.deviceToken;
-          const res = await posFetch(
-            `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}${needsToken ? '&issue_token=1' : ''}`,
-            { timeoutMs: 3500 }
-          );
-          if (res.ok) {
-            const data = await res.json();
-            if (typeof data?.device_token === 'string' && data.device_token.trim()) {
-              try {
-                localStorage.setItem(DESKTOP_TOKEN_KEY, data.device_token.trim());
-              } catch {
-                // ignore storage errors
-              }
-            }
-            if (data?.success && data.bound === false && binding) {
-              await clearTerminalBinding();
-              binding = null;
-            } else if (data?.success && data.bound && data.boundCaja) {
-              const b = data.boundCaja;
-              const derivedRole =
-                b.tipo_terminal === 'COMANDERO_SALON'
-                  ? 'COMANDERO'
-                  : b.es_principal
-                    ? 'PRINCIPAL'
-                    : 'SECUNDARIA';
-              const pIp = data.principalInfo?.ip_local
-                ? String(data.principalInfo.ip_local).includes(':')
-                  ? String(data.principalInfo.ip_local)
-                  : `${data.principalInfo.ip_local}:4545`
-                : loadedCfg.ipCajaPrincipal;
-              const nextCfg: ElianaPosConfig = {
-                ...loadedCfg,
-                rolTerminal: derivedRole,
-                nombreCaja: b.nombre,
-                ipCajaPrincipal: derivedRole === 'PRINCIPAL' ? '127.0.0.1:4545' : pIp,
-              };
-              saveElianaPosConfig(nextCfg);
-              const emittedToken =
-                typeof data?.device_token === 'string' && data.device_token.trim()
-                  ? data.device_token.trim()
-                  : undefined;
-              if (!binding) {
-                binding = {
-                  deviceId: devId,
-                  cajaId: b.id,
-                  cajaNombre: b.nombre,
-                  rolTerminal: derivedRole,
-                  esPrincipal: Boolean(b.es_principal),
-                  ipCajaPrincipal: nextCfg.ipCajaPrincipal,
-                  ...(emittedToken ? { deviceToken: emittedToken } : {}),
-                  pairedAt: new Date().toISOString(),
-                };
-              } else {
-                binding = {
-                  ...binding,
-                  cajaNombre: b.nombre,
-                  rolTerminal: derivedRole,
-                  esPrincipal: Boolean(b.es_principal),
-                  ipCajaPrincipal: nextCfg.ipCajaPrincipal,
-                  ...(emittedToken ? { deviceToken: emittedToken } : {}),
-                };
-              }
-              if (emittedToken) {
-                void saveTerminalBinding(binding);
-              }
-            }
-          }
-        } catch {
-          // Sin internet: conservar binding en caché para operación offline/LAN
-        }
-
         if (!active) return;
-        const finalCfg = loadElianaPosConfig();
+
         setTerminalBinding(binding);
         setPosConfig(finalCfg);
         void syncLanNodeConfigToRust(finalCfg);
@@ -275,6 +223,113 @@ function DesktopAuthGate() {
           );
         }
 
+        // Fase B: validación online de binding acotada (<= 2200 ms)
+        markDesktopBootStage('bootstrap-phase-b-cloud-check');
+        let onlineTimeoutId: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const devId = binding?.deviceId || getOrCreateDeviceId();
+          const ip = await getLocalIpAddress();
+          const needsToken = !getStoredDesktopToken() && !binding?.deviceToken;
+          const res = await Promise.race([
+            posFetch(
+              `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}${needsToken ? '&issue_token=1' : ''}`,
+              { timeoutMs: 2000 }
+            ),
+            new Promise<never>((_, reject) => {
+              onlineTimeoutId = setTimeout(
+                () => reject(new Error('bootstrap-cloud-check-timeout')),
+                2200
+              );
+            }),
+          ]);
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            if (data && typeof data === 'object') {
+              if (typeof data?.device_token === 'string' && data.device_token.trim()) {
+                try {
+                  localStorage.setItem(DESKTOP_TOKEN_KEY, data.device_token.trim());
+                } catch {
+                  // ignore storage errors
+                }
+              }
+              if (data?.success && data.bound === false && binding) {
+                await clearTerminalBinding();
+                binding = null;
+              } else if (data?.success && data.bound && data.boundCaja) {
+                const b = data.boundCaja;
+                const derivedRole =
+                  b.tipo_terminal === 'COMANDERO_SALON'
+                    ? 'COMANDERO'
+                    : b.es_principal
+                      ? 'PRINCIPAL'
+                      : 'SECUNDARIA';
+                const pIp = data.principalInfo?.ip_local
+                  ? String(data.principalInfo.ip_local).includes(':')
+                    ? String(data.principalInfo.ip_local)
+                    : `${data.principalInfo.ip_local}:4545`
+                  : finalCfg.ipCajaPrincipal;
+                const nextCfg: ElianaPosConfig = {
+                  ...finalCfg,
+                  rolTerminal: derivedRole,
+                  nombreCaja: b.nombre,
+                  ipCajaPrincipal: derivedRole === 'PRINCIPAL' ? '127.0.0.1:4545' : pIp,
+                };
+                saveElianaPosConfig(nextCfg);
+                finalCfg = nextCfg;
+                const emittedToken =
+                  typeof data?.device_token === 'string' && data.device_token.trim()
+                    ? data.device_token.trim()
+                    : undefined;
+                if (!binding) {
+                  binding = {
+                    deviceId: devId,
+                    cajaId: b.id,
+                    cajaNombre: b.nombre,
+                    rolTerminal: derivedRole,
+                    esPrincipal: Boolean(b.es_principal),
+                    ipCajaPrincipal: nextCfg.ipCajaPrincipal,
+                    ...(emittedToken ? { deviceToken: emittedToken } : {}),
+                    pairedAt: new Date().toISOString(),
+                  };
+                } else {
+                  binding = {
+                    ...binding,
+                    cajaNombre: b.nombre,
+                    rolTerminal: derivedRole,
+                    esPrincipal: Boolean(b.es_principal),
+                    ipCajaPrincipal: nextCfg.ipCajaPrincipal,
+                    ...(emittedToken ? { deviceToken: emittedToken } : {}),
+                  };
+                }
+                if (emittedToken) {
+                  void saveTerminalBinding(binding);
+                }
+              }
+              if (active) {
+                setTerminalBinding(binding);
+                setPosConfig(finalCfg);
+                void syncLanNodeConfigToRust(finalCfg);
+              }
+            }
+          }
+        } catch {
+          // Sin internet, HTTP 402/5xx o timeout: conservar binding/sesión en caché para operación offline/LAN
+        } finally {
+          if (onlineTimeoutId !== null) clearTimeout(onlineTimeoutId);
+        }
+      } catch (bootErr) {
+        console.error('[ELIANA bootstrap] Error inesperado en arranque:', bootErr);
+      } finally {
+        clearTimeout(bootHardWatchdog);
+        if (active) {
+          markDesktopBootStage('bootstrap-ready', true);
+          setChecking(false);
+        }
+      }
+
+      // Fase C: verificación de actualizaciones en background (nunca bloquea el splash ni la UI)
+      if (!active) return;
+      void (async () => {
         let ver: string | null = null;
         try {
           ver = await getDesktopAppVersion();
@@ -304,18 +359,15 @@ function DesktopAuthGate() {
             updateRetryTimersRef.current = [t1, t2];
           }
         }
-      } catch (bootErr) {
-        console.error('[ELIANA bootstrap] Error inesperado en arranque:', bootErr);
-      } finally {
-        if (active) setChecking(false);
-      }
+      })();
     };
     void bootstrap();
     return () => {
       active = false;
+      clearTimeout(bootHardWatchdog);
       clearRetryTimers();
     };
-  }, [checkUpdates]);
+  }, [checkUpdates, markDesktopBootStage]);
 
   useEffect(() => {
     if (posConfig.autoCheckUpdates === false) return;
@@ -658,12 +710,21 @@ function DesktopAuthGate() {
   const hasPendingDesktopUpdate = binaryUpdateAvailable || hubState.hasAppUpdate;
   const targetDesktopVersion = binaryUpdateVersion || hubState.targetVersion;
 
-  if (checking || !bootSplashDone) {
+  useEffect(() => {
+    if (bootSplashDone) {
+      markDesktopBootStage('splash-finished', true);
+    }
+  }, [bootSplashDone, markDesktopBootStage]);
+
+  if (!bootSplashDone) {
     return (
       <ElianaBootSplash
         ready={!checking}
         minDurationMs={950}
-        onFinished={() => setBootSplashDone(true)}
+        onFinished={() => {
+          markDesktopBootStage('splash-on-finished', true);
+          setBootSplashDone(true);
+        }}
       />
     );
   }
@@ -1008,7 +1069,10 @@ export class DesktopRootErrorBoundary extends React.Component<
       ? this.state.stack.split('\n').slice(0, 8).join('\n')
       : '';
     return (
-      <div className="min-h-screen w-full bg-[#F4F4F5] text-[#18181B] flex items-center justify-center p-4 font-sans">
+      <div
+        data-eliana-error-boundary="true"
+        className="min-h-screen w-full bg-[#F4F4F5] text-[#18181B] flex items-center justify-center p-4 font-sans"
+      >
         <div
           role="alert"
           className="w-full max-w-xl bg-white border border-red-300 p-5 space-y-3"
@@ -1059,6 +1123,21 @@ export class DesktopRootErrorBoundary extends React.Component<
 }
 
 export function DesktopAppRoot({ forceLanComandero }: { forceLanComandero?: boolean } = {}) {
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const w = window as unknown as {
+        __ELIANA_REACT_MOUNTED__?: boolean;
+        __ELIANA_BOOT_STAGE__?: string;
+        __ELIANA_BOOT_LOG__?: string[];
+      };
+      w.__ELIANA_REACT_MOUNTED__ = true;
+      w.__ELIANA_BOOT_STAGE__ = 'react-root-mounted';
+      if (Array.isArray(w.__ELIANA_BOOT_LOG__)) {
+        w.__ELIANA_BOOT_LOG__.push(`${new Date().toISOString()} react-root-mounted`);
+      }
+    }
+  }, []);
+
   const isLanWebOrComanderoRoute =
     typeof forceLanComandero === 'boolean'
       ? forceLanComandero

@@ -121,14 +121,28 @@ export function isTauriDesktop(): boolean {
 
 async function invokeTauri<T = unknown>(
   cmd: string,
-  args?: Record<string, unknown>
+  args?: Record<string, unknown>,
+  opts?: { timeoutMs?: number }
 ): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
   if (!isTauriDesktop()) return { ok: false, error: 'Entorno web sin puente Tauri' };
+  let timerId: ReturnType<typeof setTimeout> | null = null;
   try {
     const w = window as unknown as TauriWindowLike;
     const core = w.__TAURI__?.core || w.__TAURI_INTERNALS__;
     if (core?.invoke) {
-      const data = await core.invoke<T>(cmd, args);
+      const callPromise = core.invoke<T>(cmd, args);
+      const timeoutMs = opts?.timeoutMs;
+      const data =
+        typeof timeoutMs === 'number' && timeoutMs > 0
+          ? await Promise.race([
+              callPromise,
+              new Promise<never>((_, reject) => {
+                timerId = setTimeout(() => {
+                  reject(new Error(`Timeout IPC ${cmd} (${timeoutMs}ms)`));
+                }, timeoutMs);
+              }),
+            ])
+          : await callPromise;
       return { ok: true, data };
     }
     return { ok: false, error: 'Bridge Tauri no disponible' };
@@ -136,6 +150,8 @@ async function invokeTauri<T = unknown>(
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(`[ElianaBridge] Error invocando comando ${cmd}:`, msg);
     return { ok: false, error: msg };
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
   }
 }
 
@@ -781,13 +797,13 @@ export interface DesktopUpdateProgress {
 
 export async function getDesktopAppVersion(): Promise<string> {
   if (!isTauriDesktop()) return '1.0.0';
-  const res = await invokeTauri<string>('get_app_version');
+  const res = await invokeTauri<string>('get_app_version', undefined, { timeoutMs: 2000 });
   return res.ok && res.data ? res.data : '1.0.0';
 }
 
 export async function checkDesktopBinaryUpdate(): Promise<DesktopUpdateCheckResult | null> {
   if (!isTauriDesktop()) return null;
-  const res = await invokeTauri<DesktopUpdateCheckResult>('check_app_update');
+  const res = await invokeTauri<DesktopUpdateCheckResult>('check_app_update', undefined, { timeoutMs: 8000 });
   return res.ok ? res.data : null;
 }
 

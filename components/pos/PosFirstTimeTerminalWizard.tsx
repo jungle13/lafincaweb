@@ -22,7 +22,13 @@ import {
   computeUpdateProgressPercent,
   PosUpdateActionButton,
 } from '@/components/pos/PosGlobalUpdateBanner';
-import { BOUND_CAJA_CACHE_KEY, DESKTOP_SERVER_URL_KEY, getApiBaseUrl, posFetch } from '@/lib/posApiClient';
+import {
+  BOUND_CAJA_CACHE_KEY,
+  DESKTOP_SERVER_URL_KEY,
+  getApiBaseUrl,
+  parseJsonSafe,
+  posFetch,
+} from '@/lib/posApiClient';
 import { loadElianaPosConfig, saveElianaPosConfig, type ElianaPosConfig } from '@/lib/posConfig';
 import {
   closeDesktopApp,
@@ -101,9 +107,24 @@ export default function PosFirstTimeTerminalWizard({
         `/api/pos/cajas?device_id=${encodeURIComponent(deviceId)}&ip=${encodeURIComponent(ip)}&include_comanderos=1&issue_token=1`,
         { timeoutMs: 8000 }
       );
-      const data = await res.json();
-      if (!res.ok || !data?.success) {
-        throw new Error(data?.error || 'No se pudo consultar el listado de terminales.');
+      const parsed = await parseJsonSafe<{
+        success?: boolean;
+        error?: string;
+        bound?: boolean;
+        boundCaja?: PosCaja;
+        principalInfo?: PrincipalInfo | null;
+        cajas?: PosCaja[];
+        cajasCatalogo?: PosCaja[];
+        device_token?: string;
+      }>(res);
+      const data = parsed.data;
+      if (!res.ok || !parsed.ok || !data?.success) {
+        throw new Error(
+          data?.error ||
+            (!parsed.ok
+              ? `Servidor ELIANA no disponible temporalmente (HTTP ${res.status}). Verifica la conexión o usa el respaldo en red local.`
+              : 'No se pudo consultar el listado de terminales.')
+        );
       }
 
       // Si este device_id ya estaba vinculado en la nube (por ejemplo tras reinstalar), restaurar al instante
@@ -251,9 +272,21 @@ export default function PosFirstTimeTerminalWizard({
           timeoutMs: 8000,
         });
       }
-      const data = await res.json();
-      if (!res.ok || !data?.success || !data?.caja) {
-        throw new Error(data?.error || 'No se pudo vincular la terminal.');
+      const parsed = await parseJsonSafe<{
+        success?: boolean;
+        error?: string;
+        caja?: PosCaja;
+        principalInfo?: PrincipalInfo | null;
+        device_token?: string;
+      }>(res);
+      const data = parsed.data;
+      if (!res.ok || !parsed.ok || !data?.success || !data?.caja) {
+        throw new Error(
+          data?.error ||
+            (!parsed.ok
+              ? `Servidor ELIANA no disponible temporalmente (HTTP ${res.status}). Verifica la conexión o usa el respaldo en red local.`
+              : 'No se pudo vincular la terminal.')
+        );
       }
 
       const bound = data.caja as PosCaja;

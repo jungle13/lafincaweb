@@ -12,6 +12,121 @@
         <img src="/brand/logo-eliana-color.svg" alt="ELIANA POS" style="height:64px;width:auto;" />
       </div>
     </div>
+    <script>
+      (function () {
+        var UI_CACHE_KEYS = [
+          'eliana_desktop_auth_token_v1',
+          'eliana_cached_session_v1',
+          'eliana_pos_ticket_nav_mode',
+          'eliana_synced_web_modules_v1',
+          'eliana_pos_cashier_ticket_filter_v1',
+          'eliana_pos_ui_scale_v1'
+        ];
+        window.__ELIANA_BOOT_LOG__ = window.__ELIANA_BOOT_LOG__ || [];
+        window.__ELIANA_BOOT_STAGE__ = 'html-init';
+        window.__ELIANA_REACT_MOUNTED__ = false;
+
+        function pushLog(msg) {
+          try {
+            window.__ELIANA_BOOT_LOG__.push(new Date().toISOString() + ' ' + String(msg || ''));
+          } catch (e) {}
+        }
+
+        function escapeHtml(text) {
+          return String(text || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+        }
+
+        var fallbackRendered = false;
+        function renderEmergencyFallback(reason) {
+          if (fallbackRendered) return;
+          var root = document.getElementById('root');
+          if (!root) return;
+          if (root.querySelector('[data-eliana-error-boundary="true"]')) return;
+          fallbackRendered = true;
+          var stage = window.__ELIANA_BOOT_STAGE__ || 'desconocida';
+          var logs = (window.__ELIANA_BOOT_LOG__ || []).slice(-10).join('\n');
+          var details = (reason ? reason + '\n\n' : '') + (logs || 'Sin eventos registrados.');
+          root.innerHTML =
+            '<div data-eliana-pre-react-fallback="true" style="min-height:100vh;width:100%;background:#F4F4F5;color:#18181B;display:flex;align-items:center;justify-content:center;padding:16px;font-family:system-ui,-apple-system,sans-serif;box-sizing:border-box;">' +
+              '<div style="width:100%;max-width:560px;background:#FFFFFF;border:1px solid #FCA5A5;padding:20px;box-sizing:border-box;">' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #E4E4E7;padding-bottom:10px;margin-bottom:12px;">' +
+                  '<strong style="font-family:monospace;font-size:12px;text-transform:uppercase;letter-spacing:0.04em;color:#B91C1C;">Diagnóstico de Arranque — ELIANA POS Desktop</strong>' +
+                '</div>' +
+                '<p style="margin:0 0 8px 0;font-size:13px;color:#27272A;">Última etapa alcanzada: <code style="font-family:monospace;background:#F4F4F5;padding:2px 5px;">' + escapeHtml(stage) + '</code></p>' +
+                '<pre style="margin:0 0 14px 0;max-height:160px;overflow:auto;background:#FAFAFA;border:1px solid #E4E4E7;padding:10px;font-family:monospace;font-size:11px;color:#3F3F46;white-space:pre-wrap;word-break:break-word;">' + escapeHtml(details) + '</pre>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">' +
+                  '<button id="eliana-boot-retry" type="button" style="padding:8px 14px;background:#18181B;color:#FFFFFF;border:none;font-family:monospace;font-size:11px;font-weight:700;text-transform:uppercase;cursor:pointer;">Reintentar</button>' +
+                  '<button id="eliana-boot-clear" type="button" style="padding:8px 14px;background:#FFFFFF;color:#18181B;border:1px solid #D4D4D8;font-family:monospace;font-size:11px;font-weight:700;text-transform:uppercase;cursor:pointer;">Limpiar caché de interfaz y recargar</button>' +
+                  '<button id="eliana-boot-close" type="button" style="padding:8px 14px;background:#FFFFFF;color:#B91C1C;border:1px solid #FCA5A5;font-family:monospace;font-size:11px;font-weight:700;text-transform:uppercase;cursor:pointer;">Cerrar aplicativo</button>' +
+                '</div>' +
+                '<p style="margin:0;font-size:11px;color:#71717A;">Tus ventas locales, cola offline y base de datos SQLite no se modifican con estas acciones.</p>' +
+              '</div>' +
+            '</div>';
+
+          var retryBtn = document.getElementById('eliana-boot-retry');
+          if (retryBtn) {
+            retryBtn.onclick = function () {
+              window.location.reload();
+            };
+          }
+          var clearBtn = document.getElementById('eliana-boot-clear');
+          if (clearBtn) {
+            clearBtn.onclick = function () {
+              try {
+                for (var i = 0; i < UI_CACHE_KEYS.length; i++) {
+                  window.localStorage.removeItem(UI_CACHE_KEYS[i]);
+                }
+              } catch (e) {}
+              window.location.reload();
+            };
+          }
+          var closeBtn = document.getElementById('eliana-boot-close');
+          if (closeBtn) {
+            closeBtn.onclick = function () {
+              try {
+                var t = window.__TAURI_INTERNALS__;
+                if (t && typeof t.invoke === 'function') {
+                  t.invoke('allow_close_app');
+                  return;
+                }
+              } catch (e) {}
+              window.close();
+            };
+          }
+        }
+
+        window.addEventListener('error', function (ev) {
+          var msg = (ev && (ev.message || (ev.error && ev.error.message))) || 'Error de carga de recurso';
+          if (ev && ev.target && ev.target !== window && ev.target.tagName === 'SCRIPT') {
+            msg = 'Fallo cargando script: ' + (ev.target.src || 'inline');
+          }
+          pushLog('error: ' + msg);
+          if (!window.__ELIANA_REACT_MOUNTED__) {
+            renderEmergencyFallback(msg);
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (ev) {
+          var reason = ev && ev.reason ? (ev.reason.message || String(ev.reason)) : 'Promesa rechazada';
+          pushLog('unhandledrejection: ' + reason);
+          if (!window.__ELIANA_REACT_MOUNTED__) {
+            renderEmergencyFallback(reason);
+          }
+        });
+
+        setTimeout(function () {
+          var root = document.getElementById('root');
+          var hasErrorBoundary = root && root.querySelector('[data-eliana-error-boundary="true"]');
+          var isEmpty = !root || root.children.length === 0;
+          if (!window.__ELIANA_REACT_MOUNTED__ || (isEmpty && !hasErrorBoundary)) {
+            renderEmergencyFallback('Tiempo de espera de arranque excedido (7.5s).');
+          }
+        }, 7500);
+      })();
+    </script>
     <script type="module" src="/main.tsx"></script>
   </body>
 </html>

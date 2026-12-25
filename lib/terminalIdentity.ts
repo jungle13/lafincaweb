@@ -44,12 +44,26 @@ export function getOrCreateDeviceId(): string {
   }
 }
 
+async function withInvokeTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timerId = setTimeout(() => reject(new Error(`Timeout IPC ${label} (${ms}ms)`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+  }
+}
+
 export async function getLocalIpAddress(): Promise<string> {
   if (typeof window === 'undefined') return '';
   const invokeFn = getTauriInvoke();
   if (invokeFn) {
     try {
-      const ip = await invokeFn<string>('get_local_ip');
+      const ip = await withInvokeTimeout(invokeFn<string>('get_local_ip'), 1500, 'get_local_ip');
       if (ip) return String(ip).trim();
     } catch {
       // Silencioso
@@ -95,7 +109,11 @@ export async function loadTerminalBinding(): Promise<TerminalBindingCache | null
   const invokeFn = getTauriInvoke();
   if (!invokeFn) return null;
   try {
-    const raw = await invokeFn<string>('load_terminal_binding_disk');
+    const raw = await withInvokeTimeout(
+      invokeFn<string>('load_terminal_binding_disk'),
+      2000,
+      'load_terminal_binding_disk'
+    );
     if (!raw || !raw.trim()) return null;
     const parsed = JSON.parse(raw) as TerminalBindingCache;
     if (!parsed?.cajaId || !parsed?.cajaNombre) return null;

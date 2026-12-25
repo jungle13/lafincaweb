@@ -10,6 +10,8 @@ interface ElianaBootSplashProps {
   minDurationMs?: number;
   /** Tiempo máximo de resguardo (fail-safe) tras el cual siempre finaliza aunque ready tarde. */
   maxWaitMs?: number;
+  /** Evita retornar null si el padre aún mantiene montado el splash con ready=false. */
+  keepAliveWhileNotReady?: boolean;
   /** Callback opcional cuando finaliza la transición de salida. */
   onFinished?: () => void;
 }
@@ -18,6 +20,7 @@ export default function ElianaBootSplash({
   ready = true,
   minDurationMs = 950,
   maxWaitMs = 3200,
+  keepAliveWhileNotReady = false,
   onFinished,
 }: ElianaBootSplashProps) {
   const [minElapsed, setMinElapsed] = useState(false);
@@ -58,7 +61,22 @@ export default function ElianaBootSplash({
     return () => clearTimeout(t);
   }, [ready, forceReady, minElapsed]);
 
-  if (gone) return null;
+  if (gone) {
+    if (keepAliveWhileNotReady && !ready) {
+      return (
+        <div
+          data-eliana-boot-fallback="true"
+          className="fixed inset-0 z-[26000] w-screen h-dvh-safe bg-[#FFFFFF] flex flex-col items-center justify-center gap-4 px-8 select-none"
+        >
+          <ElianaBrandLogo theme="light" size="xl" />
+          <p className="font-mono text-[11px] uppercase tracking-wider text-zinc-500">
+            Iniciando interfaz local...
+          </p>
+        </div>
+      );
+    }
+    return null;
+  }
 
   return (
     <div
