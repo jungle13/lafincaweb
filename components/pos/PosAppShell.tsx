@@ -55,6 +55,14 @@ import {
 import { formatMoney } from '@/lib/formatters';
 import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
 import PosTableActionsDropdown, { type TableActionOption } from './PosTableActionsDropdown';
+import PosTicketsDrawer, {
+  ENABLE_TICKETS_DRAWER,
+  PosTicketsDrawerTrigger,
+  persistTicketNavMode,
+  readStoredTicketNavMode,
+  summarizeTicketAlertState,
+  type TicketNavMode,
+} from './PosTicketsDrawer';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import {
   loadElianaPosConfig,
@@ -663,6 +671,18 @@ export default function PosAppShell({
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showTicketVisibilityModal, setShowTicketVisibilityModal] = useState(false);
   const [showAllFilteredTickets, setShowAllFilteredTickets] = useState(false);
+  const [ticketNavMode, setTicketNavMode] = useState<TicketNavMode>(() =>
+    ENABLE_TICKETS_DRAWER ? readStoredTicketNavMode() : 'TABS'
+  );
+  const [showTicketsDrawer, setShowTicketsDrawer] = useState(false);
+  const handleToggleTicketNavMode = useCallback(() => {
+    setTicketNavMode((prev) => {
+      const next: TicketNavMode = prev === 'DRAWER' ? 'TABS' : 'DRAWER';
+      persistTicketNavMode(next);
+      if (next === 'TABS') setShowTicketsDrawer(false);
+      return next;
+    });
+  }, []);
   const [sessionCreatedOrderIds, setSessionCreatedOrderIds] = useState<Set<string>>(() => new Set());
   const markSessionCreatedOrderId = useCallback((orderId: string) => {
     if (!orderId) return;
@@ -2743,6 +2763,14 @@ export default function PosAppShell({
     cashierDisplayResult.visibleOrders,
   ]);
 
+  const ticketDrawerAlerts = useMemo(
+    () =>
+      ENABLE_TICKETS_DRAWER && ticketNavMode === 'DRAWER'
+        ? summarizeTicketAlertState(ordenesAbiertasStrip)
+        : { hasStale: false, hasPending: false, pendingCount: 0 },
+    [ticketNavMode, ordenesAbiertasStrip]
+  );
+
   const filteredHiddenOrderIds = useMemo(() => {
     if (isComanderoMode || cashierDisplayResult.hiddenCount === 0) {
       return new Set<string>();
@@ -3765,6 +3793,18 @@ export default function PosAppShell({
     isRootTabLocked,
     onSelectCategoryTab: (cat) => selectCategoryTabRef.current?.(cat),
     onEscapeComposerToTodas: () => escapeComposerToTodasRef.current?.(),
+    isTicketsDrawerOpen: ENABLE_TICKETS_DRAWER && ticketNavMode === 'DRAWER' && showTicketsDrawer,
+    onToggleTicketsDrawer:
+      ENABLE_TICKETS_DRAWER && ticketNavMode === 'DRAWER' && activeTab === 'VENTAS'
+        ? () => setShowTicketsDrawer((v) => !v)
+        : undefined,
+    onCloseTicketsDrawer:
+      ENABLE_TICKETS_DRAWER && ticketNavMode === 'DRAWER'
+        ? () => {
+            setShowTicketsDrawer(false);
+            focusCapture();
+          }
+        : undefined,
     zonasDisponibles,
     zonaFiltro,
     setZonaFiltro,
@@ -5960,6 +6000,19 @@ export default function PosAppShell({
                   className="w-3.5 h-3.5 accent-zinc-900 cursor-pointer"
                 />
               </label>
+              {ENABLE_TICKETS_DRAWER && (
+                <button
+                  type="button"
+                  data-testid="toggle-ticket-nav-mode-btn"
+                  onClick={handleToggleTicketNavMode}
+                  className="w-full flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-200/80 text-left cursor-pointer"
+                >
+                  <span className="text-[11px] font-semibold text-zinc-700">Vista tickets</span>
+                  <span className="px-1.5 py-0.5 rounded bg-white border border-zinc-300 text-[10px] font-bold text-zinc-800">
+                    {ticketNavMode === 'DRAWER' ? 'Listado' : 'Pestañas'}
+                  </span>
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -6148,6 +6201,16 @@ export default function PosAppShell({
             </form>
 
             <div className="flex items-center gap-1.5 overflow-x-auto eliana-touch-scroll pb-0.5">
+              {ENABLE_TICKETS_DRAWER && ticketNavMode === 'DRAWER' && (
+                <PosTicketsDrawerTrigger
+                  count={ordenesAbiertasStrip.length}
+                  hasPending={ticketDrawerAlerts.hasPending}
+                  hasStale={ticketDrawerAlerts.hasStale}
+                  isOpen={showTicketsDrawer}
+                  showButtonShortcuts={showButtonShortcuts}
+                  onClick={() => setShowTicketsDrawer((prev) => !prev)}
+                />
+              )}
               <button
                 type="button"
                 disabled={!ordenActiva || isForeignComanderoOrder}
@@ -6250,6 +6313,7 @@ export default function PosAppShell({
             </div>
           </div>
 
+          {(!ENABLE_TICKETS_DRAWER || ticketNavMode === 'TABS') && (
           <div ref={ticketStripRef} className="bg-zinc-200/80 border-b border-zinc-300 px-3 pt-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0">
             {ordenesAbiertasStrip.map((ord) => {
               const isSelected = ordenActiva?.id === ord.id;
@@ -6326,6 +6390,7 @@ export default function PosAppShell({
               )}
             </button>
           </div>
+          )}
 
           <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden bg-white">
             <div className={`${mobilePosPane === 'TICKET' || !touchMode ? 'flex' : 'hidden lg:flex'} flex-1 flex-col min-w-0 overflow-hidden lg:border-r border-zinc-200`}>
@@ -10057,6 +10122,36 @@ export default function PosAppShell({
         }}
         onNotify={notify}
       />
+
+      {ENABLE_TICKETS_DRAWER && ticketNavMode === 'DRAWER' && (
+        <PosTicketsDrawer
+          isOpen={showTicketsDrawer}
+          orders={ordenesAbiertasStrip}
+          activeOrderId={ordenActiva?.id ?? null}
+          showButtonShortcuts={showButtonShortcuts}
+          getOrderLabel={getOrdenTabLabel}
+          onSelectOrder={(ord) => {
+            if (
+              isComanderoMode &&
+              explicitForeignPreviewOrderId &&
+              ord.id !== explicitForeignPreviewOrderId
+            ) {
+              setExplicitForeignPreviewOrderId(null);
+            }
+            activeOrdenIdSyncRef.current = ord.id;
+            setOrdenActivaId(ord.id);
+            focusCapture();
+          }}
+          onCreateNewTicket={() => {
+            setExplicitForeignPreviewOrderId(null);
+            handleNuevaVentaMostrador();
+          }}
+          onClose={() => {
+            setShowTicketsDrawer(false);
+            focusCapture();
+          }}
+        />
+      )}
 
       {supervisorPrompt && (
         <PosSupervisorPinModal

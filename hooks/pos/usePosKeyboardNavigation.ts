@@ -96,6 +96,9 @@ export interface UsePosKeyboardNavigationContext {
   onEscapeComposerToTodas?: () => void;
   onCloseForeignPreview?: () => void;
   onToggleCatalog?: () => void;
+  isTicketsDrawerOpen?: boolean;
+  onToggleTicketsDrawer?: () => void;
+  onCloseTicketsDrawer?: () => void;
   zonasDisponibles: string[];
   zonaFiltro: string;
   setZonaFiltro: React.Dispatch<React.SetStateAction<string>>;
@@ -249,6 +252,11 @@ export function createPosKeyDownHandler(
       ctx.cashFlowModal !== null;
 
     if (e.key === 'Escape') {
+      if (ctx.isTicketsDrawerOpen && ctx.onCloseTicketsDrawer) {
+        e.preventDefault();
+        ctx.onCloseTicketsDrawer();
+        return;
+      }
       e.preventDefault();
       if (ctx.showCobroModal) {
         ctx.cerrarModalCobro();
@@ -654,6 +662,20 @@ export function createPosKeyDownHandler(
       e.preventDefault();
       ctx.setTableTransferInitialTab('UNIR');
       ctx.setShowTableTransferModal(true);
+      return;
+    }
+
+    // Alt+B: Abrir/cerrar panel flotante de tickets (WP-UX-05, solo activo en modo DRAWER)
+    if (
+      !isAnyModalOpen &&
+      ctx.onToggleTicketsDrawer &&
+      e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      e.key.toLowerCase() === 'b'
+    ) {
+      e.preventDefault();
+      ctx.onToggleTicketsDrawer();
       return;
     }
 
