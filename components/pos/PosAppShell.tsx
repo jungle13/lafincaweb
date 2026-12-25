@@ -292,6 +292,10 @@ import {
   type PosNavZone,
 } from '@/hooks/pos/usePosOrderMutations';
 import { PosExitConfirmModal, PosOpenShiftGate } from '@/components/pos/PosShiftGateModal';
+import {
+  computeUpdateProgressPercent,
+  PosUpdateActionButton,
+} from '@/components/pos/PosGlobalUpdateBanner';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import ElianaBrandStandbyScreen from '@/components/brand/ElianaBrandStandbyScreen';
 import ElianaBootSplash from '@/components/brand/ElianaBootSplash';
@@ -361,6 +365,7 @@ export interface PosAppShellProps {
   targetUpdateVersion?: string | null;
   installingUpdate?: boolean;
   updateProgress?: { downloaded: number; total: number | null; phase: string } | null;
+  updateError?: string | null;
   onInstallAndRestart?: () => Promise<void> | void;
   onNavigateDashboard?: () => void;
   onOpenAdminPanel?: () => void;
@@ -379,6 +384,7 @@ export default function PosAppShell({
   targetUpdateVersion = null,
   installingUpdate = false,
   updateProgress = null,
+  updateError = null,
   onInstallAndRestart,
   onNavigateDashboard,
   onOpenAdminPanel,
@@ -4888,6 +4894,12 @@ export default function PosAppShell({
     return (
       <ElianaBrandStandbyScreen
         terminalLabel={cajaNombre}
+        hasPendingUpdate={hasPendingUpdate}
+        targetUpdateVersion={targetUpdateVersion}
+        installingUpdate={installingUpdate}
+        updateProgress={updateProgress}
+        updateError={updateError}
+        onInstallAndRestart={onInstallAndRestart ? () => void onInstallAndRestart() : undefined}
         onWake={() => setStandbyMode(false)}
       />
     );
@@ -4913,7 +4925,8 @@ export default function PosAppShell({
           targetUpdateVersion={targetUpdateVersion}
           installingUpdate={installingUpdate}
           updateProgress={updateProgress}
-          onInstallAndRestart={onInstallAndRestart}
+          updateError={updateError}
+          onInstallAndRestart={onInstallAndRestart ? () => void onInstallAndRestart() : undefined}
           onAdjustScale={handleAdjustUiScale}
           onToggleFullscreen={toggleBrowserFullscreen}
           onToggleTheme={toggleThemeMode}
@@ -5065,9 +5078,20 @@ export default function PosAppShell({
           className="eliana-pos-editorial fixed inset-0 z-[10000] w-screen h-screen bg-zinc-100 flex items-center justify-center p-4 select-none"
         >
           <div className="bg-white border border-zinc-300 max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
+            <div className="flex items-center justify-between gap-2 border-b border-zinc-200 pb-3">
               <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
-              <Lock className="w-5 h-5 text-amber-600" />
+              <div className="flex items-center gap-2 shrink-0">
+                <PosUpdateActionButton
+                  available={hasPendingUpdate}
+                  targetVersion={targetUpdateVersion}
+                  installing={installingUpdate}
+                  progress={computeUpdateProgressPercent(updateProgress)}
+                  error={updateError}
+                  onTriggerUpdate={onInstallAndRestart ? () => void onInstallAndRestart() : undefined}
+                  compact
+                />
+                <Lock className="w-5 h-5 text-amber-600" />
+              </div>
             </div>
             <div className="space-y-1.5">
               <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-700">
@@ -5160,6 +5184,19 @@ export default function PosAppShell({
           data-pos-theme={themeMode}
           className="eliana-pos-editorial fixed inset-0 z-[10000] w-full h-dvh-safe bg-zinc-100 text-zinc-900 flex flex-col overflow-hidden select-none font-sans"
         >
+          {(hasPendingUpdate || installingUpdate || updateError) && (
+            <div className="px-3 py-1.5 bg-white border-b border-zinc-200 flex items-center justify-end shrink-0">
+              <PosUpdateActionButton
+                available={hasPendingUpdate}
+                targetVersion={targetUpdateVersion}
+                installing={installingUpdate}
+                progress={computeUpdateProgressPercent(updateProgress)}
+                error={updateError}
+                onTriggerUpdate={onInstallAndRestart ? () => void onInstallAndRestart() : undefined}
+                compact
+              />
+            </div>
+          )}
           <PosCashCutView
             config={posConfig}
             cajaNombre={cajaNombre}
@@ -5253,6 +5290,12 @@ export default function PosAppShell({
           errorMsg={shiftError}
           busyAction={busyAction}
           isStandaloneDesktop={isStandaloneDesktop}
+          hasPendingUpdate={hasPendingUpdate}
+          targetUpdateVersion={targetUpdateVersion}
+          installingUpdate={installingUpdate}
+          updateProgress={updateProgress}
+          updateError={updateError}
+          onInstallAndRestart={onInstallAndRestart ? () => void onInstallAndRestart() : undefined}
           themeMode={themeMode}
           onToggleTheme={toggleThemeMode}
           onMinimizeDesktop={() => void minimizeDesktopApp()}
@@ -5633,6 +5676,16 @@ export default function PosAppShell({
               </button>
             )}
 
+            <PosUpdateActionButton
+              available={isStandaloneDesktop && hasPendingUpdate}
+              targetVersion={targetUpdateVersion}
+              installing={installingUpdate}
+              progress={computeUpdateProgressPercent(updateProgress)}
+              error={updateError}
+              onTriggerUpdate={onInstallAndRestart ? () => void onInstallAndRestart() : undefined}
+              compact
+            />
+
             <button
               type="button"
               onClick={() => setShowMoreToolsMenu((v) => !v)}
@@ -5641,7 +5694,7 @@ export default function PosAppShell({
               className="relative w-8 h-8 flex items-center justify-center bg-white border border-zinc-300 text-zinc-700 cursor-pointer"
             >
               <MoreVertical className="w-4 h-4" />
-              {cashierDisplayResult.hiddenCount > 0 && (
+              {(cashierDisplayResult.hiddenCount > 0 || hasPendingUpdate) && (
                 <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-blue-600" />
               )}
             </button>
@@ -5804,30 +5857,15 @@ export default function PosAppShell({
             </button>
           ) : null}
 
-          {isStandaloneDesktop && hasPendingUpdate && onInstallAndRestart && (
-            <button
-              type="button"
-              disabled={installingUpdate}
-              onClick={() => void onInstallAndRestart()}
-              title={
-                targetUpdateVersion
-                  ? `Descargar e instalar ELIANA POS v${targetUpdateVersion}`
-                  : 'Descargar e instalar nueva versión de ELIANA POS'
-              }
-              className="px-2.5 h-8 rounded-lg bg-[#1D4ED8] hover:bg-blue-700 disabled:opacity-70 text-white font-mono text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0 shadow-sm"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${installingUpdate ? 'animate-spin' : ''}`} />
-              <span>
-                {installingUpdate
-                  ? updateProgress?.total && updateProgress.total > 0
-                    ? `Actualizando ${Math.min(100, Math.round((updateProgress.downloaded / updateProgress.total) * 100))}%`
-                    : 'Actualizando...'
-                  : targetUpdateVersion
-                    ? `Actualizar v${targetUpdateVersion}`
-                    : 'Actualizar POS'}
-              </span>
-            </button>
-          )}
+          <PosUpdateActionButton
+            available={isStandaloneDesktop && hasPendingUpdate}
+            targetVersion={targetUpdateVersion}
+            installing={installingUpdate}
+            progress={computeUpdateProgressPercent(updateProgress)}
+            error={updateError}
+            onTriggerUpdate={onInstallAndRestart ? () => void onInstallAndRestart() : undefined}
+            compact
+          />
 
           <div className="relative">
             <button

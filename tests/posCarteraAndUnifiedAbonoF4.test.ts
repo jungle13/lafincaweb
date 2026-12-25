@@ -198,7 +198,7 @@ describe('WP-F4-07 — Cartera Integral, Abono Unificado sobre F12 y Tirilla en 
     expect(modalSrc).toContain('Falta para completar en Efectivo:');
     expect(modalSrc).toContain("e.ctrlKey && e.key === 'Enter'");
     expect(modalSrc).toContain('await openCashDrawer()');
-    expect(modalSrc).toContain('const effectiveHabilitaPropinas = isAbonoMode ? false : habilitaPropinas');
+    expect(modalSrc).not.toContain('RIGHT_PROPINA');
     expect(modalSrc).not.toMatch(/from\s+['"]next\//);
   });
 

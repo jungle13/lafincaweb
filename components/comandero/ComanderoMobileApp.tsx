@@ -514,7 +514,8 @@ export default function ComanderoMobileApp() {
         if (active) setLastCloudAttemptFailed(true);
       });
 
-    const checkApkVersion = () => {
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const checkApkVersion = (isRetry = false) => {
       fetchWithAbort(`${base}/api/pos/version`, 3000)
         .then((r) => (r.ok ? r.json() : Promise.reject(new Error('version_http_error'))))
         .then((v) => {
@@ -531,13 +532,26 @@ export default function ComanderoMobileApp() {
           }
         })
         .catch(() => {
-          if (active) setLastCloudAttemptFailed(true);
+          if (!active) return;
+          setLastCloudAttemptFailed(true);
+          if (!isRetry && !retryTimer) {
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              if (active) checkApkVersion(true);
+            }, 6000);
+          }
         });
     };
-    checkApkVersion();
-    const verTimer = setInterval(checkApkVersion, 30 * 60 * 1000);
+    const onOnline = () => {
+      if (active) checkApkVersion(true);
+    };
+    window.addEventListener('online', onOnline);
+    checkApkVersion(false);
+    const verTimer = setInterval(() => checkApkVersion(true), 30 * 60 * 1000);
     return () => {
       active = false;
+      window.removeEventListener('online', onOnline);
+      if (retryTimer) clearTimeout(retryTimer);
       clearInterval(verTimer);
     };
   }, [lanConfig.cloudUrl]);
@@ -2322,6 +2336,14 @@ export default function ComanderoMobileApp() {
           initialConfig={lanConfig}
           themeMode={themeMode}
           canCancel={isBound}
+          updateAvailableVersion={apkUpdateInfo?.version || null}
+          onTriggerUpdate={
+            apkUpdateInfo
+              ? () => {
+                  window.open(apkUpdateInfo.apkUrl, '_blank', 'noopener,noreferrer');
+                }
+              : undefined
+          }
           onCancel={() => setShowLanSetup(false)}
           onConnected={(nextCfg) => {
             saveComanderoLanConfig(nextCfg);
@@ -2367,6 +2389,15 @@ export default function ComanderoMobileApp() {
       ) : isStandby && !activeWaiter ? (
         <ElianaBrandStandbyScreen
           terminalLabel={lanConfig.boundCajaNombre}
+          hasPendingUpdate={Boolean(apkUpdateInfo?.version)}
+          targetUpdateVersion={apkUpdateInfo?.version || null}
+          onInstallAndRestart={
+            apkUpdateInfo
+              ? () => {
+                  window.open(apkUpdateInfo.apkUrl, '_blank', 'noopener,noreferrer');
+                }
+              : undefined
+          }
           onWake={() => setIsStandby(false)}
         />
       ) : !activeWaiter ? (

@@ -361,12 +361,13 @@ export default function ComanderoTablesScreen({
           {updateAvailableVersion && onTriggerUpdate && (
             <button
               type="button"
+              data-eliana-no-wake="true"
               onClick={onTriggerUpdate}
               title={`Actualizar APK a v${updateAvailableVersion}`}
-              className="h-9 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+              className="h-9 px-2.5 bg-blue-600 hover:bg-blue-700 text-white font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>v{updateAvailableVersion}</span>
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>Actualizar v{updateAvailableVersion}</span>
             </button>
           )}
           {onOpenKitchenKanban && (

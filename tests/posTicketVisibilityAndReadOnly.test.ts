@@ -248,8 +248,10 @@ describe('WP-PAR-03 — Aislamiento estricto de tickets y modo Solo Lectura', ()
 
     const pinScreenSrc = readRepoFile('components/comandero/ComanderoPinScreen.tsx');
     expect(pinScreenSrc).not.toContain('allowed.length > 0 ? allowed : operarios');
-    expect(pinScreenSrc).toContain('o.acceso_comandas === true || o.acceso_admin_total === true');
-    expect(pinScreenSrc).toContain('!o.es_domiciliario');
+    expect(pinScreenSrc).toContain('authenticateComanderoByFourDigitPin');
+
+    const pinEngineSrc = readRepoFile('lib/posPinAuthEngine.ts');
+    expect(pinEngineSrc).toContain('Boolean(op.acceso_comandas || op.acceso_admin_total) && !op.es_domiciliario');
 
     const orderScreenSrc = readRepoFile('components/comandero/ComanderoOrderScreen.tsx');
     expect(orderScreenSrc).toContain('Cerrar vista');

@@ -115,16 +115,16 @@ describe('WP-F4-02: Propina 0% por defecto y preservación de hooks voluntarios'
     expect(loadElianaPosConfig().porcentajePropinaSugerida).toBe(10);
   });
 
-  it('PosCheckoutModal usa orden [0, 0.05, 0.1], resetea propinaValor a 0 al cambiar orden y no resalta 10% en azul cuando está inactivo', () => {
+  it('PosCheckoutModal retira UI de propina/descuento (WP-SPLIT-01) y fija propina 0 por defecto', () => {
     const src = fs.readFileSync(
       path.resolve(process.cwd(), 'components/pos/PosCheckoutModal.tsx'),
       'utf8'
     );
-    expect(src).toContain('[0, 0.05, 0.1].map((pct)');
+    expect(src).not.toContain('RIGHT_PROPINA');
     expect(src).not.toContain('[0, 0.1, 0.05].map((pct)');
     expect(src).not.toContain('bg-blue-100/80 hover:bg-blue-100 border-blue-300 text-blue-900');
-    expect(src).toContain('useState(0)');
-    expect(src).toMatch(/useEffect\(\(\)\s*=>\s*\{\s*setPropinaValor\(0\);\s*\},\s*\[ordenActiva\.id\]\)/);
+    expect(src).toContain('propina: 0');
+    expect(src).toContain('export function calcularServicioVoluntario');
   });
 
   it('PRECUENTA por defecto no pre-calcula ni suma 10% en ningún canal y conserva el mensaje voluntario', () => {

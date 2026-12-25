@@ -493,8 +493,8 @@ describe('usePosOrderMutations — Contratos Transaccionales', () => {
       expect.objectContaining({
         orden_id: 'ord-unida',
         metodo_pago: 'MIXTO',
-        propina: 5000,
-        descuento: 2000,
+        propina: 0,
+        descuento: 0,
         pagos_detalle: pagosDetalle,
         mantener_mesa_ocupada: true,
       })

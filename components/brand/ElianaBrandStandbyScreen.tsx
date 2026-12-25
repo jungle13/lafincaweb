@@ -2,6 +2,10 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import {
+  computeUpdateProgressPercent,
+  PosUpdateActionButton,
+} from '@/components/pos/PosGlobalUpdateBanner';
 
 interface ElianaBrandStandbyScreenProps {
   /** Tema inicial al entrar en descanso (por defecto alterna desde 'LIGHT' cada 2 min). */
@@ -12,6 +16,14 @@ interface ElianaBrandStandbyScreenProps {
   onWake: () => void;
   /** Etiqueta discreta opcional (ej. nombre de terminal). */
   terminalLabel?: string;
+  /** Slot opcional superior (por defecto muestra PosUpdateActionButton si hay actualización). */
+  topSlot?: React.ReactNode;
+  hasPendingUpdate?: boolean;
+  targetUpdateVersion?: string | null;
+  installingUpdate?: boolean;
+  updateProgress?: { downloaded: number; total: number | null; phase?: string } | number | null;
+  updateError?: string | null;
+  onInstallAndRestart?: () => void;
 }
 
 export default function ElianaBrandStandbyScreen({
@@ -19,6 +31,13 @@ export default function ElianaBrandStandbyScreen({
   intervalMs = 120_000,
   onWake,
   terminalLabel,
+  topSlot,
+  hasPendingUpdate = false,
+  targetUpdateVersion = null,
+  installingUpdate = false,
+  updateProgress = null,
+  updateError = null,
+  onInstallAndRestart,
 }: ElianaBrandStandbyScreenProps) {
   const [mode, setMode] = useState<'LIGHT' | 'DARK'>(initialMode);
   const [lampPulse, setLampPulse] = useState<'ON' | 'OFF' | null>(null);
@@ -55,15 +74,22 @@ export default function ElianaBrandStandbyScreen({
       onWake();
     };
 
+    const isNoWakeTarget = (target: EventTarget | null): boolean => {
+      if (!target || typeof (target as Element).closest !== 'function') return false;
+      return Boolean((target as Element).closest('[data-eliana-no-wake="true"]'));
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
       if (e.key === 'Alt' || e.key === 'Control' || e.key === 'Shift' || e.key === 'Meta') return;
+      if (isNoWakeTarget(e.target)) return;
       e.preventDefault();
       e.stopPropagation();
       triggerWake();
     };
 
-    const onPointerDown = () => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (isNoWakeTarget(e.target)) return;
       triggerWake();
     };
 
@@ -88,6 +114,31 @@ export default function ElianaBrandStandbyScreen({
       }}
       className="fixed inset-0 z-[25000] w-screen h-dvh-safe flex flex-col items-center justify-center overflow-hidden select-none cursor-pointer"
     >
+      {(topSlot || hasPendingUpdate || installingUpdate || updateError) && (
+        <div
+          data-eliana-no-wake="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed top-3 right-3 z-[25010] flex items-center gap-2"
+        >
+          {topSlot || (
+            <PosUpdateActionButton
+              available={hasPendingUpdate}
+              targetVersion={targetUpdateVersion}
+              installing={installingUpdate}
+              progress={
+                typeof updateProgress === 'number'
+                  ? updateProgress
+                  : computeUpdateProgressPercent(updateProgress)
+              }
+              error={updateError}
+              onTriggerUpdate={onInstallAndRestart}
+              compact
+            />
+          )}
+        </div>
+      )}
+
       {/* Halo de transición al encender / apagar la luz */}
       <div
         aria-hidden="true"

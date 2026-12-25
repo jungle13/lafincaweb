@@ -61,9 +61,9 @@ describe('WP-F3-07 — Cartera, Abonos con PosCheckoutModal y Cuadre X/Z', () =>
     );
     expect(modalSource).not.toContain('function PosAbonoCheckoutInner');
     expect(modalSource).toContain("const isAbonoMode = checkoutMode === 'ABONO_CARTERA'");
-    expect(modalSource).toContain('const effectiveHabilitaPropinas = isAbonoMode ? false : habilitaPropinas');
-    expect(modalSource).toContain('!isAbonoMode && !esSeleccionParcial && metodoPago !== \'CONSUMO_INTERNO\'');
-    expect(modalSource).toContain('Sin Propina ni Descuento');
+    expect(modalSource).not.toContain('RIGHT_PROPINA');
+    expect(modalSource).toContain('propina: 0');
+    expect(modalSource).toContain('descuento: 0');
   });
 
   it('2. Abono mixto (Efectivo + Transferencia) vinculado a orden_id cuadra efectivo/electrónico en X/Z sin alterar ventas ni Impoconsumo', () => {

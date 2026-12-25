@@ -15,6 +15,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import { PosUpdateActionButton } from '@/components/pos/PosGlobalUpdateBanner';
 import { getComanderoTheme } from '@/components/comandero/comanderoTheme';
 import {
   bindCloudTerminal,
@@ -34,6 +35,8 @@ interface ComanderoLanSetupScreenProps {
   initialConfig: ComanderoLanConfig;
   themeMode: 'LIGHT' | 'DARK';
   canCancel?: boolean;
+  updateAvailableVersion?: string | null;
+  onTriggerUpdate?: () => void;
   onCancel?: () => void;
   onConnected: (nextConfig: ComanderoLanConfig) => void;
 }
@@ -44,6 +47,8 @@ export default function ComanderoLanSetupScreen({
   initialConfig,
   themeMode,
   canCancel = false,
+  updateAvailableVersion = null,
+  onTriggerUpdate,
   onCancel,
   onConnected,
 }: ComanderoLanSetupScreenProps) {
@@ -244,9 +249,19 @@ export default function ComanderoLanSetupScreen({
           )}
           <ElianaBrandLogo variant="pos" theme={t.isDark ? 'dark' : 'light'} size="sm" />
         </div>
-        <span className={`font-mono text-[10px] font-bold uppercase tracking-[0.12em] px-2 py-1 border ${t.border} ${t.panel}`}>
-          COMANDERO MÓVIL
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          {updateAvailableVersion && onTriggerUpdate && (
+            <PosUpdateActionButton
+              available={true}
+              targetVersion={updateAvailableVersion}
+              onTriggerUpdate={onTriggerUpdate}
+              compact
+            />
+          )}
+          <span className={`font-mono text-[10px] font-bold uppercase tracking-[0.12em] px-2 py-1 border ${t.border} ${t.panel}`}>
+            COMANDERO MÓVIL
+          </span>
+        </div>
       </header>
 
       <div className="flex-1 p-4 flex items-start sm:items-center justify-center">

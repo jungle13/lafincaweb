@@ -4,6 +4,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Lock, Maximize2, Minimize2, Moon, Power, Settings, Sun } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import {
+  computeUpdateProgressPercent,
+  PosUpdateActionButton,
+} from '@/components/pos/PosGlobalUpdateBanner';
+import {
   authenticateComanderoByFourDigitPin,
   type ComanderoCloudBridgeAuthConfig,
 } from '@/lib/posApiClient';
@@ -29,6 +33,7 @@ interface PosWaiterPinGateProps {
   targetUpdateVersion?: string | null;
   installingUpdate?: boolean;
   updateProgress?: DesktopUpdateProgress | null;
+  updateError?: string | null;
   onInstallAndRestart?: () => void;
   onAdjustScale?: (deltaSteps: number | 'AUTO') => void;
   onToggleFullscreen?: () => void;
@@ -73,6 +78,7 @@ export default function PosWaiterPinGate({
   targetUpdateVersion = null,
   installingUpdate = false,
   updateProgress = null,
+  updateError = null,
   onInstallAndRestart,
   onAdjustScale,
   onToggleFullscreen,
@@ -273,21 +279,15 @@ export default function PosWaiterPinGate({
             </p>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
-            {hasPendingUpdate && onInstallAndRestart && (
-              <button
-                type="button"
-                disabled={installingUpdate}
-                onClick={onInstallAndRestart}
-                title={`Actualizar a versión ${targetUpdateVersion || 'nueva'}`}
-                className="px-2.5 h-7 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-mono text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer"
-              >
-                {installingUpdate
-                  ? updateProgress?.phase === 'INSTALLING'
-                    ? 'Instalando...'
-                    : 'Descargando...'
-                  : `Actualizar${targetUpdateVersion ? ` v${targetUpdateVersion}` : ''}`}
-              </button>
-            )}
+            <PosUpdateActionButton
+              available={hasPendingUpdate}
+              targetVersion={targetUpdateVersion}
+              installing={installingUpdate}
+              progress={computeUpdateProgressPercent(updateProgress)}
+              error={updateError}
+              onTriggerUpdate={onInstallAndRestart}
+              compact
+            />
             {onAdjustScale && (
               <div className="flex items-center border border-zinc-300 bg-white divide-x divide-zinc-300">
                 <button

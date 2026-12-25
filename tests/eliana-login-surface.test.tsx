@@ -10,7 +10,7 @@ function readRepoFile(relPath: string): string {
 }
 
 describe('WP-REB-05 — ElianaLoginSurface unificado (Web + Desktop)', () => {
-  it('renderiza tarjeta única minimalista #F8FAFC / #FFFFFF, marca, toggle de contraseña y slots', () => {
+  it('renderiza tarjeta única minimalista #F4F4F5 / #FFFFFF, marca, toggle de contraseña y slots', () => {
     const html = renderToStaticMarkup(
       React.createElement(ElianaLoginSurface, {
         username: 'admin',
@@ -25,12 +25,12 @@ describe('WP-REB-05 — ElianaLoginSurface unificado (Web + Desktop)', () => {
       })
     );
 
-    expect(html).toContain('bg-[#F8FAFC]');
+    expect(html).toContain('bg-[#F4F4F5]');
     expect(html).toContain('bg-[#FFFFFF]');
-    expect(html).toContain('max-w-md');
+    expect(html).toContain('max-w-[380px]');
     expect(html).toContain('Choclos y Asados La Finca');
     expect(html).toContain('CAJA PRINCIPAL (Principal)');
-    expect(html).toContain('Iniciar sesión');
+    expect(html).toContain('Acceso');
     expect(html).toContain('Ingresar');
     expect(html).toContain('aria-label="Mostrar contraseña"');
     expect(html).toContain('aria-label="Minimizar"');

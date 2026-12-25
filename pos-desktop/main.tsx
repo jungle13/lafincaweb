@@ -12,6 +12,10 @@ import ElianaLauncherSettingsModal from '@/components/pos/ElianaLauncherSettings
 import PosTerminalSettingsModal from '@/components/pos/PosTerminalSettingsModal';
 import PosFirstTimeTerminalWizard from '@/components/pos/PosFirstTimeTerminalWizard';
 import {
+  computeUpdateProgressPercent,
+  PosUpdateActionButton,
+} from '@/components/pos/PosGlobalUpdateBanner';
+import {
   clearTerminalBinding,
   getLocalIpAddress,
   getOrCreateDeviceId,
@@ -114,6 +118,8 @@ function DesktopAuthGate() {
   const [bootSplashDone, setBootSplashDone] = useState(false);
   const keepaliveCatalogVersionRef = useRef<string | null>(null);
   const keepaliveFullSyncInFlightRef = useRef<boolean>(false);
+  const installedVersionRef = useRef<string>(LOCAL_MANIFEST.appVersion);
+  const updateRetryTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
 
   const [openShiftOwner, setOpenShiftOwner] = useState<{
     cajero_nombre: string;
@@ -121,123 +127,14 @@ function DesktopAuthGate() {
     numero_turno?: number;
   } | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    const bootstrap = async () => {
-      try {
-        const loadedCfg = loadElianaPosConfig();
-        let binding = await loadTerminalBinding();
-
-      // Si hay internet, verificar que la terminal no haya sido liberada en Admin POS
-      // y refrescar automáticamente la IP de Caja Principal si somos Auxiliar/Comandero.
-      try {
-        const devId = binding?.deviceId || getOrCreateDeviceId();
-        const ip = await getLocalIpAddress();
-        const needsToken = !getStoredDesktopToken() && !binding?.deviceToken;
-        const res = await posFetch(
-          `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}${needsToken ? '&issue_token=1' : ''}`,
-          { timeoutMs: 3500 }
-        );
-        if (res.ok) {
-          const data = await res.json();
-          if (typeof data?.device_token === 'string' && data.device_token.trim()) {
-            try {
-              localStorage.setItem(DESKTOP_TOKEN_KEY, data.device_token.trim());
-            } catch {
-              // ignore storage errors
-            }
-          }
-          if (data?.success && data.bound === false && binding) {
-            await clearTerminalBinding();
-            binding = null;
-          } else if (data?.success && data.bound && data.boundCaja) {
-            const b = data.boundCaja;
-            const derivedRole =
-              b.tipo_terminal === 'COMANDERO_SALON'
-                ? 'COMANDERO'
-                : b.es_principal
-                  ? 'PRINCIPAL'
-                  : 'SECUNDARIA';
-            const pIp = data.principalInfo?.ip_local
-              ? String(data.principalInfo.ip_local).includes(':')
-                ? String(data.principalInfo.ip_local)
-                : `${data.principalInfo.ip_local}:4545`
-              : loadedCfg.ipCajaPrincipal;
-            const nextCfg: ElianaPosConfig = {
-              ...loadedCfg,
-              rolTerminal: derivedRole,
-              nombreCaja: b.nombre,
-              ipCajaPrincipal: derivedRole === 'PRINCIPAL' ? '127.0.0.1:4545' : pIp,
-            };
-            saveElianaPosConfig(nextCfg);
-            const emittedToken =
-              typeof data?.device_token === 'string' && data.device_token.trim()
-                ? data.device_token.trim()
-                : undefined;
-            if (!binding) {
-              binding = {
-                deviceId: devId,
-                cajaId: b.id,
-                cajaNombre: b.nombre,
-                rolTerminal: derivedRole,
-                esPrincipal: Boolean(b.es_principal),
-                ipCajaPrincipal: nextCfg.ipCajaPrincipal,
-                ...(emittedToken ? { deviceToken: emittedToken } : {}),
-                pairedAt: new Date().toISOString(),
-              };
-            } else {
-              binding = {
-                ...binding,
-                cajaNombre: b.nombre,
-                rolTerminal: derivedRole,
-                esPrincipal: Boolean(b.es_principal),
-                ipCajaPrincipal: nextCfg.ipCajaPrincipal,
-                ...(emittedToken ? { deviceToken: emittedToken } : {}),
-              };
-            }
-            if (emittedToken) {
-              void saveTerminalBinding(binding);
-            }
-          }
-        }
-      } catch {
-        // Sin internet: conservar binding en caché para operación offline/LAN
-      }
-
-      if (!active) return;
-      const finalCfg = loadElianaPosConfig();
-      setTerminalBinding(binding);
-      setPosConfig(finalCfg);
-      void syncLanNodeConfigToRust(finalCfg);
-      setServerUrl(getApiBaseUrl());
-      const cached = getCachedOfflineSession();
-      const token = getStoredDesktopToken();
-        if (cached && token) {
-          setSession(cached);
-          setViewMode(
-            !canUserAccessHub(cached)
-              ? 'POS'
-              : finalCfg.startupScreen === 'POS_VENTAS'
-                ? 'POS'
-                : 'HUB'
-          );
-        }
-        void getDesktopAppVersion().then((v) => {
-          if (v) setInstalledVersion(v);
-        });
-      } finally {
-        if (active) setChecking(false);
-      }
-    };
-    void bootstrap();
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const checkUpdates = useCallback(async () => {
+  const checkUpdates = useCallback(async (versionOverride?: string): Promise<boolean> => {
+    if (versionOverride && versionOverride.trim()) {
+      installedVersionRef.current = versionOverride.trim();
+      setInstalledVersion(versionOverride.trim());
+    }
     setCheckingUpdates(true);
     setUpdateError(null);
+    let ok = true;
     try {
       const [manifestRes, binaryRes] = await Promise.allSettled([
         posFetch('/api/pos/version', { cache: 'no-store', timeoutMs: 5000 }).then(async (r) => {
@@ -252,25 +149,173 @@ function DesktopAuthGate() {
         setIsOnline(true);
       } else {
         setIsOnline(false);
+        ok = false;
       }
 
       if (binaryRes.status === 'fulfilled' && binaryRes.value) {
         setBinaryUpdateAvailable(Boolean(binaryRes.value.available));
         setBinaryUpdateVersion(binaryRes.value.available ? binaryRes.value.latestVersion : null);
+      } else {
+        ok = false;
       }
       setLastCheckedAt(Date.now());
     } finally {
       setCheckingUpdates(false);
     }
+    return ok;
   }, []);
 
   useEffect(() => {
+    let active = true;
+    const clearRetryTimers = () => {
+      for (const id of updateRetryTimersRef.current) {
+        clearTimeout(id);
+      }
+      updateRetryTimersRef.current = [];
+    };
+
+    const bootstrap = async () => {
+      try {
+        const loadedCfg = loadElianaPosConfig();
+        let binding = await loadTerminalBinding();
+
+        // Si hay internet, verificar que la terminal no haya sido liberada en Admin POS
+        // y refrescar automáticamente la IP de Caja Principal si somos Auxiliar/Comandero.
+        try {
+          const devId = binding?.deviceId || getOrCreateDeviceId();
+          const ip = await getLocalIpAddress();
+          const needsToken = !getStoredDesktopToken() && !binding?.deviceToken;
+          const res = await posFetch(
+            `/api/pos/cajas?device_id=${encodeURIComponent(devId)}&ip=${encodeURIComponent(ip)}${needsToken ? '&issue_token=1' : ''}`,
+            { timeoutMs: 3500 }
+          );
+          if (res.ok) {
+            const data = await res.json();
+            if (typeof data?.device_token === 'string' && data.device_token.trim()) {
+              try {
+                localStorage.setItem(DESKTOP_TOKEN_KEY, data.device_token.trim());
+              } catch {
+                // ignore storage errors
+              }
+            }
+            if (data?.success && data.bound === false && binding) {
+              await clearTerminalBinding();
+              binding = null;
+            } else if (data?.success && data.bound && data.boundCaja) {
+              const b = data.boundCaja;
+              const derivedRole =
+                b.tipo_terminal === 'COMANDERO_SALON'
+                  ? 'COMANDERO'
+                  : b.es_principal
+                    ? 'PRINCIPAL'
+                    : 'SECUNDARIA';
+              const pIp = data.principalInfo?.ip_local
+                ? String(data.principalInfo.ip_local).includes(':')
+                  ? String(data.principalInfo.ip_local)
+                  : `${data.principalInfo.ip_local}:4545`
+                : loadedCfg.ipCajaPrincipal;
+              const nextCfg: ElianaPosConfig = {
+                ...loadedCfg,
+                rolTerminal: derivedRole,
+                nombreCaja: b.nombre,
+                ipCajaPrincipal: derivedRole === 'PRINCIPAL' ? '127.0.0.1:4545' : pIp,
+              };
+              saveElianaPosConfig(nextCfg);
+              const emittedToken =
+                typeof data?.device_token === 'string' && data.device_token.trim()
+                  ? data.device_token.trim()
+                  : undefined;
+              if (!binding) {
+                binding = {
+                  deviceId: devId,
+                  cajaId: b.id,
+                  cajaNombre: b.nombre,
+                  rolTerminal: derivedRole,
+                  esPrincipal: Boolean(b.es_principal),
+                  ipCajaPrincipal: nextCfg.ipCajaPrincipal,
+                  ...(emittedToken ? { deviceToken: emittedToken } : {}),
+                  pairedAt: new Date().toISOString(),
+                };
+              } else {
+                binding = {
+                  ...binding,
+                  cajaNombre: b.nombre,
+                  rolTerminal: derivedRole,
+                  esPrincipal: Boolean(b.es_principal),
+                  ipCajaPrincipal: nextCfg.ipCajaPrincipal,
+                  ...(emittedToken ? { deviceToken: emittedToken } : {}),
+                };
+              }
+              if (emittedToken) {
+                void saveTerminalBinding(binding);
+              }
+            }
+          }
+        } catch {
+          // Sin internet: conservar binding en caché para operación offline/LAN
+        }
+
+        if (!active) return;
+        const finalCfg = loadElianaPosConfig();
+        setTerminalBinding(binding);
+        setPosConfig(finalCfg);
+        void syncLanNodeConfigToRust(finalCfg);
+        setServerUrl(getApiBaseUrl());
+        const cached = getCachedOfflineSession();
+        const token = getStoredDesktopToken();
+        if (cached && token) {
+          setSession(cached);
+          setViewMode(
+            !canUserAccessHub(cached)
+              ? 'POS'
+              : finalCfg.startupScreen === 'POS_VENTAS'
+                ? 'POS'
+                : 'HUB'
+          );
+        }
+
+        const ver = await getDesktopAppVersion();
+        if (ver && active) {
+          installedVersionRef.current = ver;
+          setInstalledVersion(ver);
+        }
+        if (active && finalCfg.autoCheckUpdates !== false) {
+          const ok = await checkUpdates(ver || installedVersionRef.current);
+          if (!ok && active) {
+            clearRetryTimers();
+            const t1 = setTimeout(() => {
+              if (active) void checkUpdates();
+            }, 6000);
+            const t2 = setTimeout(() => {
+              if (active) void checkUpdates();
+            }, 20000);
+            updateRetryTimersRef.current = [t1, t2];
+          }
+        }
+      } finally {
+        if (active) setChecking(false);
+      }
+    };
+    void bootstrap();
+    return () => {
+      active = false;
+      clearRetryTimers();
+    };
+  }, [checkUpdates]);
+
+  useEffect(() => {
     if (posConfig.autoCheckUpdates === false) return;
-    void checkUpdates();
+    const onOnline = () => {
+      void checkUpdates();
+    };
+    window.addEventListener('online', onOnline);
     const timer = setInterval(() => {
       void checkUpdates();
     }, 30 * 60 * 1000);
-    return () => clearInterval(timer);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      clearInterval(timer);
+    };
   }, [checkUpdates, posConfig.autoCheckUpdates]);
 
   const hubState = useMemo(
@@ -596,6 +641,9 @@ function DesktopAuthGate() {
     }
   };
 
+  const hasPendingDesktopUpdate = binaryUpdateAvailable || hubState.hasAppUpdate;
+  const targetDesktopVersion = binaryUpdateVersion || hubState.targetVersion;
+
   if (checking || !bootSplashDone) {
     return (
       <ElianaBootSplash
@@ -610,6 +658,12 @@ function DesktopAuthGate() {
   if (!terminalBinding) {
     return (
       <PosFirstTimeTerminalWizard
+        hasPendingUpdate={hasPendingDesktopUpdate}
+        targetUpdateVersion={targetDesktopVersion}
+        installingUpdate={installingUpdate}
+        updateProgress={updateProgress}
+        updateError={updateError}
+        onInstallAndRestart={() => void handleInstallAndRestart()}
         onCompleted={(binding, nextCfg) => {
           setTerminalBinding(binding);
           setPosConfig(nextCfg);
@@ -624,10 +678,11 @@ function DesktopAuthGate() {
       <PosAppShell
         user={null}
         initialTab="MESAS"
-        hasPendingUpdate={binaryUpdateAvailable}
-        targetUpdateVersion={binaryUpdateVersion || hubState.targetVersion}
+        hasPendingUpdate={hasPendingDesktopUpdate}
+        targetUpdateVersion={targetDesktopVersion}
         installingUpdate={installingUpdate}
         updateProgress={updateProgress}
+        updateError={updateError}
         onInstallAndRestart={handleInstallAndRestart}
         isStandaloneDesktop={true}
         onDesktopLogout={() => {
@@ -654,7 +709,9 @@ function DesktopAuthGate() {
             updateError={updateError}
             lastCheckedAt={lastCheckedAt}
             isOnline={isOnline}
-            onCheckUpdates={checkUpdates}
+            onCheckUpdates={async () => {
+              await checkUpdates();
+            }}
             onInstallAndRestart={handleInstallAndRestart}
             onSyncWebModules={handleSyncWebModules}
             onOpenModule={(mod, mode) => void handleOpenModule(mod, mode)}
@@ -670,7 +727,9 @@ function DesktopAuthGate() {
               config={posConfig}
               installedVersion={installedVersion}
               checkingUpdates={checkingUpdates}
-              onCheckUpdatesNow={checkUpdates}
+              onCheckUpdatesNow={async () => {
+                await checkUpdates();
+              }}
               onSaveConfig={(next) => {
                 setPosConfig(next);
                 saveElianaPosConfig(next);
@@ -699,10 +758,11 @@ function DesktopAuthGate() {
       <PosAppShell
         user={session}
         initialTab="VENTAS"
-        hasPendingUpdate={binaryUpdateAvailable || hubState.hasAppUpdate}
-        targetUpdateVersion={binaryUpdateVersion || hubState.targetVersion}
+        hasPendingUpdate={hasPendingDesktopUpdate}
+        targetUpdateVersion={targetDesktopVersion}
         installingUpdate={installingUpdate}
         updateProgress={updateProgress}
+        updateError={updateError}
         onInstallAndRestart={handleInstallAndRestart}
         isStandaloneDesktop={true}
         onOpenAdminPanel={() =>
@@ -721,6 +781,12 @@ function DesktopAuthGate() {
     return (
       <ElianaBrandStandbyScreen
         terminalLabel={terminalBinding.cajaNombre}
+        hasPendingUpdate={hasPendingDesktopUpdate}
+        targetUpdateVersion={targetDesktopVersion}
+        installingUpdate={installingUpdate}
+        updateProgress={updateProgress}
+        updateError={updateError}
+        onInstallAndRestart={() => void handleInstallAndRestart()}
         onWake={() => setIsStandby(false)}
       />
     );
@@ -740,18 +806,15 @@ function DesktopAuthGate() {
       passwordPlaceholder="••••"
       submitLabel="Ingresar"
       topLeftSlot={
-        binaryUpdateAvailable ? (
-          <button
-            type="button"
-            disabled={installingUpdate}
-            onClick={() => void handleInstallAndRestart()}
-            className="px-2.5 py-1.5 rounded-none bg-[#18181B] hover:bg-[#27272A] disabled:opacity-70 text-white font-mono text-[10px] font-semibold uppercase tracking-wider cursor-pointer"
-          >
-            {installingUpdate
-              ? 'Actualizando...'
-              : `Actualizar a v${binaryUpdateVersion || hubState.targetVersion}`}
-          </button>
-        ) : undefined
+        <PosUpdateActionButton
+          available={hasPendingDesktopUpdate}
+          targetVersion={targetDesktopVersion}
+          installing={installingUpdate}
+          progress={computeUpdateProgressPercent(updateProgress)}
+          error={updateError}
+          onTriggerUpdate={() => void handleInstallAndRestart()}
+          compact
+        />
       }
       windowControlsSlot={
         <>

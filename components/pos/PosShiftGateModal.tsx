@@ -6,6 +6,10 @@ import type { PosCaja, SesionCaja } from './types';
 import type { DailyZGeneralStatus } from '@/lib/posCashCloseCore';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
 import {
+  computeUpdateProgressPercent,
+  PosUpdateActionButton,
+} from '@/components/pos/PosGlobalUpdateBanner';
+import {
   extractOrphanOpenShiftInfo,
   formatOrphanShiftBannerMessage,
 } from '@/lib/posShiftResolutionModel';
@@ -33,6 +37,12 @@ interface PosOpenShiftGateProps {
   errorMsg?: string | null;
   busyAction: boolean;
   isStandaloneDesktop?: boolean;
+  hasPendingUpdate?: boolean;
+  targetUpdateVersion?: string | null;
+  installingUpdate?: boolean;
+  updateProgress?: { downloaded: number; total: number | null; phase?: string } | number | null;
+  updateError?: string | null;
+  onInstallAndRestart?: () => void;
   themeMode?: 'LIGHT' | 'DARK';
   onToggleTheme?: () => void;
   onMinimizeDesktop?: () => void;
@@ -76,6 +86,12 @@ export function PosOpenShiftGate({
   errorMsg,
   busyAction,
   isStandaloneDesktop = false,
+  hasPendingUpdate = false,
+  targetUpdateVersion = null,
+  installingUpdate = false,
+  updateProgress = null,
+  updateError = null,
+  onInstallAndRestart,
   themeMode = 'LIGHT',
   onToggleTheme,
   onMinimizeDesktop,
@@ -188,7 +204,20 @@ export function PosOpenShiftGate({
               )}
             </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <PosUpdateActionButton
+              available={hasPendingUpdate}
+              targetVersion={targetUpdateVersion}
+              installing={installingUpdate}
+              progress={
+                typeof updateProgress === 'number'
+                  ? updateProgress
+                  : computeUpdateProgressPercent(updateProgress)
+              }
+              error={updateError}
+              onTriggerUpdate={onInstallAndRestart}
+              compact
+            />
             {onToggleTheme && (
               <button
                 type="button"

@@ -18,6 +18,10 @@ import {
   UtensilsCrossed,
 } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
+import {
+  computeUpdateProgressPercent,
+  PosUpdateActionButton,
+} from '@/components/pos/PosGlobalUpdateBanner';
 import { BOUND_CAJA_CACHE_KEY, DESKTOP_SERVER_URL_KEY, getApiBaseUrl, posFetch } from '@/lib/posApiClient';
 import { loadElianaPosConfig, saveElianaPosConfig, type ElianaPosConfig } from '@/lib/posConfig';
 import {
@@ -36,6 +40,12 @@ import type { PosCaja } from '@/components/pos/types';
 
 interface PosFirstTimeTerminalWizardProps {
   onCompleted: (binding: TerminalBindingCache, config: ElianaPosConfig) => void;
+  hasPendingUpdate?: boolean;
+  targetUpdateVersion?: string | null;
+  installingUpdate?: boolean;
+  updateProgress?: { downloaded: number; total: number | null; phase?: string } | number | null;
+  updateError?: string | null;
+  onInstallAndRestart?: () => void;
 }
 
 interface PrincipalInfo {
@@ -47,6 +57,12 @@ interface PrincipalInfo {
 
 export default function PosFirstTimeTerminalWizard({
   onCompleted,
+  hasPendingUpdate = false,
+  targetUpdateVersion = null,
+  installingUpdate = false,
+  updateProgress = null,
+  updateError = null,
+  onInstallAndRestart,
 }: PosFirstTimeTerminalWizardProps) {
   const [selectedRole, setSelectedRole] = useState<TerminalRoleKind | null>(null);
   const [cajasCatalogo, setCajasCatalogo] = useState<PosCaja[]>([]);
@@ -304,7 +320,20 @@ export default function PosFirstTimeTerminalWizard({
 
   return (
     <div className="min-h-screen bg-white text-[#111111] flex items-center justify-center p-4 relative select-none">
-      <div className="fixed top-3 right-3 flex items-center gap-1.5">
+      <div className="fixed top-3 right-3 flex items-center gap-1.5 z-20">
+        <PosUpdateActionButton
+          available={hasPendingUpdate}
+          targetVersion={targetUpdateVersion}
+          installing={installingUpdate}
+          progress={
+            typeof updateProgress === 'number'
+              ? updateProgress
+              : computeUpdateProgressPercent(updateProgress)
+          }
+          error={updateError}
+          onTriggerUpdate={onInstallAndRestart}
+          compact
+        />
         <button
           type="button"
           onClick={() => void minimizeDesktopApp()}

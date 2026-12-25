@@ -164,7 +164,7 @@ describe('WP-07: Mis Comandas (REQ-07), Cambio instantáneo de mesera (REQ-09) y
     expect(src).toContain('cantidadCobrados');
   });
 
-  it('PosWaiterPinGate y ComanderoPinScreen numeran 1..15 sin corte en 9, eliminan "$0 Caja" y usan buffer multi-dígito', () => {
+  it('PosWaiterPinGate y ComanderoPinScreen usan login limpio solo-PIN de 4 dígitos y eliminan "$0 Caja"', () => {
     const gateSrc = readRepoFile('components/pos/PosWaiterPinGate.tsx');
     const pinSrc = readRepoFile('components/comandero/ComanderoPinScreen.tsx');
     const modalSrc = readRepoFile('components/comandero/ComanderoMyMovementsModal.tsx');
@@ -175,40 +175,14 @@ describe('WP-07: Mis Comandas (REQ-07), Cambio instantáneo de mesera (REQ-09) y
     expect(pinSrc).not.toContain('$0 Caja');
     expect(modalSrc).not.toContain('$0 Caja');
 
-    // Sin corte idx < 9 y con numeración {idx + 1} en ambas pantallas
+    // WP-PIN-02: Login limpio solo-PIN de 4 dígitos sin grilla de usuarios
+    expect(gateSrc).toContain('PIN_LENGTH = 4');
+    expect(pinSrc).toContain('PIN_LENGTH = 4');
+    expect(gateSrc).toContain('authenticateComanderoByFourDigitPin');
+    expect(pinSrc).toContain('authenticateComanderoByFourDigitPin');
     expect(gateSrc).not.toContain('idx < 9');
-    expect(gateSrc).toContain('{idx + 1}');
-    expect(pinSrc).toContain('{idx + 1}');
-
-    // Buffer numérico multi-dígito de 450ms para 1..15
-    expect(gateSrc).toContain('digitBufferRef');
-    expect(gateSrc).toContain('450');
-    expect(gateSrc).toContain('isEditableTarget');
-
-    // Simulación lógica del buffer para índices 1..15
-    const total = 15;
-    let buf = '';
-    let focused = 0;
-    const press = (key: string) => {
-      let next = `${buf}${key}`;
-      let parsed = Number(next);
-      if (!parsed || parsed > total) {
-        next = key;
-        parsed = Number(next);
-      }
-      buf = next;
-      if (parsed >= 1 && parsed <= total) focused = parsed - 1;
-    };
-    press('1');
-    expect(focused).toBe(0);
-    press('2');
-    expect(focused).toBe(11); // usuario #12
-    buf = '';
-    press('1');
-    press('5');
-    expect(focused).toBe(14); // usuario #15
-    press('4');
-    expect(focused).toBe(3); // reinicia a usuario #4 al exceder 15
+    expect(gateSrc).not.toContain('meserosList.map');
+    expect(pinSrc).not.toContain('meseros.map');
   });
 
   it('cambio de mesera va directo al selector sin pasar por Standby y PosWaiterPinGate protege hashWaiterPin con mutex', () => {
@@ -237,7 +211,7 @@ describe('WP-07: Mis Comandas (REQ-07), Cambio instantáneo de mesera (REQ-09) y
     // Mutex verifyingRef con liberación en finally
     expect(gateSrc).toContain('verifyingRef.current');
     expect(gateSrc).toContain('finally');
-    expect(gateSrc).toContain('clearPendingWaiter');
+    expect(gateSrc).toContain('focusPinInput');
 
     // Exportación PDF y fallback LAN presentes
     expect(modalSrc).toContain('handleExportPdf');
