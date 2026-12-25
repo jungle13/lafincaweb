@@ -1,15 +1,41 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Plus, Trash2, UserPlus, X } from 'lucide-react';
+import { Check, UserPlus, X } from 'lucide-react';
 import { formatMoney } from '@/lib/formatters';
 import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { openCashDrawer } from '@/lib/posHardwareBridge';
 import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
 import { normalizePhoneDigits, normalizeSearchText, searchPosClientes, type PosClienteLike } from '@/lib/posClientesUtils';
+import {
+  buildLockedInvoicedItemsFromSubcuentas,
+  computeSplitSelectionSummary,
+  coupleCompoundGroupSelections,
+  isItemUnitSplittable,
+  type SplitItemSelection,
+} from '@/lib/posSplitBillingEngine';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import { useElianaNavLayer } from '@/components/ui/ElianaModalScope';
 import type { ClienteCreditoResumen, OperarioPos, PosCliente, PosOrden, PosOrdenItem, PosOrdenPago, ProductoVenta } from './types';
+
+export interface ConfirmarCobroSubcuentaPayload {
+  orden_origen_id: string;
+  selections: SplitItemSelection[];
+  metodo_pago: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO' | 'MIXTO';
+  propina: 0;
+  descuento: 0;
+  pago_efectivo: number;
+  pago_datafono: number;
+  pago_transferencia: number;
+  pago_credito: number;
+  efectivo_recibido: number;
+  cambio_entregado: number;
+  comision_tarjeta: number;
+  cliente_id?: string | null;
+  cliente_nombre: string;
+  cliente_telefono: string;
+  nota: string;
+}
 
 export interface CheckoutReturnDraft {
   ordenId: string;
@@ -184,6 +210,7 @@ interface PosCheckoutModalProps {
   onConfirmarAbono?: (payload: ConfirmarAbonoPayload) => Promise<void>;
   ordenActiva: PosOrden;
   itemsActivos: PosOrdenItem[];
+  subcuentasFacturadas?: PosOrden[];
   productos?: ProductoVenta[];
   operarios: OperarioPos[];
   creditosClientes: ClienteCreditoResumen[];
@@ -206,6 +233,7 @@ interface PosCheckoutModalProps {
     pago: Omit<PosOrdenPago, 'numero_pago' | 'id' | 'orden_id'>
   ) => Promise<PosOrdenPago | null>;
   onEliminarPagoParcial?: (pagoId: string) => Promise<void>;
+  onConfirmarCobroSubcuenta?: (payload: ConfirmarCobroSubcuentaPayload) => Promise<boolean>;
   onConfirmarCobro?: (payload: {
     metodo_pago: 'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO' | 'MIXTO' | 'CONSUMO_INTERNO';
     propina: number;
@@ -241,7 +269,6 @@ export function calcularServicioVoluntario(baseConsumo: number, pct: number): nu
 type FocusZone =
   | 'ITEMS_MASTER_CHECK'
   | 'ITEMS'
-  | 'RIGHT_PROPINA'
   | 'RIGHT_METODO'
   | 'RIGHT_EFECTIVO_INPUT'
   | 'RIGHT_BILLETES'
@@ -263,6 +290,7 @@ function PosVentaCheckoutInner({
   onConfirmarAbono,
   ordenActiva,
   itemsActivos,
+  subcuentasFacturadas = [],
   productos = [],
   operarios,
   creditosClientes,
@@ -271,7 +299,6 @@ function PosVentaCheckoutInner({
   checkoutDraft = null,
   onNavigateCreateClientForCheckout,
   onClearPreselectedCreditClient,
-  habilitaPropinas,
   busyAction,
   hasPendingKitchenItems = false,
   pendingKitchenCount,
@@ -279,7 +306,7 @@ function PosVentaCheckoutInner({
   onRequestSendComandaBeforePay,
   onClose,
   onRegistrarPagoParcial,
-  onEliminarPagoParcial,
+  onConfirmarCobroSubcuenta,
   onConfirmarCobro,
 }: PosCheckoutModalProps) {
   const isAbonoMode = checkoutMode === 'ABONO_CARTERA';
@@ -290,7 +317,6 @@ function PosVentaCheckoutInner({
   const abonoClientLabel = abonoClienteNombre || ordenActiva.cliente_nombre || 'Cliente';
   const abonoPhoneLabel = abonoClienteTelefono || ordenActiva.cliente_telefono || '';
   const abonoConsecLabel = abonoConsecutivo || ordenActiva.consecutivo || '';
-  const effectiveHabilitaPropinas = isAbonoMode ? false : habilitaPropinas;
   const [montoAbono, setMontoAbono] = useState<number>(safeAbonoSaldo);
   const [abonoErrorMsg, setAbonoErrorMsg] = useState('');
 
@@ -301,13 +327,6 @@ function PosVentaCheckoutInner({
     }
   }, [isAbonoMode, safeAbonoSaldo, ordenActiva.id]);
 
-  const [propinaValor, setPropinaValor] = useState(0);
-
-  // Blindaje WP-F4-02: la propina inicia estrictamente en 0 al abrir el modal o cambiar de orden.
-  useEffect(() => {
-    setPropinaValor(0);
-  }, [ordenActiva.id]);
-  const [descuentoValor, setDescuentoValor] = useState(0);
   const [metodoPago, setMetodoPago] = useState<
     'EFECTIVO' | 'DATAFONO' | 'TRANSFERENCIA' | 'CREDITO' | 'MIXTO' | 'CONSUMO_INTERNO'
   >('EFECTIVO');
@@ -373,8 +392,6 @@ function PosVentaCheckoutInner({
       if (typeof checkoutDraft.mixtoDatafono === 'number') setMixDat(checkoutDraft.mixtoDatafono);
       if (typeof checkoutDraft.mixtoTransferencia === 'number') setMixTrf(checkoutDraft.mixtoTransferencia);
       if (typeof checkoutDraft.mixtoCredito === 'number') setMixCred(checkoutDraft.mixtoCredito);
-      if (typeof checkoutDraft.descuentoValor === 'number') setDescuentoValor(checkoutDraft.descuentoValor);
-      if (typeof checkoutDraft.propinaValor === 'number') setPropinaValor(checkoutDraft.propinaValor);
     }
   }, [checkoutDraft, ordenActiva.id]);
 
@@ -455,8 +472,8 @@ function PosVentaCheckoutInner({
         mixtoDatafono: mixDat,
         mixtoTransferencia: mixTrf,
         mixtoCredito: mixCred,
-        descuentoValor,
-        propinaValor,
+        descuentoValor: 0,
+        propinaValor: 0,
       },
     });
   }, [
@@ -470,25 +487,29 @@ function PosVentaCheckoutInner({
     mixDat,
     mixTrf,
     mixCred,
-    descuentoValor,
-    propinaValor,
   ]);
 
-  // Pagos registrados (inicializado desde BD) y checkboxes de insumos
+  // Pagos registrados (legacy en transición) y mapa de cantidades seleccionadas k/N
   const [pagosRegistrados, setPagosRegistrados] = useState<PosOrdenPago[]>(
     () => ordenActiva.pagos_detalle || []
   );
-  const [selectedItemIds, setSelectedItemIds] = useState<string[]>(() => {
+  const [selectedQtyByItemId, setSelectedQtyByItemId] = useState<Record<string, number>>(() => {
     const paidIds = new Set(
       (ordenActiva.pagos_detalle || []).flatMap((p) => (p.items_pagados || []).map((i) => i.item_id))
     );
-    return itemsActivos.filter((it) => !paidIds.has(it.id)).map((it) => it.id);
+    const initial: Record<string, number> = {};
+    for (const it of itemsActivos) {
+      if (!paidIds.has(it.id)) {
+        initial[it.id] = Number(it.cantidad || 1);
+      }
+    }
+    return initial;
   });
   const [drawerStepReady, setDrawerStepReady] = useState(false);
   const [mantenerMesaOcupada, setMantenerMesaOcupada] = useState(false);
   const [motivoPostPago, setMotivoPostPago] = useState('Pagó por adelantado — consumiendo en mesa');
   const [showPartialPanel, setShowPartialPanel] = useState(
-    () => !isAbonoMode && (ordenActiva.pagos_detalle?.length || 0) > 0
+    () => !isAbonoMode && ((ordenActiva.pagos_detalle?.length || 0) > 0 || subcuentasFacturadas.length > 0)
   );
 
   // Navegación teclado simplificada
@@ -573,67 +594,89 @@ function PosVentaCheckoutInner({
     [itemsActivos, itemPagoMap]
   );
 
-  // Mantener selección estable entre refrescos de fondo; solo resetear al cambiar de orden o tras un pago parcial
-  const pendingIdsKey = itemsPendientes.map((it) => it.id).join('|');
-  const lastResetScopeRef = useRef<string>('');
-  useEffect(() => {
-    const scopeKey = `${ordenActiva.id}:${pagosRegistrados.length}`;
-    if (lastResetScopeRef.current !== scopeKey) {
-      lastResetScopeRef.current = scopeKey;
-      setSelectedItemIds(itemsPendientes.map((it) => it.id));
-    } else {
-      // Conservar la selección manual del usuario filtrando únicamente ítems que ya no están pendientes
-      const pendingSet = new Set(itemsPendientes.map((it) => it.id));
-      setSelectedItemIds((prev) => prev.filter((id) => pendingSet.has(id)));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ordenActiva.id, pagosRegistrados.length, pendingIdsKey]);
-
-  const esSeleccionParcial =
-    selectedItemIds.length > 0 && selectedItemIds.length < itemsPendientes.length;
-  const ningunSeleccionado = itemsPendientes.length > 0 && selectedItemIds.length === 0;
-
-  const sumaSeleccionados = useMemo(
-    () =>
-      itemsActivos
-        .filter((it) => selectedItemIds.includes(it.id))
-        .reduce((acc, it) => acc + Number(it.subtotal || 0), 0),
-    [itemsActivos, selectedItemIds]
+  const lockedSplitItems = useMemo(
+    () => buildLockedInvoicedItemsFromSubcuentas(subcuentasFacturadas),
+    [subcuentasFacturadas]
   );
 
+  const selectAllPendingItems = useCallback(() => {
+    const next: Record<string, number> = {};
+    for (const it of itemsPendientes) {
+      next[it.id] = Number(it.cantidad || 1);
+    }
+    setSelectedQtyByItemId(next);
+  }, [itemsPendientes]);
+
+  // Mantener selección estable entre refrescos de fondo; resetear al cambiar de orden o tras un cobro parcial/subcuenta
+  const pendingIdsKey = itemsPendientes.map((it) => `${it.id}:${it.cantidad}`).join('|');
+  const lastResetScopeRef = useRef<string>('');
+  useEffect(() => {
+    const scopeKey = `${ordenActiva.id}:${pagosRegistrados.length}:${subcuentasFacturadas.length}`;
+    if (lastResetScopeRef.current !== scopeKey) {
+      lastResetScopeRef.current = scopeKey;
+      const next: Record<string, number> = {};
+      for (const it of itemsPendientes) {
+        next[it.id] = Number(it.cantidad || 1);
+      }
+      setSelectedQtyByItemId(next);
+    } else {
+      // Conservar la selección manual del usuario filtrando únicamente ítems que ya no están pendientes
+      const pendingById = new Map<string, number>(
+        itemsPendientes.map((it) => [it.id, Number(it.cantidad || 1)])
+      );
+      setSelectedQtyByItemId((prev) => {
+        const next: Record<string, number> = {};
+        for (const [id, qty] of Object.entries(prev)) {
+          const maxQty = pendingById.get(id);
+          if (maxQty !== undefined && qty > 0) {
+            next[id] = Math.min(maxQty, qty);
+          }
+        }
+        return next;
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ordenActiva.id, pagosRegistrados.length, subcuentasFacturadas.length, pendingIdsKey]);
+
+  const splitSummary = useMemo(
+    () =>
+      computeSplitSelectionSummary(
+        itemsPendientes,
+        selectedQtyByItemId,
+        Number(ordenActiva.costo_domicilio || 0)
+      ),
+    [itemsPendientes, selectedQtyByItemId, ordenActiva.costo_domicilio]
+  );
+
+  const selectedItemIds = useMemo(
+    () => splitSummary.selections.map((s) => s.item_id),
+    [splitSummary.selections]
+  );
+
+  const esSeleccionParcial = splitSummary.isPartialSplit;
+  const ningunSeleccionado = itemsPendientes.length > 0 && !splitSummary.hasAnySelection;
+  const sumaSeleccionados = splitSummary.subtotalSeleccionado;
+
   const subtotalPendiente = useMemo(
-    () => itemsPendientes.reduce((acc, it) => acc + Number(it.subtotal || 0), 0),
+    () => itemsPendientes.reduce((acc, it) => acc + Math.round(Number(it.subtotal || 0)), 0),
     [itemsPendientes]
   );
 
-  const propinaParcialAcumulada = useMemo(
-    () => pagosRegistrados.reduce((acc, p) => acc + Number(p.propina_monto || 0), 0),
-    [pagosRegistrados]
-  );
-
-  const propinaTotalTicket = propinaParcialAcumulada + propinaValor;
-
   const totalFinalCobroRaw = useMemo(() => {
     if (metodoPago === 'CONSUMO_INTERNO' && !esSeleccionParcial) {
-      return Number(ordenActiva.subtotal_bruto || 0);
+      return subtotalPendiente;
     }
-    return Math.max(
-      0,
-      Number(ordenActiva.subtotal_bruto || 0) +
-        Number(ordenActiva.costo_domicilio || 0) -
-        descuentoValor +
-        propinaTotalTicket
-    );
-  }, [ordenActiva, descuentoValor, propinaTotalTicket, metodoPago, esSeleccionParcial]);
+    return Math.max(0, subtotalPendiente + Math.round(Number(ordenActiva.costo_domicilio || 0)));
+  }, [subtotalPendiente, ordenActiva.costo_domicilio, metodoPago, esSeleccionParcial]);
 
   const redondeo50Total = useMemo(() => {
     if (metodoPago === 'CONSUMO_INTERNO' && !esSeleccionParcial) {
       return { original: totalFinalCobroRaw, rounded: totalFinalCobroRaw, adjustment: 0 };
     }
-    return roundToColombianCash50(totalFinalCobroRaw);
+    return { original: totalFinalCobroRaw, rounded: totalFinalCobroRaw, adjustment: 0 };
   }, [totalFinalCobroRaw, metodoPago, esSeleccionParcial]);
 
-  const totalFinalCobro = redondeo50Total.rounded;
+  const totalFinalCobro = totalFinalCobroRaw;
 
   const totalPagadoMulti = useMemo(
     () => pagosRegistrados.reduce((acc, p) => acc + Number(p.monto_aplicado || 0), 0),
@@ -642,15 +685,13 @@ function PosVentaCheckoutInner({
 
   const faltaPorCobrar = Math.max(0, totalFinalCobro - totalPagadoMulti);
 
-  // Base para calcular % de propina y monto objetivo del panel derecho
   const safeMontoAbono = isAbonoMode
     ? Math.max(0, Math.min(safeAbonoSaldo, Math.round(Number(montoAbono || 0))))
     : 0;
-  const baseCobroActual = isAbonoMode ? 0 : esSeleccionParcial ? sumaSeleccionados : subtotalPendiente;
   const montoACobrarAhora = isAbonoMode
     ? roundToColombianCash50(safeMontoAbono).rounded
     : esSeleccionParcial
-      ? roundToColombianCash50(sumaSeleccionados + propinaValor).rounded
+      ? splitSummary.totalACobrar
       : faltaPorCobrar;
 
   // Faltante en modo MIXTO sobre montoACobrarAhora
@@ -663,7 +704,7 @@ function PosVentaCheckoutInner({
     setRightBilleteIdx(0);
   }, [montoACobrarAhora]);
 
-  // Si pasa a selección parcial, resetear propina del cobro actual y método CONSUMO_INTERNO si estaba activo
+  // Si pasa a selección parcial, desactivar método CONSUMO_INTERNO si estaba activo
   useEffect(() => {
     if (esSeleccionParcial && metodoPago === 'CONSUMO_INTERNO') {
       setMetodoPago('EFECTIVO');
@@ -676,10 +717,10 @@ function PosVentaCheckoutInner({
   }, [
     metodoPago,
     pagoConEfectivo,
-    propinaValor,
-    descuentoValor,
     pagosRegistrados.length,
+    subcuentasFacturadas.length,
     selectedItemIds.length,
+    splitSummary.selectedUnits,
     mixDat,
     mixTrf,
     mixCred,
@@ -704,7 +745,6 @@ function PosVentaCheckoutInner({
       }
       ensureElementVisibleInScrollContainer(itemRowRefs.current[focusedItemIdx], { behavior: 'smooth', marginPx: 8 });
     } else if (
-      focusZone === 'RIGHT_PROPINA' ||
       focusZone === 'RIGHT_METODO' ||
       focusZone === 'RIGHT_BILLETES' ||
       focusZone === 'CONSUMO_AREA' ||
@@ -788,14 +828,84 @@ function PosVentaCheckoutInner({
       await openCashDrawer();
     }
 
-    const itemsCovered = itemsActivos
-      .filter((it) => selectedItemIds.includes(it.id))
-      .map((it) => ({
-        item_id: it.id,
-        nombre_producto: it.nombre_producto,
-        cantidad: Number(it.cantidad || 1),
-        subtotal: Number(it.subtotal || 0),
-      }));
+    if (onConfirmarCobroSubcuenta) {
+      const mFinal = metodoPago === 'CONSUMO_INTERNO' ? 'EFECTIVO' : metodoPago;
+      const sumEf =
+        mFinal === 'EFECTIVO'
+          ? montoACobrarAhora
+          : mFinal === 'MIXTO'
+            ? faltaMixEfectivo
+            : 0;
+      const sumDat =
+        mFinal === 'DATAFONO'
+          ? montoACobrarAhora
+          : mFinal === 'MIXTO'
+            ? mixDat
+            : 0;
+      const sumTrf =
+        mFinal === 'TRANSFERENCIA'
+          ? montoACobrarAhora
+          : mFinal === 'MIXTO'
+            ? mixTrf
+            : 0;
+      const sumCred =
+        mFinal === 'CREDITO'
+          ? montoACobrarAhora
+          : mFinal === 'MIXTO'
+            ? mixCred
+            : 0;
+      const efRec =
+        sumEf > 0 ? Math.max(sumEf, pagoConEfectivo || sumEf) : 0;
+      const cambio = sumEf > 0 ? Math.max(0, efRec - sumEf) : 0;
+      const canonCli = sumCred > 0 ? selectedCreditoCliente : null;
+
+      const ok = await onConfirmarCobroSubcuenta({
+        orden_origen_id: ordenActiva.id,
+        selections: splitSummary.selections,
+        metodo_pago: mFinal,
+        propina: 0,
+        descuento: 0,
+        pago_efectivo: sumEf,
+        pago_datafono: sumDat,
+        pago_transferencia: sumTrf,
+        pago_credito: sumCred,
+        efectivo_recibido: efRec,
+        cambio_entregado: cambio,
+        comision_tarjeta: mFinal === 'DATAFONO' ? comisionTarjeta : 0,
+        cliente_id: canonCli?.id || ordenActiva.cliente_id || null,
+        cliente_nombre: canonCli
+          ? canonCli.nombre
+          : clienteCreditoNombre.trim() || ordenActiva.cliente_nombre || '',
+        cliente_telefono: canonCli
+          ? canonCli.telefono || ''
+          : clienteCreditoTel.trim() || ordenActiva.cliente_telefono || '',
+        nota: pagoNota.trim(),
+      });
+
+      if (ok) {
+        setPagoNota('');
+        setMixDat(0);
+        setMixTrf(0);
+        setMixCred(0);
+        setComisionTarjeta(0);
+        setDrawerStepReady(false);
+        setSelectedQtyByItemId({});
+        setFocusZone('ITEMS');
+      }
+      return;
+    }
+
+    const itemsCovered = splitSummary.breakdown
+      .filter((b) => b.cantidadSeleccionada > 0)
+      .map((b) => {
+        const it = itemsPendientes.find((x) => x.id === b.item_id);
+        return {
+          item_id: b.item_id,
+          nombre_producto: it?.nombre_producto || '',
+          cantidad: b.cantidadSeleccionada,
+          subtotal: b.subtotalChild,
+        };
+      });
 
     const pagosParaRegistrar: Array<Omit<PosOrdenPago, 'numero_pago' | 'id' | 'orden_id'>> = [];
 
@@ -807,7 +917,7 @@ function PosVentaCheckoutInner({
           monto_aplicado: faltaMixEfectivo,
           monto_recibido: rec,
           cambio_devuelto: Math.max(0, rec - faltaMixEfectivo),
-          propina_monto: propinaValor,
+          propina_monto: 0,
           items_pagados: itemsCovered,
           nota: pagoNota.trim() || 'Parcial Mixto Efectivo',
         });
@@ -818,7 +928,7 @@ function PosVentaCheckoutInner({
           monto_aplicado: mixDat,
           monto_recibido: mixDat,
           cambio_devuelto: 0,
-          propina_monto: pagosParaRegistrar.length === 0 ? propinaValor : 0,
+          propina_monto: 0,
           items_pagados: pagosParaRegistrar.length === 0 ? itemsCovered : [],
           nota: pagoNota.trim() || 'Parcial Mixto Datáfono',
         });
@@ -829,7 +939,7 @@ function PosVentaCheckoutInner({
           monto_aplicado: mixTrf,
           monto_recibido: mixTrf,
           cambio_devuelto: 0,
-          propina_monto: pagosParaRegistrar.length === 0 ? propinaValor : 0,
+          propina_monto: 0,
           items_pagados: pagosParaRegistrar.length === 0 ? itemsCovered : [],
           nota: pagoNota.trim() || 'Parcial Mixto Transferencia',
         });
@@ -840,7 +950,7 @@ function PosVentaCheckoutInner({
           monto_aplicado: mixCred,
           monto_recibido: mixCred,
           cambio_devuelto: 0,
-          propina_monto: pagosParaRegistrar.length === 0 ? propinaValor : 0,
+          propina_monto: 0,
           items_pagados: pagosParaRegistrar.length === 0 ? itemsCovered : [],
           nota: pagoNota.trim() || 'Parcial Mixto Crédito',
         });
@@ -853,7 +963,7 @@ function PosVentaCheckoutInner({
         monto_aplicado: montoACobrarAhora,
         monto_recibido: rec,
         cambio_devuelto: mFinal === 'EFECTIVO' ? Math.max(0, rec - montoACobrarAhora) : 0,
-        propina_monto: propinaValor,
+        propina_monto: 0,
         items_pagados: itemsCovered,
         nota: pagoNota.trim(),
       });
@@ -873,7 +983,6 @@ function PosVentaCheckoutInner({
       }
     }
 
-    setPropinaValor(0);
     setPagoNota('');
     setMixDat(0);
     setMixTrf(0);
@@ -889,25 +998,27 @@ function PosVentaCheckoutInner({
     montoACobrarAhora,
     metodoPago,
     faltaMixEfectivo,
-    itemsActivos,
-    selectedItemIds,
+    itemsPendientes,
+    splitSummary.breakdown,
+    splitSummary.selections,
     pagoConEfectivo,
-    propinaValor,
     pagoNota,
     mixDat,
     mixTrf,
     mixCred,
+    comisionTarjeta,
+    selectedCreditoClienteId,
+    selectedCreditoCliente,
+    activeClientes,
     clienteCreditoNombre,
+    clienteCreditoTel,
+    ordenActiva.id,
+    ordenActiva.cliente_id,
     ordenActiva.cliente_nombre,
+    ordenActiva.cliente_telefono,
+    onConfirmarCobroSubcuenta,
     onRegistrarPagoParcial,
   ]);
-
-  const handleEliminarPago = async (pg: PosOrdenPago, idx: number) => {
-    if (pg.id && onEliminarPagoParcial) {
-      await onEliminarPagoParcial(pg.id);
-    }
-    setPagosRegistrados((prev) => prev.filter((_, i) => i !== idx));
-  };
 
   const buildRemainingPayments = useCallback(
     (startNum: number): PosOrdenPago[] => {
@@ -931,7 +1042,7 @@ function PosVentaCheckoutInner({
             monto_aplicado: faltaMixEfectivo,
             monto_recibido: rec,
             cambio_devuelto: Math.max(0, rec - faltaMixEfectivo),
-            propina_monto: propinaValor,
+            propina_monto: 0,
             items_pagados: list.length === 0 ? pendingItems : [],
             nota: pagoNota.trim() || 'Mixto Efectivo',
           });
@@ -943,7 +1054,7 @@ function PosVentaCheckoutInner({
             monto_aplicado: mixDat,
             monto_recibido: mixDat,
             cambio_devuelto: 0,
-            propina_monto: list.length === 0 ? propinaValor : 0,
+            propina_monto: 0,
             items_pagados: list.length === 0 ? pendingItems : [],
             nota: pagoNota.trim() || 'Mixto Datáfono',
           });
@@ -955,7 +1066,7 @@ function PosVentaCheckoutInner({
             monto_aplicado: mixTrf,
             monto_recibido: mixTrf,
             cambio_devuelto: 0,
-            propina_monto: list.length === 0 ? propinaValor : 0,
+            propina_monto: 0,
             items_pagados: list.length === 0 ? pendingItems : [],
             nota: pagoNota.trim() || 'Mixto Transferencia',
           });
@@ -967,7 +1078,7 @@ function PosVentaCheckoutInner({
             monto_aplicado: mixCred,
             monto_recibido: mixCred,
             cambio_devuelto: 0,
-            propina_monto: list.length === 0 ? propinaValor : 0,
+            propina_monto: 0,
             items_pagados: list.length === 0 ? pendingItems : [],
             nota: pagoNota.trim() || 'Mixto Crédito',
           });
@@ -985,7 +1096,7 @@ function PosVentaCheckoutInner({
           monto_aplicado: monto,
           monto_recibido: recibido,
           cambio_devuelto: metodoPago === 'EFECTIVO' ? Math.max(0, recibido - monto) : 0,
-          propina_monto: propinaValor,
+          propina_monto: 0,
           items_pagados: pendingItems,
           nota: pagoNota.trim() || (pagosRegistrados.length > 0 ? 'Saldo restante' : ''),
         },
@@ -997,7 +1108,6 @@ function PosVentaCheckoutInner({
       metodoPago,
       faltaMixEfectivo,
       pagoConEfectivo,
-      propinaValor,
       pagoNota,
       mixDat,
       mixTrf,
@@ -1083,8 +1193,8 @@ function PosVentaCheckoutInner({
     const canonCli = sumCred > 0 ? selectedCreditoCliente : null;
     await onConfirmarCobro?.({
       metodo_pago: metodoFinal,
-      propina: propinaTotalTicket,
-      descuento: descuentoValor,
+      propina: 0,
+      descuento: 0,
       pago_efectivo: sumEf,
       pago_datafono: sumDat,
       pago_transferencia: sumTrf,
@@ -1113,13 +1223,15 @@ function PosVentaCheckoutInner({
     consumoNota,
     clienteCreditoNombre,
     clienteCreditoTel,
+    ordenActiva.cliente_id,
     ordenActiva.cliente_nombre,
     ordenActiva.cliente_telefono,
     ordenActiva.canal_venta,
+    selectedCreditoClienteId,
+    selectedCreditoCliente,
+    activeClientes,
     mantenerMesaOcupada,
     motivoPostPago,
-    propinaTotalTicket,
-    descuentoValor,
     totalFinalCobro,
     comisionTarjeta,
   ]);
@@ -1266,10 +1378,10 @@ function PosVentaCheckoutInner({
     ];
 
     const toggleAllItems = () => {
-      if (selectedItemIds.length === itemsPendientes.length && itemsPendientes.length > 0) {
-        setSelectedItemIds([]);
+      if (splitSummary.isFullRemainingSettlement && itemsPendientes.length > 0) {
+        setSelectedQtyByItemId({});
       } else {
-        setSelectedItemIds(itemsPendientes.map((it) => it.id));
+        selectAllPendingItems();
       }
     };
 
@@ -1291,7 +1403,7 @@ function PosVentaCheckoutInner({
           if (next) {
             setFocusZone('ITEMS');
           } else {
-            setSelectedItemIds(itemsPendientes.map((it) => it.id));
+            selectAllPendingItems();
             setFocusZone('RIGHT_BILLETES');
           }
           return next;
@@ -1325,9 +1437,7 @@ function PosVentaCheckoutInner({
         if (e.key === 'ArrowRight') {
           e.preventDefault();
           e.stopPropagation();
-          setFocusZone(
-            habilitaPropinas && metodoPago !== 'CONSUMO_INTERNO' ? 'RIGHT_PROPINA' : 'RIGHT_METODO'
-          );
+          setFocusZone('RIGHT_METODO');
           return;
         }
       }
@@ -1355,46 +1465,13 @@ function PosVentaCheckoutInner({
           e.stopPropagation();
           const it = itemsActivos[focusedItemIdx];
           if (it && !itemPagoMap.has(it.id)) {
-            setSelectedItemIds((prev) =>
-              prev.includes(it.id) ? prev.filter((x) => x !== it.id) : [...prev, it.id]
+            setSelectedQtyByItemId((prev) =>
+              coupleCompoundGroupSelections(itemsPendientes, prev, it.id)
             );
           }
           return;
         }
         if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          e.stopPropagation();
-          setFocusZone(
-            habilitaPropinas && metodoPago !== 'CONSUMO_INTERNO' ? 'RIGHT_PROPINA' : 'RIGHT_METODO'
-          );
-          return;
-        }
-      }
-
-      if (focusZone === 'RIGHT_PROPINA') {
-        const pcts = [0, 0.05, 0.1];
-        const curIdx = pcts.findIndex(
-          (p) => roundToColombianCash50(baseCobroActual * p).rounded === propinaValor
-        );
-        const effIdx = curIdx < 0 ? 0 : curIdx;
-        if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          e.stopPropagation();
-          if (effIdx <= 0) {
-            setFocusZone('ITEMS_MASTER_CHECK');
-          } else {
-            setPropinaValor(roundToColombianCash50(baseCobroActual * pcts[effIdx - 1]).rounded);
-          }
-          return;
-        }
-        if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          e.stopPropagation();
-          const nextIdx = Math.min(pcts.length - 1, effIdx + 1);
-          setPropinaValor(roundToColombianCash50(baseCobroActual * pcts[nextIdx]).rounded);
-          return;
-        }
-        if (e.key === 'ArrowDown') {
           e.preventDefault();
           e.stopPropagation();
           setFocusZone('RIGHT_METODO');
@@ -1424,9 +1501,7 @@ function PosVentaCheckoutInner({
         if (e.key === 'ArrowUp') {
           e.preventDefault();
           e.stopPropagation();
-          setFocusZone(
-            habilitaPropinas && metodoPago !== 'CONSUMO_INTERNO' ? 'RIGHT_PROPINA' : 'ITEMS_MASTER_CHECK'
-          );
+          setFocusZone('ITEMS_MASTER_CHECK');
           return;
         }
         if (e.key === 'ArrowDown') {
@@ -1655,16 +1730,14 @@ function PosVentaCheckoutInner({
     focusedItemIdx,
     itemsActivos,
     itemsPendientes,
-    selectedItemIds,
+    splitSummary.isFullRemainingSettlement,
+    selectAllPendingItems,
     itemPagoMap,
     esSeleccionParcial,
     isAbonoMode,
     rightBilleteIdx,
-    effectiveHabilitaPropinas,
     metodoPago,
     pagosRegistrados.length,
-    propinaValor,
-    baseCobroActual,
     faltaMixEfectivo,
     montoACobrarAhora,
     consumoAreaIdx,
@@ -1730,7 +1803,7 @@ function PosVentaCheckoutInner({
                   if (next) {
                     setFocusZone('ITEMS');
                   } else {
-                    setSelectedItemIds(itemsPendientes.map((it) => it.id));
+                    selectAllPendingItems();
                     setFocusZone('RIGHT_BILLETES');
                   }
                   return next;
@@ -1761,7 +1834,7 @@ function PosVentaCheckoutInner({
           >
             <div className="px-4 py-2.5 border-b border-zinc-200 bg-zinc-50 flex items-center justify-between gap-2 shrink-0">
               <span className="text-xs font-bold text-zinc-800">
-                Insumos del Ticket ({itemsActivos.length})
+                Insumos del Ticket ({itemsActivos.length + lockedSplitItems.length})
               </span>
               <label
                 onClick={(e) => {
@@ -1777,12 +1850,12 @@ function PosVentaCheckoutInner({
                 <input
                   ref={masterCheckRef}
                   type="checkbox"
-                  checked={itemsPendientes.length > 0 && selectedItemIds.length === itemsPendientes.length}
+                  checked={splitSummary.isFullRemainingSettlement}
                   onChange={() => {
-                    if (selectedItemIds.length === itemsPendientes.length && itemsPendientes.length > 0) {
-                      setSelectedItemIds([]);
+                    if (splitSummary.isFullRemainingSettlement && itemsPendientes.length > 0) {
+                      setSelectedQtyByItemId({});
                     } else {
-                      setSelectedItemIds(itemsPendientes.map((it) => it.id));
+                      selectAllPendingItems();
                     }
                   }}
                   onKeyDown={(e) => {
@@ -1793,9 +1866,9 @@ function PosVentaCheckoutInner({
                   className="w-4 h-4 rounded accent-blue-600 cursor-pointer"
                 />
                 <span>
-                  {itemsPendientes.length > 0 && selectedItemIds.length === itemsPendientes.length
+                  {splitSummary.isFullRemainingSettlement
                     ? 'Todos seleccionados'
-                    : `Seleccionar todos (${selectedItemIds.length}/${itemsPendientes.length})`}
+                    : `Seleccionar todos (${splitSummary.selectedLinesCount}/${itemsPendientes.length})`}
                 </span>
               </label>
             </div>
@@ -1819,8 +1892,16 @@ function PosVentaCheckoutInner({
                       ? `IVA (${tarifa}%)`
                       : `Impoconsumo (${tarifa}%)`;
                 const pagoInfo = itemPagoMap.get(it.id);
-                const checked = selectedItemIds.includes(it.id);
+                const selectedQty = Number(selectedQtyByItemId[it.id] || 0);
+                const checked = selectedQty > 0;
+                const maxQty = Number(it.cantidad || 1);
+                const canSplitUnits = !pagoInfo && checked && isItemUnitSplittable(it);
                 const isFocused = focusZone === 'ITEMS' && focusedItemIdx === idx;
+                const itemBreakdown = splitSummary.breakdown.find((b) => b.item_id === it.id);
+                const displayedSub =
+                  canSplitUnits && itemBreakdown && itemBreakdown.isUnitSplit
+                    ? itemBreakdown.subtotalChild
+                    : sub;
 
                 return (
                   <label
@@ -1849,8 +1930,8 @@ function PosVentaCheckoutInner({
                         checked={checked || Boolean(pagoInfo)}
                         onChange={() => {
                           if (pagoInfo) return;
-                          setSelectedItemIds((prev) =>
-                            prev.includes(it.id) ? prev.filter((x) => x !== it.id) : [...prev, it.id]
+                          setSelectedQtyByItemId((prev) =>
+                            coupleCompoundGroupSelections(itemsPendientes, prev, it.id)
                           );
                         }}
                         className="w-4 h-4 rounded accent-blue-600 cursor-pointer shrink-0"
@@ -1862,6 +1943,55 @@ function PosVentaCheckoutInner({
                         <div className="text-[11px] text-zinc-500 tabular-nums">
                           Base: {formatMoney(base)} · {taxLabel}: {formatMoney(impo)}
                         </div>
+                        {canSplitUnits && (
+                          <div
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                            }}
+                            className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-md bg-white border border-blue-200 text-[10px] font-bold text-blue-900"
+                          >
+                            <button
+                              type="button"
+                              aria-label="Restar unidad"
+                              disabled={selectedQty <= 1}
+                              onClick={() =>
+                                setSelectedQtyByItemId((prev) =>
+                                  coupleCompoundGroupSelections(
+                                    itemsPendientes,
+                                    prev,
+                                    it.id,
+                                    Math.max(1, selectedQty - 1)
+                                  )
+                                )
+                              }
+                              className="w-5 h-5 rounded border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 disabled:opacity-40 flex items-center justify-center cursor-pointer"
+                            >
+                              -
+                            </button>
+                            <span className="px-1 tabular-nums">
+                              {selectedQty} / {maxQty}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Sumar unidad"
+                              disabled={selectedQty >= maxQty}
+                              onClick={() =>
+                                setSelectedQtyByItemId((prev) =>
+                                  coupleCompoundGroupSelections(
+                                    itemsPendientes,
+                                    prev,
+                                    it.id,
+                                    Math.min(maxQty, selectedQty + 1)
+                                  )
+                                )
+                              }
+                              className="w-5 h-5 rounded border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 disabled:opacity-40 flex items-center justify-center cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </div>
+                        )}
                         {pagoInfo && (
                           <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
                             Pagado · Pago #{pagoInfo.numero} ({pagoInfo.metodo})
@@ -1870,12 +2000,47 @@ function PosVentaCheckoutInner({
                       </div>
                     </div>
 
-                    <div className="text-right font-extrabold text-sm tabular-nums text-zinc-950 shrink-0">
-                      {formatMoney(sub)}
+                    <div className="text-right shrink-0">
+                      <div className="font-extrabold text-sm tabular-nums text-zinc-950">
+                        {formatMoney(displayedSub)}
+                      </div>
+                      {canSplitUnits && itemBreakdown && itemBreakdown.isUnitSplit && (
+                        <div className="text-[10px] text-zinc-500 tabular-nums">
+                          de {formatMoney(sub)}
+                        </div>
+                      )}
                     </div>
                   </label>
                 );
               })}
+
+              {lockedSplitItems.map((lit) => (
+                <div
+                  key={lit.key}
+                  className="px-4 py-2.5 flex items-center justify-between gap-3 bg-emerald-50/70 opacity-85"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked
+                      disabled
+                      readOnly
+                      className="w-4 h-4 rounded accent-emerald-600 shrink-0 cursor-not-allowed"
+                    />
+                    <div className="min-w-0">
+                      <div className="font-bold text-xs text-emerald-950 truncate">
+                        {lit.cantidad}x {lit.nombre_producto}
+                      </div>
+                      <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                        Facturado · {lit.consecutivo} ({lit.metodo_pago})
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right font-extrabold text-sm tabular-nums text-emerald-900 shrink-0">
+                    {formatMoney(lit.subtotal)}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
           )}
@@ -1996,15 +2161,14 @@ function PosVentaCheckoutInner({
             </div>
             )}
 
-            {/* Sumatoria destacada cuando solo hay algunos insumos marcados */}
+            {/* Sumatoria destacada cuando solo hay algunos insumos/unidades marcados */}
             {!isAbonoMode && esSeleccionParcial && (
               <div className="px-3.5 py-2.5 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-between text-xs">
                 <span className="font-bold text-blue-950">
-                  Insumos seleccionados ({selectedItemIds.length} de {itemsPendientes.length}):
+                  Insumos seleccionados ({splitSummary.selectedLinesCount} de {itemsPendientes.length}):
                 </span>
                 <span className="font-extrabold text-base tabular-nums text-blue-900">
                   {formatMoney(sumaSeleccionados)}
-                  {propinaValor > 0 ? ` + ${formatMoney(propinaValor)} prop. = ${formatMoney(montoACobrarAhora)}` : ''}
                 </span>
               </div>
             )}
@@ -2015,67 +2179,16 @@ function PosVentaCheckoutInner({
               </div>
             )}
 
-            {/* Servicio Voluntario (0% Impoconsumo — excluido de ventas_diarias) */}
-            {effectiveHabilitaPropinas && !(metodoPago === 'CONSUMO_INTERNO' && !esSeleccionParcial) && (
-              <div className="space-y-1">
-                <div
-                  className={`bg-blue-50/60 border border-blue-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs transition ${
-                    focusZone === 'RIGHT_PROPINA' ? 'ring-2 ring-blue-500' : ''
-                  }`}
-                >
-                  <span className="font-semibold text-zinc-700">
-                    {esSeleccionParcial
-                      ? 'Servicio Voluntario (0% Imp.) cobro:'
-                      : 'Servicio Voluntario (0% Imp.):'}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {[0, 0.05, 0.1].map((pct) => {
-                      const valPct = calcularServicioVoluntario(baseCobroActual, pct);
-                      const isAct = propinaValor === valPct;
-                      return (
-                        <button
-                          key={pct}
-                          type="button"
-                          onClick={() => {
-                            setPropinaValor(valPct);
-                            setFocusZone('RIGHT_PROPINA');
-                          }}
-                          className={`px-2.5 py-1 rounded border text-[11px] font-bold cursor-pointer ${
-                            isAct
-                              ? 'bg-blue-600 text-white border-blue-600'
-                              : 'bg-white hover:bg-zinc-100 border-zinc-300 text-zinc-700'
-                          }`}
-                        >
-                          {pct * 100}%
-                        </button>
-                      );
-                    })}
-                    <CurrencyInput
-                      value={propinaValor}
-                      onValueChange={(num) => setPropinaValor(num)}
-                      placeholder="$0"
-                      className="w-24 px-2 py-1 border border-zinc-300 rounded-md text-xs font-bold tabular-nums text-right bg-white"
-                    />
-                  </div>
-                </div>
-                {propinaParcialAcumulada > 0 && (
-                  <div className="text-[11px] text-emerald-700 font-semibold px-1 tabular-nums">
-                    Servicio en abonos: {formatMoney(propinaParcialAcumulada)} · Total servicio mesa: {formatMoney(propinaTotalTicket)}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Resumen explícito: Consumo, Domicilio, Servicio Voluntario (0%) y Total a Pagar */}
+            {/* Resumen explícito alineado al cobro actual (parcial o total restante) */}
             {!isAbonoMode && !(metodoPago === 'CONSUMO_INTERNO' && !esSeleccionParcial) && (
               <div className="px-3 py-2 rounded-xl bg-zinc-50 border border-zinc-200 space-y-1 text-xs tabular-nums">
                 <div className="flex justify-between text-zinc-600">
                   <span>Subtotal Consumo:</span>
                   <span className="font-semibold text-zinc-900">
-                    {formatMoney(Math.max(0, Number(ordenActiva.subtotal_bruto || 0) - descuentoValor))}
+                    {formatMoney(esSeleccionParcial ? sumaSeleccionados : subtotalPendiente)}
                   </span>
                 </div>
-                {Number(ordenActiva.costo_domicilio || 0) > 0 && (
+                {!esSeleccionParcial && Number(ordenActiva.costo_domicilio || 0) > 0 && (
                   <div className="flex justify-between text-zinc-600">
                     <span>Domicilio:</span>
                     <span className="font-semibold text-zinc-900">
@@ -2083,77 +2196,9 @@ function PosVentaCheckoutInner({
                     </span>
                   </div>
                 )}
-                {(habilitaPropinas || propinaTotalTicket > 0) && (
-                  <div className="flex justify-between text-emerald-700">
-                    <span>Servicio Voluntario (0%):</span>
-                    <span className="font-semibold">{formatMoney(propinaTotalTicket)}</span>
-                  </div>
-                )}
                 <div className="flex justify-between pt-1 border-t border-zinc-200 font-extrabold text-zinc-950">
                   <span>Total a Pagar:</span>
-                  <span>{formatMoney(totalFinalCobro)}</span>
-                </div>
-              </div>
-            )}
-
-            {/* Descuento Global compacto (en cobro completo) */}
-            {!isAbonoMode && !esSeleccionParcial && metodoPago !== 'CONSUMO_INTERNO' && (
-              <div className="flex items-center justify-between gap-2 text-xs px-1">
-                <label className="font-semibold text-zinc-700">Descuento Global ($):</label>
-                <CurrencyInput
-                  value={descuentoValor}
-                  onValueChange={(num) => setDescuentoValor(num)}
-                  placeholder="0"
-                  className="w-32 px-2.5 py-1 border border-zinc-300 rounded-lg text-xs font-bold tabular-nums text-right bg-white"
-                />
-              </div>
-            )}
-
-            {/* Lista de Pagos Registrados */}
-            {!isAbonoMode && pagosRegistrados.length > 0 && (
-              <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 space-y-2">
-                <div className="text-xs font-bold text-zinc-800">
-                  Transacciones Registradas en este Ticket ({pagosRegistrados.length})
-                </div>
-                <div className="space-y-1.5 max-h-28 overflow-y-auto">
-                  {pagosRegistrados.map((pg, idx) => (
-                    <div
-                      key={pg.id || idx}
-                      className="px-3 py-2 rounded-lg bg-white border border-zinc-200 flex items-center justify-between text-xs"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-bold text-zinc-900">
-                          Pago #{pg.numero_pago} · {pg.metodo_pago}
-                        </span>
-                        {pg.nota && <span className="ml-1.5 text-zinc-500">({pg.nota})</span>}
-                        {Number(pg.propina_monto || 0) > 0 && (
-                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                            Propina +{formatMoney(pg.propina_monto || 0)}
-                          </span>
-                        )}
-                        {pg.metodo_pago === 'EFECTIVO' && (
-                          <span className="ml-2 text-blue-700 font-semibold">
-                            Pagó {formatMoney(pg.monto_recibido)} · Devuelta {formatMoney(pg.cambio_devuelto)}
-                          </span>
-                        )}
-                        {pg.items_pagados && pg.items_pagados.length > 0 && (
-                          <div className="text-[11px] text-zinc-500 truncate">
-                            {pg.items_pagados.map((i) => `${i.cantidad}x ${i.nombre_producto}`).join(', ')}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-extrabold tabular-nums">{formatMoney(pg.monto_aplicado)}</span>
-                        <button
-                          type="button"
-                          onClick={() => void handleEliminarPago(pg, idx)}
-                          className="p-1 text-zinc-400 hover:text-red-600 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                  <span>{formatMoney(montoACobrarAhora)}</span>
                 </div>
               </div>
             )}
@@ -2717,7 +2762,7 @@ function PosVentaCheckoutInner({
                       : 'bg-emerald-600 hover:bg-emerald-700'
               } ${focusZone === 'FINAL_CONFIRM' ? 'ring-4 ring-blue-300' : ''}`}
             >
-              {!isAbonoMode && esSeleccionParcial ? <Plus className="w-4 h-4" /> : <Check className="w-4 h-4" />}
+              <Check className="w-4 h-4" />
               {isAbonoMode
                 ? rightEfInsuficiente
                   ? `Falta ${formatMoney(faltaDirecto)} en efectivo`

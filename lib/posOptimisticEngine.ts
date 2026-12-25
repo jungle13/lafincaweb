@@ -10,6 +10,7 @@ import {
   deserializeGroupInstanceFromItem,
 } from '@/lib/posGroupComposerEngine';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
+import { stripSplitParentTag } from '@/lib/posSplitBillingEngine';
 
 /**
  * Genera un UUID v4 canónico RFC4122 para órdenes e ítems nacidos en 0ms en el cliente,
@@ -434,7 +435,7 @@ export function updateOptimisticItemQtyOrPrice(
 }
 
 export function sanitizeOrderGeneralNote(raw: string | null | undefined, maxLen = 280): string | null {
-  const cleaned = String(raw ?? '')
+  const cleaned = stripSplitParentTag(raw)
     .replace(/\r\n/g, ' ')
     .replace(/[\r\n]+/g, ' ')
     .trim();
