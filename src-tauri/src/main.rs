@@ -10848,6 +10848,25 @@ fn handle_lan_connection(
         } else {
             ("400 Bad Request", r#"{"ok":false,"code":"INVALID_CREDENTIALS","error":"JSON invalido"}"#.to_string())
         }
+    } else if method == "POST" && path == "/lan/verify-waiter-pin" {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+            let pin = val
+                .get("pin")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let raw_state = store.read_raw_cached();
+            let root: serde_json::Value = serde_json::from_str(&raw_state).unwrap_or_default();
+            let empty: Vec<serde_json::Value> = Vec::new();
+            let operarios = root
+                .get("operarios")
+                .and_then(|v| v.as_array())
+                .unwrap_or(&empty);
+            let (st, payload) = verify_waiter_pin_against_operarios(operarios, pin);
+            (st, payload.to_string())
+        } else {
+            ("400 Bad Request", r#"{"ok":false,"code":"INVALID_PIN","error":"JSON invalido"}"#.to_string())
+        }
     } else if method == "POST" && path == "/lan/action" {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
             let res = store.apply_and_queue_action(val);
@@ -12207,6 +12226,118 @@ fn verify_admin_against_operarios(
         (
             "401 Unauthorized",
             serde_json::json!({ "ok": false, "code": "INVALID_CREDENTIALS" }),
+        )
+    }
+}
+
+fn verify_waiter_pin_against_operarios(
+    operarios: &[serde_json::Value],
+    pin: &str,
+) -> (&'static str, serde_json::Value) {
+    let clean_pin = pin.trim();
+    if clean_pin.len() != 4 || !clean_pin.bytes().all(|b| b.is_ascii_digit()) {
+        return (
+            "401 Unauthorized",
+            serde_json::json!({
+                "ok": false,
+                "code": "INVALID_PIN",
+                "error": "El PIN debe ser de exactamente 4 dígitos numéricos."
+            }),
+        );
+    }
+    if operarios.is_empty() {
+        return (
+            "503 Service Unavailable",
+            serde_json::json!({
+                "ok": false,
+                "code": "EMPTY_DIRECTORY",
+                "error": "No hay usuarios cargados en el nodo LAN."
+            }),
+        );
+    }
+
+    let mut eligible_matches: Vec<serde_json::Value> = Vec::new();
+    let mut matched_no_perm = false;
+
+    for op in operarios {
+        if op.get("activo").and_then(|v| v.as_bool()) == Some(false) {
+            continue;
+        }
+        let id = op.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if id.is_empty() {
+            continue;
+        }
+        let pin_hash = op.get("pin_hash").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if pin_hash.is_empty() {
+            continue;
+        }
+        let expected_pin = sha256_hex(&format!("pospin:{}:{}", id, clean_pin));
+        if !pin_hash.eq_ignore_ascii_case(&expected_pin) {
+            continue;
+        }
+
+        let acceso_comandas = op
+            .get("acceso_comandas")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let acceso_admin_total = op
+            .get("acceso_admin_total")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let es_domiciliario = op
+            .get("es_domiciliario")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        if (acceso_comandas || acceso_admin_total) && !es_domiciliario {
+            let mut sanitized = op.clone();
+            if let Some(obj) = sanitized.as_object_mut() {
+                obj.remove("pos_pin");
+                obj.remove("password_pin");
+                obj.remove("password_sistema");
+                obj.remove("pass_hash");
+            }
+            eligible_matches.push(sanitized);
+        } else {
+            matched_no_perm = true;
+        }
+    }
+
+    if eligible_matches.len() == 1 {
+        let waiter = eligible_matches.into_iter().next().unwrap();
+        (
+            "200 OK",
+            serde_json::json!({
+                "ok": true,
+                "waiter": waiter
+            }),
+        )
+    } else if eligible_matches.len() > 1 {
+        (
+            "409 Conflict",
+            serde_json::json!({
+                "ok": false,
+                "code": "AMBIGUOUS_PIN",
+                "error": "PIN duplicado entre varios usuarios. Pide al Administrador asignar un PIN único en Administración POS."
+            }),
+        )
+    } else if matched_no_perm {
+        (
+            "403 Forbidden",
+            serde_json::json!({
+                "ok": false,
+                "code": "INSUFFICIENT_PERMISSIONS",
+                "error": "Este usuario no tiene permiso para ingresar en comanderas."
+            }),
+        )
+    } else {
+        (
+            "401 Unauthorized",
+            serde_json::json!({
+                "ok": false,
+                "code": "INVALID_PIN",
+                "error": "PIN incorrecto. Verifica e intenta de nuevo."
+            }),
         )
     }
 }
@@ -16263,6 +16394,87 @@ mod tests {
         assert_eq!(st_bad, "401 Unauthorized");
         assert_eq!(body_bad["ok"], false);
         assert_eq!(body_bad["code"], "INVALID_CREDENTIALS");
+    }
+
+    #[test]
+    fn test_verify_waiter_pin_against_operarios() {
+        let operarios = vec![
+            serde_json::json!({
+                "id": "u-mesera-1",
+                "username": "ana",
+                "nombre_cajero": "Ana Servicio",
+                "acceso_comandas": true,
+                "acceso_admin_total": false,
+                "es_domiciliario": false,
+                "pin_hash": sha256_hex("pospin:u-mesera-1:4829")
+            }),
+            serde_json::json!({
+                "id": "u-dup-1",
+                "username": "luis",
+                "nombre_cajero": "Luis Duplicado",
+                "acceso_comandas": true,
+                "acceso_admin_total": false,
+                "es_domiciliario": false,
+                "pin_hash": sha256_hex("pospin:u-dup-1:7391")
+            }),
+            serde_json::json!({
+                "id": "u-dup-2",
+                "username": "marta",
+                "nombre_cajero": "Marta Duplicada",
+                "acceso_comandas": true,
+                "acceso_admin_total": false,
+                "es_domiciliario": false,
+                "pin_hash": sha256_hex("pospin:u-dup-2:7391")
+            }),
+            serde_json::json!({
+                "id": "u-domi",
+                "username": "pedro",
+                "nombre_cajero": "Pedro Domi",
+                "acceso_comandas": true,
+                "acceso_admin_total": false,
+                "es_domiciliario": true,
+                "pin_hash": sha256_hex("pospin:u-domi:6152")
+            }),
+            serde_json::json!({
+                "id": "u-sin-perm",
+                "username": "jorge",
+                "nombre_cajero": "Jorge Vigilante",
+                "acceso_comandas": false,
+                "acceso_admin_total": false,
+                "es_domiciliario": false,
+                "pin_hash": sha256_hex("pospin:u-sin-perm:5048")
+            }),
+        ];
+
+        // 1. Login exitoso único
+        let (st_ok, body_ok) = verify_waiter_pin_against_operarios(&operarios, "4829");
+        assert_eq!(st_ok, "200 OK");
+        assert_eq!(body_ok["ok"], true);
+        assert_eq!(body_ok["waiter"]["id"], "u-mesera-1");
+        assert!(body_ok["waiter"].get("pos_pin").is_none());
+
+        // 2. PIN incorrecto
+        let (st_bad, body_bad) = verify_waiter_pin_against_operarios(&operarios, "9999");
+        assert_eq!(st_bad, "401 Unauthorized");
+        assert_eq!(body_bad["ok"], false);
+        assert_eq!(body_bad["code"], "INVALID_PIN");
+
+        // 3. Colisión heredada (AMBIGUOUS_PIN)
+        let (st_amb, body_amb) = verify_waiter_pin_against_operarios(&operarios, "7391");
+        assert_eq!(st_amb, "409 Conflict");
+        assert_eq!(body_amb["ok"], false);
+        assert_eq!(body_amb["code"], "AMBIGUOUS_PIN");
+
+        // 4. Operario domiciliario y sin permisos (INSUFFICIENT_PERMISSIONS)
+        let (st_domi, body_domi) = verify_waiter_pin_against_operarios(&operarios, "6152");
+        assert_eq!(st_domi, "403 Forbidden");
+        assert_eq!(body_domi["ok"], false);
+        assert_eq!(body_domi["code"], "INSUFFICIENT_PERMISSIONS");
+
+        let (st_noperm, body_noperm) = verify_waiter_pin_against_operarios(&operarios, "5048");
+        assert_eq!(st_noperm, "403 Forbidden");
+        assert_eq!(body_noperm["ok"], false);
+        assert_eq!(body_noperm["code"], "INSUFFICIENT_PERMISSIONS");
     }
 
     #[test]

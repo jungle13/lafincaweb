@@ -8,6 +8,12 @@ import {
 } from '@/lib/rbacPermissions';
 import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
 import { resolveOperarioCredentialsPayload } from '@/lib/posAdminUsersClientsHelpers';
+import {
+  extractEffectiveOperarioPosPin,
+  findConflictingOperarioIds,
+  findDuplicatePosPinConflict,
+  isValidFourDigitPin,
+} from '@/lib/posPinAuthEngine';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,10 +27,18 @@ async function authorizeManager(req: NextRequest) {
   return authorizeAdminOrGestorRequest(req);
 }
 
-function sanitizeOperarioRow(row: Record<string, unknown>) {
+function sanitizeOperarioRow(
+  row: Record<string, unknown>,
+  conflictIds?: ReadonlySet<string>
+) {
   const rawPosPin = String(row.pos_pin ?? '').trim();
   const rawPwdSistema = String(row.password_sistema ?? '').trim();
   const rawPwdPin = String(row.password_pin ?? '').trim();
+  const effectiveFourDigitPin = extractEffectiveOperarioPosPin({
+    pos_pin: rawPosPin,
+    password_pin: rawPwdPin,
+  });
+  const idStr = String(row.id ?? '').trim();
   return {
     id: row.id,
     username: row.username,
@@ -40,6 +54,8 @@ function sanitizeOperarioRow(row: Record<string, unknown>) {
     created_at: row.created_at ?? null,
     has_pos_pin: rawPosPin.length >= 4,
     has_password: rawPwdSistema.length > 0 || rawPwdPin.length > 0,
+    has_valid_4digit_pin: effectiveFourDigitPin !== null,
+    pin_conflict: Boolean(idStr && conflictIds?.has(idStr)),
   };
 }
 
@@ -75,7 +91,9 @@ export async function GET(req: NextRequest) {
     ]);
 
     if (error) throw error;
-    const sanitized = (data || []).map((row) => sanitizeOperarioRow(row as unknown as Record<string, unknown>));
+    const rawRows = (data || []) as unknown as Array<Record<string, unknown>>;
+    const conflictIds = findConflictingOperarioIds(rawRows);
+    const sanitized = rawRows.map((row) => sanitizeOperarioRow(row, conflictIds));
     return NextResponse.json({ success: true, operarios: sanitized, cargos: cargos || [] });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Error consultando operarios';
@@ -131,6 +149,46 @@ export async function POST(req: NextRequest) {
       override: permisos_override,
     });
     const roleCols = deriveRoleColumns(perms);
+    const nextActivo = typeof body?.activo === 'boolean' ? body.activo : true;
+
+    const effectivePosPin = extractEffectiveOperarioPosPin({
+      pos_pin: credResult.fields.pos_pin,
+      password_pin: credResult.fields.password_pin,
+    });
+
+    if (nextActivo) {
+      if (perms.acceso_comandas === true && !perms.es_domiciliario && !isValidFourDigitPin(effectivePosPin)) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'INVALID_POS_PIN',
+            error: 'Los usuarios con acceso a comanderas requieren un PIN numérico de exactamente 4 dígitos.',
+          },
+          { status: 400 }
+        );
+      }
+
+      if (effectivePosPin) {
+        const { data: activeUsers, error: activeErr } = await supabase
+          .from('libro_caja_usuarios')
+          .select('id, username, nombre_cajero, pos_pin, password_pin, activo')
+          .eq('activo', true);
+        if (activeErr) throw activeErr;
+
+        const conflict = findDuplicatePosPinConflict(activeUsers || [], effectivePosPin);
+        if (conflict) {
+          const conflictName = String(conflict.nombre_cajero || conflict.username || 'otro usuario').trim();
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'DUPLICATE_POS_PIN',
+              error: `El PIN de 4 dígitos ya está asignado a ${conflictName}. Elige un PIN único.`,
+            },
+            { status: 409 }
+          );
+        }
+      }
+    }
 
     const { data, error } = await supabase
       .from('libro_caja_usuarios')
@@ -145,7 +203,7 @@ export async function POST(req: NextRequest) {
         rol: roleCols.rol,
         rol_sistema: roleCols.rol_sistema,
         caja_predeterminada: String(body?.caja_predeterminada || 'CAJA PRINCIPAL').trim(),
-        activo: typeof body?.activo === 'boolean' ? body.activo : true,
+        activo: nextActivo,
       })
       .select('id, username, nombre_cajero, rol, rol_sistema, cargo_area, permisos_override, telefono, correo, caja_predeterminada, activo, created_at, pos_pin, password_sistema, password_pin')
       .single();
@@ -181,7 +239,7 @@ export async function PUT(req: NextRequest) {
     const supabase = getSupabase();
     const { data: existing } = await supabase
       .from('libro_caja_usuarios')
-      .select('id, username, cargo_area, permisos_override')
+      .select('id, username, cargo_area, permisos_override, pos_pin, password_pin, password_sistema, activo')
       .eq('id', id)
       .maybeSingle();
 
@@ -242,6 +300,51 @@ export async function PUT(req: NextRequest) {
 
     if (typeof body?.activo === 'boolean') {
       updatePayload.activo = body.activo;
+    }
+
+    const nextActivo =
+      typeof body?.activo === 'boolean' ? body.activo : existing.activo !== false;
+    const resultingPosPin = extractEffectiveOperarioPosPin({
+      pos_pin:
+        updatePayload.pos_pin !== undefined ? String(updatePayload.pos_pin) : existing.pos_pin,
+      password_pin:
+        updatePayload.password_pin !== undefined
+          ? String(updatePayload.password_pin)
+          : existing.password_pin,
+    });
+
+    if (nextActivo) {
+      if (perms.acceso_comandas === true && !perms.es_domiciliario && !isValidFourDigitPin(resultingPosPin)) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'INVALID_POS_PIN',
+            error: 'Los usuarios con acceso a comanderas requieren un PIN numérico de exactamente 4 dígitos.',
+          },
+          { status: 400 }
+        );
+      }
+
+      if (resultingPosPin) {
+        const { data: activeUsers, error: activeErr } = await supabase
+          .from('libro_caja_usuarios')
+          .select('id, username, nombre_cajero, pos_pin, password_pin, activo')
+          .eq('activo', true);
+        if (activeErr) throw activeErr;
+
+        const conflict = findDuplicatePosPinConflict(activeUsers || [], resultingPosPin, id);
+        if (conflict) {
+          const conflictName = String(conflict.nombre_cajero || conflict.username || 'otro usuario').trim();
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'DUPLICATE_POS_PIN',
+              error: `El PIN de 4 dígitos ya está asignado a ${conflictName}. Elige un PIN único.`,
+            },
+            { status: 409 }
+          );
+        }
+      }
     }
 
     const { data, error } = await supabase

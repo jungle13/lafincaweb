@@ -21,6 +21,11 @@ import {
   hashDeviceToken,
   isPrincipalOnlineByHeartbeat,
 } from '@/lib/comanderoBridgeSecurity';
+import {
+  AMBIGUOUS_PIN_ERROR_MESSAGE,
+  extractEffectiveOperarioPosPin,
+  isValidFourDigitPin,
+} from '@/lib/posPinAuthEngine';
 import { getPosCatalogVersionCached } from '@/lib/posCatalogCache';
 
 export const dynamic = 'force-dynamic';
@@ -373,6 +378,7 @@ export async function POST(req: NextRequest) {
     if (
       action !== 'ENCOLAR_IMPRESION_COMANDA' &&
       action !== 'AVANZAR_KDS_COCINA' &&
+      action !== 'VERIFY_COMANDERO_PIN_LOGIN' &&
       !isComanderoActionAllowed(action, true).allowed
     ) {
       return NextResponse.json(
@@ -386,6 +392,121 @@ export async function POST(req: NextRequest) {
     }
 
     const { supabase, todayStr, terminal } = ctx;
+
+    if (action === 'VERIFY_COMANDERO_PIN_LOGIN') {
+      const cleanPin = String(body?.pin ?? '').trim();
+      if (!isValidFourDigitPin(cleanPin)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'INVALID_PIN',
+            error: 'El PIN debe ser de exactamente 4 dígitos numéricos.',
+          },
+          { status: 401 }
+        );
+      }
+
+      const [{ data: dbUsers }, { data: dbCargos }] = await Promise.all([
+        supabase
+          .from('libro_caja_usuarios')
+          .select('id, username, nombre_cajero, cargo_area, telefono, correo, permisos_override, rol_sistema, pos_pin, password_pin, activo')
+          .eq('activo', true),
+        supabase.from('pos_cargos').select('*'),
+      ]);
+
+      const cargosByName = new Map<string, Partial<CargoPermissions>>();
+      for (const c of dbCargos || []) {
+        if (c?.nombre) cargosByName.set(String(c.nombre).trim().toLowerCase(), c as Partial<CargoPermissions>);
+      }
+
+      const eligibleMatches: Array<Record<string, unknown>> = [];
+      let matchedNoPermission = false;
+
+      for (const u of dbUsers || []) {
+        const effPin = extractEffectiveOperarioPosPin(u);
+        if (effPin !== cleanPin) continue;
+
+        const cargoName = String(u.cargo_area || 'Servicio').trim();
+        const unameLower = String(u.username || '').trim().toLowerCase();
+        const perms = resolveEffectivePermissions({
+          username: u.username,
+          role: u.rol_sistema,
+          cargoArea: cargoName,
+          cargoRecord: cargosByName.get(cargoName.toLowerCase()),
+          override: (u.permisos_override as Partial<CargoPermissions> | null) || null,
+        });
+        const eligible = Boolean(perms.acceso_comandas || perms.acceso_admin_total) && !perms.es_domiciliario;
+        if (!eligible) {
+          matchedNoPermission = true;
+          continue;
+        }
+
+        const normRole = normalizeSystemRole(u.rol_sistema, u.username);
+        const is_admin_authorizer =
+          normRole === 'ADMIN' ||
+          normRole === 'GESTOR' ||
+          perms.acceso_admin_total === true ||
+          (SUPER_ADMIN_USERNAMES as readonly string[]).includes(unameLower);
+        const pin_hash = await hashWaiterPin(String(u.id), cleanPin);
+
+        eligibleMatches.push({
+          id: u.id,
+          username: u.username,
+          nombre_cajero: u.nombre_cajero,
+          cargo_area: cargoName,
+          telefono: u.telefono ?? '',
+          correo: u.correo ?? '',
+          rol_sistema: u.rol_sistema,
+          has_pin: true,
+          pin_hash,
+          is_admin_authorizer,
+          acceso_admin_total: perms.acceso_admin_total,
+          acceso_pos_caja: perms.acceso_pos_caja,
+          acceso_comandas: perms.acceso_comandas,
+          es_domiciliario: perms.es_domiciliario,
+          aplica_consumo_personal: perms.aplica_consumo_personal,
+        });
+      }
+
+      if (eligibleMatches.length > 1) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'AMBIGUOUS_PIN',
+            error: AMBIGUOUS_PIN_ERROR_MESSAGE,
+          },
+          { status: 409 }
+        );
+      }
+
+      if (eligibleMatches.length === 1) {
+        return NextResponse.json({
+          ok: true,
+          waiter: eligibleMatches[0],
+        });
+      }
+
+      if (matchedNoPermission) {
+        return NextResponse.json(
+          {
+            ok: false,
+            code: 'INSUFFICIENT_PERMISSIONS',
+            error: 'Este usuario no tiene permiso para ingresar en comanderas.',
+          },
+          { status: 403 }
+        );
+      }
+
+      return NextResponse.json(
+        {
+          ok: false,
+          code: 'INVALID_PIN',
+          error: 'PIN incorrecto. Verifica e intenta de nuevo.',
+        },
+        { status: 401 }
+      );
+    }
+
     const cajaNombre = terminal!.nombre;
     const cajeroNombre = String(body?.cajero_nombre || 'Mesero').trim();
 

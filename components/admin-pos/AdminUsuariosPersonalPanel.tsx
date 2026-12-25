@@ -21,6 +21,7 @@ import {
   resolveOperarioCredentialsPayload,
   type OperariosAdminStatusFilter,
 } from '@/lib/posAdminUsersClientsHelpers';
+import { generateSuggestedUniqueFourDigitPin } from '@/lib/posPinAuthEngine';
 import AdminCargosAccesosTab from './AdminCargosAccesosTab';
 
 export interface OperarioAdminRow {
@@ -36,6 +37,8 @@ export interface OperarioAdminRow {
   activo: boolean;
   has_pos_pin?: boolean;
   has_password?: boolean;
+  has_valid_4digit_pin?: boolean;
+  pin_conflict?: boolean;
 }
 
 export interface AdminUsuariosPersonalPanelProps {
@@ -102,7 +105,7 @@ export default function AdminUsuariosPersonalPanel({
   const [username, setUsername] = useState('');
   const [cargoArea, setCargoArea] = useState('Servicio');
   const [activo, setActivo] = useState(true);
-  const [passwordAccess, setPasswordAccess] = useState('1234');
+  const [passwordAccess, setPasswordAccess] = useState('');
   const [useSeparatePosPin, setUseSeparatePosPin] = useState(false);
   const [separatePosPin, setSeparatePosPin] = useState('');
   const [cajaPredeterminada, setCajaPredeterminada] = useState('');
@@ -150,6 +153,14 @@ export default function AdminUsuariosPersonalPanel({
     return DEFAULT_CARGO_NAMES;
   }, [cargos]);
 
+  const cargosByName = useMemo(() => {
+    const map = new Map<string, PosCargoRecord>();
+    for (const c of cargos) {
+      if (c?.nombre) map.set(c.nombre.trim().toLowerCase(), c);
+    }
+    return map;
+  }, [cargos]);
+
   const statusCounts = useMemo(() => {
     let activos = 0;
     let inactivos = 0;
@@ -180,7 +191,7 @@ export default function AdminUsuariosPersonalPanel({
         'Servicio'
     );
     setActivo(true);
-    setPasswordAccess('1234');
+    setPasswordAccess('');
     setUseSeparatePosPin(false);
     setSeparatePosPin('');
     setCajaPredeterminada('');
@@ -494,6 +505,13 @@ export default function AdminUsuariosPersonalPanel({
                     const isActive = op.activo !== false;
                     const confirmingToggle = confirmToggleId === op.id;
                     const confirmingDelete = confirmDeleteId === op.id;
+                    const opCargo = cargosByName.get(String(op.cargo_area || '').trim().toLowerCase());
+                    const needsComanderoPin =
+                      isActive &&
+                      Boolean(opCargo?.acceso_comandas) &&
+                      !Boolean(opCargo?.es_domiciliario);
+                    const missingFourDigitPin =
+                      needsComanderoPin && op.has_valid_4digit_pin === false;
 
                     return (
                       <tr
@@ -516,16 +534,28 @@ export default function AdminUsuariosPersonalPanel({
                         </td>
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono border ${
-                                op.has_pos_pin
-                                  ? 'bg-[#EAF6EF] text-[#15803D] border-[#B9DEC8]'
-                                  : 'bg-[#F4F4F5] text-[#71717A] border-[#E4E4E7]'
-                              }`}
-                            >
-                              <KeyRound className="w-3 h-3" />
-                              {op.has_pos_pin ? 'PIN OK' : 'Sin PIN'}
-                            </span>
+                            {op.pin_conflict ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono font-bold border bg-[#FBECEE] text-[#BE123C] border-[#E7BDC5]">
+                                <KeyRound className="w-3 h-3" />
+                                PIN duplicado — Cambiar
+                              </span>
+                            ) : missingFourDigitPin ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono font-bold border bg-[#FEF3C7] text-[#B45309] border-[#FCD34D]">
+                                <KeyRound className="w-3 h-3" />
+                                Falta PIN 4 dígitos
+                              </span>
+                            ) : (
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono border ${
+                                  op.has_valid_4digit_pin || op.has_pos_pin
+                                    ? 'bg-[#EAF6EF] text-[#15803D] border-[#B9DEC8]'
+                                    : 'bg-[#F4F4F5] text-[#71717A] border-[#E4E4E7]'
+                                }`}
+                              >
+                                <KeyRound className="w-3 h-3" />
+                                {op.has_valid_4digit_pin || op.has_pos_pin ? 'PIN OK' : 'Sin PIN'}
+                              </span>
+                            )}
                             {op.caja_predeterminada && (
                               <span className="text-[11px] text-[#52525B] font-mono">
                                 {op.caja_predeterminada}
@@ -713,17 +743,37 @@ export default function AdminUsuariosPersonalPanel({
 
               <div className="sm:col-span-2 border border-[#E4E4E7] bg-[#FAFAFA] p-3 space-y-2.5">
                 <div>
-                  <label className="block font-bold text-[#111111] mb-1">
-                    {editingId
-                      ? 'Contraseña de acceso (dejar vacío para conservar actual)'
-                      : 'Contraseña de acceso'}
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block font-bold text-[#111111]">
+                      {editingId
+                        ? 'Contraseña de acceso (dejar vacío para conservar actual)'
+                        : 'Contraseña / PIN de acceso'}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const suggested = generateSuggestedUniqueFourDigitPin([]);
+                        if (useSeparatePosPin) {
+                          setSeparatePosPin(suggested);
+                        } else {
+                          setPasswordAccess(suggested);
+                        }
+                      }}
+                      className="px-2 py-0.5 border border-[#1D4ED8] bg-white hover:bg-[#EFF6FF] text-[#1D4ED8] font-mono text-[10px] font-bold uppercase cursor-pointer shrink-0"
+                    >
+                      Generar PIN
+                    </button>
+                  </div>
                   <input
                     type="text"
                     required={!editingId}
                     value={passwordAccess}
                     onChange={(e) => setPasswordAccess(e.target.value)}
-                    placeholder={editingId ? 'Dejar vacío para no cambiar' : 'Ej: 1234'}
+                    placeholder={
+                      editingId
+                        ? 'Dejar vacío para no cambiar'
+                        : 'PIN único de 4 dígitos o contraseña web'
+                    }
                     className="w-full h-9 px-3 border border-[#E4E4E7] bg-white font-mono outline-none focus:border-[#111111]"
                   />
                 </div>
@@ -739,7 +789,7 @@ export default function AdminUsuariosPersonalPanel({
                     className="w-4 h-4"
                   />
                   <span className="font-semibold text-[#111111]">
-                    Usar PIN POS independiente (4+ dígitos)
+                    Usar PIN POS independiente (4 dígitos)
                   </span>
                 </label>
 
@@ -748,15 +798,16 @@ export default function AdminUsuariosPersonalPanel({
                     <input
                       type="text"
                       inputMode="numeric"
+                      maxLength={4}
                       value={separatePosPin}
                       onChange={(e) =>
-                        setSeparatePosPin(e.target.value.replace(/\D/g, ''))
+                        setSeparatePosPin(e.target.value.replace(/\D/g, '').slice(0, 4))
                       }
-                      placeholder="PIN numérico para Comandera/POS (ej: 4580)"
+                      placeholder="PIN único de 4 dígitos para Comandera/POS (ej: 4580)"
                       className="w-full h-9 px-3 border border-[#1D4ED8] bg-white font-mono outline-none"
                     />
                     <p className="text-[10px] text-[#52525B] mt-1">
-                      Solo números, mínimo 4 dígitos. Independiente de la contraseña Web/Desktop.
+                      Exactamente 4 dígitos numéricos y único entre usuarios activos. Independiente de la contraseña Web/Desktop.
                     </p>
                   </div>
                 )}

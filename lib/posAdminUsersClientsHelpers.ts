@@ -247,6 +247,8 @@ export interface OperarioAdminRecord {
   activo?: boolean;
   has_pos_pin?: boolean;
   has_password?: boolean;
+  has_valid_4digit_pin?: boolean;
+  pin_conflict?: boolean;
 }
 
 export type OperariosAdminStatusFilter = 'ACTIVOS' | 'INACTIVOS' | 'TODOS';
