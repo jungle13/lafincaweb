@@ -141,18 +141,16 @@ describe('WP-UX-04: ensureElementVisibleInScrollContainer', () => {
     const root = process.cwd();
 
     const waiterGate = fs.readFileSync(path.join(root, 'components/pos/PosWaiterPinGate.tsx'), 'utf8');
-    expect(waiterGate).toContain('ensureElementVisibleInScrollContainer');
-    expect(waiterGate).toContain('waiterCardRefs');
-    expect(waiterGate).toContain('onMouseEnter');
-    expect(waiterGate).toContain('data-scroll-item-index={idx}');
+    expect(waiterGate).not.toContain('waiterCardRefs');
+    expect(waiterGate).not.toContain('focusedIdx');
+    expect(waiterGate).toContain('authenticateComanderoByFourDigitPin');
     expect(waiterGate).not.toMatch(/from\s+['"]next\//);
     expect(waiterGate).not.toContain('\r\n');
 
     const cmdPin = fs.readFileSync(path.join(root, 'components/comandero/ComanderoPinScreen.tsx'), 'utf8');
-    expect(cmdPin).toContain('ensureElementVisibleInScrollContainer');
-    expect(cmdPin).toContain('waiterCardRefs');
-    expect(cmdPin).toContain('onMouseEnter');
-    expect(cmdPin).toContain("e.key === 'ArrowDown'");
+    expect(cmdPin).not.toContain('waiterCardRefs');
+    expect(cmdPin).not.toContain('focusedIdx');
+    expect(cmdPin).toContain('authenticateComanderoByFourDigitPin');
     expect(cmdPin).not.toMatch(/from\s+['"]next\//);
     expect(cmdPin).not.toContain('\r\n');
 

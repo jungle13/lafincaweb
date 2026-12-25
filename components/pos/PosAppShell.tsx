@@ -4902,6 +4902,9 @@ export default function PosAppShell({
           requierePin={posConfig.requierePinMeseroComandero !== false}
           isOnline={isOnline}
           lanConnected={lanConnected}
+          lanHost={effectiveLanHost || posConfig.ipCajaPrincipal}
+          lanKey={posConfig.lanSharedKey}
+          pauseKeyboardCapture={Boolean(supervisorPrompt) || showSettingsModal || showSyncInspector}
           isStandaloneDesktop={isStandaloneDesktop}
           themeMode={themeMode}
           scalePct={effectiveScalePct}
@@ -4938,7 +4941,7 @@ export default function PosAppShell({
             setIsSettingsAdminAuthorized(true);
             setShowSettingsModal(true);
           }}
-          onSelectWaiter={(waiter) => {
+          onAuthenticated={(waiter) => {
             activeOrdenIdSyncRef.current = null;
             setOrdenActivaId(null);
             setExplicitForeignPreviewOrderId(null);

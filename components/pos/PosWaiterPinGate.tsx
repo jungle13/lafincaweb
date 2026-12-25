@@ -1,19 +1,26 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Lock, Maximize2, Minimize2, Moon, Power, Settings, Sun, UserCheck, UtensilsCrossed, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2, Lock, Maximize2, Minimize2, Moon, Power, Settings, Sun } from 'lucide-react';
 import ElianaBrandLogo from '@/components/brand/ElianaBrandLogo';
-import { hashWaiterPin } from '@/lib/posMultiTerminal';
-import { ensureElementVisibleInScrollContainer } from '@/lib/posScrollVisibility';
+import {
+  authenticateComanderoByFourDigitPin,
+  type ComanderoCloudBridgeAuthConfig,
+} from '@/lib/posApiClient';
 import type { DesktopUpdateProgress } from '@/lib/posHardwareBridge';
 import type { OperarioPos } from './types';
 
 interface PosWaiterPinGateProps {
   terminalNombre: string;
   operarios: OperarioPos[];
-  requierePin: boolean;
+  requierePin?: boolean;
   isOnline: boolean;
   lanConnected: boolean;
+  lanHost?: string | null;
+  lanPort?: number;
+  lanKey?: string | null;
+  cloudBridgeConfig?: ComanderoCloudBridgeAuthConfig | null;
+  pauseKeyboardCapture?: boolean;
   isStandaloneDesktop?: boolean;
   themeMode?: 'LIGHT' | 'DARK';
   scalePct?: number;
@@ -29,15 +36,35 @@ interface PosWaiterPinGateProps {
   onMinimizeDesktop?: () => void;
   onCloseDesktop?: () => void;
   onOpenSettingsAdmin: () => void;
-  onSelectWaiter: (waiter: OperarioPos) => void;
+  onAuthenticated?: (waiter: OperarioPos) => void;
+  onSelectWaiter?: (waiter: OperarioPos) => void;
+}
+
+const PIN_LENGTH = 4;
+
+function formatPinAuthError(code: string, fallback?: string): string {
+  switch (code) {
+    case 'AMBIGUOUS_PIN':
+      return 'PIN duplicado en el sistema. Pide al Administrador asignar un PIN único.';
+    case 'INSUFFICIENT_PERMISSIONS':
+      return 'Este usuario no tiene permiso para Comanderas.';
+    case 'INVALID_PIN':
+      return 'PIN incorrecto';
+    default:
+      return fallback || 'No se pudo validar el PIN. Intenta de nuevo.';
+  }
 }
 
 export default function PosWaiterPinGate({
   terminalNombre,
   operarios,
-  requierePin,
   isOnline,
   lanConnected,
+  lanHost = null,
+  lanPort = 4545,
+  lanKey = null,
+  cloudBridgeConfig = null,
+  pauseKeyboardCapture = false,
   isStandaloneDesktop = false,
   themeMode = 'LIGHT',
   scalePct = 100,
@@ -53,179 +80,171 @@ export default function PosWaiterPinGate({
   onMinimizeDesktop,
   onCloseDesktop,
   onOpenSettingsAdmin,
+  onAuthenticated,
   onSelectWaiter,
 }: PosWaiterPinGateProps) {
-  const meserosList = useMemo(() => {
-    const allowed = operarios.filter((o) => {
-      if (o.acceso_comandas !== undefined || o.acceso_pos_caja !== undefined || o.acceso_admin_total !== undefined) {
-        return Boolean(o.acceso_comandas || o.acceso_pos_caja || o.acceso_admin_total);
-      }
-      const c = String(o.cargo_area || '').toLowerCase();
-      return c.includes('servicio') || c.includes('bodega') || c.includes('admin');
-    });
-    return allowed.length > 0 ? allowed : operarios;
-  }, [operarios]);
-
-  const [focusedIdx, setFocusedIdx] = useState(0);
-  const [pendingWaiter, setPendingWaiter] = useState<OperarioPos | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
+
   const pinInputRef = useRef<HTMLInputElement | null>(null);
-  const waiterCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const verifyingRef = useRef(false);
-  const digitBufferRef = useRef('');
-  const digitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const emitAuthenticated = useCallback(
+    (waiter: OperarioPos) => {
+      if (onAuthenticated) {
+        onAuthenticated(waiter);
+      } else {
+        onSelectWaiter?.(waiter);
+      }
+    },
+    [onAuthenticated, onSelectWaiter]
+  );
+
+  const focusPinInput = useCallback(() => {
+    if (pauseKeyboardCapture) return;
+    pinInputRef.current?.focus();
+  }, [pauseKeyboardCapture]);
 
   useEffect(() => {
-    if (pendingWaiter) {
-      setTimeout(() => pinInputRef.current?.focus(), 20);
+    if (!pauseKeyboardCapture) {
+      const id = setTimeout(() => pinInputRef.current?.focus(), 20);
+      return () => clearTimeout(id);
     }
+    return undefined;
+  }, [pauseKeyboardCapture]);
+
+  useEffect(() => {
     return () => {
-      if (digitTimerRef.current) {
-        clearTimeout(digitTimerRef.current);
-        digitTimerRef.current = null;
+      if (clearTimerRef.current) {
+        clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
       }
     };
-  }, [pendingWaiter]);
+  }, []);
 
-  useEffect(() => {
-    if (pendingWaiter || meserosList.length === 0) return;
-    ensureElementVisibleInScrollContainer(waiterCardRefs.current[focusedIdx], {
-      behavior: 'smooth',
-      marginPx: 10,
-    });
-  }, [focusedIdx, pendingWaiter, meserosList.length]);
+  const runPinVerification = useCallback(
+    async (rawPin: string) => {
+      const cleanPin = rawPin.replace(/\D/g, '').slice(0, PIN_LENGTH);
+      if (cleanPin.length !== PIN_LENGTH || verifyingRef.current) return;
 
-  const clearPendingWaiter = () => {
-    verifyingRef.current = false;
-    setPendingWaiter(null);
-    setPinInput('');
-    setPinError(null);
-  };
-
-  const handleChooseWaiter = (op: OperarioPos) => {
-    verifyingRef.current = false;
-    if (!requierePin || !op.pin_hash) {
-      onSelectWaiter(op);
-      return;
-    }
-    setPendingWaiter(op);
-    setPinInput('');
-    setPinError(null);
-  };
-
-  const runPinVerification = async (waiter: OperarioPos, rawPin: string) => {
-    const cleanPin = rawPin.trim();
-    if (!cleanPin) {
-      setPinError('Ingresa tu PIN de mesero.');
-      return;
-    }
-    if (!waiter.pin_hash) {
-      onSelectWaiter(waiter);
-      return;
-    }
-    if (verifyingRef.current) return;
-    verifyingRef.current = true;
-    try {
-      const computed = await hashWaiterPin(waiter.id, cleanPin);
-      if (computed === waiter.pin_hash) {
-        setPinError(null);
-        setPinInput('');
-        onSelectWaiter(waiter);
-      } else {
-        setPinError('PIN incorrecto. Intenta de nuevo.');
-        setPinInput('');
-        pinInputRef.current?.focus();
+      if (clearTimerRef.current) {
+        clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
       }
-    } catch {
-      setPinError('No se pudo verificar el PIN en este navegador.');
-    } finally {
-      verifyingRef.current = false;
-    }
-  };
 
-  const handleVerifyPin = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!pendingWaiter) return;
-    await runPinVerification(pendingWaiter, pinInput);
-  };
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (pendingWaiter) {
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          clearPendingWaiter();
+      verifyingRef.current = true;
+      setVerifying(true);
+      setPinError(null);
+      try {
+        const res = await authenticateComanderoByFourDigitPin<OperarioPos>({
+          pin: cleanPin,
+          operarios,
+          lanHost,
+          lanPort,
+          lanKey,
+          cloudBridgeConfig,
+        });
+        if (res.ok) {
+          setPinError(null);
+          setPinInput('');
+          emitAuthenticated(res.waiter);
+          return;
         }
+        setPinError(formatPinAuthError(res.code, res.error));
+        setPinInput('');
+        clearTimerRef.current = setTimeout(() => {
+          clearTimerRef.current = null;
+          focusPinInput();
+        }, 40);
+      } catch {
+        setPinError('No se pudo verificar el PIN. Intenta de nuevo.');
+        setPinInput('');
+        focusPinInput();
+      } finally {
+        verifyingRef.current = false;
+        setVerifying(false);
+      }
+    },
+    [operarios, lanHost, lanPort, lanKey, cloudBridgeConfig, emitAuthenticated, focusPinInput]
+  );
+
+  const handleDigitAction = useCallback(
+    (key: string) => {
+      if (verifyingRef.current || pauseKeyboardCapture) return;
+      setPinError(null);
+      if (key === 'LIMPIAR') {
+        setPinInput('');
+        focusPinInput();
         return;
       }
+      if (key === 'BORRAR') {
+        setPinInput((p) => p.slice(0, -1));
+        focusPinInput();
+        return;
+      }
+      if (!/^\d$/.test(key)) return;
+      setPinInput((prev) => {
+        if (prev.length >= PIN_LENGTH) return prev;
+        const next = prev + key;
+        if (next.length === PIN_LENGTH) {
+          void runPinVerification(next);
+        }
+        return next;
+      });
+      focusPinInput();
+    },
+    [pauseKeyboardCapture, focusPinInput, runPinVerification]
+  );
+
+  useEffect(() => {
+    if (pauseKeyboardCapture) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
       const target = e.target as HTMLElement | null;
-      const isEditableTarget =
+      const isPinInput = target === pinInputRef.current;
+      const isOtherEditable =
         target &&
+        !isPinInput &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable);
-      if (isEditableTarget) return;
+      if (isOtherEditable) return;
 
-      if (meserosList.length === 0) return;
-      const cols = typeof window !== 'undefined' && window.innerWidth >= 640 ? 4 : 2;
-      if (e.key === 'ArrowRight') {
+      if (/^[0-9]$/.test(e.key)) {
         e.preventDefault();
-        setFocusedIdx((i) => Math.min(meserosList.length - 1, i + 1));
-      } else if (e.key === 'ArrowLeft') {
+        handleDigitAction(e.key);
+      } else if (e.key === 'Backspace') {
         e.preventDefault();
-        setFocusedIdx((i) => Math.max(0, i - 1));
-      } else if (e.key === 'ArrowDown') {
+        handleDigitAction('BORRAR');
+      } else if (e.key === 'Delete' || e.key === 'Escape') {
         e.preventDefault();
-        setFocusedIdx((i) => Math.min(meserosList.length - 1, i + cols));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setFocusedIdx((i) => Math.max(0, i - cols));
+        handleDigitAction('LIMPIAR');
       } else if (e.key === 'Enter') {
-        e.preventDefault();
-        if (digitTimerRef.current) {
-          clearTimeout(digitTimerRef.current);
-          digitTimerRef.current = null;
+        if (pinInput.length === PIN_LENGTH) {
+          e.preventDefault();
+          void runPinVerification(pinInput);
         }
-        digitBufferRef.current = '';
-        const op = meserosList[focusedIdx];
-        if (op) handleChooseWaiter(op);
-      } else if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        e.preventDefault();
-        if (digitTimerRef.current) {
-          clearTimeout(digitTimerRef.current);
-          digitTimerRef.current = null;
-        }
-        let nextBuf = `${digitBufferRef.current}${e.key}`;
-        let parsed = Number(nextBuf);
-        if (!parsed || parsed > meserosList.length) {
-          nextBuf = e.key;
-          parsed = Number(nextBuf);
-        }
-        digitBufferRef.current = nextBuf;
-        if (parsed >= 1 && parsed <= meserosList.length) {
-          setFocusedIdx(parsed - 1);
-        }
-        digitTimerRef.current = setTimeout(() => {
-          digitBufferRef.current = '';
-          digitTimerRef.current = null;
-        }, 450);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingWaiter, meserosList, focusedIdx, requierePin]);
+  }, [pauseKeyboardCapture, handleDigitAction, pinInput, runPinVerification]);
 
   return (
     <div
       data-pos-theme={themeMode}
+      onClick={focusPinInput}
       className="eliana-pos-editorial fixed inset-0 z-[10000] w-full h-dvh-safe bg-zinc-100 flex items-center justify-center p-3 sm:p-4 overflow-y-auto safe-area-pb select-none"
     >
-      <div className="bg-white border border-zinc-300 max-w-2xl w-full p-4 sm:p-6 space-y-4 sm:space-y-5 my-auto">
+      <div className="bg-white border border-zinc-300 max-w-xl w-full p-4 sm:p-6 space-y-5 my-auto">
         {/* Cabecera */}
-        <div className="flex items-start sm:items-center justify-between gap-2 border-b border-zinc-200 pb-3">
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="flex items-start sm:items-center justify-between gap-2 border-b border-zinc-200 pb-3"
+        >
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
@@ -234,10 +253,22 @@ export default function PosWaiterPinGate({
               </span>
             </div>
             <p className="text-[11px] text-zinc-500 flex items-center gap-1.5 flex-wrap">
-              <span>Terminal: <b>{terminalNombre}</b></span>
+              <span>
+                Terminal: <b>{terminalNombre}</b>
+              </span>
               <span>·</span>
-              <span className={isOnline || lanConnected ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
-                {isOnline ? 'En línea (Nube)' : lanConnected ? 'Conectado a Principal (LAN)' : 'Modo Local'}
+              <span
+                className={
+                  isOnline || lanConnected
+                    ? 'text-emerald-700 font-semibold'
+                    : 'text-amber-700 font-semibold'
+                }
+              >
+                {isOnline
+                  ? 'En línea (Nube)'
+                  : lanConnected
+                    ? 'Conectado a Principal (LAN)'
+                    : 'Modo Local'}
               </span>
             </p>
           </div>
@@ -253,7 +284,7 @@ export default function PosWaiterPinGate({
                 {installingUpdate
                   ? updateProgress?.phase === 'INSTALLING'
                     ? 'Instalando...'
-                    : `Descargando...`
+                    : 'Descargando...'
                   : `Actualizar${targetUpdateVersion ? ` v${targetUpdateVersion}` : ''}`}
               </button>
             )}
@@ -336,152 +367,102 @@ export default function PosWaiterPinGate({
           </div>
         </div>
 
-        {pendingWaiter ? (
-          <form onSubmit={handleVerifyPin} className="space-y-3.5 max-w-sm mx-auto py-1">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 min-w-0">
-                <Lock className="w-4 h-4 text-zinc-700 shrink-0" />
-                <span className="font-bold text-sm text-zinc-900 truncate">
-                  PIN: {pendingWaiter.nombre_cajero}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={clearPendingWaiter}
-                className="p-1.5 border border-zinc-200 text-zinc-500 hover:text-zinc-900 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+        {/* Panel minimalista de PIN de 4 dígitos */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (pinInput.length === PIN_LENGTH) {
+              void runPinVerification(pinInput);
+            }
+          }}
+          className="space-y-4 max-w-sm mx-auto py-1"
+        >
+          <div className="text-center space-y-1">
+            <div className="inline-flex items-center justify-center gap-2 text-xs font-mono font-bold text-zinc-800 uppercase tracking-[0.08em]">
+              <Lock className="w-4 h-4 text-blue-600 shrink-0" />
+              <span>Ingreso por PIN</span>
             </div>
-
-            <input
-              ref={pinInputRef}
-              type="password"
-              inputMode="numeric"
-              value={pinInput}
-              onChange={(e) => {
-                const nextVal = e.target.value;
-                setPinInput(nextVal);
-                setPinError(null);
-                const clean = nextVal.trim();
-                if (clean.length === 4 && pendingWaiter?.pin_hash && !verifyingRef.current) {
-                  void runPinVerification(pendingWaiter, clean);
-                }
-              }}
-              placeholder="PIN de 4 dígitos"
-              className="w-full px-4 py-2.5 border border-zinc-300 text-center text-lg font-mono tracking-[0.35em] bg-white focus:outline-none focus:border-zinc-900"
-            />
-
-            {/* Teclado numérico táctil rápido para celular y tablet */}
-            <div className="grid grid-cols-3 border-t border-l border-zinc-300 sm:hidden">
-              {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'LIMPIAR', '0', 'BORRAR'].map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => {
-                    setPinError(null);
-                    if (k === 'LIMPIAR') {
-                      setPinInput('');
-                    } else if (k === 'BORRAR') {
-                      setPinInput((p) => p.slice(0, -1));
-                    } else {
-                      setPinInput((p) => (p.length < 8 ? p + k : p));
-                    }
-                  }}
-                  className="h-11 border-r border-b border-zinc-300 bg-zinc-50 active:bg-zinc-200 font-mono text-xs font-bold text-zinc-900 cursor-pointer"
-                >
-                  {k}
-                </button>
-              ))}
-            </div>
-
-            {pinError && (
-              <div className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 px-3 py-2">
-                {pinError}
-              </div>
-            )}
-
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={clearPendingWaiter}
-                className="px-4 py-2.5 border border-zinc-300 bg-white text-zinc-700 font-bold text-xs cursor-pointer"
-              >
-                Volver <span className="eliana-kbd">(Esc)</span>
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-2.5 bg-zinc-900 text-white font-bold text-xs cursor-pointer"
-              >
-                Entrar a Tomar Pedidos <span className="eliana-kbd">(Enter)</span>
-              </button>
-            </div>
-          </form>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-bold text-zinc-800 uppercase tracking-wider">
-                <UtensilsCrossed className="w-4 h-4 text-zinc-600" />
-                <span>Selecciona tu usuario para tomar pedidos y comandar</span>
-              </div>
-              <span className="eliana-kbd text-[11px] font-mono text-zinc-500">
-                1–{Math.max(1, meserosList.length)} · ↑↓←→ + Enter
-              </span>
-            </div>
-
-            {meserosList.length === 0 ? (
-              <div className="p-6 border border-dashed border-zinc-300 text-center text-xs text-zinc-500">
-                Cargando lista de meseros desde Caja Principal...
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-72 overflow-y-auto">
-                {meserosList.map((op, idx) => (
-                  <button
-                    key={op.id}
-                    ref={(el) => {
-                      waiterCardRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    data-testid={`waiter-card-${idx}`}
-                    data-scroll-item-index={idx}
-                    onMouseEnter={(e) => {
-                      ensureElementVisibleInScrollContainer(e.currentTarget, {
-                        behavior: 'smooth',
-                        marginPx: 10,
-                      });
-                    }}
-                    onClick={() => handleChooseWaiter(op)}
-                    className={`p-3 border text-left transition cursor-pointer flex flex-col gap-1 ${
-                      focusedIdx === idx
-                        ? 'bg-zinc-900 text-white border-zinc-900 ring-2 ring-blue-500'
-                        : 'bg-zinc-50 text-zinc-900 border-zinc-300 hover:bg-zinc-100'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`eliana-kbd px-1 py-0.5 text-[9.5px] font-mono font-bold border ${
-                            focusedIdx === idx
-                              ? 'border-white/30 bg-white/15 text-white'
-                              : 'border-zinc-300 bg-white text-zinc-600'
-                          }`}
-                        >
-                          {idx + 1}
-                        </span>
-                        <UserCheck className="w-4 h-4 opacity-75" />
-                      </div>
-                      {requierePin && op.pin_hash && <Lock className="w-3 h-3 opacity-60" />}
-                    </div>
-                    <div className="font-bold text-xs truncate">{op.nombre_cajero}</div>
-                    <div className={`text-[10px] truncate ${focusedIdx === idx ? 'text-zinc-300' : 'text-zinc-500'}`}>
-                      {op.cargo_area}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
+            <p className="text-[11px] text-zinc-500">
+              Digita tu PIN de 4 dígitos para identificarte automáticamente
+            </p>
           </div>
-        )}
+
+          <input
+            ref={pinInputRef}
+            type="password"
+            inputMode="numeric"
+            autoComplete="off"
+            autoFocus={!pauseKeyboardCapture}
+            aria-label="PIN de 4 dígitos"
+            value={pinInput}
+            onChange={(e) => {
+              const digits = e.target.value.replace(/\D/g, '').slice(0, PIN_LENGTH);
+              setPinError(null);
+              setPinInput(digits);
+              if (digits.length === PIN_LENGTH && !verifyingRef.current) {
+                void runPinVerification(digits);
+              }
+            }}
+            className="sr-only"
+          />
+
+          <div
+            onClick={focusPinInput}
+            className="py-1.5 flex items-center justify-center gap-3 cursor-text"
+          >
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                data-testid={`waiter-pin-slot-${idx}`}
+                className={`w-12 h-14 border flex items-center justify-center font-mono text-2xl font-black transition-colors ${
+                  pinInput.length > idx
+                    ? 'bg-zinc-900 text-white border-zinc-900'
+                    : 'bg-zinc-50 text-zinc-400 border-zinc-300'
+                }`}
+              >
+                {pinInput.length > idx ? '•' : ''}
+              </div>
+            ))}
+          </div>
+
+          {verifying && (
+            <div className="flex items-center justify-center gap-2 text-xs font-mono font-bold text-zinc-600">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+              <span>Validando PIN...</span>
+            </div>
+          )}
+
+          {pinError && (
+            <div
+              role="alert"
+              className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 px-3 py-2 text-center"
+            >
+              {pinError}
+            </div>
+          )}
+
+          {/* Teclado numérico táctil siempre visible (PC táctil, tablet y móvil) */}
+          <div className="grid grid-cols-3 border-t border-l border-zinc-300">
+            {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'LIMPIAR', '0', 'BORRAR'].map((k) => (
+              <button
+                key={k}
+                type="button"
+                disabled={verifying}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDigitAction(k);
+                }}
+                className="h-12 border-r border-b border-zinc-300 bg-zinc-50 hover:bg-zinc-100 active:bg-zinc-200 disabled:opacity-50 font-mono text-sm font-bold text-zinc-900 cursor-pointer"
+              >
+                {k === 'LIMPIAR' || k === 'BORRAR' ? (
+                  <span className="text-[11px] uppercase tracking-wider">{k}</span>
+                ) : (
+                  k
+                )}
+              </button>
+            ))}
+          </div>
+        </form>
       </div>
     </div>
   );

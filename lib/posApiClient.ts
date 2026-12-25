@@ -9,6 +9,13 @@ import {
   type PoliticaAnulacionComandados,
   type RolTerminal,
 } from '@/lib/posConfig';
+import {
+  AMBIGUOUS_PIN_ERROR_MESSAGE,
+  isValidFourDigitPin,
+  resolveWaiterByFourDigitPinLocal,
+  type OperarioPinAuthCandidate,
+  type ResolveWaiterPinErrorCode,
+} from '@/lib/posPinAuthEngine';
 
 export const DESKTOP_TOKEN_KEY = 'eliana_desktop_auth_token_v1';
 export const OFFLINE_SESSION_KEY = 'eliana_cached_session_v1';
@@ -418,6 +425,206 @@ export async function verifyAdminSettingsAccess(
   if (matchedNonAdmin) return { ok: false, code: 'INSUFFICIENT_PERMISSIONS' };
   if (hadAnyCachedUsers) return { ok: false, code: 'INVALID_CREDENTIALS' };
   return { ok: false, code: 'NO_CONNECTION' };
+}
+
+export interface ComanderoCloudBridgeAuthConfig {
+  cloudUrl?: string;
+  deviceToken?: string;
+  deviceId?: string;
+}
+
+export interface AuthenticateComanderoPinParams<
+  T extends OperarioPinAuthCandidate = OperarioPinAuthCandidate,
+> {
+  pin: string;
+  operarios?: ReadonlyArray<T>;
+  lanHost?: string | null;
+  lanPort?: number;
+  lanKey?: string | null;
+  cloudBridgeConfig?: ComanderoCloudBridgeAuthConfig | null;
+}
+
+export type AuthenticateComanderoPinLayer = 'LOCAL' | 'LAN' | 'CLOUD';
+
+export type AuthenticateComanderoPinResult<
+  T extends OperarioPinAuthCandidate = OperarioPinAuthCandidate,
+> =
+  | { ok: true; waiter: T; layer: AuthenticateComanderoPinLayer }
+  | {
+      ok: false;
+      code: ResolveWaiterPinErrorCode;
+      error: string;
+      layer?: AuthenticateComanderoPinLayer;
+    };
+
+/**
+ * Autenticación unificada por PIN de 4 dígitos para Comanderas (PC y Android) en 3 capas:
+ * 1. Local / Offline (<1 ms) contra hashes SHA-256 del directorio en memoria/caché.
+ * 2. LAN (:4545) POST /lan/verify-waiter-pin si hay `lanHost` configurado.
+ * 3. Cloud POST /api/pos/comandero-bridge (con `cloudBridgeConfig.deviceToken`) o POST /api/pos.
+ */
+export async function authenticateComanderoByFourDigitPin<
+  T extends OperarioPinAuthCandidate = OperarioPinAuthCandidate,
+>(
+  params: AuthenticateComanderoPinParams<T>
+): Promise<AuthenticateComanderoPinResult<T>> {
+  const cleanPin = String(params.pin ?? '').trim();
+  if (!isValidFourDigitPin(cleanPin)) {
+    return {
+      ok: false,
+      code: 'INVALID_PIN',
+      error: 'El PIN debe ser de exactamente 4 dígitos numéricos.',
+      layer: 'LOCAL',
+    };
+  }
+
+  // Capa 1: Local / Offline (<1 ms)
+  const localResult = await resolveWaiterByFourDigitPinLocal<T>(
+    cleanPin,
+    params.operarios ?? []
+  );
+  if (localResult.ok) {
+    return { ok: true, waiter: localResult.waiter, layer: 'LOCAL' };
+  }
+  if (
+    localResult.code === 'AMBIGUOUS_PIN' ||
+    localResult.code === 'INSUFFICIENT_PERMISSIONS'
+  ) {
+    return { ...localResult, layer: 'LOCAL' };
+  }
+
+  // Capa 2: LAN (:4545) cuando dio EMPTY_DIRECTORY o INVALID_PIN y hay lanHost
+  const rawHost = String(params.lanHost || '').trim();
+  if (rawHost) {
+    const cleanHost = rawHost.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const defaultPort =
+      typeof params.lanPort === 'number' && params.lanPort > 0
+        ? Math.trunc(params.lanPort)
+        : 4545;
+    const hostWithPort = cleanHost.includes(':') ? cleanHost : `${cleanHost}:${defaultPort}`;
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const lk = String(params.lanKey || '').trim();
+      if (lk) headers['X-Eliana-Lan-Key'] = lk;
+      const lanRes = await fetch(`http://${hostWithPort}/lan/verify-waiter-pin`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ pin: cleanPin }),
+        signal: AbortSignal.timeout(3000),
+      });
+      const lanData = (await lanRes.json().catch(() => null)) as {
+        ok?: boolean;
+        code?: ResolveWaiterPinErrorCode;
+        error?: string;
+        waiter?: T;
+      } | null;
+      if (lanData) {
+        if (lanRes.ok && lanData.ok && lanData.waiter) {
+          return { ok: true, waiter: lanData.waiter, layer: 'LAN' };
+        }
+        if (lanRes.status === 409 || lanData.code === 'AMBIGUOUS_PIN') {
+          return {
+            ok: false,
+            code: 'AMBIGUOUS_PIN',
+            error: lanData.error || AMBIGUOUS_PIN_ERROR_MESSAGE,
+            layer: 'LAN',
+          };
+        }
+        if (lanRes.status === 403 || lanData.code === 'INSUFFICIENT_PERMISSIONS') {
+          return {
+            ok: false,
+            code: 'INSUFFICIENT_PERMISSIONS',
+            error: lanData.error || 'Este usuario no tiene permiso para Comanderas.',
+            layer: 'LAN',
+          };
+        }
+      }
+    } catch {
+      // LAN no disponible; continuar con Capa 3 (Cloud)
+    }
+  }
+
+  // Capa 3: Cloud (comandero-bridge si hay deviceToken, o /api/pos en Web/Desktop)
+  if (!isNavigatorExplicitlyOffline()) {
+    try {
+      let cloudRes: Response;
+      const bridgeToken = String(params.cloudBridgeConfig?.deviceToken || '').trim();
+      if (bridgeToken) {
+        const cloudBase = String(params.cloudBridgeConfig?.cloudUrl || DEFAULT_CLOUD_ORIGIN).replace(
+          /\/+$/,
+          ''
+        );
+        const bridgeHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bridgeToken}`,
+        };
+        const bridgeDeviceId = String(params.cloudBridgeConfig?.deviceId || '').trim();
+        if (bridgeDeviceId) {
+          bridgeHeaders['X-Eliana-Device-Id'] = bridgeDeviceId;
+        }
+        cloudRes = await fetch(`${cloudBase}/api/pos/comandero-bridge`, {
+          method: 'POST',
+          headers: bridgeHeaders,
+          body: JSON.stringify({
+            action: 'VERIFY_COMANDERO_PIN_LOGIN',
+            pin: cleanPin,
+          }),
+          signal: AbortSignal.timeout(4500),
+        });
+      } else {
+        cloudRes = await posFetch('/api/pos', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'VERIFY_COMANDERO_PIN_LOGIN',
+            pin: cleanPin,
+          }),
+          timeoutMs: 4500,
+          bypassCircuit: true,
+        });
+      }
+
+      const cloudData = (await cloudRes.json().catch(() => null)) as {
+        ok?: boolean;
+        code?: ResolveWaiterPinErrorCode;
+        error?: string;
+        waiter?: T;
+      } | null;
+      if (cloudData) {
+        if (cloudRes.ok && cloudData.ok && cloudData.waiter) {
+          return { ok: true, waiter: cloudData.waiter, layer: 'CLOUD' };
+        }
+        if (cloudRes.status === 409 || cloudData.code === 'AMBIGUOUS_PIN') {
+          return {
+            ok: false,
+            code: 'AMBIGUOUS_PIN',
+            error: cloudData.error || AMBIGUOUS_PIN_ERROR_MESSAGE,
+            layer: 'CLOUD',
+          };
+        }
+        if (cloudRes.status === 403 || cloudData.code === 'INSUFFICIENT_PERMISSIONS') {
+          return {
+            ok: false,
+            code: 'INSUFFICIENT_PERMISSIONS',
+            error: cloudData.error || 'Este usuario no tiene permiso para Comanderas.',
+            layer: 'CLOUD',
+          };
+        }
+        if (cloudRes.status === 401 || cloudData.code === 'INVALID_PIN') {
+          return {
+            ok: false,
+            code: 'INVALID_PIN',
+            error: cloudData.error || 'PIN incorrecto.',
+            layer: 'CLOUD',
+          };
+        }
+      }
+    } catch {
+      // Sin conectividad Cloud; retornar resultado local
+    }
+  }
+
+  return { ...localResult, layer: 'LOCAL' };
 }
 
 function isSuperAdminUsername(username?: string): boolean {

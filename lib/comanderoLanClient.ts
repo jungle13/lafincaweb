@@ -65,6 +65,29 @@ export interface ComanderoLanState {
 const STORAGE_KEY = 'eliana_apk_lan_config_v2';
 const LEGACY_STORAGE_KEY = 'eliana_apk_lan_config_v1';
 const DEVICE_ID_KEY = 'eliana_apk_device_id_v1';
+export const COMANDERO_OPERARIOS_CACHE_KEY = 'eliana_comandero_operarios_cache_v1';
+
+export function saveCachedComanderoOperarios(operarios: OperarioPos[]): void {
+  if (typeof window === 'undefined') return;
+  if (!Array.isArray(operarios) || operarios.length === 0) return;
+  try {
+    window.localStorage.setItem(COMANDERO_OPERARIOS_CACHE_KEY, JSON.stringify(operarios));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadCachedComanderoOperarios(): OperarioPos[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(COMANDERO_OPERARIOS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as OperarioPos[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 export function getOrCreateComanderoDeviceId(): string {
   if (typeof window === 'undefined') return 'apk-device-ssr';
@@ -556,6 +579,9 @@ export async function fetchComanderoStateSmart(
         const data = await res.json();
         const normalized = normalizeStatePayload(data);
         resetLanIsolationState();
+        if (!options?.lite && normalized.operarios.length > 0) {
+          saveCachedComanderoOperarios(normalized.operarios);
+        }
 
         let unboundByAdmin = false;
         if (cfg.boundCajaId && Array.isArray(normalized.cajasCatalogo) && normalized.cajasCatalogo.length > 0) {
@@ -609,6 +635,9 @@ export async function fetchComanderoStateSmart(
           isolateLanAfterConfirmedCloudFallback();
         }
         const normalized = normalizeStatePayload(data);
+        if (!options?.lite && normalized.operarios.length > 0) {
+          saveCachedComanderoOperarios(normalized.operarios);
+        }
         const principalIp = data?.principalIpLocal ? normalizeHostIp(String(data.principalIpLocal)) : '';
         if (principalIp && principalIp !== cfg.hostIp) {
           onIpAutoHealed?.(principalIp);

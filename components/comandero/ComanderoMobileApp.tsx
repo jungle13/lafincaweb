@@ -34,6 +34,7 @@ import PosCompoundWizardModal from '@/components/pos/PosCompoundWizardModal';
 import PosTableManualStateModal from '@/components/pos/PosTableManualStateModal';
 import {
   fetchComanderoStateSmart,
+  loadCachedComanderoOperarios,
   loadComanderoLanConfig,
   printComandaSmart,
   saveComanderoLanConfig,
@@ -145,13 +146,13 @@ export default function ComanderoMobileApp() {
   const [transportMode, setTransportMode] = useState<ConnectionTransportMode>('WAITING_ESTABLISHMENT_WIFI');
   const [lastCloudAttemptFailed, setLastCloudAttemptFailed] = useState(false);
   const [consecutiveMisses, setConsecutiveMisses] = useState(0);
-  const [state, setState] = useState<ComanderoLanState>({
+  const [state, setState] = useState<ComanderoLanState>(() => ({
     mesas: [],
     ordenes: [],
     productos: [],
     categorias: [],
-    operarios: [],
-  });
+    operarios: loadCachedComanderoOperarios(),
+  }));
   const [activeWaiter, setActiveWaiter] = useState<OperarioPos | null>(null);
   const [activeOrdenId, setActiveOrdenId] = useState<string | null>(null);
   const [explicitForeignPreviewOrderId, setExplicitForeignPreviewOrderId] = useState<string | null>(null);
@@ -172,19 +173,6 @@ export default function ComanderoMobileApp() {
   const [apkUpdateInfo, setApkUpdateInfo] = useState<{ version: string; apkUrl: string } | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const SAVED_WAITER_KEY = 'eliana_apk_saved_waiter_v1';
-
-  useEffect(() => {
-    if (activeWaiter || isStandby || state.operarios.length === 0) return;
-    try {
-      const raw = localStorage.getItem(SAVED_WAITER_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as { id?: string; username?: string };
-      const match = state.operarios.find(
-        (o) => (parsed.id && o.id === parsed.id) || (parsed.username && o.username === parsed.username)
-      );
-      if (match) setActiveWaiter(match);
-    } catch {}
-  }, [state.operarios, activeWaiter, isStandby]);
 
   const intentStoreRef = useRef<PendingOrderIntentStore | null>(null);
   if (!intentStoreRef.current) {
@@ -2388,6 +2376,15 @@ export default function ComanderoMobileApp() {
           boundCajaNombre={lanConfig.boundCajaNombre}
           transportMode={transportMode}
           themeMode={themeMode}
+          lanHost={lanConfig.hostIp}
+          lanPort={lanConfig.port}
+          lanKey={lanConfig.lanKey}
+          cloudBridgeConfig={{
+            cloudUrl: lanConfig.cloudUrl,
+            deviceToken: lanConfig.deviceToken,
+            deviceId: lanConfig.deviceId,
+          }}
+          pauseKeyboardCapture={showAdminAuthModal}
           updateAvailableVersion={apkUpdateInfo?.version || null}
           onTriggerUpdate={
             apkUpdateInfo
@@ -2400,17 +2397,10 @@ export default function ComanderoMobileApp() {
           onOpenLanSetup={requestOpenAdminLanSetup}
           onOpenKitchenKanban={() => setShowKitchenKanban(true)}
           onRefreshState={() => void syncFromServer()}
-          onSelectWaiter={(w, rememberDevice = true) => {
+          onSelectWaiter={(w) => {
             void triggerHaptic(ImpactStyle.Light);
             try {
-              if (rememberDevice) {
-                localStorage.setItem(
-                  SAVED_WAITER_KEY,
-                  JSON.stringify({ id: w.id, username: w.username })
-                );
-              } else {
-                localStorage.removeItem(SAVED_WAITER_KEY);
-              }
+              localStorage.removeItem(SAVED_WAITER_KEY);
             } catch {}
             setActiveWaiter(w);
           }}
