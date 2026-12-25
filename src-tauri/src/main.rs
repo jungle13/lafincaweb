@@ -2259,6 +2259,61 @@ impl LanStore {
             return;
         }
 
+        if action == "FACTURAR_SUBCUENTA_ORDEN" {
+            let overlay_caja_for_ord = raw_op
+                .get("caja_nombre")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CAJA PRINCIPAL")
+                .trim()
+                .to_string();
+            let fecha_op = raw_op
+                .get("fecha")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| colombia_date_str_from_ms(now_millis()));
+            let iso_now = raw_op
+                .get("pagado_at")
+                .or_else(|| raw_op.get("client_created_at"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| iso_utc_from_ms(now_millis()));
+            let mut op_resolved = raw_op.clone();
+            if let Some(obj) = op_resolved.as_object_mut() {
+                let raw_orig = obj
+                    .get("orden_origen_id")
+                    .or_else(|| obj.get("orden_id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !raw_orig.is_empty() {
+                    obj.insert("orden_origen_id".to_string(), serde_json::json!(resolve_id(&raw_orig)));
+                }
+                if let Some(sub_id) = obj.get("sub_orden_id").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                    obj.insert("sub_orden_id".to_string(), serde_json::json!(resolve_id(&sub_id)));
+                }
+            }
+            let cons_hint = op_resolved
+                .get("consecutivo_offline")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let _ = Self::apply_facturar_subcuenta_on_root(
+                root,
+                &op_resolved,
+                &overlay_caja_for_ord,
+                &fecha_op,
+                &iso_now,
+                cons_hint.as_deref(),
+                now_millis() as u64,
+                true,
+            );
+            return;
+        }
+
         if action == "FACTURAR_ORDEN"
             || action == "ANULAR_ORDEN_COMPLETA"
             || action == "ANULAR_ORDEN"
@@ -4935,6 +4990,523 @@ impl LanStore {
         })
     }
 
+    /// Aplica FACTURAR_SUBCUENTA_ORDEN sobre `root`.
+    /// Retorna Ok(json) con `redirect_full_parent: true` si cubre el 100% de los ítems pendientes
+    /// del padre (para que el caller libere la mesa vía el flujo normal de FACTURAR_ORDEN).
+    /// En cobro parcial, JAMÁS libera `root["mesas"]`.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_facturar_subcuenta_on_root(
+        root: &mut serde_json::Value,
+        op_json: &serde_json::Value,
+        req_caja_nombre: &str,
+        fecha_op: &str,
+        iso_now: &str,
+        consecutivo_child: Option<&str>,
+        ts_u64: u64,
+        ignore_lock_on_replay: bool,
+    ) -> Result<serde_json::Value, serde_json::Value> {
+        let orden_origen_id = op_json
+            .get("orden_origen_id")
+            .or_else(|| op_json.get("orden_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let sub_orden_id = op_json
+            .get("sub_orden_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        if orden_origen_id.is_empty() {
+            return Err(serde_json::json!({
+                "success": false,
+                "error": "orden_origen_id es requerido para facturar subcuenta."
+            }));
+        }
+        if sub_orden_id.is_empty() {
+            return Err(serde_json::json!({
+                "success": false,
+                "error": "sub_orden_id es requerido para facturar subcuenta."
+            }));
+        }
+
+        // 1. Idempotencia si sub_orden_id ya existe en FACTURADA
+        if let Some(existing_sub) = root
+            .get("ordenes")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter().find(|o| {
+                    o.get("id").and_then(|v| v.as_str()).unwrap_or("") == sub_orden_id
+                        && o.get("estado").and_then(|v| v.as_str()).unwrap_or("") == "FACTURADA"
+                })
+            })
+            .cloned()
+        {
+            let parent_snap = root
+                .get("ordenes")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|o| o.get("id").and_then(|v| v.as_str()).unwrap_or("") == orden_origen_id)
+                })
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            return Ok(serde_json::json!({
+                "success": true,
+                "alreadyInvoiced": true,
+                "orden": existing_sub,
+                "orden_padre": parent_snap
+            }));
+        }
+
+        // 2. Validación estricta de cliente a crédito (WP-F4-06)
+        let req_pago_cred = op_json
+            .get("pago_credito")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let req_metodo_up = op_json
+            .get("metodo_pago")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
+        let has_credit_detail = op_json
+            .get("pagos_detalle")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter().any(|p| {
+                    p.get("metodo_pago")
+                        .and_then(|m| m.as_str())
+                        .map(|s| s.trim().eq_ignore_ascii_case("CREDITO"))
+                        .unwrap_or(false)
+                        && p.get("monto_aplicado").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0
+                })
+            })
+            .unwrap_or(false);
+        let requires_credit_client = req_metodo_up != "CONSUMO_INTERNO"
+            && (req_pago_cred > 0.0 || req_metodo_up == "CREDITO" || has_credit_detail);
+
+        let mut canonical_credit_client: Option<(String, String, String)> = None;
+        if requires_credit_client && !ignore_lock_on_replay {
+            let eff_cli_id = op_json
+                .get("cliente_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if eff_cli_id.is_empty() {
+                return Err(serde_json::json!({
+                    "success": false,
+                    "code": "CREDIT_REGISTERED_CLIENT_REQUIRED",
+                    "error": "Para facturar a crédito debes seleccionar un cliente registrado y activo."
+                }));
+            }
+            let matched_cli = root
+                .get("clientes")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    arr.iter().find(|c| {
+                        c.get("id").and_then(|i| i.as_str()).map(|s| s.trim())
+                            == Some(eff_cli_id.as_str())
+                            && c.get("activo").and_then(|a| a.as_bool()).unwrap_or(true)
+                    })
+                })
+                .cloned();
+            match matched_cli {
+                Some(cli_val) => {
+                    let cid = cli_val
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let cnom = cli_val
+                        .get("nombre")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let ctel = cli_val
+                        .get("telefono")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if cid.is_empty() || cnom.is_empty() {
+                        return Err(serde_json::json!({
+                            "success": false,
+                            "code": "CREDIT_REGISTERED_CLIENT_REQUIRED",
+                            "error": "Para facturar a crédito debes seleccionar un cliente registrado y activo."
+                        }));
+                    }
+                    canonical_credit_client = Some((cid, cnom, ctel));
+                }
+                None => {
+                    return Err(serde_json::json!({
+                        "success": false,
+                        "code": "CREDIT_REGISTERED_CLIENT_REQUIRED",
+                        "error": "Para facturar a crédito debes seleccionar un cliente registrado y activo."
+                    }));
+                }
+            }
+        }
+
+        // 3. Construir mapa de selecciones { item_id -> (qty, new_item_id) }
+        let mut sel_map: std::collections::HashMap<String, (f64, Option<String>)> =
+            std::collections::HashMap::new();
+        if let Some(sels) = op_json.get("selections").and_then(|v| v.as_array()) {
+            for s in sels {
+                let iid = s
+                    .get("item_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let qty = s.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if iid.is_empty() || qty <= 0.0 {
+                    continue;
+                }
+                let new_iid = s
+                    .get("new_item_id")
+                    .and_then(|v| v.as_str())
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| !x.is_empty());
+                let entry = sel_map.entry(iid).or_insert((0.0, None));
+                entry.0 += qty;
+                if new_iid.is_some() {
+                    entry.1 = new_iid;
+                }
+            }
+        }
+
+        let active_ses_for_factura =
+            Self::resolve_active_session_id_for_caja(root, req_caja_nombre, op_json);
+        let alias_map = root
+            .get("localSessionAliasMap")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+
+        // 4. Evaluar orden padre e ítems activos
+        let parent_idx = root
+            .get("ordenes")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .position(|o| o.get("id").and_then(|v| v.as_str()).unwrap_or("") == orden_origen_id)
+            });
+        let parent_idx = match parent_idx {
+            Some(i) => i,
+            None => {
+                return Err(serde_json::json!({
+                    "success": false,
+                    "error": "Orden padre no encontrada en LAN para cobro dividido."
+                }));
+            }
+        };
+
+        let parent_snapshot = root["ordenes"][parent_idx].clone();
+        let cur_est = parent_snapshot
+            .get("estado")
+            .and_then(|v| v.as_str())
+            .unwrap_or("ABIERTA");
+        if cur_est == "FACTURADA" {
+            return Err(serde_json::json!({
+                "success": false,
+                "code": "ALREADY_INVOICED",
+                "error": "Este ticket ya fue cobrado en otra caja."
+            }));
+        }
+        if !ignore_lock_on_replay {
+            let locked_by = parent_snapshot
+                .get("bloqueada_cobro_por")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let locked_until = parent_snapshot
+                .get("bloqueada_cobro_hasta_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            if !locked_by.is_empty()
+                && !locked_by.eq_ignore_ascii_case(req_caja_nombre)
+                && locked_until > ts_u64
+            {
+                return Err(serde_json::json!({
+                    "success": false,
+                    "code": "ORDER_LOCKED_BY_OTHER_CAJA",
+                    "error": format!("Esta cuenta está siendo cobrada en {}.", locked_by)
+                }));
+            }
+        }
+
+        let parent_items = parent_snapshot
+            .get("items")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut active_count = 0usize;
+        let mut matched_count = 0usize;
+        let mut covers_all = true;
+
+        for it in &parent_items {
+            if it.get("estado_comanda").and_then(|v| v.as_str()) == Some("ANULADO") {
+                continue;
+            }
+            active_count += 1;
+            let iid = it.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let qty_orig = it.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            match sel_map.get(iid) {
+                Some((qty_sel, _)) if *qty_sel > 0.0 => {
+                    matched_count += 1;
+                    if *qty_sel < qty_orig - 0.0001 {
+                        covers_all = false;
+                    }
+                }
+                _ => {
+                    covers_all = false;
+                }
+            }
+        }
+
+        if active_count == 0 {
+            return Err(serde_json::json!({
+                "success": false,
+                "code": "ORDER_EMPTY_NO_ACTIVE_ITEMS",
+                "error": "La orden padre no tiene artículos activos para dividir."
+            }));
+        }
+        if matched_count == 0 {
+            return Err(serde_json::json!({
+                "success": false,
+                "code": "NO_MATCHING_SPLIT_ITEMS",
+                "error": "Ninguno de los ítems seleccionados está activo en la orden padre."
+            }));
+        }
+
+        if covers_all {
+            return Ok(serde_json::json!({
+                "redirect_full_parent": true,
+                "orden_origen_id": orden_origen_id
+            }));
+        }
+
+        // 5. Desdoblar/mover ítems seleccionados hacia la subcuenta con conservación exacta al peso
+        let mut remaining_items: Vec<serde_json::Value> = Vec::new();
+        let mut child_items: Vec<serde_json::Value> = Vec::new();
+
+        for it in parent_items {
+            if it.get("estado_comanda").and_then(|v| v.as_str()) == Some("ANULADO") {
+                remaining_items.push(it);
+                continue;
+            }
+            let iid = it
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let qty_orig = it.get("cantidad").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let sub_orig = it.get("subtotal").and_then(|v| v.as_f64()).unwrap_or(0.0).round();
+            let tarifa = it
+                .get("tarifa_impuesto")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(8.0);
+
+            if let Some((qty_raw, new_iid_opt)) = sel_map.get(&iid) {
+                let k = (*qty_raw).min(qty_orig);
+                let is_int_gt1 = (qty_orig - qty_orig.round()).abs() < 0.0001 && qty_orig > 1.0;
+                if k >= qty_orig - 0.0001 || !is_int_gt1 {
+                    let mut moved = it;
+                    if let Some(mo) = moved.as_object_mut() {
+                        mo.insert("orden_id".to_string(), serde_json::json!(sub_orden_id));
+                        mo.insert("estado_comanda".to_string(), serde_json::json!("ENTREGADO"));
+                        mo.insert("estado_kds".to_string(), serde_json::json!("ENTREGADO"));
+                    }
+                    child_items.push(moved);
+                } else {
+                    let sub_child = ((sub_orig * k) / qty_orig).round();
+                    let sub_remaining = sub_orig - sub_child;
+                    let qty_remaining = qty_orig - k;
+                    let imp_child = if tarifa > 0.0 {
+                        (sub_child - (sub_child / (1.0 + tarifa / 100.0)).round()).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let imp_remaining = if tarifa > 0.0 {
+                        (sub_remaining - (sub_remaining / (1.0 + tarifa / 100.0)).round()).max(0.0)
+                    } else {
+                        0.0
+                    };
+
+                    let mut rem = it.clone();
+                    if let Some(ro) = rem.as_object_mut() {
+                        ro.insert("cantidad".to_string(), serde_json::json!(qty_remaining));
+                        ro.insert("subtotal".to_string(), serde_json::json!(sub_remaining));
+                        ro.insert("impuesto_valor".to_string(), serde_json::json!(imp_remaining));
+                    }
+                    remaining_items.push(rem);
+
+                    let mut ch = it;
+                    if let Some(co) = ch.as_object_mut() {
+                        let new_id = new_iid_opt
+                            .clone()
+                            .unwrap_or_else(|| format!("{}-split-{}", iid, &sub_orden_id[..sub_orden_id.len().min(8)]));
+                        co.insert("id".to_string(), serde_json::json!(new_id));
+                        co.insert("orden_id".to_string(), serde_json::json!(sub_orden_id));
+                        co.insert("cantidad".to_string(), serde_json::json!(k));
+                        co.insert("subtotal".to_string(), serde_json::json!(sub_child));
+                        co.insert("impuesto_valor".to_string(), serde_json::json!(imp_child));
+                        co.insert("estado_comanda".to_string(), serde_json::json!("ENTREGADO"));
+                        co.insert("estado_kds".to_string(), serde_json::json!("ENTREGADO"));
+                    }
+                    child_items.push(ch);
+                }
+            } else {
+                remaining_items.push(it);
+            }
+        }
+
+        // Actualizar orden padre in-place (permanece ABIERTA/PRECUENTA)
+        let mut updated_parent_out = serde_json::Value::Null;
+        if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+            if let Some(parent_mut) = ordenes.get_mut(parent_idx) {
+                if let Some(po) = parent_mut.as_object_mut() {
+                    po.insert("items".to_string(), serde_json::json!(remaining_items));
+                    po.insert("updated_at".to_string(), serde_json::json!(iso_now));
+                }
+                Self::recalculate_order_totals_with_tax(parent_mut);
+                updated_parent_out = parent_mut.clone();
+            }
+        }
+
+        // Construir O_child FACTURADA con estado_cocina = ENTREGADO y trazabilidad [SPLIT-PARENT:...]
+        let mut child_ord = parent_snapshot;
+        let nota_usuario = op_json
+            .get("observaciones")
+            .or_else(|| op_json.get("nota"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let split_tag = format!("[SPLIT-PARENT:{}]", orden_origen_id);
+        let mut obs_child = if nota_usuario.is_empty() {
+            split_tag.clone()
+        } else if nota_usuario.contains(&split_tag) {
+            nota_usuario.to_string()
+        } else {
+            format!("{} {}", split_tag, nota_usuario)
+        };
+        if let Some(cons) = consecutivo_child {
+            let ref_tag = format!("[REF-OFFLINE: {}]", cons);
+            if cons.starts_with("OFF-") && !obs_child.contains(&ref_tag) {
+                obs_child = format!("{} {}", obs_child, ref_tag);
+            }
+        }
+
+        if let Some(co) = child_ord.as_object_mut() {
+            co.insert("id".to_string(), serde_json::json!(sub_orden_id));
+            co.insert("estado".to_string(), serde_json::json!("FACTURADA"));
+            co.insert("estado_cocina".to_string(), serde_json::json!("ENTREGADO"));
+            co.insert("costo_domicilio".to_string(), serde_json::json!(0));
+            co.insert("propina".to_string(), serde_json::json!(0));
+            co.insert("descuento".to_string(), serde_json::json!(0));
+            co.insert("observaciones".to_string(), serde_json::json!(obs_child));
+            co.insert("bloqueada_cobro_por".to_string(), serde_json::Value::Null);
+            co.insert("bloqueada_cobro_hasta_ms".to_string(), serde_json::Value::Null);
+            co.insert("caja_nombre".to_string(), serde_json::json!(req_caja_nombre));
+            co.insert("fecha".to_string(), serde_json::json!(fecha_op));
+            co.insert("pagado_at".to_string(), serde_json::json!(iso_now));
+            co.insert("closed_at".to_string(), serde_json::json!(iso_now));
+            co.insert("created_at".to_string(), serde_json::json!(iso_now));
+            co.insert("updated_at".to_string(), serde_json::json!(iso_now));
+            co.insert("items".to_string(), serde_json::json!(child_items));
+            co.insert("pagos_detalle".to_string(), serde_json::json!([]));
+            if let Some(cons) = consecutivo_child {
+                co.insert("consecutivo".to_string(), serde_json::json!(cons));
+                if cons.starts_with("OFF-") {
+                    co.insert("consecutivo_offline".to_string(), serde_json::json!(cons));
+                }
+            } else {
+                co.insert("consecutivo".to_string(), serde_json::Value::Null);
+            }
+            for field in [
+                "sesion_caja_id",
+                "caja_id",
+                "cajero_nombre",
+                "cliente_id",
+                "cliente_nombre",
+                "cliente_telefono",
+                "area_consumo",
+                "pagos_detalle",
+                "metodo_pago",
+                "pago_efectivo",
+                "pago_datafono",
+                "pago_transferencia",
+                "pago_credito",
+                "efectivo_recibido",
+                "cambio_entregado",
+            ] {
+                if let Some(val) = op_json.get(field).cloned() {
+                    co.insert(field.to_string(), val);
+                }
+            }
+            if let Some((cid, cnom, ctel)) = canonical_credit_client {
+                co.insert("cliente_id".to_string(), serde_json::json!(cid));
+                co.insert("cliente_nombre".to_string(), serde_json::json!(cnom));
+                co.insert("cliente_telefono".to_string(), serde_json::json!(ctel));
+            }
+            let cur_ses = co
+                .get("sesion_caja_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let canonical_ses = if !cur_ses.is_empty() {
+                alias_map
+                    .get(&cur_ses)
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(cur_ses)
+            } else {
+                active_ses_for_factura
+            };
+            if !canonical_ses.is_empty() {
+                co.insert("sesion_caja_id".to_string(), serde_json::json!(canonical_ses));
+            }
+            co.insert("flujo_seq".to_string(), serde_json::json!(next_off_seq()));
+        }
+
+        Self::recalculate_order_totals_with_tax(&mut child_ord);
+
+        let is_consumo_interno =
+            child_ord.get("metodo_pago").and_then(|v| v.as_str()) == Some("CONSUMO_INTERNO");
+        let pago_credito_child = child_ord
+            .get("pago_credito")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+
+        if let Some(ordenes) = root.get_mut("ordenes").and_then(|v| v.as_array_mut()) {
+            ordenes.insert(0, child_ord.clone());
+        }
+
+        if is_consumo_interno {
+            Self::upsert_consumo_interno_hoy(root, child_ord.clone());
+        } else if pago_credito_child > 0.0 {
+            Self::apply_cargo_credito_on_root(root, &child_ord);
+        }
+
+        // Blindaje Trampa A: JAMÁS liberar root["mesas"] en cobro parcial.
+        Self::recompute_consolidado_and_flujo_on_root(root, req_caja_nombre);
+
+        Ok(serde_json::json!({
+            "success": true,
+            "alreadyInvoiced": false,
+            "orden": child_ord,
+            "orden_padre": updated_parent_out
+        }))
+    }
+
     fn apply_cierre_turno_on_root(
         root: &mut serde_json::Value,
         op_json: &serde_json::Value,
@@ -7226,6 +7798,7 @@ impl LanStore {
             && matches!(
                 action.as_str(),
                 "FACTURAR_ORDEN"
+                    | "FACTURAR_SUBCUENTA_ORDEN"
                     | "REGISTRAR_PAGO_PARCIAL"
                     | "ELIMINAR_PAGO_PARCIAL"
                     | "MOVIMIENTO_EFECTIVO_CAJA"
@@ -7291,6 +7864,7 @@ impl LanStore {
                 | "REGISTRAR_PAGO_PARCIAL"
                 | "ELIMINAR_PAGO_PARCIAL"
                 | "FACTURAR_ORDEN"
+                | "FACTURAR_SUBCUENTA_ORDEN"
                 | "ANULAR_TICKET_FACTURADO"
                 | "DEVOLVER_ITEM_FACTURADO"
                 | "DEVOLVER_TICKET_COMPLETO"
@@ -8492,6 +9066,114 @@ impl LanStore {
                             mo.insert("estado".to_string(), serde_json::json!("PRECUENTA_IMPRESA"));
                         }
                     }
+                }
+            }
+        } else if action == "FACTURAR_SUBCUENTA_ORDEN" {
+            let ts_u64 = ts as u64;
+            let fecha_op = op_json
+                .get("fecha")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| colombia_date_str_from_ms(ts));
+            let iso_now = op_json
+                .get("pagado_at")
+                .or_else(|| op_json.get("client_created_at"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| iso_utc_from_ms(ts));
+            let caja_tag = Self::build_caja_tag(&req_caja_nombre);
+            let yymmdd_full = fecha_op.replace('-', "");
+            let yymmdd = if yymmdd_full.len() >= 6 {
+                yymmdd_full[yymmdd_full.len() - 6..].to_string()
+            } else {
+                yymmdd_full
+            };
+            let existing_sub_id = op_json
+                .get("sub_orden_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let already_exists = root
+                .get("ordenes")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter().any(|o| {
+                        o.get("id").and_then(|v| v.as_str()).unwrap_or("") == existing_sub_id
+                            && o.get("estado").and_then(|v| v.as_str()).unwrap_or("") == "FACTURADA"
+                    })
+                })
+                .unwrap_or(false);
+            let pre_cons = if already_exists {
+                None
+            } else {
+                let fac_seq = self.next_persistent_seq("facturas_offline");
+                Some(format!("OFF-{}-{}-{:04}", caja_tag, yymmdd, fac_seq))
+            };
+            match Self::apply_facturar_subcuenta_on_root(
+                &mut root,
+                &op_json,
+                &req_caja_nombre,
+                &fecha_op,
+                &iso_now,
+                pre_cons.as_deref(),
+                ts_u64,
+                false,
+            ) {
+                Ok(res_val) => {
+                    if res_val
+                        .get("redirect_full_parent")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        let parent_id = res_val
+                            .get("orden_origen_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let mut full_op = op_json.clone();
+                        if let Some(fo) = full_op.as_object_mut() {
+                            fo.insert("action".to_string(), serde_json::json!("FACTURAR_ORDEN"));
+                            fo.insert("orden_id".to_string(), serde_json::json!(parent_id));
+                            fo.insert("propina".to_string(), serde_json::json!(0));
+                            fo.insert("descuento".to_string(), serde_json::json!(0));
+                            fo.remove("sub_orden_id");
+                            fo.remove("selections");
+                        }
+                        drop(_guard);
+                        return self.apply_and_queue_action(full_op);
+                    }
+                    if let Some(cons) = pre_cons {
+                        if let Some(op_obj) = op_json.as_object_mut() {
+                            op_obj.insert(
+                                "consecutivo_offline".to_string(),
+                                serde_json::json!(cons),
+                            );
+                        }
+                    }
+                    if let Some(ord_out) = res_val.get("orden").cloned() {
+                        extra_resp.insert("orden".to_string(), ord_out);
+                    }
+                    if let Some(par_out) = res_val.get("orden_padre").cloned() {
+                        extra_resp.insert("orden_padre".to_string(), par_out);
+                    }
+                    if res_val
+                        .get("alreadyInvoiced")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        extra_resp.insert(
+                            "alreadyInvoiced".to_string(),
+                            serde_json::json!(true),
+                        );
+                    }
+                }
+                Err(err_json) => {
+                    return err_json;
                 }
             }
         } else if action == "FACTURAR_ORDEN"
@@ -15918,6 +16600,17 @@ mod tests {
         let _ = std::fs::create_dir_all(&tmp_dir);
         let tmp_json = tmp_dir.join("lan_state.json");
         let store = LanStore::new(tmp_json, None);
+        store.write_state(&serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-24",
+            "mesas": [{ "id": "m5", "numero": 5, "estado": "LIBRE", "orden_activa_id": null }],
+            "ordenes": [],
+            "sesionesHoy": [],
+            "salidasDia": [],
+            "devolucionesDia": [],
+            "alertas": [],
+            "creditosMovs": []
+        }).to_string());
 
         let resp = store.apply_and_queue_action(serde_json::json!({
             "action": "ABRIR_O_AGREGAR_ORDEN",
@@ -16245,6 +16938,17 @@ mod tests {
         let _ = std::fs::create_dir_all(&tmp_dir);
         let tmp_json = tmp_dir.join("lan_state.json");
         let store = LanStore::new(tmp_json, None);
+        store.write_state(&serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-24",
+            "mesas": [{ "id": "m5", "numero": 5, "estado": "LIBRE", "orden_activa_id": null }],
+            "ordenes": [],
+            "sesionesHoy": [],
+            "salidasDia": [],
+            "devolucionesDia": [],
+            "alertas": [],
+            "creditosMovs": []
+        }).to_string());
 
         let cloud_snap = serde_json::json!({
             "success": true,
@@ -16270,6 +16974,17 @@ mod tests {
         let _ = std::fs::create_dir_all(&tmp_dir);
         let tmp_json = tmp_dir.join("lan_state.json");
         let store = LanStore::new(tmp_json, None);
+        store.write_state(&serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-24",
+            "mesas": [{ "id": "m5", "numero": 5, "estado": "LIBRE", "orden_activa_id": null }],
+            "ordenes": [],
+            "sesionesHoy": [],
+            "salidasDia": [],
+            "devolucionesDia": [],
+            "alertas": [],
+            "creditosMovs": []
+        }).to_string());
 
         let r1 = store.apply_and_queue_action(serde_json::json!({
             "action": "ABRIR_O_AGREGAR_ORDEN",
@@ -16380,5 +17095,215 @@ mod tests {
         assert_eq!(ses_recomp["diferencia_cuadre"], -200000.0);
         assert_eq!(ses_recomp["diferencia_total"], -200000.0);
         assert_eq!(ses_recomp["estado_cuadre"], "FALTANTE");
+    }
+
+    #[test]
+    fn lan_split_billing_two_partials_add_item_and_final_settlement_no_double_count() {
+        let tmp_dir = std::env::temp_dir().join(format!("la_finca_split02_{}", now_millis()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let tmp_json = tmp_dir.join("lan_state.json");
+        let store = LanStore::new(tmp_json, None);
+        store.write_state(&serde_json::json!({
+            "success": true,
+            "fecha": "2026-12-24",
+            "mesas": [{ "id": "m5", "numero": 5, "estado": "LIBRE", "orden_activa_id": null }],
+            "ordenes": [],
+            "sesionesHoy": [],
+            "salidasDia": [],
+            "devolucionesDia": [],
+            "alertas": [],
+            "creditosMovs": []
+        }).to_string());
+
+        // Sembrar sesión activa abierta
+        let open_ses = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_TURNO_CAJA",
+            "sesion_id": "ses-split-1",
+            "caja_nombre": "CAJA PRINCIPAL",
+            "cajero_nombre": "Cajero Split",
+            "efectivo_inicial": 100000.0,
+            "fecha": "2026-12-24"
+        }));
+        assert_eq!(open_ses["success"], true);
+
+        let parent_id = "550e8400-e29b-41d4-a716-446655440055";
+        let sub_1_id = "550e8400-e29b-41d4-a716-446655440056";
+        let sub_2_id = "550e8400-e29b-41d4-a716-446655440057";
+        let sub_final_id = "550e8400-e29b-41d4-a716-446655440058";
+
+        // Mesa 5 con 3 ítems: 2x A ($35.000 c/u = $70.000), 1x B ($20.000), 1x C ($15.000) -> Total $105.000
+        let open_ord = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": parent_id,
+            "canal_venta": "SALON_MESA",
+            "mesa_numero": 5,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": "ses-split-1",
+            "fecha": "2026-12-24",
+            "items": [
+                { "id": "it-a", "nombre_producto": "Item A", "cantidad": 2, "precio_unitario": 35000, "subtotal": 70000, "tarifa_impuesto": 8 },
+                { "id": "it-b", "nombre_producto": "Item B", "cantidad": 1, "precio_unitario": 20000, "subtotal": 20000, "tarifa_impuesto": 8 },
+                { "id": "it-c", "nombre_producto": "Item C", "cantidad": 1, "precio_unitario": 15000, "subtotal": 15000, "tarifa_impuesto": 0 }
+            ]
+        }));
+        assert_eq!(open_ord["success"], true);
+        assert_eq!(open_ord["orden"]["id"], parent_id);
+
+        // Cobro parcial 1: 1x A ($35.000) + 1x B ($20.000) = $55.000 en DATAFONO
+        let p1 = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_SUBCUENTA_ORDEN",
+            "orden_origen_id": parent_id,
+            "sub_orden_id": sub_1_id,
+            "selections": [
+                { "item_id": "it-a", "cantidad": 1, "new_item_id": "it-a-sub1" },
+                { "item_id": "it-b", "cantidad": 1 }
+            ],
+            "metodo_pago": "DATAFONO",
+            "pago_efectivo": 0,
+            "pago_datafono": 55000,
+            "pago_transferencia": 0,
+            "pago_credito": 0,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": "ses-split-1",
+            "fecha": "2026-12-24"
+        }));
+        assert_eq!(p1["success"], true, "p1={}", p1);
+        assert_eq!(p1["orden"]["estado"], "FACTURADA");
+        assert_eq!(p1["orden"]["estado_cocina"], "ENTREGADO");
+        assert_eq!(p1["orden"]["gran_total"], 55000.0);
+        assert!(p1["orden"]["observaciones"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("[SPLIT-PARENT:{}]", parent_id)));
+        assert_eq!(p1["orden_padre"]["estado"], "ABIERTA");
+        assert_eq!(p1["orden_padre"]["gran_total"], 50000.0); // 1x A ($35k) + 1x C ($15k)
+
+        // Verificar que la Mesa 5 SIGUE OCUPADA
+        {
+            let root: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+            let m5 = root["mesas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["numero"].as_i64() == Some(5))
+                .unwrap();
+            assert_eq!(m5["estado"], "OCUPADA");
+            assert_eq!(m5["orden_activa_id"], parent_id);
+        }
+
+        // Agregar 1x D ($10.000) a O_parent después del primer cobro parcial
+        let add_d = store.apply_and_queue_action(serde_json::json!({
+            "action": "ABRIR_O_AGREGAR_ORDEN",
+            "orden_id": parent_id,
+            "canal_venta": "SALON_MESA",
+            "mesa_numero": 5,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": "ses-split-1",
+            "fecha": "2026-12-24",
+            "items": [
+                { "id": "it-d", "nombre_producto": "Item D", "cantidad": 1, "precio_unitario": 10000, "subtotal": 10000, "tarifa_impuesto": 0 }
+            ]
+        }));
+        assert_eq!(add_d["success"], true);
+
+        // Cobro parcial 2: 1x C ($15.000) en TRANSFERENCIA
+        let p2 = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_SUBCUENTA_ORDEN",
+            "orden_origen_id": parent_id,
+            "sub_orden_id": sub_2_id,
+            "selections": [{ "item_id": "it-c", "cantidad": 1 }],
+            "metodo_pago": "TRANSFERENCIA",
+            "pago_efectivo": 0,
+            "pago_datafono": 0,
+            "pago_transferencia": 15000,
+            "pago_credito": 0,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": "ses-split-1",
+            "fecha": "2026-12-24"
+        }));
+        assert_eq!(p2["success"], true);
+        assert_eq!(p2["orden"]["estado"], "FACTURADA");
+        assert_eq!(p2["orden"]["estado_cocina"], "ENTREGADO");
+        assert_eq!(p2["orden"]["gran_total"], 15000.0);
+        assert_eq!(p2["orden_padre"]["gran_total"], 45000.0); // 1x A ($35k) + 1x D ($10k)
+
+        // Verificar que la Mesa 5 SIGUE OCUPADA tras cobro parcial 2
+        {
+            let root: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+            let m5 = root["mesas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["numero"].as_i64() == Some(5))
+                .unwrap();
+            assert_eq!(m5["estado"], "OCUPADA");
+        }
+
+        // Cobro final (100% restante): 1x A + 1x D = $45.000 en EFECTIVO (vía FACTURAR_SUBCUENTA_ORDEN -> redirect a FACTURAR_ORDEN)
+        let p_final = store.apply_and_queue_action(serde_json::json!({
+            "action": "FACTURAR_SUBCUENTA_ORDEN",
+            "orden_origen_id": parent_id,
+            "sub_orden_id": sub_final_id,
+            "selections": [
+                { "item_id": "it-a", "cantidad": 1 },
+                { "item_id": "it-d", "cantidad": 1 }
+            ],
+            "metodo_pago": "EFECTIVO",
+            "pago_efectivo": 45000,
+            "pago_datafono": 0,
+            "pago_transferencia": 0,
+            "pago_credito": 0,
+            "efectivo_recibido": 50000,
+            "cambio_entregado": 5000,
+            "caja_nombre": "CAJA PRINCIPAL",
+            "sesion_caja_id": "ses-split-1",
+            "fecha": "2026-12-24"
+        }));
+        assert_eq!(p_final["success"], true);
+        assert_eq!(p_final["orden"]["id"], parent_id);
+        assert_eq!(p_final["orden"]["estado"], "FACTURADA");
+        assert_eq!(p_final["orden"]["gran_total"], 45000.0);
+
+        // Recién ahora la Mesa 5 pasa a LIBRE y los totales de turno cuadran al peso exacto sin doble conteo
+        {
+            let mut root: serde_json::Value = serde_json::from_str(&store.read_state()).unwrap();
+            let m5 = root["mesas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["numero"].as_i64() == Some(5))
+                .unwrap();
+            assert_eq!(m5["estado"], "LIBRE");
+
+            let totals = LanStore::compute_shift_totals_on_root(
+                &root,
+                "ses-split-1",
+                "CAJA PRINCIPAL",
+                100000.0,
+            );
+            assert_eq!(totals["ventasEfectivo"], 45000.0);
+            assert_eq!(totals["ventasDatafono"], 55000.0);
+            assert_eq!(totals["ventasTransf"], 15000.0);
+            assert_eq!(totals["efectivoEsperado"], 145000.0);
+
+            let cierre = LanStore::apply_cierre_turno_on_root(
+                &mut root,
+                &serde_json::json!({
+                    "action": "CIERRE_PARCIAL_TURNO",
+                    "sesion_id": "ses-split-1",
+                    "efectivo_contado": 145000.0,
+                    "datafonos_contados": 55000.0,
+                    "transferencias_contadas": 15000.0
+                }),
+                "CAJA PRINCIPAL",
+                false,
+                "2026-12-24T22:00:00-05:00",
+            )
+            .expect("cierre debe cuadrar exacto");
+            assert_eq!(cierre["diferenciaEfectivo"], 0.0);
+            assert_eq!(cierre["estado_cuadre"], "EXACTO");
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

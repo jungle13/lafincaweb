@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { normalizePosActionAlias } from '@/lib/posLanRouting';
+import { buildSplitChildObservaciones } from '@/lib/posSplitBillingEngine';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 import { computeChannelArqueoSummary } from '@/lib/posCashCloseCore';
 import {
@@ -1120,6 +1121,7 @@ const OUTBOX_ORDER_MUTATION_ACTIONS = new Set([
   'APLICAR_RECARGO_MENU_DIA',
   'CONVERTIR_O_REVERTIR_GRUPO',
   'FACTURAR_ORDEN',
+  'FACTURAR_SUBCUENTA_ORDEN',
   'ANULAR_ORDEN_COMPLETA',
 ]);
 
@@ -3300,6 +3302,439 @@ export async function POST(request: NextRequest) {
         alreadyInvoiced: Boolean(rpcRes?.already_invoiced),
         orden: rpcRes?.orden || null,
         items: rpcRes?.items || [],
+      });
+    }
+
+    // 7b. Facturar Subcuenta Independiente (Split-Billing 0-SQL sin liberar mesa ni duplicar KDS)
+    if (action === 'FACTURAR_SUBCUENTA_ORDEN') {
+      const ordenOrigenId = String(body.orden_origen_id || body.orden_id || '').trim();
+      const subOrdenId = String(body.sub_orden_id || '').trim();
+      const rawSelections: Array<{
+        item_id?: string;
+        cantidad?: number;
+        new_item_id?: string;
+      }> = Array.isArray(body.selections) ? body.selections : [];
+
+      if (!ordenOrigenId) {
+        return NextResponse.json(
+          { success: false, error: 'orden_origen_id es requerido para facturar subcuenta.' },
+          { status: 400 }
+        );
+      }
+      if (!subOrdenId) {
+        return NextResponse.json(
+          { success: false, error: 'sub_orden_id es requerido para facturar subcuenta.' },
+          { status: 400 }
+        );
+      }
+
+      // 1. Idempotencia estricta por sub_orden_id
+      const { data: existingSub } = await supabase
+        .from('pos_ordenes')
+        .select('*')
+        .eq('id', subOrdenId)
+        .maybeSingle();
+      if (existingSub && String(existingSub.estado || '').toUpperCase() === 'FACTURADA') {
+        const [{ data: existingSubItems }, { data: currentParent }] = await Promise.all([
+          supabase.from('pos_orden_items').select('*').eq('orden_id', subOrdenId),
+          supabase.from('pos_ordenes').select('*').eq('id', ordenOrigenId).maybeSingle(),
+        ]);
+        return NextResponse.json({
+          success: true,
+          alreadyInvoiced: true,
+          orden: { ...existingSub, items: existingSubItems || [] },
+          orden_padre: currentParent || null,
+        });
+      }
+
+      // 2. Consultar orden padre y validar candado de cobro
+      const { data: parentOrd, error: parentErr } = await supabase
+        .from('pos_ordenes')
+        .select('*')
+        .eq('id', ordenOrigenId)
+        .maybeSingle();
+      if (parentErr) throw parentErr;
+      if (!parentOrd) {
+        return NextResponse.json(
+          { success: false, error: 'Orden padre no encontrada para cobro dividido.' },
+          { status: 404 }
+        );
+      }
+
+      const lockStatus = evaluateCheckoutLock(parentOrd, cajaNombre);
+      if (!lockStatus.ok) {
+        if (fromOutboxBatchGlobal && lockStatus.code === 'ORDER_LOCKED_BY_OTHER_CAJA') {
+          // Ignora el candado efímero de 90s en replays de outbox.
+        } else {
+          return NextResponse.json(
+            {
+              success: false,
+              code: lockStatus.code,
+              error:
+                lockStatus.code === 'ALREADY_INVOICED'
+                  ? `La orden ${parentOrd.consecutivo || ''} ya fue cobrada en ${parentOrd.caja_nombre || 'otra caja'}.`
+                  : lockStatus.error,
+            },
+            { status: 409 }
+          );
+        }
+      }
+
+      // 3. Validación estricta de cliente a crédito (WP-F4-06)
+      const isConsumoInterno = body.metodo_pago === 'CONSUMO_INTERNO';
+      const metodoPagoUp = String(body.metodo_pago || '').trim().toUpperCase();
+      const pagoCredNum = Math.max(0, Number(body.pago_credito || 0));
+      const pagosDetalleCred = Array.isArray(body.pagos_detalle)
+        ? body.pagos_detalle.some(
+            (p: any) =>
+              String(p?.metodo_pago || '').trim().toUpperCase() === 'CREDITO' &&
+              Number(p?.monto_aplicado || 0) > 0
+          )
+        : false;
+      const requiresStrictCreditClient =
+        !isConsumoInterno && (metodoPagoUp === 'CREDITO' || pagoCredNum > 0 || pagosDetalleCred);
+
+      let canonicalClienteId: string | null =
+        typeof body.cliente_id === 'string' && body.cliente_id.trim()
+          ? body.cliente_id.trim()
+          : null;
+      let canonicalClienteNombre: string | undefined =
+        typeof body.cliente_nombre === 'string' ? body.cliente_nombre : undefined;
+      let canonicalClienteTelefono: string | undefined =
+        typeof body.cliente_telefono === 'string' ? body.cliente_telefono : undefined;
+
+      if (requiresStrictCreditClient) {
+        if (fromOutboxBatchGlobal) {
+          let resolvedCli: { id: string; nombre: string; telefono: string } | null = null;
+          if (canonicalClienteId) {
+            const { data: cliRow } = await supabase
+              .from('pos_clientes')
+              .select('id, nombre, telefono, activo')
+              .eq('id', canonicalClienteId)
+              .maybeSingle();
+            if (cliRow?.id) {
+              resolvedCli = {
+                id: String(cliRow.id),
+                nombre: String(cliRow.nombre || canonicalClienteNombre || 'Cliente Crédito Offline').trim(),
+                telefono: String(cliRow.telefono || canonicalClienteTelefono || '').trim(),
+              };
+            }
+          }
+          if (!resolvedCli) {
+            resolvedCli = await resolveOrCreateContingencyCreditClient(supabase, {
+              clienteId: canonicalClienteId,
+              nombre: canonicalClienteNombre,
+              telefono: canonicalClienteTelefono,
+              direccion: typeof body.cliente_direccion === 'string' ? body.cliente_direccion : null,
+            });
+          }
+          if (resolvedCli) {
+            canonicalClienteId = resolvedCli.id;
+            canonicalClienteNombre = resolvedCli.nombre;
+            canonicalClienteTelefono = resolvedCli.telefono;
+          }
+        } else {
+          if (!canonicalClienteId) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'CREDIT_REGISTERED_CLIENT_REQUIRED',
+                error: 'Para facturar a crédito debes seleccionar un cliente registrado y activo.',
+              },
+              { status: 400 }
+            );
+          }
+          const { data: cliRow, error: cliErr } = await supabase
+            .from('pos_clientes')
+            .select('id, nombre, telefono, activo')
+            .eq('id', canonicalClienteId)
+            .maybeSingle();
+
+          if (cliErr || !cliRow || cliRow.activo !== true) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'CREDIT_REGISTERED_CLIENT_REQUIRED',
+                error: 'Para facturar a crédito debes seleccionar un cliente registrado y activo.',
+              },
+              { status: 400 }
+            );
+          }
+          canonicalClienteId = String(cliRow.id);
+          canonicalClienteNombre = String(cliRow.nombre || '').trim();
+          canonicalClienteTelefono = String(cliRow.telefono || '').trim();
+        }
+      }
+
+      // 4. Validar ítems activos del padre y detectar si cubre el 100% restante
+      const { data: parentItemsRaw, error: parentItemsErr } = await supabase
+        .from('pos_orden_items')
+        .select('*')
+        .eq('orden_id', ordenOrigenId)
+        .neq('estado_comanda', 'ANULADO');
+      if (parentItemsErr) throw parentItemsErr;
+
+      const parentActiveItems = (parentItemsRaw || []) as Array<Record<string, any>>;
+      if (parentActiveItems.length === 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'ORDER_EMPTY_NO_ACTIVE_ITEMS',
+            error: 'La orden padre no tiene artículos activos para dividir.',
+          },
+          { status: 422 }
+        );
+      }
+
+      const selByItemId = new Map<string, { item_id: string; cantidad: number; new_item_id?: string }>();
+      for (const s of rawSelections) {
+        const iid = String(s?.item_id || '').trim();
+        const qty = Number(s?.cantidad || 0);
+        if (!iid || !Number.isFinite(qty) || qty <= 0) continue;
+        const prev = selByItemId.get(iid);
+        selByItemId.set(iid, {
+          item_id: iid,
+          cantidad: (prev?.cantidad || 0) + qty,
+          new_item_id:
+            typeof s?.new_item_id === 'string' && s.new_item_id.trim()
+              ? s.new_item_id.trim()
+              : prev?.new_item_id,
+        });
+      }
+
+      const matchedSelections: Array<{
+        item: Record<string, any>;
+        cantidad: number;
+        new_item_id?: string;
+      }> = [];
+      let coversAllPending = parentActiveItems.length > 0;
+
+      for (const it of parentActiveItems) {
+        const iid = String(it.id);
+        const qtyOriginal = Number(it.cantidad || 0);
+        const sel = selByItemId.get(iid);
+        if (!sel || sel.cantidad <= 0) {
+          coversAllPending = false;
+          continue;
+        }
+        const qtyClamped = Math.min(qtyOriginal, sel.cantidad);
+        if (qtyClamped < qtyOriginal) {
+          coversAllPending = false;
+        }
+        matchedSelections.push({
+          item: it,
+          cantidad: qtyClamped,
+          new_item_id: sel.new_item_id,
+        });
+      }
+
+      if (matchedSelections.length === 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'NO_MATCHING_SPLIT_ITEMS',
+            error: 'Ninguno de los ítems seleccionados está activo en la orden padre.',
+          },
+          { status: 422 }
+        );
+      }
+
+      // Si las selecciones cubren el 100% de las unidades pendientes, redirigir limpiamente a FACTURAR_ORDEN
+      if (coversAllPending) {
+        const fwdHeaders = new Headers(request.headers);
+        fwdHeaders.set('content-type', 'application/json');
+        const fullFacturarBody: Record<string, unknown> = {
+          ...body,
+          action: 'FACTURAR_ORDEN',
+          orden_id: ordenOrigenId,
+          propina: 0,
+          descuento: 0,
+          cliente_id: canonicalClienteId,
+          ...(requiresStrictCreditClient
+            ? {
+                cliente_nombre: canonicalClienteNombre,
+                cliente_telefono: canonicalClienteTelefono,
+              }
+            : {}),
+          ...(fromOutboxBatchGlobal ? { __from_outbox_batch: true } : {}),
+        };
+        delete fullFacturarBody.sub_orden_id;
+        delete fullFacturarBody.selections;
+        const fwdReq = new NextRequest(request.url, {
+          method: 'POST',
+          headers: fwdHeaders,
+          body: JSON.stringify(fullFacturarBody),
+        });
+        return POST(fwdReq);
+      }
+
+      // 5. Trampa A — Crear sub-orden con mesa_numero: null para obtener consecutivo oficial sin liberar pos_mesas
+      if (!existingSub) {
+        const { error: createSubErr } = await supabase.rpc('rpc_abrir_o_agregar_orden', {
+          p_payload: {
+            orden_id: subOrdenId,
+            canal_venta: parentOrd.canal_venta || 'SALON_MESA',
+            mesa_numero: null,
+            caja_id: body.caja_id || parentOrd.caja_id || null,
+            caja_nombre: cajaNombre,
+            cajero_nombre: cajeroNombre,
+            sesion_caja_id: body.sesion_caja_id || parentOrd.sesion_caja_id || null,
+            fecha: todayStr,
+            periodo_id: `per-${todayStr.slice(0, 7)}`,
+            items: [],
+          },
+        });
+        if (createSubErr) throw createSubErr;
+      }
+
+      // 6. Mover o desdoblar cada ítem seleccionado con conservación exacta al peso
+      for (const entry of matchedSelections) {
+        const it = entry.item;
+        const qtyOriginal = Number(it.cantidad || 0);
+        const subOriginal = Math.round(Number(it.subtotal || 0));
+        const tarifa = Number(it.tarifa_impuesto ?? 8);
+        const k = entry.cantidad;
+
+        if (k >= qtyOriginal || !Number.isInteger(qtyOriginal) || qtyOriginal <= 1) {
+          const { error: moveErr } = await supabase
+            .from('pos_orden_items')
+            .update({
+              orden_id: subOrdenId,
+              estado_comanda: 'ENTREGADO',
+            })
+            .eq('id', it.id)
+            .eq('orden_id', ordenOrigenId);
+          if (moveErr) throw moveErr;
+        } else {
+          const subChild = Math.round((subOriginal * k) / qtyOriginal);
+          const subRemaining = subOriginal - subChild;
+          const qtyRemaining = qtyOriginal - k;
+          const impChild =
+            tarifa > 0 ? Math.max(0, subChild - Math.round(subChild / (1 + tarifa / 100))) : 0;
+          const impRemaining =
+            tarifa > 0
+              ? Math.max(0, subRemaining - Math.round(subRemaining / (1 + tarifa / 100)))
+              : 0;
+
+          const { error: updParentItemErr } = await supabase
+            .from('pos_orden_items')
+            .update({
+              cantidad: qtyRemaining,
+              subtotal: subRemaining,
+              impuesto_valor: impRemaining,
+            })
+            .eq('id', it.id)
+            .eq('orden_id', ordenOrigenId);
+          if (updParentItemErr) throw updParentItemErr;
+
+          const clonedItemRow: Record<string, unknown> = {
+            ...it,
+            orden_id: subOrdenId,
+            cantidad: k,
+            subtotal: subChild,
+            impuesto_valor: impChild,
+            estado_comanda: 'ENTREGADO',
+          };
+          delete clonedItemRow.created_at;
+          delete clonedItemRow.updated_at;
+          if (entry.new_item_id && isValidUuidV4(entry.new_item_id)) {
+            clonedItemRow.id = entry.new_item_id;
+          } else {
+            delete clonedItemRow.id;
+          }
+
+          const { error: insChildItemErr } = await supabase
+            .from('pos_orden_items')
+            .insert(clonedItemRow);
+          if (insChildItemErr) throw insChildItemErr;
+        }
+      }
+
+      // 7. Recalcular totales exactos del ticket padre (permanece ABIERTA/PRECUENTA)
+      const parentRecalc = await recalcularTotalesOrden(ordenOrigenId);
+
+      // 8. Facturar sub_orden_id vía rpc_facturar_orden (con mesa_numero = null -> NO libera pos_mesas)
+      const subFacturarPayload: Record<string, unknown> = {
+        ...body,
+        orden_id: subOrdenId,
+        mesa_numero: null,
+        propina: 0,
+        descuento: 0,
+        cliente_id: canonicalClienteId,
+        ...(requiresStrictCreditClient
+          ? {
+              cliente_nombre: canonicalClienteNombre,
+              cliente_telefono: canonicalClienteTelefono,
+            }
+          : {}),
+        fecha: todayStr,
+        periodo_id: `per-${todayStr.slice(0, 7)}`,
+        caja_nombre: cajaNombre,
+        cajero_nombre: cajeroNombre,
+      };
+      delete subFacturarPayload.orden_origen_id;
+      delete subFacturarPayload.sub_orden_id;
+      delete subFacturarPayload.selections;
+
+      const { data: rpcSubRes, error: rpcSubErr } = await supabase.rpc('rpc_facturar_orden', {
+        p_payload: subFacturarPayload,
+        p_cliente_id: canonicalClienteId,
+      });
+      if (rpcSubErr) throw rpcSubErr;
+
+      // 9. Trampa B — Restaurar trazabilidad de mesa/origen y sellar estado_cocina: 'ENTREGADO' (cero fantasmas KDS)
+      const consecutivoOffline =
+        typeof body.consecutivo_offline === 'string' ? body.consecutivo_offline.trim() : '';
+      const refTag = consecutivoOffline ? `[REF-OFFLINE: ${consecutivoOffline}]` : '';
+      const notaUsuario =
+        typeof body.observaciones === 'string'
+          ? body.observaciones
+          : typeof body.nota === 'string'
+            ? body.nota
+            : '';
+      let obsFinal = buildSplitChildObservaciones(ordenOrigenId, notaUsuario);
+      if (refTag && !obsFinal.includes(refTag)) {
+        obsFinal = obsFinal ? `${obsFinal} ${refTag}` : refTag;
+      }
+
+      const subTraceUpdate: Record<string, unknown> = {
+        mesa_numero: parentOrd.mesa_numero ?? null,
+        mesas_unidas: parentOrd.mesas_unidas ?? null,
+        estado_cocina: 'ENTREGADO',
+        mesero_nombre: parentOrd.mesero_nombre ?? null,
+        comandera_origen_id: parentOrd.comandera_origen_id ?? null,
+        comandera_origen_nombre: parentOrd.comandera_origen_nombre ?? null,
+        creado_por_usuario: parentOrd.creado_por_usuario ?? null,
+        observaciones: obsFinal,
+        bloqueada_cobro_por: null,
+        bloqueada_cobro_hasta: null,
+      };
+
+      const { data: subOrdenFinal } = await supabase
+        .from('pos_ordenes')
+        .update(subTraceUpdate)
+        .eq('id', subOrdenId)
+        .select('*')
+        .single();
+
+      if (!isConsumoInterno && !rpcSubRes?.already_invoiced) {
+        invalidateVentasCache();
+        void recalcularHojaDiaria(todayStr, 'CAJA_MENOR').catch(() => {});
+      }
+
+      const subItemsOut = rpcSubRes?.items || [];
+      const subOrdenOut = subOrdenFinal
+        ? { ...subOrdenFinal, items: subItemsOut }
+        : rpcSubRes?.orden || null;
+      const parentOut = parentRecalc?.orden
+        ? { ...parentRecalc.orden, items: parentRecalc.items || [] }
+        : parentOrd;
+
+      return NextResponse.json({
+        success: true,
+        alreadyInvoiced: Boolean(rpcSubRes?.already_invoiced),
+        orden: subOrdenOut,
+        orden_padre: parentOut,
       });
     }
 
@@ -6111,13 +6546,21 @@ export async function POST(request: NextRequest) {
           const subData = await subRes.json().catch(() => ({}));
           if (subRes.ok && subData?.success !== false) {
             if (opId) ackedOpIds.push(opId);
+            const resolvedActionUpper = String(resolvedOp.action || '').trim().toUpperCase();
             if (subData?.orden?.id) {
               const newOrdId = String(subData.orden.id);
-              if (typeof rawOp.temp_orden_id === 'string' && rawOp.temp_orden_id) {
-                idMap[rawOp.temp_orden_id] = newOrdId;
-              }
-              if (typeof rawOp.orden_id === 'string' && rawOp.orden_id) {
-                idMap[rawOp.orden_id] = newOrdId;
+              if (resolvedActionUpper === 'FACTURAR_SUBCUENTA_ORDEN') {
+                // Blindaje crítico: jamás sobrescribir idMap[rawOp.orden_origen_id].
+                if (typeof rawOp.sub_orden_id === 'string' && rawOp.sub_orden_id) {
+                  idMap[rawOp.sub_orden_id] = newOrdId;
+                }
+              } else {
+                if (typeof rawOp.temp_orden_id === 'string' && rawOp.temp_orden_id) {
+                  idMap[rawOp.temp_orden_id] = newOrdId;
+                }
+                if (typeof rawOp.orden_id === 'string' && rawOp.orden_id) {
+                  idMap[rawOp.orden_id] = newOrdId;
+                }
               }
             }
             if (subData?.sesion?.id) {

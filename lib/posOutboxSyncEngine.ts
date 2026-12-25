@@ -60,6 +60,7 @@ const ORDER_ACTIONS = new Set([
   'REGISTRAR_PAGO_PARCIAL',
   'ELIMINAR_PAGO_PARCIAL',
   'FACTURAR_ORDEN',
+  'FACTURAR_SUBCUENTA_ORDEN',
   'ANULAR_ORDEN_COMPLETA',
   'ACTUALIZAR_ESTADO_COCINA',
   'APLICAR_RECARGO_MENU_DIA',
@@ -74,6 +75,7 @@ const ORDER_ACTIONS = new Set([
 const REMAP_SCALAR_FIELDS = [
   'orden_id',
   'temp_orden_id',
+  'sub_orden_id',
   'orden_origen_id',
   'orden_destino_id',
   'item_id',
@@ -141,7 +143,13 @@ export function extractOutboxDependencyKeys(op: OutboxOperation): string[] {
   }
 
   // 4. orden:
-  for (const field of ['orden_id', 'temp_orden_id', 'orden_origen_id', 'orden_destino_id']) {
+  for (const field of [
+    'orden_id',
+    'temp_orden_id',
+    'sub_orden_id',
+    'orden_origen_id',
+    'orden_destino_id',
+  ]) {
     const val = typeof op[field] === 'string' ? (op[field] as string).trim() : '';
     if (val) pushUnique(keys, seen, `orden:${val}`);
   }
@@ -190,7 +198,13 @@ export function extractOutboxBlockingKeys(op: OutboxOperation): string[] {
   }
 
   if (ORDER_ACTIONS.has(action) || action.startsWith('TRANSFERIR_')) {
-    for (const field of ['orden_id', 'temp_orden_id', 'orden_origen_id', 'orden_destino_id']) {
+    for (const field of [
+      'orden_id',
+      'temp_orden_id',
+      'sub_orden_id',
+      'orden_origen_id',
+      'orden_destino_id',
+    ]) {
       const val = typeof op[field] === 'string' ? (op[field] as string).trim() : '';
       if (val) pushUnique(keys, seen, `orden:${val}`);
     }
@@ -199,7 +213,13 @@ export function extractOutboxBlockingKeys(op: OutboxOperation): string[] {
 
   // Fallback conservador: si la operación referencia una orden, bloquear únicamente la orden
   // y jamás `sesion:` para evitar congelar el resto del turno.
-  for (const field of ['orden_id', 'temp_orden_id', 'orden_origen_id', 'orden_destino_id']) {
+  for (const field of [
+    'orden_id',
+    'temp_orden_id',
+    'sub_orden_id',
+    'orden_origen_id',
+    'orden_destino_id',
+  ]) {
     const val = typeof op[field] === 'string' ? (op[field] as string).trim() : '';
     if (val) pushUnique(keys, seen, `orden:${val}`);
   }
@@ -264,6 +284,24 @@ export function remapOutboxOperationPayload(
     });
   }
 
+  if (Array.isArray(op.selections)) {
+    resolved.selections = op.selections.map((sel) => {
+      if (!sel || typeof sel !== 'object') return sel;
+      const selObj = { ...(sel as Record<string, unknown>) };
+      if (typeof selObj.item_id === 'string' && selObj.item_id && mapEntries[selObj.item_id]) {
+        selObj.item_id = mapEntries[selObj.item_id];
+      }
+      if (
+        typeof selObj.new_item_id === 'string' &&
+        selObj.new_item_id &&
+        mapEntries[selObj.new_item_id]
+      ) {
+        selObj.new_item_id = mapEntries[selObj.new_item_id];
+      }
+      return selObj;
+    });
+  }
+
   return resolved;
 }
 
@@ -308,6 +346,7 @@ const GROUP_UPDATE_BARRIER_ACTIONS = new Set([
   'IMPRIMIR_PRECUENTA',
   'REGISTRAR_PAGO_PARCIAL',
   'FACTURAR_ORDEN',
+  'FACTURAR_SUBCUENTA_ORDEN',
   'ANULAR_ITEM_ORDEN',
   'ANULAR_ORDEN_COMPLETA',
   'CONVERTIR_O_REVERTIR_GRUPO',
