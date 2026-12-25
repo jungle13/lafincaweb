@@ -24,6 +24,10 @@ import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatColombiaTime, getColombiaDateStr } from '@/lib/dateUtils';
 import { CurrencyInput } from '@/components/ui/CurrencyInput';
 import { normalizeReturnManualAmount } from '@/lib/posReturnsEngine';
+import {
+  extractSplitParentOrderId,
+  stripSplitParentTag,
+} from '@/lib/posSplitBillingEngine';
 import PosSalesPrintBuilderModal from './PosSalesPrintBuilderModal';
 import type { CreditoMovimiento, DevolucionDia, PosOrden, PosOrdenItem, SesionCajaResumenHoy } from './types';
 
@@ -740,6 +744,11 @@ export default function PosSalesHistoryView({
                           <span className={`px-2 py-0.5 text-[10px] font-bold border ${badge.cls}`}>
                             {badge.label}
                           </span>
+                          {extractSplitParentOrderId(o.observaciones) && (
+                            <span className="px-2 py-0.5 text-[10px] font-bold bg-teal-50 text-teal-800 border border-teal-200">
+                              Cuenta Dividida
+                            </span>
+                          )}
                           {o.origen_pedido === 'CRM' && (
                             <span className="px-2 py-0.5 text-[10px] font-extrabold bg-indigo-100 text-indigo-800 border border-indigo-300">
                               CRM{o.crm_usuario_nombre ? ` · ${o.crm_usuario_nombre}` : ''}
@@ -810,6 +819,11 @@ export default function PosSalesHistoryView({
                       <span className={`px-2.5 py-0.5 rounded-md text-xs font-bold border ${getChannelBadge(ordenActiva).cls}`}>
                         {getChannelBadge(ordenActiva).label}
                       </span>
+                      {extractSplitParentOrderId(ordenActiva.observaciones) && (
+                        <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-teal-50 text-teal-800 border border-teal-200">
+                          Cuenta Dividida
+                        </span>
+                      )}
                       <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-zinc-900 text-white">
                         {ordenActiva.metodo_pago}
                       </span>
@@ -957,11 +971,14 @@ export default function PosSalesHistoryView({
                   </div>
                 </div>
 
-                {ordenActiva.observaciones && (
-                  <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 shrink-0">
-                    <b>Observación:</b> {ordenActiva.observaciones}
-                  </div>
-                )}
+                {(() => {
+                  const cleanObs = stripSplitParentTag(ordenActiva.observaciones);
+                  return cleanObs ? (
+                    <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 shrink-0">
+                      <b>Observación:</b> {cleanObs}
+                    </div>
+                  ) : null;
+                })()}
 
                 {/* Tabla de Productos del Ticket */}
                 <div className="flex-1 overflow-y-auto p-3 space-y-2">
@@ -1210,7 +1227,10 @@ export default function PosSalesHistoryView({
                     </span>
                     <span className="text-xs text-zinc-500">{formatColombiaTime(c.pagado_at || c.created_at)}</span>
                   </div>
-                  {c.observaciones && <p className="text-xs text-zinc-600">{c.observaciones}</p>}
+                  {(() => {
+                    const cleanObs = stripSplitParentTag(c.observaciones);
+                    return cleanObs ? <p className="text-xs text-zinc-600">{cleanObs}</p> : null;
+                  })()}
                   <p className="text-xs text-zinc-500">
                     {getBilledTicketItems(c, devolucionesPorOrden.get(c.id) || [])
                       .map((i) => `${i.cantidad}x ${i.nombre_producto}`)

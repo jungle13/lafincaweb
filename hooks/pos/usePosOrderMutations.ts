@@ -50,6 +50,13 @@ import {
   buildPrecuentaThermalTicket,
   filterOrderKitchenItems,
 } from '@/lib/posSharedOrderCore';
+import {
+  applyLocalSplitToParentAndCreateChild,
+  buildSplitChildObservaciones,
+  stripSplitParentTag,
+  type SplitItemSelection,
+} from '@/lib/posSplitBillingEngine';
+import type { ConfirmarCobroSubcuentaPayload } from '@/components/pos/PosCheckoutModal';
 import type {
   ComponenteCompuestoElegido,
   PosCategoria,
@@ -106,6 +113,7 @@ export interface UsePosOrderMutationsParams {
   cajaId?: string | null;
   cajaNombre: string;
   cajeroNombre: string;
+  sesionCajaId?: string | null;
   onSessionOrderCreated?: (orderId: string) => void;
   isComanderoMode: boolean;
   isForeignComanderoOrder: boolean;
@@ -223,6 +231,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     cajaId,
     cajaNombre,
     cajeroNombre,
+    sesionCajaId,
     onSessionOrderCreated,
     isComanderoMode,
     isForeignComanderoOrder,
@@ -2749,9 +2758,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         : Math.max(
             0,
             Number(ordenActiva.subtotal_bruto || 0) +
-              Number(ordenActiva.costo_domicilio || 0) -
-              payload.descuento +
-              payload.propina
+              Number(ordenActiva.costo_domicilio || 0)
           );
       const cambioEntregado = isConsumo
         ? 0
@@ -2774,8 +2781,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           cliente_nombre: payload.cliente_nombre || ordenActiva.cliente_nombre,
           cliente_telefono: payload.cliente_telefono || ordenActiva.cliente_telefono,
           area_consumo: payload.area_consumo,
-          propina: isConsumo ? 0 : payload.propina,
-          descuento: isConsumo ? 0 : payload.descuento,
+          propina: 0,
+          descuento: 0,
           efectivo_recibido: payload.efectivo_recibido,
           pagos_detalle: payload.pagos_detalle,
           mantener_mesa_ocupada: payload.mantener_mesa_ocupada,
@@ -2803,7 +2810,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
           clienteTelefono: payload.cliente_telefono || ordenActiva.cliente_telefono,
           clienteDireccion: ordenActiva.cliente_direccion,
           domiciliarioNombre: ordenActiva.domiciliario_nombre,
-          notaGeneral: ordenActiva.observaciones || null,
+          notaGeneral: stripSplitParentTag(ordenActiva.observaciones) || null,
           items: itemsActivos.map((it) => ({
             nombre: it.nombre_producto,
             cantidad: it.cantidad,
@@ -2814,8 +2821,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
             componentesCompuesto: it.componentes_compuesto,
           })),
           subtotal: ordenActiva.subtotal_bruto,
-          descuento: isConsumo ? 0 : payload.descuento,
-          propina: isConsumo ? 0 : payload.propina,
+          descuento: 0,
+          propina: 0,
           costoDomicilio: ordenActiva.costo_domicilio,
           total: totalFinal,
           metodoPago: isConsumo ? 'CONSUMO INTERNO ($0 EN CAJA)' : payload.metodo_pago,
@@ -2961,6 +2968,283 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       setOrdenes,
       setShowCobroModal,
     ]
+  );
+
+  const executeConfirmarCobroSubcuenta = useCallback(
+    async (payload: ConfirmarCobroSubcuentaPayload): Promise<boolean> => {
+      if (!ordenActiva) return false;
+      const parentOrderId = ordenActiva.id;
+      const resolvedParentId = optimisticOrderIdMapRef.current[parentOrderId] || parentOrderId;
+      const subOrdenId = generatePosUuid();
+
+      const itemById = new Map<string, PosOrdenItem>();
+      for (const it of itemsActivos) {
+        itemById.set(it.id, it);
+      }
+
+      const selectionsWithIds: SplitItemSelection[] = (payload.selections || []).map((sel) => {
+        const srcItem = itemById.get(sel.item_id);
+        const origQty = Number(srcItem?.cantidad || 0);
+        const isPartialUnitSplit =
+          Number.isInteger(origQty) && origQty > 1 && Number(sel.cantidad) < origQty;
+        return isPartialUnitSplit
+          ? {
+              item_id: sel.item_id,
+              cantidad: sel.cantidad,
+              new_item_id: generatePosUuid(),
+            }
+          : {
+              item_id: sel.item_id,
+              cantidad: sel.cantidad,
+            };
+      });
+
+      const resolvedSesionCajaId = sesionCajaId || ordenActiva.sesion_caja_id || null;
+      const cleanNota = stripSplitParentTag(payload.nota || '');
+
+      setBusyAction(true);
+      setMandatoryWaitLabel('Facturando subcuenta independiente...');
+      try {
+        const res = await executePosAction('FACTURAR_SUBCUENTA_ORDEN', {
+          orden_origen_id: resolvedParentId,
+          sub_orden_id: subOrdenId,
+          selections: selectionsWithIds,
+          metodo_pago: payload.metodo_pago,
+          pago_efectivo: payload.pago_efectivo,
+          pago_datafono: payload.pago_datafono,
+          pago_transferencia: payload.pago_transferencia,
+          pago_credito: payload.pago_credito,
+          comision_tarjeta: payload.comision_tarjeta,
+          recibido: payload.efectivo_recibido,
+          efectivo_recibido: payload.efectivo_recibido,
+          cambio: payload.cambio_entregado,
+          cliente_id: payload.cliente_id || ordenActiva.cliente_id || null,
+          cliente_nombre: payload.cliente_nombre || ordenActiva.cliente_nombre || '',
+          cliente_telefono: payload.cliente_telefono || ordenActiva.cliente_telefono || '',
+          observaciones: cleanNota,
+          propina: 0,
+          descuento: 0,
+          sesion_caja_id: resolvedSesionCajaId,
+          caja_nombre: cajaNombre,
+        });
+
+        const serverChild = res?.orden as PosOrden | undefined;
+        const serverParent = res?.orden_padre as PosOrden | undefined;
+        const provisionalConsecutivo = serverChild?.consecutivo || ordenActiva.consecutivo;
+
+        const { updatedParent: localUpdatedParent, childOrder: localChildOrder } =
+          applyLocalSplitToParentAndCreateChild({
+            parentOrder: ordenActiva,
+            subOrdenId,
+            selections: selectionsWithIds,
+            consecutivoChild: provisionalConsecutivo,
+            metodoPago: payload.metodo_pago,
+            pagoEfectivo: payload.pago_efectivo,
+            pagoDatafono: payload.pago_datafono,
+            pagoTransferencia: payload.pago_transferencia,
+            pagoCredito: payload.pago_credito,
+            efectivoRecibido: payload.efectivo_recibido,
+            cambioEntregado: payload.cambio_entregado,
+            nota: cleanNota,
+            clienteId: payload.cliente_id || ordenActiva.cliente_id || null,
+            clienteNombre: payload.cliente_nombre || ordenActiva.cliente_nombre || null,
+            clienteTelefono: payload.cliente_telefono || ordenActiva.cliente_telefono || null,
+            cajeroNombre,
+            cajaId: cajaId ?? ordenActiva.caja_id ?? null,
+            cajaNombre,
+            sesionCajaId: resolvedSesionCajaId,
+          });
+
+        const finalParent: PosOrden = serverParent
+          ? {
+              ...localUpdatedParent,
+              ...serverParent,
+              id: parentOrderId,
+              estado:
+                serverParent.estado && serverParent.estado !== 'FACTURADA'
+                  ? serverParent.estado
+                  : ordenActiva.estado,
+              items:
+                Array.isArray(serverParent.items) && serverParent.items.length > 0
+                  ? serverParent.items
+                  : localUpdatedParent.items,
+            }
+          : localUpdatedParent;
+
+        const rawChildId = serverChild?.id ? String(serverChild.id) : subOrdenId;
+        const childObsWithParent = buildSplitChildObservaciones(
+          parentOrderId,
+          serverChild?.observaciones || cleanNota
+        );
+        const finalChild: PosOrden = serverChild
+          ? {
+              ...localChildOrder,
+              ...serverChild,
+              id: rawChildId,
+              estado: 'FACTURADA',
+              estado_cocina: 'ENTREGADO',
+              observaciones: childObsWithParent,
+              items:
+                Array.isArray(serverChild.items) && serverChild.items.length > 0
+                  ? serverChild.items
+                  : localChildOrder.items,
+            }
+          : {
+              ...localChildOrder,
+              observaciones: childObsWithParent,
+            };
+
+        if (lastOrderMutationAtRef) {
+          lastOrderMutationAtRef.current = Date.now();
+        }
+        if (rawChildId !== subOrdenId) {
+          optimisticOrderIdMapRef.current[subOrdenId] = rawChildId;
+          intentStoreRef?.current?.registerIdAlias(subOrdenId, rawChildId, 'ORDER');
+        }
+        intentStoreRef?.current?.recordPendingCreatedOrder(finalChild);
+        intentStoreRef?.current?.recordOrderPatch(parentOrderId, {
+          items: finalParent.items,
+          subtotal_bruto: finalParent.subtotal_bruto,
+          gran_total: finalParent.gran_total,
+          updated_at: finalParent.updated_at,
+        });
+
+        // Actualizar ordenes al instante: O_parent sigue ABIERTA/PRECUENTA y O_child entra FACTURADA.
+        // NO se cierra ordenActivaId, NO se cierra el modal de cobro y NO se liberan mesas.
+        setOrdenes((prev) => {
+          const withoutChild = prev.filter((o) => o.id !== finalChild.id && o.id !== subOrdenId);
+          const patched = withoutChild.map((o) => (o.id === parentOrderId ? finalParent : o));
+          return [finalChild, ...patched];
+        });
+
+        if (Number(payload.pago_credito || 0) > 0) {
+          onCreditOrderInvoiced?.({
+            orden_id: String(finalChild.id),
+            orden_consecutivo: finalChild.consecutivo,
+            cliente_id: payload.cliente_id || finalChild.cliente_id || null,
+            cliente_nombre: (payload.cliente_nombre || finalChild.cliente_nombre || '').trim(),
+            cliente_telefono: (payload.cliente_telefono || finalChild.cliente_telefono || '').trim(),
+            monto_credito: Math.max(0, Math.round(Number(payload.pago_credito || 0))),
+            fecha: finalChild.fecha,
+            caja_nombre: cajaNombre,
+            cajero_nombre: cajeroNombre,
+            is_offline_or_lan: Boolean(res?.lan || res?.offline),
+          });
+        }
+
+        const posCfg = loadElianaPosConfig();
+        const docPagoTitulo = posCfg.facturacionElectronicaDianActiva
+          ? 'DOCUMENTO EQUIVALENTE ELECTRÓNICO POS'
+          : 'COMPROBANTE DE PAGO';
+        const childTicketItems = (finalChild.items || []).filter(
+          (it) => it.estado_comanda !== 'ANULADO'
+        );
+        const childTotal = Math.round(Number(finalChild.gran_total || 0));
+        const cambioEntregado =
+          payload.pago_efectivo > 0
+            ? Math.max(0, Math.round(Number(payload.efectivo_recibido || 0)) - Math.round(Number(payload.pago_efectivo || 0)))
+            : 0;
+
+        const ticketData: ThermalTicketData = {
+          titulo: docPagoTitulo,
+          consecutivo: finalChild.consecutivo,
+          fecha: new Date().toLocaleString('es-CO'),
+          caja: cajaNombre,
+          cajero: cajeroNombre,
+          mesero:
+            finalChild.mesero_nombre ||
+            ordenActiva.mesero_nombre ||
+            (ordenActiva.canal_venta === 'SALON_MESA' ? cajeroNombre : null),
+          canal: finalChild.canal_venta || ordenActiva.canal_venta,
+          mesaNumero: finalChild.mesa_numero ?? ordenActiva.mesa_numero,
+          clienteNombre: payload.cliente_nombre || finalChild.cliente_nombre,
+          clienteTelefono: payload.cliente_telefono || finalChild.cliente_telefono,
+          clienteDireccion: finalChild.cliente_direccion || ordenActiva.cliente_direccion,
+          domiciliarioNombre: finalChild.domiciliario_nombre || ordenActiva.domiciliario_nombre,
+          notaGeneral: stripSplitParentTag(cleanNota || finalChild.observaciones) || null,
+          items: childTicketItems.map((it) => ({
+            nombre: it.nombre_producto,
+            cantidad: it.cantidad,
+            precioUnitario: it.precio_unitario,
+            subtotal: it.subtotal,
+            tarifaImpoconsumo:
+              it.tarifa_impuesto ??
+              (it.producto_id ? prodTarifaMap.get(it.producto_id) : undefined) ??
+              8,
+            notas: it.notas_comanda,
+            componentesCompuesto: it.componentes_compuesto,
+          })),
+          subtotal: Math.round(Number(finalChild.subtotal_bruto || childTotal)),
+          descuento: 0,
+          propina: 0,
+          costoDomicilio: 0,
+          total: childTotal,
+          metodoPago: payload.metodo_pago,
+          pagoEfectivo: payload.pago_efectivo,
+          pagoDatafono: payload.pago_datafono,
+          pagoTransferencia: payload.pago_transferencia,
+          pagoCredito: payload.pago_credito,
+          efectivoRecibido: payload.pago_efectivo > 0 ? payload.efectivo_recibido : undefined,
+          cambio: payload.pago_efectivo > 0 ? cambioEntregado : undefined,
+        };
+
+        const memory: LastPaymentMemory = {
+          total: childTotal,
+          pagoCon: payload.efectivo_recibido || childTotal,
+          cambio: cambioEntregado,
+          consecutivo: finalChild.consecutivo,
+          ticketData,
+        };
+        setLastPayment(memory);
+        setTimeout(() => {
+          try {
+            localStorage.setItem(lastPaymentStorageKey, JSON.stringify(memory));
+          } catch {}
+        }, 0);
+
+        focusCapture();
+        notify('ok', `Subcuenta ${finalChild.consecutivo} cobrada. Mesa abierta con ítems restantes.`);
+        enqueueThermalPrintJob(`Subcuenta ${finalChild.consecutivo}`, () => safePrintTicket(ticketData));
+        scheduleDebouncedLiveSync();
+        return true;
+      } catch (e: unknown) {
+        notify('err', e instanceof Error ? e.message : 'Error facturando subcuenta');
+        return false;
+      } finally {
+        setMandatoryWaitLabel(null);
+        setBusyAction(false);
+      }
+    },
+    [
+      cajaId,
+      cajaNombre,
+      cajeroNombre,
+      executePosAction,
+      focusCapture,
+      intentStoreRef,
+      itemsActivos,
+      lastOrderMutationAtRef,
+      lastPaymentStorageKey,
+      notify,
+      onCreditOrderInvoiced,
+      optimisticOrderIdMapRef,
+      ordenActiva,
+      prodTarifaMap,
+      safePrintTicket,
+      scheduleDebouncedLiveSync,
+      sesionCajaId,
+      setBusyAction,
+      setLastPayment,
+      setMandatoryWaitLabel,
+      setOrdenes,
+    ]
+  );
+
+  const handleConfirmarCobroSubcuenta = useCallback(
+    async (payload: ConfirmarCobroSubcuentaPayload): Promise<boolean> => {
+      return executeConfirmarCobroSubcuenta(payload);
+    },
+    [executeConfirmarCobroSubcuenta]
   );
 
   const handleConfirmarCobro = useCallback(
@@ -3871,6 +4155,8 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     handleDespacharContraentrega,
     executeConfirmarCobro,
     handleConfirmarCobro,
+    executeConfirmarCobroSubcuenta,
+    handleConfirmarCobroSubcuenta,
     openAsignarMesaModal,
     handleAsignarMesaSeleccionada,
     handleDesasignarAMostrador,

@@ -282,6 +282,10 @@ import {
 } from '@/hooks/pos/useMenuDelDiaFlow';
 import { generatePosUuid } from '@/lib/posOptimisticEngine';
 import {
+  extractSplitParentOrderId,
+  stripSplitParentTag,
+} from '@/lib/posSplitBillingEngine';
+import {
   getOrdenTabLabel,
   usePosOrderMutations,
   type LastPaymentMemory,
@@ -2850,6 +2854,16 @@ export default function PosAppShell({
     [ordenActiva]
   );
 
+  const subcuentasFacturadasActiva = useMemo(() => {
+    if (!ordenActiva?.id) return [];
+    const activeParentId = ordenActiva.id;
+    return ordenes.filter(
+      (o) =>
+        o.estado === 'FACTURADA' &&
+        extractSplitParentOrderId(o.observaciones) === activeParentId
+    );
+  }, [ordenes, ordenActiva?.id]);
+
   useEffect(() => {
     if (itemsActivos.length === 0) setSelectedItemId(null);
     else if (!selectedItemId || !itemsActivos.some((i) => i.id === selectedItemId)) {
@@ -3216,6 +3230,7 @@ export default function PosAppShell({
     printComprobanteDomicilio,
     handleDespacharContraentrega,
     handleConfirmarCobro,
+    handleConfirmarCobroSubcuenta,
     openAsignarMesaModal,
     handleAsignarMesaSeleccionada,
     handleDesasignarAMostrador,
@@ -3242,6 +3257,7 @@ export default function PosAppShell({
     cajaId: boundCaja?.id ?? null,
     cajaNombre,
     cajeroNombre,
+    sesionCajaId: sesionActiva?.id ?? null,
     onSessionOrderCreated: markSessionCreatedOrderId,
     isComanderoMode,
     isForeignComanderoOrder,
@@ -8292,6 +8308,7 @@ export default function PosAppShell({
         <PosCheckoutModal
           ordenActiva={ordenActiva}
           itemsActivos={itemsActivos}
+          subcuentasFacturadas={subcuentasFacturadasActiva}
           productos={productos}
           operarios={operarios}
           creditosClientes={creditosClientes}
@@ -8320,31 +8337,13 @@ export default function PosAppShell({
             setPreselectedCreditClient(null);
             cerrarModalCobro();
           }}
-          onRegistrarPagoParcial={async (pago) => {
-            try {
-              const res = await executePosAction('REGISTRAR_PAGO_PARCIAL', {
-                orden_id: ordenActiva.id,
-                ...pago,
-              });
-              await fetchPosState();
-              notify('ok', `Pago parcial de ${formatMoney(pago.monto_aplicado)} guardado.`);
-              return res?.pago || null;
-            } catch (e: unknown) {
-              notify('err', e instanceof Error ? e.message : 'Error guardando pago parcial');
-              return null;
+          onConfirmarCobroSubcuenta={async (payload) => {
+            const ok = await handleConfirmarCobroSubcuenta(payload);
+            if (ok) {
+              setPendingCheckoutReturnDraft(null);
+              setPreselectedCreditClient(null);
             }
-          }}
-          onEliminarPagoParcial={async (pagoId) => {
-            try {
-              await executePosAction('ELIMINAR_PAGO_PARCIAL', {
-                orden_id: ordenActiva.id,
-                pago_id: pagoId,
-              });
-              await fetchPosState();
-              notify('ok', 'Pago parcial eliminado.');
-            } catch (e: unknown) {
-              notify('err', e instanceof Error ? e.message : 'Error eliminando pago parcial');
-            }
+            return ok;
           }}
           onConfirmarCobro={async (payload) => {
             await handleConfirmarCobro(payload);
@@ -8908,7 +8907,9 @@ export default function PosAppShell({
               titulo: isAnulada ? 'TICKET CANCELADO' : docPagoTitulo,
               subtitulo: isAnulada ? undefined : 'COPIA',
               esAnulado: isAnulada,
-              motivoAnulacion: isAnulada ? (orden.cancelado_motivo || orden.observaciones || 'Ticket anulado') : null,
+              motivoAnulacion: isAnulada
+                ? (orden.cancelado_motivo || stripSplitParentTag(orden.observaciones) || 'Ticket anulado')
+                : null,
               anuladoPor: isAnulada ? anuladoPor : null,
               consecutivo: orden.consecutivo,
               fecha: orden.fecha,
@@ -8921,6 +8922,7 @@ export default function PosAppShell({
               clienteTelefono: orden.cliente_telefono,
               clienteDireccion: orden.cliente_direccion,
               domiciliarioNombre: orden.domiciliario_nombre,
+              notaGeneral: isAnulada ? null : (stripSplitParentTag(orden.observaciones) || null),
               items: getBilledTicketItems(
                 orden,
                 devolucionesDia.filter((d) => d.orden_id === orden.id)
