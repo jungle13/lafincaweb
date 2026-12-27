@@ -2,6 +2,7 @@
 
 import { isTauriDesktop } from '@/lib/posHardwareBridge';
 import { sha256HexSafe } from '@/lib/sha256Pure';
+import { computeCloudRetryBackoffMs } from './posCloudPollingPolicy';
 import { SUPER_ADMIN_USERNAMES, type CargoPermissions } from '@/lib/rbacPermissions';
 import {
   canCancelCommandedWithAudit,
@@ -1001,14 +1002,21 @@ function isNavigatorExplicitlyOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
+function getCurrentCircuitCooldownMs(): number {
+  return posCloudCircuitState.failureCount > 0
+    ? computeCloudRetryBackoffMs(posCloudCircuitState.failureCount)
+    : POS_CLOUD_CIRCUIT_COOLDOWN_MS;
+}
+
 export function getPosCloudCircuitState(nowMs = Date.now()): PosCloudCircuitState {
+  const cooldownMs = getCurrentCircuitCooldownMs();
   if (isNavigatorExplicitlyOffline()) {
     return {
       status: 'OPEN',
       isOpen: true,
       failureCount: Math.max(1, posCloudCircuitState.failureCount),
       openedAtMs: posCloudCircuitState.openedAtMs ?? nowMs,
-      nextProbeAtMs: (posCloudCircuitState.openedAtMs ?? nowMs) + POS_CLOUD_CIRCUIT_COOLDOWN_MS,
+      nextProbeAtMs: (posCloudCircuitState.openedAtMs ?? nowMs) + cooldownMs,
       lastReason: posCloudCircuitState.lastReason || 'offline',
     };
   }
@@ -1016,7 +1024,7 @@ export function getPosCloudCircuitState(nowMs = Date.now()): PosCloudCircuitStat
   if (
     posCloudCircuitState.status === 'OPEN' &&
     posCloudCircuitState.openedAtMs !== null &&
-    nowMs - posCloudCircuitState.openedAtMs >= POS_CLOUD_CIRCUIT_COOLDOWN_MS
+    nowMs - posCloudCircuitState.openedAtMs >= cooldownMs
   ) {
     posCloudCircuitState.status = 'HALF_OPEN';
   }
@@ -1028,7 +1036,7 @@ export function getPosCloudCircuitState(nowMs = Date.now()): PosCloudCircuitStat
     openedAtMs: posCloudCircuitState.openedAtMs,
     nextProbeAtMs:
       posCloudCircuitState.status === 'OPEN' && posCloudCircuitState.openedAtMs !== null
-        ? posCloudCircuitState.openedAtMs + POS_CLOUD_CIRCUIT_COOLDOWN_MS
+        ? posCloudCircuitState.openedAtMs + cooldownMs
         : null,
     lastReason: posCloudCircuitState.lastReason,
   };
@@ -1106,6 +1114,7 @@ export function isRetriableCloudOutageError(
       return false;
     }
     if (
+      httpStatus === 429 ||
       httpStatus === 502 ||
       httpStatus === 503 ||
       httpStatus === 504 ||
@@ -1325,11 +1334,85 @@ function isDeviceTokenAllowedEndpoint(path: string, method: string): boolean {
   return false;
 }
 
+const POS_ETAG_CACHE_MAX_SIZE = 32;
+const posEtagCache = new Map<
+  string,
+  { etag: string; bodyText: string; contentType: string }
+>();
+
+export function clearPosEtagCache(): void {
+  posEtagCache.clear();
+}
+
+function getPosEtagCacheEntry(url: string) {
+  const entry = posEtagCache.get(url);
+  if (!entry) return undefined;
+  posEtagCache.delete(url);
+  posEtagCache.set(url, entry);
+  return entry;
+}
+
+function setPosEtagCacheEntry(
+  url: string,
+  entry: { etag: string; bodyText: string; contentType: string }
+): void {
+  if (posEtagCache.has(url)) {
+    posEtagCache.delete(url);
+  } else if (posEtagCache.size >= POS_ETAG_CACHE_MAX_SIZE) {
+    const oldestKey = posEtagCache.keys().next().value;
+    if (oldestKey !== undefined) posEtagCache.delete(oldestKey);
+  }
+  posEtagCache.set(url, entry);
+}
+
+async function resolveEtagResponse(
+  path: string,
+  fullUrl: string,
+  res: Response,
+  cached: { etag: string; bodyText: string; contentType: string } | undefined
+): Promise<Response> {
+  if (res.status === 304 && cached) {
+    recordPosCloudSuccess();
+    const outHeaders: Record<string, string> = {
+      'Content-Type': cached.contentType,
+      'X-Eliana-From-Etag-304': '1',
+    };
+    if (cached.etag) {
+      outHeaders['ETag'] = cached.etag;
+    }
+    return new Response(cached.bodyText, {
+      status: 200,
+      headers: outHeaders,
+    });
+  }
+  await closeCircuitIfValidCloudJson(path, res);
+  if (res.status === 200) {
+    const etag = res.headers.get('etag') || res.headers.get('ETag') || '';
+    if (etag) {
+      try {
+        const bodyText = await res.clone().text();
+        setPosEtagCacheEntry(fullUrl, {
+          etag,
+          bodyText,
+          contentType: res.headers.get('content-type') || 'application/json',
+        });
+      } catch {
+        // ignore clone/body error
+      }
+    }
+  }
+  return res;
+}
+
 export async function posFetch(
   path: string,
-  init: RequestInit & { timeoutMs?: number; bypassCircuit?: boolean } = {}
+  init: RequestInit & {
+    timeoutMs?: number;
+    bypassCircuit?: boolean;
+    useEtagCache?: boolean;
+  } = {}
 ): Promise<Response> {
-  const { timeoutMs, bypassCircuit = false, headers, ...rest } = init;
+  const { timeoutMs, bypassCircuit = false, useEtagCache = false, headers, ...rest } = init;
   const method = String(rest.method || 'GET').toUpperCase();
   const effectiveTimeoutMs =
     typeof timeoutMs === 'number' && timeoutMs > 0
@@ -1381,6 +1464,12 @@ export async function posFetch(
     mergedHeaders.set('X-Eliana-Admin-Access', inMemoryAdminAccessToken);
   }
 
+  const cachedEtagEntry =
+    method === 'GET' && useEtagCache ? getPosEtagCacheEntry(fullUrl) : undefined;
+  if (cachedEtagEntry?.etag && !mergedHeaders.has('If-None-Match')) {
+    mergedHeaders.set('If-None-Match', cachedEtagEntry.etag);
+  }
+
   const startedAt = Date.now();
   try {
     const res = await fetch(fullUrl, {
@@ -1389,6 +1478,9 @@ export async function posFetch(
       headers: mergedHeaders,
       signal: rest.signal || AbortSignal.timeout(effectiveTimeoutMs),
     });
+    if (method === 'GET' && useEtagCache) {
+      return await resolveEtagResponse(path, fullUrl, res, cachedEtagEntry);
+    }
     await closeCircuitIfValidCloudJson(path, res);
     return res;
   } catch (err) {
@@ -1414,6 +1506,9 @@ export async function posFetch(
         Math.min(effectiveTimeoutMs, 3000)
       );
       if (proxyRes) {
+        if (method === 'GET' && useEtagCache) {
+          return await resolveEtagResponse(path, fullUrl, proxyRes, cachedEtagEntry);
+        }
         await closeCircuitIfValidCloudJson(path, proxyRes);
         return proxyRes;
       }

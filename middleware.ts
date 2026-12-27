@@ -80,10 +80,16 @@ function applyCorsHeaders(res: NextResponse, origin: string | null): NextRespons
   res.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.headers.set(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Eliana-Token, X-Eliana-Admin-Access, X-Eliana-Lan-Key, X-Eliana-Device-Id, X-Eliana-Device-Token, Cache-Control, Pragma'
+    'Content-Type, Authorization, X-Eliana-Token, X-Eliana-Admin-Access, X-Eliana-Lan-Key, X-Eliana-Device-Id, X-Eliana-Device-Token, If-None-Match, Cache-Control, Pragma'
   );
+  res.headers.set('Access-Control-Expose-Headers', 'ETag, X-Eliana-From-Etag-304');
+  res.headers.set('Access-Control-Max-Age', '86400');
   return res;
 }
+
+const DEVICE_TOKEN_CACHE_TTL_MS = 60_000;
+const DEVICE_TOKEN_CACHE_MAX_SIZE = 64;
+const deviceTokenValidCache = new Map<string, number>();
 
 async function verifyDeviceTokenInMiddleware(token: string, deviceId: string): Promise<boolean> {
   if (!token.startsWith('eliana_dt_') || !deviceId) return false;
@@ -96,6 +102,15 @@ async function verifyDeviceTokenInMiddleware(token: string, deviceId: string): P
     const hashHex = Array.from(new Uint8Array(hashBuffer))
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
+    const cacheKey = `${deviceId}:${hashHex}`;
+    const now = Date.now();
+    const cachedExpiry = deviceTokenValidCache.get(cacheKey);
+    if (cachedExpiry !== undefined) {
+      if (cachedExpiry > now) {
+        return true;
+      }
+      deviceTokenValidCache.delete(cacheKey);
+    }
     const url = `${supabaseUrl.replace(/\/+$/, '')}/rest/v1/pos_cajas?select=id&device_id=eq.${encodeURIComponent(deviceId)}&device_token_hash=eq.${hashHex}&activa=eq.true&limit=1`;
     const res = await fetch(url, {
       headers: {
@@ -106,7 +121,15 @@ async function verifyDeviceTokenInMiddleware(token: string, deviceId: string): P
     });
     if (!res.ok) return false;
     const rows = await res.json();
-    return Array.isArray(rows) && rows.length > 0;
+    const isValid = Array.isArray(rows) && rows.length > 0;
+    if (isValid) {
+      if (deviceTokenValidCache.size >= DEVICE_TOKEN_CACHE_MAX_SIZE) {
+        const oldestKey = deviceTokenValidCache.keys().next().value;
+        if (oldestKey !== undefined) deviceTokenValidCache.delete(oldestKey);
+      }
+      deviceTokenValidCache.set(cacheKey, now + DEVICE_TOKEN_CACHE_TTL_MS);
+    }
+    return isValid;
   } catch {
     return false;
   }

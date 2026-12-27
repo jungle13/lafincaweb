@@ -399,7 +399,7 @@ function maybeTriggerSilentLanRecoveryProbe(cfg: ComanderoLanConfig): void {
       if (found) {
         resetLanIsolationState();
       } else {
-        lanIsolatedUntilMs = Date.now() + 60_000;
+        lanIsolatedUntilMs = Date.now() + 20_000;
       }
     })
     .finally(() => {
@@ -532,6 +532,17 @@ function buildCloudHeaders(cfg: ComanderoLanConfig, includeJson = false): Record
   return headers;
 }
 
+const CLOUD_BRIDGE_ETAG_CACHE_MAX = 16;
+const cloudBridgeEtagCache = new Map<
+  string,
+  {
+    etag: string;
+    state: ComanderoLanState;
+    turnoCajaAbierto: boolean;
+    cajaPrincipalOnline: boolean;
+  }
+>();
+
 export async function fetchComanderoStateSmart(
   cfg: ComanderoLanConfig,
   onIpAutoHealed?: (newIp: string) => void,
@@ -543,6 +554,7 @@ export async function fetchComanderoStateSmart(
       state: ComanderoLanState;
       unboundByAdmin?: boolean;
       isLite?: boolean;
+      unchanged?: boolean;
       turnoCajaAbierto?: boolean;
       cajaPrincipalOnline?: boolean;
     }
@@ -614,13 +626,34 @@ export async function fetchComanderoStateSmart(
   // 2. Vía Universal Multi-Red (Datos Móviles 4G / otro Wi-Fi / Router con aislamiento) vía Puente Seguro Token
   if (hasCloudToken) {
     const cloudBase = String(cfg.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '');
-    const qs = options?.lite ? '?lite=1' : '';
+    const isLite = Boolean(options?.lite);
+    const qs = isLite ? '?lite=1' : '';
+    const cacheKey = cfg.boundCajaId || cfg.deviceId || 'default';
+    const cachedLite = isLite ? cloudBridgeEtagCache.get(cacheKey) : undefined;
+    const reqHeaders = buildCloudHeaders(cfg);
+    if (cachedLite?.etag) {
+      reqHeaders['If-None-Match'] = cachedLite.etag;
+    }
     try {
       const res = await fetchWithTimeout(
         `${cloudBase}/api/pos/comandero-bridge${qs}`,
-        { method: 'GET', headers: buildCloudHeaders(cfg), cache: 'no-store' },
+        { method: 'GET', headers: reqHeaders, cache: 'no-store' },
         5000
       );
+      if (isLite && res.status === 304 && cachedLite) {
+        if (lanAttemptFailed) {
+          isolateLanAfterConfirmedCloudFallback();
+        }
+        return {
+          ok: true,
+          transport: cachedLite.cajaPrincipalOnline ? 'CLOUD_CONNECTED' : 'RESTAURANT_OFFLINE',
+          state: cachedLite.state,
+          isLite: true,
+          unchanged: true,
+          turnoCajaAbierto: cachedLite.turnoCajaAbierto,
+          cajaPrincipalOnline: cachedLite.cajaPrincipalOnline,
+        };
+      }
       const data = await res.json().catch(() => ({}));
       if (res.status === 401 || data?.unbound || data?.code === 'UNBOUND_TERMINAL') {
         return {
@@ -635,7 +668,7 @@ export async function fetchComanderoStateSmart(
           isolateLanAfterConfirmedCloudFallback();
         }
         const normalized = normalizeStatePayload(data);
-        if (!options?.lite && normalized.operarios.length > 0) {
+        if (!isLite && normalized.operarios.length > 0) {
           saveCachedComanderoOperarios(normalized.operarios);
         }
         const principalIp = data?.principalIpLocal ? normalizeHostIp(String(data.principalIpLocal)) : '';
@@ -644,11 +677,28 @@ export async function fetchComanderoStateSmart(
         }
         const turnoAbierto = data?.turnoCajaAbierto !== false;
         const principalOnline = data?.cajaPrincipalOnline !== false || turnoAbierto;
+        if (isLite) {
+          const etag = res.headers.get('etag') || res.headers.get('ETag') || '';
+          if (etag) {
+            if (cloudBridgeEtagCache.has(cacheKey)) {
+              cloudBridgeEtagCache.delete(cacheKey);
+            } else if (cloudBridgeEtagCache.size >= CLOUD_BRIDGE_ETAG_CACHE_MAX) {
+              const oldest = cloudBridgeEtagCache.keys().next().value;
+              if (oldest !== undefined) cloudBridgeEtagCache.delete(oldest);
+            }
+            cloudBridgeEtagCache.set(cacheKey, {
+              etag,
+              state: normalized,
+              turnoCajaAbierto: turnoAbierto,
+              cajaPrincipalOnline: principalOnline,
+            });
+          }
+        }
         return {
           ok: true,
           transport: principalOnline ? 'CLOUD_CONNECTED' : 'RESTAURANT_OFFLINE',
           state: normalized,
-          isLite: Boolean(options?.lite),
+          isLite,
           turnoCajaAbierto: turnoAbierto,
           cajaPrincipalOnline: principalOnline,
         };
