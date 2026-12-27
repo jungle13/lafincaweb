@@ -106,6 +106,7 @@ import {
 import { deduplicatePrintersAndRemapCajas } from '@/lib/posPrinterDeduplicator';
 import {
   normalizePosActionAlias,
+  resolveLanActionErrorOutcome,
   resolveTerminalBusStrategy,
 } from '@/lib/posLanRouting';
 import {
@@ -1790,7 +1791,8 @@ export default function PosAppShell({
         };
 
         const runLanFallback = async () => {
-          let lanRes = await lanPostAction(effectiveLanHost, fullPayload);
+          let activeLanHost = effectiveLanHost;
+          let lanRes = activeLanHost ? await lanPostAction(activeLanHost, fullPayload) : null;
           if (!lanRes && posConfig.rolTerminal !== 'PRINCIPAL') {
             const subnetPrefix =
               extractIpv4Subnet24Prefix(ipLocal) || extractIpv4Subnet24Prefix(effectiveLanHost);
@@ -1802,6 +1804,7 @@ export default function PosAppShell({
               const nextCfg = { ...posConfig, ipCajaPrincipal: newHost };
               saveElianaPosConfig(nextCfg);
               setPosConfig(nextCfg);
+              activeLanHost = newHost;
               lanRes = await lanPostAction(newHost, fullPayload);
             }
           }
@@ -1834,7 +1837,7 @@ export default function PosAppShell({
             if (!queueBusy && shouldReconcileLanStateAfterMutation(inFlightPosMutationsRef.current)) {
               const lanFetchStartedAtMs = Date.now();
               const lanFetchEpoch = intentStoreRef.current?.getCurrentEpoch() ?? 0;
-              const freshLan = await lanGetState(effectiveLanHost, cajaNombre);
+              const freshLan = await lanGetState(activeLanHost, cajaNombre);
               if (freshLan) {
                 applyPosPayload(freshLan, lanFetchStartedAtMs, {
                   persistSnapshot: true,
@@ -1889,11 +1892,12 @@ export default function PosAppShell({
         };
 
         const normalizedAction = normalizePosActionAlias(action);
+        const isCloudReachableNow =
+          navigator.onLine && isOnline && !getPosCloudCircuitState().isOpen;
         const busStrategy = resolveTerminalBusStrategy({
           usesPrimaryLanBusFirst,
-          lanHostReachable: lanHostReachableRef.current,
-          isCloudOnline:
-            navigator.onLine && isOnline && !getPosCloudCircuitState().isOpen,
+          lanHostReachable: Boolean(effectiveLanHost) && lanHostReachableRef.current,
+          isCloudOnline: isCloudReachableNow,
           action: normalizedAction,
         });
 
@@ -1933,14 +1937,24 @@ export default function PosAppShell({
           await ensureSupervisorPinOffline();
           const lanPrimaryRes = await lanPostAction(effectiveLanHost, fullPayload);
           if (lanPrimaryRes && lanPrimaryRes.success === false) {
-            const lanErr = new Error(
-              String(lanPrimaryRes.error || 'Operación rechazada por Caja Principal LAN.')
-            ) as Error & { status?: number };
-            lanErr.status =
-              typeof (lanPrimaryRes as { status?: unknown }).status === 'number'
-                ? (lanPrimaryRes as { status: number }).status
-                : 400;
-            throw lanErr;
+            const outcome = resolveLanActionErrorOutcome({
+              lanRes: lanPrimaryRes as { code?: unknown; status?: unknown; error?: unknown },
+              isCloudOnline: navigator.onLine && !getPosCloudCircuitState().isOpen,
+            });
+            if (outcome === 'FALLBACK_CLOUD') {
+              setLanHostReachable(false);
+              lanHostReachableRef.current = false;
+              // Continúa hacia /api/pos en la nube de forma transparente
+            } else {
+              const lanErr = new Error(
+                String(lanPrimaryRes.error || 'Operación rechazada por Caja Principal LAN.')
+              ) as Error & { status?: number };
+              lanErr.status =
+                typeof (lanPrimaryRes as { status?: unknown }).status === 'number'
+                  ? (lanPrimaryRes as { status: number }).status
+                  : 400;
+              throw lanErr;
+            }
           }
           if (lanPrimaryRes?.success) {
             if (typeof lanPrimaryRes.lanVersion === 'number' && lanPrimaryRes.lanVersion > 0) {
@@ -1972,9 +1986,13 @@ export default function PosAppShell({
             }
             return { ...lanPrimaryRes, success: true, lan: true };
           }
-          setLanHostReachable(false);
-          lanHostReachableRef.current = false;
-          // Fallback transparente a nube si :4545 dejó de responder
+          if (lanPrimaryRes && lanPrimaryRes.success === false) {
+            // Ya cayó en FALLBACK_CLOUD arriba; continuar hacia /api/pos sin marcar LAN como caído otra vez
+          } else {
+            setLanHostReachable(false);
+            lanHostReachableRef.current = false;
+            // Fallback transparente a nube si :4545 dejó de responder
+          }
         } else if (
           busStrategy === 'LOCAL_OFFLINE_QUEUE' ||
           isLanHostedWeb ||

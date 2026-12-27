@@ -1585,8 +1585,14 @@ export async function lanPostAction<T = Record<string, unknown>>(
       signal: AbortSignal.timeout(3000),
     });
     if (!res.ok) {
-      const errData = (await res.json().catch(() => null)) as T | null;
-      return errData;
+      const errData = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (errData && typeof errData === 'object') {
+        return {
+          ...errData,
+          status: typeof errData.status === 'number' ? errData.status : res.status,
+        } as T;
+      }
+      return null;
     }
     return (await res.json()) as T;
   } catch {

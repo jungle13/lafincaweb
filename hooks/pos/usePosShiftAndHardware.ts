@@ -31,6 +31,7 @@ import {
   isLoopbackOrSelfLanHost,
   isSameIpv4Subnet24,
 } from '@/lib/posMultiTerminal';
+import { resolveEffectiveLanHostForRole } from '@/lib/posLanRouting';
 import {
   applyPosUiScale,
   applyShortcutsVisibilityAttr,
@@ -297,15 +298,11 @@ export function usePosShiftAndHardware({
     isLanHostedWeb ||
     (typeof window !== 'undefined' && window.location.pathname.startsWith('/comandero'));
 
-  const isSelfLanHostOnDesktop =
-    isTauriDesktop() &&
-    !isComanderoMode &&
-    isLoopbackOrSelfLanHost(posConfig.ipCajaPrincipal, ipLocal);
-
-  const effectiveLanHost =
-    posConfig.rolTerminal === 'PRINCIPAL' || isSelfLanHostOnDesktop
-      ? '127.0.0.1:4545'
-      : posConfig.ipCajaPrincipal;
+  const effectiveLanHost = resolveEffectiveLanHostForRole({
+    rolTerminal: posConfig.rolTerminal,
+    ipCajaPrincipal: posConfig.ipCajaPrincipal,
+    ipLocal,
+  });
 
   useEffect(() => {
     try {

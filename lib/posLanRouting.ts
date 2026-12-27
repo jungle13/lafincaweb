@@ -5,6 +5,8 @@
  * Módulo puro: CERO imports de React ni `next/*`.
  */
 
+import { isLoopbackOrSelfLanHost } from '@/lib/posMultiTerminal';
+
 export type TerminalBusStrategy = 'LAN_PRIMARY_4545' | 'CLOUD_DIRECT' | 'LOCAL_OFFLINE_QUEUE';
 
 export const POS_ACTION_ALIAS_MAP: Readonly<Record<string, string>> = Object.freeze({
@@ -136,4 +138,52 @@ export function resolveTerminalBusStrategy(params: {
   }
 
   return 'LOCAL_OFFLINE_QUEUE';
+}
+
+/**
+ * Resuelve el host LAN efectivo para operaciones de datos/mutación (`/lan/action`, `/lan/state`).
+ * - Una terminal `PRINCIPAL` siempre opera sobre `127.0.0.1:4545`.
+ * - Una terminal `SECUNDARIA` (o `COMANDERO`) NUNCA debe apuntar a `127.0.0.1`, `localhost`
+ *   ni a su propia IP local para `/lan/action`; si no tiene IP remota válida de Caja Principal,
+ *   devuelve `''` para evitar `421 NOT_PRIMARY_SERVER` y permitir fallback a la nube (`/api/pos`).
+ *   (La impresión local `/lan/print` y `/lan/health` siguen usando `127.0.0.1:4545` por separado.)
+ */
+export function resolveEffectiveLanHostForRole(params: {
+  rolTerminal: string;
+  ipCajaPrincipal?: string | null;
+  ipLocal?: string | null;
+}): string {
+  const role = String(params.rolTerminal || '').trim().toUpperCase();
+  if (role === 'PRINCIPAL') {
+    return '127.0.0.1:4545';
+  }
+  const candidate = String(params.ipCajaPrincipal || '').trim();
+  if (!candidate) return '';
+  if (isLoopbackOrSelfLanHost(candidate, String(params.ipLocal || '').trim())) {
+    return '';
+  }
+  return candidate;
+}
+
+export function isNotPrimaryServerLanError(
+  lanRes: { code?: unknown; status?: unknown; error?: unknown } | null | undefined
+): boolean {
+  if (!lanRes || typeof lanRes !== 'object') return false;
+  if (String(lanRes.code || '').trim().toUpperCase() === 'NOT_PRIMARY_SERVER') {
+    return true;
+  }
+  if (typeof lanRes.status === 'number' && lanRes.status === 421) {
+    return true;
+  }
+  return /no es la caja principal/i.test(String(lanRes.error || ''));
+}
+
+export function resolveLanActionErrorOutcome(params: {
+  lanRes: { code?: unknown; status?: unknown; error?: unknown } | null | undefined;
+  isCloudOnline: boolean;
+}): 'FALLBACK_CLOUD' | 'THROW_ERROR' {
+  if (isNotPrimaryServerLanError(params.lanRes) && params.isCloudOnline) {
+    return 'FALLBACK_CLOUD';
+  }
+  return 'THROW_ERROR';
 }
