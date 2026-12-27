@@ -30,10 +30,12 @@ import {
   clearDesktopAuthSession,
   DESKTOP_SERVER_URL_KEY,
   DESKTOP_TOKEN_KEY,
+  formatNonJsonHttpError,
   getApiBaseUrl,
   getCachedOfflineSession,
   getStoredDesktopToken,
   normalizePosCloudOrigin,
+  parseJsonSafe,
   POS_CLOUD_FORCE_SYNC_EVENT,
   posFetch,
   resetPosCloudCircuit,
@@ -635,8 +637,18 @@ function DesktopAuthGate() {
           body: JSON.stringify({ username: cleanUser, password: cleanPass }),
           timeoutMs: 6000,
         });
-        const data = await res.json();
-        if (!res.ok || !data?.success) {
+        const parsed = await parseJsonSafe<{
+          success?: boolean;
+          error?: string;
+          user?: { username: string; name: string; role: string; cargo?: string };
+          token?: string;
+          offlineUsers?: OfflineUserRecord[];
+        }>(res);
+        if (!parsed.ok) {
+          throw new Error(formatNonJsonHttpError(res.status, parsed.rawText));
+        }
+        const data = parsed.data;
+        if (!res.ok || !data?.success || !data.user) {
           throw new Error(data?.error || 'Credenciales incorrectas.');
         }
         saveDesktopAuthSession(

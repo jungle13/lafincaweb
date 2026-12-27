@@ -43,8 +43,18 @@ export interface CachedSessionUser {
   cachedAt: number;
 }
 
-import { DEFAULT_CLOUD_ORIGIN } from '@/lib/cloudOrigin';
-export { DEFAULT_CLOUD_ORIGIN };
+import {
+  DEFAULT_CLOUD_ORIGIN,
+  DEPRECATED_CLOUD_ORIGINS,
+  isDeprecatedCloudOrigin,
+  normalizeCloudOrigin,
+} from '@/lib/cloudOrigin';
+export {
+  DEFAULT_CLOUD_ORIGIN,
+  DEPRECATED_CLOUD_ORIGINS,
+  isDeprecatedCloudOrigin,
+  normalizeCloudOrigin,
+};
 
 function shouldInferHttpScheme(rawWithoutScheme: string): boolean {
   const hostPortPart = rawWithoutScheme.split('/')[0]?.split('?')[0]?.split('#')[0]?.trim() || '';
@@ -79,11 +89,15 @@ function shouldInferHttpScheme(rawWithoutScheme: string): boolean {
 export function normalizePosCloudOrigin(rawUrl?: string | null): string {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return DEFAULT_CLOUD_ORIGIN;
+  if (isDeprecatedCloudOrigin(trimmed)) return DEFAULT_CLOUD_ORIGIN;
   const withScheme = /^https?:\/\//i.test(trimmed)
     ? trimmed
     : `${shouldInferHttpScheme(trimmed) ? 'http' : 'https'}://${trimmed}`;
   try {
     const parsed = new URL(withScheme);
+    if (isDeprecatedCloudOrigin(parsed.origin)) {
+      return DEFAULT_CLOUD_ORIGIN;
+    }
     if (
       parsed.hostname === '0.0.0.0' ||
       parsed.hostname === '::' ||
@@ -97,16 +111,28 @@ export function normalizePosCloudOrigin(rawUrl?: string | null): string {
   }
 }
 
-export function getPosCloudBaseUrl(): string {
-  if (typeof window === 'undefined') return DEFAULT_CLOUD_ORIGIN;
+function readAndMigrateStoredCloudOrigin(): string | null {
   try {
     const stored = localStorage.getItem(DESKTOP_SERVER_URL_KEY);
-    if (stored && stored.trim()) {
-      return normalizePosCloudOrigin(stored);
+    if (!stored || !stored.trim()) return null;
+    if (isDeprecatedCloudOrigin(stored)) {
+      try {
+        localStorage.setItem(DESKTOP_SERVER_URL_KEY, DEFAULT_CLOUD_ORIGIN);
+      } catch {
+        // ignore storage errors
+      }
+      return DEFAULT_CLOUD_ORIGIN;
     }
+    return normalizePosCloudOrigin(stored);
   } catch {
-    // ignore storage errors
+    return null;
   }
+}
+
+export function getPosCloudBaseUrl(): string {
+  if (typeof window === 'undefined') return DEFAULT_CLOUD_ORIGIN;
+  const migrated = readAndMigrateStoredCloudOrigin();
+  if (migrated) return migrated;
   if (
     !isTauriDesktop() &&
     window.location?.origin &&
@@ -140,12 +166,7 @@ export function getApiBaseUrl(): string {
     return isTauriDesktop() ? DEFAULT_CLOUD_ORIGIN : '';
   }
   if (!isStandaloneTauriPosShell()) return '';
-  try {
-    const raw = localStorage.getItem(DESKTOP_SERVER_URL_KEY);
-    return normalizePosCloudOrigin(raw);
-  } catch {
-    return DEFAULT_CLOUD_ORIGIN;
-  }
+  return readAndMigrateStoredCloudOrigin() || DEFAULT_CLOUD_ORIGIN;
 }
 
 export function buildDesktopSuiteSsoUrl(
@@ -1187,6 +1208,23 @@ export function isRetriableCloudOutageError(
     return true;
   }
   return false;
+}
+
+export function formatNonJsonHttpError(status: number, rawText?: string): string {
+  const cleaned = String(rawText || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const snippet = cleaned.length > 120 ? `${cleaned.slice(0, 117)}...` : cleaned;
+  const base = snippet
+    ? `Error del servidor (HTTP ${status}): ${snippet}`
+    : `Error del servidor (HTTP ${status}): respuesta inválida no JSON.`;
+  if (status === 402 || status === 404 || status === 502 || status === 503) {
+    return `${base} Verifica la URL del servidor nube.`;
+  }
+  return base;
 }
 
 export async function parseJsonSafe<T = Record<string, unknown>>(

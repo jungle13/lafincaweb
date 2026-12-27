@@ -38,4 +38,6 @@ Estas reglas son **obligatorias** para todo agente que opere en este repositorio
 
 - **Protección de invariantes críticos:** No modifiques lógica tributaria (`impoconsumoCalculator`, `colombianTaxEngine`, RPCs de facturación/cierre), matriz RBAC (`middleware.ts`, `rbacPermissions.ts`, PINs de supervisor) ni elimines módulos compartidos sin auditar primero todas sus referencias e impactos.
 - **Validación mínima de cierre:** Al finalizar cualquier modificación de código, ejecuta únicamente la validación mínima indispensable (`npm run typecheck`, `npm run build` o las suites de `vitest` afectadas).
+- **Línea obligatoria de impacto de build:** Al cerrar cualquier cambio de código, incluye siempre una sola línea indicando qué recompilar o subir según las rutas modificadas (usando `git status --short` si hace falta):
+  `Recompilar/Subir: Desktop (pos:build): SÍ/NO | Vercel: SÍ/NO/LOTE | APK (comandero:build:apk): SÍ/NO | SQL: SÍ/NO`
 - **Higiene de contexto:** Al concluir la validación y entregar el resultado, indica explícitamente al usuario si conviene **abrir un hilo nuevo** para la siguiente tarea con el fin de mantener limpio el contexto y ahorrar tokens.

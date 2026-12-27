@@ -1,5 +1,9 @@
 import type { OperarioPos, PosCaja, PosCategoria, PosMesa, PosOrden, ProductoVenta } from '@/components/pos/types';
-import { DEFAULT_CLOUD_ORIGIN } from '@/lib/cloudOrigin';
+import {
+  DEFAULT_CLOUD_ORIGIN,
+  isDeprecatedCloudOrigin,
+  normalizeCloudOrigin,
+} from '@/lib/cloudOrigin';
 import { sha256PureHex } from '@/lib/sha256Pure';
 
 export type ConnectionTransportMode =
@@ -141,10 +145,13 @@ export function loadComanderoLanConfig(): ComanderoLanConfig {
     const raw = window.localStorage.getItem(STORAGE_KEY) || window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_COMANDERO_LAN_CONFIG, deviceId: devId };
     const parsed = JSON.parse(raw) as Partial<ComanderoLanConfig>;
-    return {
+    const rawCloudUrl = String(parsed.cloudUrl || '');
+    const normalizedCloudUrl = normalizeCloudOrigin(rawCloudUrl);
+    const shouldPersistMigration = Boolean(rawCloudUrl && isDeprecatedCloudOrigin(rawCloudUrl));
+    const config: ComanderoLanConfig = {
       hostIp: normalizeHostIp(parsed.hostIp || ''),
       port: Number(parsed.port) > 0 ? Number(parsed.port) : 4545,
-      cloudUrl: String(parsed.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''),
+      cloudUrl: normalizedCloudUrl,
       deviceToken: String(parsed.deviceToken || ''),
       establishmentNodeId: String(parsed.establishmentNodeId || ''),
       deviceId: String(parsed.deviceId || devId),
@@ -153,6 +160,14 @@ export function loadComanderoLanConfig(): ComanderoLanConfig {
       lanKey: String(parsed.lanKey || ''),
       theme: parsed.theme === 'DARK' ? 'DARK' : 'LIGHT',
     };
+    if (shouldPersistMigration) {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return config;
   } catch {
     return { ...DEFAULT_COMANDERO_LAN_CONFIG, deviceId: devId };
   }
@@ -165,6 +180,7 @@ export function saveComanderoLanConfig(cfg: ComanderoLanConfig): void {
       ...cfg,
       hostIp: normalizeHostIp(cfg.hostIp),
       port: Number(cfg.port) > 0 ? Number(cfg.port) : 4545,
+      cloudUrl: normalizeCloudOrigin(cfg.cloudUrl),
       deviceId: cfg.deviceId || getOrCreateComanderoDeviceId(),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));

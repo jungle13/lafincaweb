@@ -26,7 +26,7 @@ import {
   buildPrecuentaThermalTicket,
   filterOrderKitchenItems,
 } from '@/lib/posSharedOrderCore';
-import { DEFAULT_CLOUD_ORIGIN } from '@/lib/cloudOrigin';
+import { normalizeCloudOrigin } from '@/lib/cloudOrigin';
 import { verifyAdminSettingsAccess } from '@/lib/posApiClient';
 import { resolvePrinterForAction } from '@/lib/posPeripheralManager';
 import { isTicketOwnedByWaiterStrict, resolveVisibleOpenTickets } from '@/lib/posTicketVisibility';
@@ -554,7 +554,7 @@ export default function ComanderoMobileApp() {
 
   useEffect(() => {
     let active = true;
-    const base = String(lanConfig.cloudUrl || DEFAULT_CLOUD_ORIGIN).replace(/\/+$/, '');
+    const base = normalizeCloudOrigin(lanConfig.cloudUrl);
     const fetchWithAbort = (url: string, timeoutMs = 3000): Promise<Response> => {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;

@@ -3,10 +3,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NextRequest } from 'next/server';
 import {
+  DEFAULT_CLOUD_ORIGIN,
+  DEPRECATED_CLOUD_ORIGINS,
+  isDeprecatedCloudOrigin,
+  normalizeCloudOrigin,
+} from '@/lib/cloudOrigin';
+import { loadComanderoLanConfig } from '@/lib/comanderoLanClient';
+import {
   buildDesktopSuiteSsoUrl,
   DESKTOP_SERVER_URL_KEY,
+  formatNonJsonHttpError,
+  getApiBaseUrl,
+  getPosCloudBaseUrl,
   getPosCloudCircuitState,
   normalizePosCloudOrigin,
+  parseJsonSafe,
   probePosCloudHealthAndResetCircuit,
   recordPosCloudFailure,
   resetPosCloudCircuit,
@@ -205,5 +216,62 @@ describe('WP-SYNC-03: normalización de URLs Cloud/Desktop y SSO', () => {
     const rustSource = fs.readFileSync(path.join(ROOT, 'src-tauri/src/main.rs'), 'utf8');
     expect(rustSource).toContain('fn sanitize_outbound_desktop_url(');
     expect(rustSource).toMatch(/sanitize_outbound_desktop_url\(&url\)/);
+  });
+
+  it('auto-migra dominios retirados (lafincaweb.vercel.app) a DEFAULT_CLOUD_ORIGIN en Desktop y Comandero', () => {
+    expect(DEPRECATED_CLOUD_ORIGINS).toContain('https://lafincaweb.vercel.app');
+    expect(isDeprecatedCloudOrigin('https://lafincaweb.vercel.app')).toBe(true);
+    expect(isDeprecatedCloudOrigin('https://LAFINCAWEB.VERCEL.APP/api/auth/login')).toBe(true);
+    expect(isDeprecatedCloudOrigin('lafincaweb.vercel.app/')).toBe(true);
+    expect(isDeprecatedCloudOrigin('https://eliana-pos.vercel.app')).toBe(false);
+
+    expect(normalizeCloudOrigin('https://lafincaweb.vercel.app')).toBe(DEFAULT_CLOUD_ORIGIN);
+    expect(normalizeCloudOrigin('https://lafincaweb.vercel.app/')).toBe(DEFAULT_CLOUD_ORIGIN);
+    expect(normalizePosCloudOrigin('https://lafincaweb.vercel.app/api/pos')).toBe(
+      DEFAULT_CLOUD_ORIGIN
+    );
+
+    localStorage.setItem(DESKTOP_SERVER_URL_KEY, 'https://lafincaweb.vercel.app');
+    expect(getPosCloudBaseUrl()).toBe(DEFAULT_CLOUD_ORIGIN);
+    expect(localStorage.getItem(DESKTOP_SERVER_URL_KEY)).toBe(DEFAULT_CLOUD_ORIGIN);
+
+    localStorage.setItem(DESKTOP_SERVER_URL_KEY, 'https://lafincaweb.vercel.app/');
+    expect(getApiBaseUrl()).toBe(DEFAULT_CLOUD_ORIGIN);
+    expect(localStorage.getItem(DESKTOP_SERVER_URL_KEY)).toBe(DEFAULT_CLOUD_ORIGIN);
+
+    localStorage.setItem(
+      'eliana_apk_lan_config_v2',
+      JSON.stringify({
+        hostIp: '192.168.1.10',
+        port: 4545,
+        cloudUrl: 'https://lafincaweb.vercel.app',
+      })
+    );
+    const migratedLan = loadComanderoLanConfig();
+    expect(migratedLan.cloudUrl).toBe(DEFAULT_CLOUD_ORIGIN);
+    const persistedLan = JSON.parse(localStorage.getItem('eliana_apk_lan_config_v2') || '{}');
+    expect(persistedLan.cloudUrl).toBe(DEFAULT_CLOUD_ORIGIN);
+  });
+
+  it('maneja respuestas no-JSON (HTTP 402 Payment required / HTML) sin lanzar SyntaxError', async () => {
+    const res402 = new Response('Payment required', {
+      status: 402,
+      headers: { 'Content-Type': 'text/plain' },
+    });
+    const parsed402 = await parseJsonSafe(res402);
+    expect(parsed402.ok).toBe(false);
+    expect(formatNonJsonHttpError(res402.status, parsed402.rawText)).toBe(
+      'Error del servidor (HTTP 402): Payment required Verifica la URL del servidor nube.'
+    );
+
+    const resHtml = new Response('<html><body><h1>Service Unavailable</h1></body></html>', {
+      status: 503,
+      headers: { 'Content-Type': 'text/html' },
+    });
+    const parsedHtml = await parseJsonSafe(resHtml);
+    expect(parsedHtml.ok).toBe(false);
+    expect(formatNonJsonHttpError(resHtml.status, parsedHtml.rawText)).toBe(
+      'Error del servidor (HTTP 503): Service Unavailable Verifica la URL del servidor nube.'
+    );
   });
 });
