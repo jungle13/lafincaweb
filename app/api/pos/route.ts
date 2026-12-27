@@ -131,6 +131,31 @@ async function loadSalidasCatalogData(sb: typeof supabase) {
 
 const logger = createLogger('api.pos');
 
+const POS_HEARTBEAT_THROTTLE_MS = 60_000;
+const POS_CRM_ACTIVE_CACHE_TTL_MS = 15_000;
+const lastCajaHeartbeatMsByKey = new Map<string, number>();
+let cachedCrmPedidosActivos: { expiresAt: number; rows: any[] } | null = null;
+
+function shouldUpdateCajaHeartbeat(key: string, nowMs: number, existingIso?: string | null): boolean {
+  const prevMapMs = lastCajaHeartbeatMsByKey.get(key) || 0;
+  if (prevMapMs > 0 && nowMs - prevMapMs < POS_HEARTBEAT_THROTTLE_MS) {
+    return false;
+  }
+  if (existingIso) {
+    const parsed = Date.parse(existingIso);
+    if (Number.isFinite(parsed) && nowMs - parsed < POS_HEARTBEAT_THROTTLE_MS) {
+      lastCajaHeartbeatMsByKey.set(key, parsed);
+      return false;
+    }
+  }
+  lastCajaHeartbeatMsByKey.set(key, nowMs);
+  return true;
+}
+
+function invalidateCrmPedidosCache() {
+  cachedCrmPedidosActivos = null;
+}
+
 async function syncCrmOrderLifecycle(
   ordenId: string | null | undefined,
   patch: Record<string, unknown>,
@@ -138,6 +163,7 @@ async function syncCrmOrderLifecycle(
   usuarioNombre?: string
 ) {
   if (!ordenId) return;
+  invalidateCrmPedidosCache();
   try {
     const { data: crmPed } = await supabase
       .from('crm_pedidos')
@@ -291,18 +317,39 @@ export async function GET(request: Request) {
     const sinceParam = String(searchParams.get('since') || '').trim() || null;
     const pingDeviceId = String(searchParams.get('device_id') || '').trim();
 
+    const { cajasCatalogo, dispositivos } = await getCajasYDispositivosCached();
+
     if (rawScope !== 'salidas_catalog' && (pingDeviceId || cajaNombre)) {
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       if (pingDeviceId) {
-        void supabase
-          .from('pos_cajas')
-          .update({ ultima_conexion_at: nowIso })
-          .eq('device_id', pingDeviceId);
+        const matchedCaja = (cajasCatalogo || []).find(
+          (c: any) => String(c.device_id || '') === pingDeviceId
+        );
+        const existingSeen =
+          typeof matchedCaja?.ultima_conexion_at === 'string'
+            ? matchedCaja.ultima_conexion_at
+            : null;
+        if (shouldUpdateCajaHeartbeat(`dev:${pingDeviceId}`, nowMs, existingSeen)) {
+          void supabase
+            .from('pos_cajas')
+            .update({ ultima_conexion_at: nowIso })
+            .eq('device_id', pingDeviceId);
+        }
       } else if (cajaNombre && cajaNombre !== 'Caja 1') {
-        void supabase
-          .from('pos_cajas')
-          .update({ ultima_conexion_at: nowIso })
-          .ilike('nombre', cajaNombre);
+        const matchedCaja = (cajasCatalogo || []).find(
+          (c: any) => String(c.nombre || '').toLowerCase() === cajaNombre.toLowerCase()
+        );
+        const existingSeen =
+          typeof matchedCaja?.ultima_conexion_at === 'string'
+            ? matchedCaja.ultima_conexion_at
+            : null;
+        if (shouldUpdateCajaHeartbeat(`name:${cajaNombre.toLowerCase()}`, nowMs, existingSeen)) {
+          void supabase
+            .from('pos_cajas')
+            .update({ ultima_conexion_at: nowIso })
+            .ilike('nombre', cajaNombre);
+        }
       }
     }
 
@@ -949,7 +996,9 @@ export async function GET(request: Request) {
 
     const claimPrint = searchParams.get('claim_print') === '1';
     let impresionesRemotasPendientes: any[] = [];
-    if (claimPrint) {
+    const skipClaimBecauseRpcConfirmedEmpty =
+      impresionesRpc !== null && impresionesRpc.length === 0;
+    if (claimPrint && !skipClaimBecauseRpcConfirmedEmpty) {
       try {
         const { data: claimed, error: claimErr } = await supabase.rpc('rpc_reclamar_impresiones_pendientes', {
           p_limit: 25,
@@ -962,26 +1011,33 @@ export async function GET(request: Request) {
       }
     }
 
-    const { cajasCatalogo, dispositivos } = await getCajasYDispositivosCached();
-
     let pedidosCrm: any[] = [];
-    try {
-      const { data: crmRows } = await supabase
-        .from('crm_pedidos')
-        .select('*, items:crm_pedido_items(*)')
-        .in('estado_operativo', [
-          'PENDIENTE_CAJA',
-          'TOMADO_EN_CAJA',
-          'EN_ESPERA_CAJA',
-          'COMANDADO_COCINA',
-          'EN_RUTA_DOMICILIO',
-        ])
-        .order('fecha_entrega', { ascending: true })
-        .order('created_at', { ascending: false })
-        .limit(80);
-      pedidosCrm = crmRows || [];
-    } catch {
-      pedidosCrm = [];
+    const crmNowMs = Date.now();
+    if (scope === 'live' && cachedCrmPedidosActivos && cachedCrmPedidosActivos.expiresAt > crmNowMs) {
+      pedidosCrm = cachedCrmPedidosActivos.rows;
+    } else {
+      try {
+        const { data: crmRows } = await supabase
+          .from('crm_pedidos')
+          .select('*, items:crm_pedido_items(*)')
+          .in('estado_operativo', [
+            'PENDIENTE_CAJA',
+            'TOMADO_EN_CAJA',
+            'EN_ESPERA_CAJA',
+            'COMANDADO_COCINA',
+            'EN_RUTA_DOMICILIO',
+          ])
+          .order('fecha_entrega', { ascending: true })
+          .order('created_at', { ascending: false })
+          .limit(80);
+        pedidosCrm = crmRows || [];
+        cachedCrmPedidosActivos = {
+          expiresAt: crmNowMs + POS_CRM_ACTIVE_CACHE_TTL_MS,
+          rows: pedidosCrm,
+        };
+      } catch {
+        pedidosCrm = [];
+      }
     }
     const pedidosCrmPendientesCount = pedidosCrm.filter((p) => p.estado_operativo === 'PENDIENTE_CAJA').length;
 
@@ -5779,6 +5835,7 @@ export async function POST(request: NextRequest) {
 
     // 18B. Tomar un Pedido CRM en Caja POS (con lock multi-caja)
     if (action === 'TOMAR_PEDIDO_CRM_EN_CAJA') {
+      invalidateCrmPedidosCache();
       const { pedido_id } = body;
       if (!pedido_id) {
         return NextResponse.json({ success: false, error: 'pedido_id requerido' }, { status: 400 });

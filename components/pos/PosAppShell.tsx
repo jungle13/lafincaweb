@@ -142,6 +142,12 @@ import {
   type OutboxBlockedDetail,
 } from '@/lib/posOutboxSyncEngine';
 import {
+  computeCloudRetryBackoffMs,
+  getEarliestOutboxReadyAtMs,
+  resolvePosCloudPollIntervalMs,
+  shouldRunFocusRefresh,
+} from '@/lib/posCloudPollingPolicy';
+import {
   DEFAULT_POS_SYNC_TELEMETRY,
   resolveCashierSyncIndicatorState,
   type PosSyncTelemetryState,
@@ -593,6 +599,14 @@ export default function PosAppShell({
   const [mobilePosPane, setMobilePosPane] = useState<'CATALOG' | 'TICKET'>('CATALOG');
   const [showMobileTicketActions, setShowMobileTicketActions] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [documentHidden, setDocumentHidden] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
+  );
+  const ipLocalRef = useRef<string>('');
+  const lastIpCloudSyncRef = useRef<string | null>(null);
+  const drainedCatalogMutationRef = useRef<boolean>(false);
+  const productosCountRef = useRef<number>(0);
+  const latestSesionActivaRef = useRef<boolean>(false);
 
   const productCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const categoryBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -895,18 +909,24 @@ export default function PosAppShell({
 
   useEffect(() => {
     let active = true;
-    posFetch('/api/empresa', { cache: 'no-store', timeoutMs: 4500 })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!active || !d?.empresa) return;
-        const emp = saveCachedEmpresaConfig(d.empresa);
-        empresaConfigRef.current = emp;
-        const synced = syncEmpresaToPosConfig(emp);
-        setPosConfig((prev) =>
-          JSON.stringify(prev) === JSON.stringify(synced) ? prev : synced
-        );
-      })
-      .catch(() => {});
+    const cachedEmp = empresaConfigRef.current;
+    const skipCloudEmpresa =
+      usesPrimaryLanBusFirst &&
+      Boolean(cachedEmp && typeof cachedEmp.nombre_comercial === 'string' && cachedEmp.nombre_comercial.trim());
+    if (!skipCloudEmpresa) {
+      posFetch('/api/empresa', { cache: 'no-store', timeoutMs: 4500 })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!active || !d?.empresa) return;
+          const emp = saveCachedEmpresaConfig(d.empresa);
+          empresaConfigRef.current = emp;
+          const synced = syncEmpresaToPosConfig(emp);
+          setPosConfig((prev) =>
+            JSON.stringify(prev) === JSON.stringify(synced) ? prev : synced
+          );
+        })
+        .catch(() => {});
+    }
 
     const onMenuOptionsUpdated = () => {
       setPosConfig(loadElianaPosConfig());
@@ -1249,8 +1269,17 @@ export default function PosAppShell({
             }${cur.posConfig.rolTerminal === 'PRINCIPAL' ? '&claim_print=1' : ''}`,
             {
               timeoutMs: scope === 'full' ? 5000 : 4000,
+              useEtagCache: scope === 'live',
             }
           );
+          if (res.ok && res.headers.get('X-Eliana-From-Etag-304') === '1') {
+            cloudFailureStreakRef.current = 0;
+            lastCloudOkAtRef.current = Date.now();
+            recordPosCloudSuccess();
+            setIsOnline(true);
+            setLoading(false);
+            return;
+          }
           const parsed = await parseJsonSafe<Record<string, unknown>>(res);
           if (!res.ok || !parsed.ok) {
             const statusErr = new Error(
@@ -1496,8 +1525,26 @@ export default function PosAppShell({
   useEffect(() => {
     if (initialFetchCajaRef.current === cajaNombre) return;
     initialFetchCajaRef.current = cajaNombre;
+    if (usesPrimaryLanBusFirst && effectiveLanHost) {
+      let cancelled = false;
+      void (async () => {
+        const lanInitial = await lanGetState(effectiveLanHost, cajaNombre);
+        if (cancelled) return;
+        if (lanInitial && Array.isArray(lanInitial.productos) && lanInitial.productos.length > 0) {
+          setLanHostReachable(true);
+          lanHostReachableRef.current = true;
+          applyPosPayload(lanInitial, Date.now(), { persistSnapshot: true, scope: 'lan' });
+          setLanConnected(true);
+          return;
+        }
+        void fetchPosState('full', { force: true });
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
     void fetchPosState('full', { force: true });
-  }, [cajaNombre, fetchPosState]);
+  }, [cajaNombre, effectiveLanHost, usesPrimaryLanBusFirst, applyPosPayload, fetchPosState]);
 
   useEffect(() => {
     if (activeTab !== 'CARTERA') return;
@@ -1576,32 +1623,81 @@ export default function PosAppShell({
   }, [isOnline, lanConnected, isLanHostedWeb, usesPrimaryLanBusFirst, effectiveLanHost, cajaNombre, applyPosPayload]);
 
   useEffect(() => {
-    const intervalMs =
-      lanConnected || isLanHostedWeb
-        ? 12000
-        : posConfig.rolTerminal === 'PRINCIPAL' && isOnline
-        ? 3500
-        : 6000;
+    const onVisTrack = () => {
+      setDocumentHidden(document.visibilityState === 'hidden');
+    };
+    document.addEventListener('visibilitychange', onVisTrack);
+    return () => document.removeEventListener('visibilitychange', onVisTrack);
+  }, []);
+
+  productosCountRef.current = productos.length;
+  latestSesionActivaRef.current = Boolean(sesionActiva && sesionActiva.estado === 'ABIERTA');
+  ipLocalRef.current = ipLocal;
+
+  useEffect(() => {
+    const hasOpenShift = Boolean(sesionActiva && sesionActiva.estado === 'ABIERTA');
+    const rolTerm = isComanderoMode ? 'COMANDERO' : posConfig.rolTerminal;
+    const intervalMs = resolvePosCloudPollIntervalMs({
+      isLanHostedWeb,
+      usesPrimaryLanBusFirst,
+      lanHostReachable,
+      rolTerminal: rolTerm,
+      hasOpenShift,
+      isStandby: standbyMode,
+      isWaiterPinGate: isComanderoMode && !activeWaiter,
+      documentHidden,
+      isOnline,
+    });
+
+    if (intervalMs === null) {
+      // Si la terminal secundaria usa LAN :4545 viva, solo refresco local gratis cada 45s
+      if (usesPrimaryLanBusFirst && lanHostReachable && effectiveLanHost && !standbyMode && !documentHidden) {
+        const lanSafetyTimer = setInterval(() => {
+          if (syncBidirectionalInFlightRef.current || Boolean(syncPromiseRef.current)) return;
+          void lanGetState(effectiveLanHost, cajaNombre).then((snap) => {
+            if (snap) {
+              applyPosPayload(snap, Date.now(), { persistSnapshot: true, scope: 'lan', source: 'LAN_GET' });
+            }
+          });
+        }, 45_000);
+        return () => clearInterval(lanSafetyTimer);
+      }
+      return;
+    }
+
     const timer = setInterval(() => {
       if (syncBidirectionalInFlightRef.current || Boolean(syncPromiseRef.current)) return;
-      if (lanConnected || isLanHostedWeb) {
-        if (isOnline && !isLanHostedWeb) {
-          void fetchPosState('live');
-        }
-      } else {
-        void fetchPosState('live');
-      }
+      if (getPosCloudCircuitState().isOpen) return;
+      void fetchPosState('live');
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [isOnline, lanConnected, isLanHostedWeb, posConfig.rolTerminal, fetchPosState]);
+  }, [
+    isOnline,
+    lanConnected,
+    lanHostReachable,
+    isLanHostedWeb,
+    usesPrimaryLanBusFirst,
+    effectiveLanHost,
+    cajaNombre,
+    posConfig.rolTerminal,
+    isComanderoMode,
+    activeWaiter,
+    standbyMode,
+    documentHidden,
+    sesionActiva?.estado,
+    applyPosPayload,
+    fetchPosState,
+  ]);
 
-  // Sincronización periódica multi-caja al recuperar foco
+  // Sincronización periódica multi-caja al recuperar foco (con cooldown anti-ráfaga)
   useEffect(() => {
     const onVisible = () => {
       if (syncBidirectionalInFlightRef.current || Boolean(syncPromiseRef.current)) return;
-      if (document.visibilityState === 'visible') {
-        void fetchPosState('live');
-      }
+      if (document.visibilityState !== 'visible') return;
+      if (usesPrimaryLanBusFirst && lanHostReachableRef.current) return;
+      if (!shouldRunFocusRefresh(lastCloudOkAtRef.current, Date.now(), 15_000)) return;
+      if (getPosCloudCircuitState().isOpen) return;
+      void fetchPosState('live');
     };
     window.addEventListener('focus', onVisible);
     document.addEventListener('visibilitychange', onVisible);
@@ -1609,18 +1705,7 @@ export default function PosAppShell({
       window.removeEventListener('focus', onVisible);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [fetchPosState]);
-
-  // Espejo caliente periódico: refrescar scope=full cada 15 min mientras esté Online
-  useEffect(() => {
-    if (isLanHostedWeb || !isOnline || lanConnected) return;
-    const warmTimer = setInterval(() => {
-      if (navigator.onLine && !getPosCloudCircuitState().isOpen) {
-        void fetchPosState('full');
-      }
-    }, 15 * 60 * 1000);
-    return () => clearInterval(warmTimer);
-  }, [isOnline, lanConnected, isLanHostedWeb, fetchPosState]);
+  }, [usesPrimaryLanBusFirst, fetchPosState]);
 
   const pushHotCatalogMirrorToLan = useCallback(
     (patch: Record<string, unknown>) => {
@@ -2040,8 +2125,27 @@ export default function PosAppShell({
         syncBidirectionalInFlightRef.current = true;
         const cur = posRuntimeRef.current;
         try {
+          // Respetar circuit breaker abierto en sondeos automáticos (solo forceNow lo bypassa)
+          if (!opts?.forceNow) {
+            const circuitState = getPosCloudCircuitState();
+            if (circuitState.status === 'OPEN') {
+              syncDiagnosticsRef.current.phase = 'WAITING_BACKOFF';
+              return;
+            }
+          }
+
+          // Si todas las ops LAN pendientes están en backoff y estamos online, evitar martillar /api/health
+          if (!opts?.forceNow && isOnlineRef.current && pendingLanCountRef.current > 0 && offlineQueueRef.current.length === 0) {
+            const peekOps = await lanGetPendingOps(cur.effectiveLanHost);
+            const earliestReadyAt = getEarliestOutboxReadyAtMs(peekOps, failedLanOpRetriesRef.current);
+            if (earliestReadyAt !== null && earliestReadyAt > Date.now()) {
+              syncDiagnosticsRef.current.phase = 'WAITING_BACKOFF';
+              return;
+            }
+          }
+
           const recentlyHealthy =
-            !opts?.forceNow && Date.now() - lastCloudOkAtRef.current < 5000;
+            !opts?.forceNow && Date.now() - lastCloudOkAtRef.current < 15_000;
           if (!recentlyHealthy) {
             syncDiagnosticsRef.current.phase = 'PROBING_HEALTH';
             const healthT0 = Date.now();
@@ -2049,7 +2153,7 @@ export default function PosAppShell({
               const healthRes = await posFetch('/api/health', {
                 cache: 'no-store',
                 timeoutMs: 4500,
-                bypassCircuit: true,
+                bypassCircuit: Boolean(opts?.forceNow),
               });
               const latencyMs = Date.now() - healthT0;
               if (!healthRes.ok) {
@@ -2181,6 +2285,33 @@ export default function PosAppShell({
             let processed = 0;
 
             // Paso 1A: Compactación segura + priorización causal + drenaje FIFO por sub-lotes
+            const CATALOG_MUTATION_ACTIONS = new Set([
+              'CREAR_CLIENTE_POS',
+              'ACTUALIZAR_CLIENTE_POS',
+              'ELIMINAR_CLIENTE_POS',
+              'CREAR_INSUMO_RAPIDO_POS',
+            ]);
+            drainedCatalogMutationRef.current = false;
+            for (const op of lanOps) {
+              const payloadObj =
+                op?.payload && typeof op.payload === 'object'
+                  ? (op.payload as Record<string, unknown>)
+                  : undefined;
+              const act = String(op?.action ?? payloadObj?.action ?? '').toUpperCase();
+              if (CATALOG_MUTATION_ACTIONS.has(act)) {
+                drainedCatalogMutationRef.current = true;
+                break;
+              }
+            }
+            if (!drainedCatalogMutationRef.current) {
+              for (const op of currentOfflineQueue) {
+                const act = String(op?.payload?.action || '').toUpperCase();
+                if (CATALOG_MUTATION_ACTIONS.has(act)) {
+                  drainedCatalogMutationRef.current = true;
+                  break;
+                }
+              }
+            }
             syncDiagnosticsRef.current.phase = 'DRAINING_LAN';
             const { compactedOps, autoAckOpIds } = compactAndPrioritizeOutboxOps(lanOps);
             const lanOpIdSet = new Set(
@@ -2493,7 +2624,7 @@ export default function PosAppShell({
             localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remainingLocal));
           }
 
-          // Paso 2 (PULL): Desbloquear lanConnected y reconciliar estado full SOLO si ambas colas quedaron limpias
+          // Paso 2 (PULL): Desbloquear lanConnected y reconciliar estado sin forzar scope=full tras cada drenaje LAN
           if (afterAckOpsLength === 0 && remainingLocalLength === 0) {
             syncBlockedDetailsRef.current = {};
             setIsOnline(true);
@@ -2501,7 +2632,14 @@ export default function PosAppShell({
             syncDiagnosticsRef.current.phase = 'PULLING_STATE';
             syncDiagnosticsRef.current.lastSuccessAtIso = new Date().toISOString();
             syncDiagnosticsRef.current.lastSyncError = null;
-            await fetchPosStateRef.current?.('full', { force: true });
+            const needFullPull =
+              productosCountRef.current === 0 || drainedCatalogMutationRef.current;
+            drainedCatalogMutationRef.current = false;
+            if (needFullPull) {
+              await fetchPosStateRef.current?.('full', { force: true });
+            } else {
+              await fetchPosStateRef.current?.('live');
+            }
             setIsOnline(true);
             setLanConnected(false);
           }
@@ -2563,15 +2701,25 @@ export default function PosAppShell({
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
     window.addEventListener(POS_CLOUD_FORCE_SYNC_EVENT, onForceCloudSync);
-    const reconnectTimer = setInterval(() => {
-      if (
-        !isOnlineRef.current ||
-        pendingLanCountRef.current > 0 ||
-        offlineQueueRef.current.length > 0
-      ) {
-        void syncBidirectionalWithCloud();
-      }
-    }, 4000);
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let alive = true;
+    const scheduleReconnectCheck = () => {
+      if (!alive) return;
+      const circuit = getPosCloudCircuitState();
+      const delayMs = computeCloudRetryBackoffMs(Math.max(1, circuit.failureCount), 15_000, 300_000);
+      reconnectTimer = setTimeout(() => {
+        if (!alive) return;
+        if (
+          !isOnlineRef.current ||
+          pendingLanCountRef.current > 0 ||
+          offlineQueueRef.current.length > 0
+        ) {
+          void syncBidirectionalWithCloud();
+        }
+        scheduleReconnectCheck();
+      }, delayMs);
+    };
+    scheduleReconnectCheck();
     const lanDrainTimer =
       posConfig.rolTerminal === 'PRINCIPAL'
         ? setInterval(() => {
@@ -2586,30 +2734,36 @@ export default function PosAppShell({
           }, 1500)
         : null;
     return () => {
+      alive = false;
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
       window.removeEventListener(POS_CLOUD_FORCE_SYNC_EVENT, onForceCloudSync);
-      clearInterval(reconnectTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       if (lanDrainTimer) clearInterval(lanDrainTimer);
     };
   }, [isLanHostedWeb, posConfig.rolTerminal, syncBidirectionalWithCloud]);
 
-  // Heartbeat permanente cada 20s en Caja Principal: mantiene vivo el puente móvil y refresca IP DHCP
+  // Detector local de cambio de IP DHCP en Caja Principal (solo consulta Cloud /api/pos/cajas si cambia la IP o al inicio)
   useEffect(() => {
     if (isLanHostedWeb || posConfig.rolTerminal !== 'PRINCIPAL' || !deviceId) return;
-    const sendBeat = () => {
-      if (!isOnline) return;
+    const checkLocalIpAndSyncIfChanged = () => {
+      if (!isOnlineRef.current) return;
       if (syncBidirectionalInFlightRef.current || Boolean(syncPromiseRef.current)) return;
       void getLocalIpAddress().then((curIp) => {
-        const effectiveIp = curIp && curIp !== '127.0.0.1' ? curIp : ipLocal || '';
-        if (effectiveIp && effectiveIp !== ipLocal) setIpLocal(effectiveIp);
-        void refreshTerminalCajas(deviceId, effectiveIp);
+        const effectiveIp = curIp && curIp !== '127.0.0.1' ? curIp : ipLocalRef.current || '';
+        if (effectiveIp && effectiveIp !== ipLocalRef.current) {
+          setIpLocal(effectiveIp);
+        }
+        if (lastIpCloudSyncRef.current === null || (effectiveIp && effectiveIp !== lastIpCloudSyncRef.current)) {
+          lastIpCloudSyncRef.current = effectiveIp;
+          void refreshTerminalCajas(deviceId, effectiveIp);
+        }
       });
     };
-    sendBeat();
-    const ipTimer = setInterval(sendBeat, 20000);
+    checkLocalIpAndSyncIfChanged();
+    const ipTimer = setInterval(checkLocalIpAndSyncIfChanged, 60_000);
     return () => clearInterval(ipTimer);
-  }, [isLanHostedWeb, posConfig.rolTerminal, deviceId, ipLocal, isOnline, refreshTerminalCajas]);
+  }, [isLanHostedWeb, posConfig.rolTerminal, deviceId, refreshTerminalCajas]);
 
   const prodStockMap = useMemo(() => {
     const m = new Map<string, number>();
@@ -3095,13 +3249,18 @@ export default function PosAppShell({
 
   const scheduleDebouncedLiveSync = useCallback(() => {
     if (debouncedPosSyncRef.current) clearTimeout(debouncedPosSyncRef.current);
+    // En terminales secundarias con LAN :4545 viva o inmediatamente tras mutación Cloud exitosa, evitar GET extra a los 350ms
+    if (usesPrimaryLanBusFirst && lanHostReachableRef.current) return;
+    if (isOnlineRef.current && Date.now() - lastMutationAtRef.current < 2000 && latestSesionActivaRef.current) {
+      return;
+    }
     debouncedPosSyncRef.current = setTimeout(() => {
       if (syncBidirectionalInFlightRef.current || Boolean(syncPromiseRef.current)) return;
       if (inFlightPosMutationsRef.current === 0) {
         void fetchPosState('live');
       }
     }, 350);
-  }, [fetchPosState]);
+  }, [usesPrimaryLanBusFirst, fetchPosState]);
 
   const handleProbarTicketTerminal = useCallback(async () => {
     const targetId = isComanderoMode

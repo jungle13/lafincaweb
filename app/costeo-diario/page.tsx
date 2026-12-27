@@ -1786,11 +1786,15 @@ export default function CosteoDiarioPage() {
   };
 
   useEffect(() => {
+    let lastCatalogFetchAt = Date.now();
     refreshCatalog();
 
-    // 1. Recargar automáticamente cuando la ventana/pestaña vuelve a recibir foco o visibilidad
+    // 1. Recargar automáticamente cuando la ventana/pestaña vuelve a recibir foco o visibilidad (cooldown 60s)
     const handleFocusOrVisible = () => {
       if (document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (now - lastCatalogFetchAt < 60_000) return;
+        lastCatalogFetchAt = now;
         refreshCatalog();
       }
     };

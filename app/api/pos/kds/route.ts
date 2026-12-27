@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createHash } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 
@@ -13,7 +14,7 @@ function getSupabase() {
 
 const VALID_KDS_STATES = new Set(['NUEVO', 'PREPARANDO', 'LISTO', 'ENTREGADO']);
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const supabase = getSupabase();
     const todayStr = getColombiaDateStr();
@@ -40,11 +41,24 @@ export async function GET() {
       }))
       .filter((o: any) => o.items.length > 0);
 
-    return NextResponse.json({
-      success: true,
-      ordenes: kdsOrdenes,
-      syncedAt: new Date().toISOString(),
-    });
+    const etag = `"${createHash('sha1').update(JSON.stringify(kdsOrdenes)).digest('hex').slice(0, 16)}"`;
+    const headers = {
+      ETag: etag,
+      'Cache-Control': 'private, no-cache, must-revalidate',
+    };
+    const ifNoneMatch = req.headers.get('if-none-match');
+    if (ifNoneMatch && ifNoneMatch === etag) {
+      return new NextResponse(null, { status: 304, headers });
+    }
+
+    return NextResponse.json(
+      {
+        success: true,
+        ordenes: kdsOrdenes,
+        syncedAt: new Date().toISOString(),
+      },
+      { headers }
+    );
   } catch (err: unknown) {
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : 'Error consultando Kanban de Cocina' },

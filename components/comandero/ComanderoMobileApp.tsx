@@ -78,6 +78,11 @@ import {
 import { formatPeripheralTestSlip, formatThermalTicket } from '@/lib/posHardwareBridge';
 import localManifestJson from '@/config/pos-release-manifest.json';
 import { compareSemver } from '@/lib/posUpdater';
+import {
+  resolveComanderoPollIntervalMs,
+  shouldRunFocusRefresh,
+} from '@/lib/posCloudPollingPolicy';
+import { loadCachedEmpresaConfig } from '@/lib/empresaConfig';
 import type {
   ComponenteCompuestoElegido,
   OperarioPos,
@@ -164,6 +169,11 @@ export default function ComanderoMobileApp() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [bootSplashDone, setBootSplashDone] = useState(false);
   const [isStandby, setIsStandby] = useState(false);
+  const [documentHidden, setDocumentHidden] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
+  );
+  const lastSyncAtRef = useRef<number>(0);
+  const lastVersionOnlineCheckAtRef = useRef<number>(0);
   const [showMyMovements, setShowMyMovements] = useState(false);
   const [testingPrint, setTestingPrint] = useState(false);
   const [showAdminAuthModal, setShowAdminAuthModal] = useState(false);
@@ -311,7 +321,7 @@ export default function ComanderoMobileApp() {
     if (!lanConfig.boundCajaId || (!lanConfig.deviceToken && !lanConfig.hostIp)) return null;
 
     pollCycleRef.current += 1;
-    const useLite = !forceFull && hasCatalogRef.current && pollCycleRef.current % 15 !== 0;
+    const useLite = !forceFull && hasCatalogRef.current;
 
     const intentStore = intentStoreRef.current!;
     const requestStartedAtMs = Date.now();
@@ -337,7 +347,11 @@ export default function ComanderoMobileApp() {
       return null;
     }
     if (res.ok) {
+      lastSyncAtRef.current = Date.now();
       setConsecutiveMisses(0);
+      if (res.unchanged) {
+        return res.state;
+      }
       if (res.state.idMap) {
         for (const [fromId, toId] of Object.entries(res.state.idMap)) {
           if (fromId && toId) {
@@ -403,13 +417,59 @@ export default function ComanderoMobileApp() {
   }, [lanConfig, handleIpAutoHealed, notify, applyReconciledSnapshot]);
 
   useEffect(() => {
+    const onVis = () => {
+      setDocumentHidden(document.visibilityState === 'hidden');
+    };
+    document.addEventListener('visibilitychange', onVis);
+    let capHandle: { remove: () => Promise<void> } | null = null;
+    try {
+      void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        setDocumentHidden(!isActive);
+      })
+        .then((h) => {
+          capHandle = h;
+        })
+        .catch(() => {});
+    } catch {
+      // ignore outside native Capacitor
+    }
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      if (capHandle) void capHandle.remove().catch(() => {});
+    };
+  }, []);
+
+  useEffect(() => {
     if (!lanConfig.boundCajaId || (!lanConfig.deviceToken && !lanConfig.hostIp)) return;
-    void syncFromServer(true);
+    const pollIntervalMs = resolveComanderoPollIntervalMs({
+      transportMode,
+      hasActiveWaiter: Boolean(activeWaiter),
+      isStandby: isStandby && !activeWaiter,
+      documentHidden,
+      consecutiveMisses,
+    });
+    if (pollIntervalMs === null) return;
+
+    if (!hasCatalogRef.current) {
+      void syncFromServer(true);
+    } else if (shouldRunFocusRefresh(lastSyncAtRef.current, Date.now(), 10_000)) {
+      void syncFromServer(false);
+    }
     const poll = setInterval(() => {
       void syncFromServer(false);
-    }, transportMode === 'LAN_CONNECTED' ? 6000 : 2500);
+    }, pollIntervalMs);
     return () => clearInterval(poll);
-  }, [lanConfig.hostIp, lanConfig.deviceToken, lanConfig.boundCajaId, transportMode, syncFromServer]);
+  }, [
+    lanConfig.hostIp,
+    lanConfig.deviceToken,
+    lanConfig.boundCajaId,
+    transportMode,
+    activeWaiter,
+    isStandby,
+    documentHidden,
+    consecutiveMisses,
+    syncFromServer,
+  ]);
 
   // Suscripción Long-Poll instantánea (<25ms) cuando está en Wi-Fi LAN directa
   const lanVersionRef = useRef<number>(state.lanVersion || 1);
@@ -502,17 +562,23 @@ export default function ComanderoMobileApp() {
       });
     };
 
-    fetchWithAbort(`${base}/api/empresa`, 3000)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('empresa_http_error'))))
-      .then((d) => {
-        if (!active || !d?.empresa) return;
-        setLastCloudAttemptFailed(false);
-        const emp = saveCachedEmpresaConfig(d.empresa);
-        syncEmpresaToPosConfig(emp);
-      })
-      .catch(() => {
-        if (active) setLastCloudAttemptFailed(true);
-      });
+    const cachedEmp = loadCachedEmpresaConfig();
+    const hasCachedEmpresa = Boolean(
+      cachedEmp && typeof cachedEmp.nombre_comercial === 'string' && cachedEmp.nombre_comercial.trim()
+    );
+    if (!hasCachedEmpresa && !lanConfig.hostIp) {
+      fetchWithAbort(`${base}/api/empresa`, 3000)
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error('empresa_http_error'))))
+        .then((d) => {
+          if (!active || !d?.empresa) return;
+          setLastCloudAttemptFailed(false);
+          const emp = saveCachedEmpresaConfig(d.empresa);
+          syncEmpresaToPosConfig(emp);
+        })
+        .catch(() => {
+          if (active) setLastCloudAttemptFailed(true);
+        });
+    }
 
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const checkApkVersion = (isRetry = false) => {
@@ -543,18 +609,24 @@ export default function ComanderoMobileApp() {
         });
     };
     const onOnline = () => {
-      if (active) checkApkVersion(true);
+      if (!active) return;
+      if (!shouldRunFocusRefresh(lastVersionOnlineCheckAtRef.current, Date.now(), 30_000)) return;
+      lastVersionOnlineCheckAtRef.current = Date.now();
+      checkApkVersion(true);
     };
     window.addEventListener('online', onOnline);
     checkApkVersion(false);
-    const verTimer = setInterval(() => checkApkVersion(true), 30 * 60 * 1000);
+    const verTimer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      checkApkVersion(true);
+    }, 2 * 60 * 60 * 1000);
     return () => {
       active = false;
       window.removeEventListener('online', onOnline);
       if (retryTimer) clearTimeout(retryTimer);
       clearInterval(verTimer);
     };
-  }, [lanConfig.cloudUrl]);
+  }, [lanConfig.cloudUrl, lanConfig.hostIp]);
 
   // Transición transparente si la orden temp-*/off-ord-* se graduó a UUID en Supabase; solo salir si la mesa realmente se liberó/facturó y venció el settle
   useEffect(() => {
@@ -881,13 +953,14 @@ export default function ComanderoMobileApp() {
 
   const scheduleQuickLanSync = useCallback(() => {
     if (debouncedSyncTimerRef.current) clearTimeout(debouncedSyncTimerRef.current);
+    if (transportMode !== 'LAN_CONNECTED') return;
     debouncedSyncTimerRef.current = setTimeout(() => {
       const q = mutationQueueRef.current;
       if (!q || (!q.hasInFlightMutations() && q.getPendingCount() === 0)) {
         void syncFromServer(false);
       }
     }, 350);
-  }, [syncFromServer]);
+  }, [transportMode, syncFromServer]);
 
   const addProductDirect = (
     prod: ProductoVenta,

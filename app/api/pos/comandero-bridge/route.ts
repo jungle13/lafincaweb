@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createHash } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import {
@@ -64,7 +65,7 @@ async function resolveBridgeContext(req: NextRequest, bodyDeviceId?: string) {
   const tokenHash = hashDeviceToken(token);
   const { data: terminal } = await supabase
     .from('pos_cajas')
-    .select('id, nombre, es_principal, tipo_terminal, device_id, device_token_hash, activa, allow_cloud_mobile, ip_local, impresora_comandas_id, impresora_recibos_id')
+    .select('id, nombre, es_principal, tipo_terminal, device_id, device_token_hash, activa, allow_cloud_mobile, ip_local, ultima_conexion_at, impresora_comandas_id, impresora_recibos_id')
     .eq('device_id', deviceId)
     .maybeSingle();
 
@@ -142,11 +143,15 @@ export async function GET(req: NextRequest) {
     const lite = searchParams.get('lite') === '1';
     const { supabase, todayStr } = ctx;
 
-    // Registrar pulso vivo de la comandera
-    void supabase
-      .from('pos_cajas')
-      .update({ ultima_conexion_at: new Date().toISOString() })
-      .eq('id', ctx.terminal.id);
+    // Registrar pulso vivo de la comandera con throttle de 60s
+    const prevSeenIso = ctx.terminal.ultima_conexion_at ? String(ctx.terminal.ultima_conexion_at) : null;
+    const prevSeenMs = prevSeenIso ? Date.parse(prevSeenIso) : NaN;
+    if (!Number.isFinite(prevSeenMs) || Date.now() - prevSeenMs >= 60_000) {
+      void supabase
+        .from('pos_cajas')
+        .update({ ultima_conexion_at: new Date().toISOString() })
+        .eq('id', ctx.terminal.id);
+    }
 
     const [
       { data: mesas, error: errM },
@@ -321,7 +326,7 @@ export async function GET(req: NextRequest) {
         : [],
     }));
 
-    return NextResponse.json({
+    const payload = {
       success: true,
       mesas: mesas || [],
       ordenes: ordenesEnriquecidas,
@@ -337,7 +342,37 @@ export async function GET(req: NextRequest) {
       ultimaConexionPrincipalAt: ctx.principalLastSeenIso,
       catalogVersion,
       syncedAt: new Date().toISOString(),
-    });
+    };
+
+    if (lite) {
+      const ordenesSig = ordenesEnriquecidas.map((o: any) => [
+        o.id,
+        o.estado,
+        o.updated_at || '',
+        o.gran_total || 0,
+        Array.isArray(o.items) ? o.items.length : 0,
+      ]);
+      const sigSource = JSON.stringify({
+        catalogVersion,
+        hasOpenShift: ctx.hasOpenShift,
+        principalOnline: ctx.principalOnline,
+        principalIp: ctx.principalRow?.ip_local || '',
+        mesas: mesas || [],
+        ordenesSig,
+      });
+      const etag = `"${createHash('sha1').update(sigSource).digest('hex').slice(0, 16)}"`;
+      const ifNoneMatch = req.headers.get('if-none-match');
+      const headers = {
+        ETag: etag,
+        'Cache-Control': 'private, no-cache, must-revalidate',
+      };
+      if (ifNoneMatch && ifNoneMatch === etag) {
+        return new NextResponse(null, { status: 304, headers });
+      }
+      return NextResponse.json(payload, { headers });
+    }
+
+    return NextResponse.json(payload);
   } catch (err: unknown) {
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : 'Error en puente comandero' },

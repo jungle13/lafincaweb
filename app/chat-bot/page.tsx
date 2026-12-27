@@ -129,14 +129,16 @@ export default function ChatBotPage() {
       if (data.ok && Array.isArray(data.conversaciones)) {
         setConversaciones(data.conversaciones);
 
-        // Si ya hay un chat abierto por el usuario, actualizar mensajes en silencio
+        // Si ya hay un chat abierto por el usuario, solo actualizar mensajes si cambió ultimo_mensaje_at
         const actual = conversacionActivaRef.current;
         if (actual) {
           const chatActualizado = data.conversaciones.find((c: any) => c.chat_id === actual.chat_id);
           if (chatActualizado) {
             setConversacionActiva((prev) => (prev ? { ...prev, ...chatActualizado } : chatActualizado));
+            if (chatActualizado.ultimo_mensaje_at !== actual.ultimo_mensaje_at) {
+              cargarMensajesSilencioso(actual.chat_id);
+            }
           }
-          cargarMensajesSilencioso(actual.chat_id);
         }
       }
     } catch (e) {
@@ -191,13 +193,23 @@ export default function ChatBotPage() {
     }
   };
 
-  // Carga inicial y sondeo periódico silencioso en tiempo real cada 3.5 segundos
+  // Carga inicial y sondeo periódico silencioso cada 15s (pausado si la pestaña está oculta)
   useEffect(() => {
     cargarConversaciones(false);
     const interval = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       cargarConversaciones(true);
-    }, 3500);
-    return () => clearInterval(interval);
+    }, 15_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        cargarConversaciones(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   // Enviar mensaje manual

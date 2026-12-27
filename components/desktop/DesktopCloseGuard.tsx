@@ -92,8 +92,30 @@ export default function DesktopCloseGuard() {
 
     const checkShift = async () => {
       if (!shouldPollShiftHttp) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const caja = getTerminalCajaNombre();
+      // 1. Intentar primero LanStore local :4545 ($0 invocaciones Cloud)
       try {
-        const caja = getTerminalCajaNombre();
+        const lanCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const lanTimer = lanCtrl ? setTimeout(() => lanCtrl.abort(), 1200) : null;
+        const lanRes = await fetch(
+          `http://127.0.0.1:4545/lan/state?caja=${encodeURIComponent(caja)}`,
+          { cache: 'no-store', signal: lanCtrl?.signal }
+        ).finally(() => {
+          if (lanTimer) clearTimeout(lanTimer);
+        });
+        if (lanRes.ok && active) {
+          const lanData = await lanRes.json();
+          const open = Boolean(lanData?.sesionActiva && lanData.sesionActiva.estado === 'ABIERTA');
+          shiftOpenRef = open;
+          await syncTauriShiftFlag(open);
+          return;
+        }
+      } catch {
+        // Fallback a Cloud si :4545 no responde
+      }
+
+      try {
         const fecha = getColombiaDateStr();
         const deviceId = getOrCreateDeviceId();
         const res = await fetch(
@@ -113,7 +135,7 @@ export default function DesktopCloseGuard() {
     let interval: ReturnType<typeof setInterval> | null = null;
     if (shouldPollShiftHttp) {
       void checkShift();
-      interval = setInterval(checkShift, 30000);
+      interval = setInterval(checkShift, 120_000);
     }
 
     const handleShiftEvent = (ev: Event) => {

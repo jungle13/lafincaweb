@@ -76,6 +76,10 @@ import {
   type PosReleaseManifest,
 } from '@/lib/posUpdater';
 import { canUserAccessHub } from '@/lib/rbacPermissions';
+import {
+  resolvePrincipalKeepaliveIntervalMs,
+  shouldRunFocusRefresh,
+} from '@/lib/posCloudPollingPolicy';
 
 const LOCAL_MANIFEST = localManifestJson as PosReleaseManifest;
 
@@ -109,6 +113,11 @@ function DesktopAuthGate() {
   const [isStandby, setIsStandby] = useState(false);
   const [bootSplashDone, setBootSplashDone] = useState(false);
   const keepaliveCatalogVersionRef = useRef<string | null>(null);
+  const lastKeepaliveAtRef = useRef<number>(0);
+  const lastUpdateOnlineCheckAtRef = useRef<number>(0);
+  const [documentHidden, setDocumentHidden] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false
+  );
   const keepaliveFullSyncInFlightRef = useRef<boolean>(false);
   const installedVersionRef = useRef<string>(LOCAL_MANIFEST.appVersion);
   const updateRetryTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
@@ -370,19 +379,30 @@ function DesktopAuthGate() {
   }, [checkUpdates, markDesktopBootStage]);
 
   useEffect(() => {
+    const onVisChange = () => {
+      setDocumentHidden(document.visibilityState === 'hidden');
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => document.removeEventListener('visibilitychange', onVisChange);
+  }, []);
+
+  useEffect(() => {
     if (posConfig.autoCheckUpdates === false) return;
     const onOnline = () => {
+      if (!shouldRunFocusRefresh(lastUpdateOnlineCheckAtRef.current, Date.now(), 30_000)) return;
+      lastUpdateOnlineCheckAtRef.current = Date.now();
       void checkUpdates();
     };
     window.addEventListener('online', onOnline);
     const timer = setInterval(() => {
+      if (isStandby || document.visibilityState === 'hidden') return;
       void checkUpdates();
-    }, 30 * 60 * 1000);
+    }, 2 * 60 * 60 * 1000);
     return () => {
       window.removeEventListener('online', onOnline);
       clearInterval(timer);
     };
-  }, [checkUpdates, posConfig.autoCheckUpdates]);
+  }, [checkUpdates, posConfig.autoCheckUpdates, isStandby]);
 
   const hubState = useMemo(
     () =>
@@ -403,22 +423,32 @@ function DesktopAuthGate() {
   }, []);
 
   // Worker persistente de Caja Principal: mantiene heartbeat vivo e imprime comandas de la nube
-  // incluso cuando el cajero cerró sesión (Pantalla de Descanso) o está en el Hub.
+  // gobernado por resolvePrincipalKeepaliveIntervalMs (se detiene en Standby/hidden sin turno abierto).
   useEffect(() => {
     if (!terminalBinding || terminalBinding.rolTerminal !== 'PRINCIPAL') return;
-    if (session && viewMode === 'POS') return; // PosAppShell ya gestiona el ciclo activo
+    const isActivePosView = Boolean(session && viewMode === 'POS');
+    const keepaliveIntervalMs = resolvePrincipalKeepaliveIntervalMs({
+      isPrincipal: true,
+      isActivePosView,
+      isStandby,
+      documentHidden,
+      hasOpenShiftOwner: Boolean(openShiftOwner),
+    });
+    if (keepaliveIntervalMs === null) return;
 
     let active = true;
     const processedRemotePrintIds = new Set<string>();
 
     const pollPrincipalKeepalive = async () => {
       try {
+        lastKeepaliveAtRef.current = Date.now();
         const fecha = getColombiaDateStr();
         const res = await posFetch(
           `/api/pos?fecha=${encodeURIComponent(fecha)}&caja=${encodeURIComponent(terminalBinding.cajaNombre)}&scope=live&device_id=${encodeURIComponent(terminalBinding.deviceId)}`,
-          { cache: 'no-store', timeoutMs: 5000 }
+          { timeoutMs: 5000, useEtagCache: true }
         );
         if (!res.ok || !active) return;
+        if (res.headers.get('X-Eliana-From-Etag-304') === '1') return;
         const data = await res.json();
         if (data?.sesionActiva && data.sesionActiva.estado === 'ABIERTA') {
           setOpenShiftOwner({
@@ -521,13 +551,15 @@ function DesktopAuthGate() {
       }
     };
 
-    void pollPrincipalKeepalive();
-    const timer = setInterval(() => void pollPrincipalKeepalive(), 15000);
+    if (shouldRunFocusRefresh(lastKeepaliveAtRef.current, Date.now(), 15_000)) {
+      void pollPrincipalKeepalive();
+    }
+    const timer = setInterval(() => void pollPrincipalKeepalive(), keepaliveIntervalMs);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [terminalBinding, session, viewMode, posConfig]);
+  }, [terminalBinding, session, viewMode, posConfig, isStandby, documentHidden, openShiftOwner]);
 
   const handleInstallAndRestart = useCallback(async () => {
     setInstallingUpdate(true);
