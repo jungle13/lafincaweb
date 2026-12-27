@@ -1,0 +1,35 @@
+# Ignorar dependencias y artefactos locales
+node_modules
+.next
+.git
+.vercel
+out
+build
+dist
+dist-comandero
+
+# Ignorar builds nativos Desktop (Tauri/Rust) y Móvil (Android/Capacitor)
+src-tauri/target
+src-tauri/dist
+src-tauri/*.key
+src-tauri/.*.key
+android
+comandero-apk
+pos-desktop
+public/downloads/*.apk
+
+# Ignorar pruebas, docs y scripts locales
+tests
+e2e
+playwright-report
+test-results
+blob-report
+docs
+DOCUMENTOS BASE
+.agents
+.agent
+.archive
+scratch
+supabase/.temp
+*.pdf
+*.xlsx

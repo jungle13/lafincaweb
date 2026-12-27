@@ -134,7 +134,7 @@ describe('WP-PIN-02: Login Solo-PIN en Comanderas (PC y Android)', () => {
       operarios: [],
       lanHost: '192.168.1.50',
       cloudBridgeConfig: {
-        cloudUrl: 'https://lafincaweb.vercel.app',
+        cloudUrl: 'https://eliana-pos.vercel.app',
         deviceToken: 'tok-abc',
         deviceId: 'apk-1',
       },
@@ -146,7 +146,7 @@ describe('WP-PIN-02: Login Solo-PIN en Comanderas (PC y Android)', () => {
     }
     expect(fetchSpy).toHaveBeenCalledTimes(3);
     expect(String(fetchSpy.mock.calls[2][0])).toBe(
-      'https://lafincaweb.vercel.app/api/pos/comandero-bridge'
+      'https://eliana-pos.vercel.app/api/pos/comandero-bridge'
     );
   });
 

@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { DEFAULT_CLOUD_ORIGIN } from '@/lib/cloudOrigin';
 import {
   consultarVentas,
   consultarCosteoDiario,
@@ -9,7 +10,7 @@ import {
 } from './telegramBotService';
 
 const TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
-const APP_BASE_URL = process.env.NEXT_PUBLIC_APP_URL || 'https://lafincaweb.vercel.app';
+const APP_BASE_URL = process.env.NEXT_PUBLIC_APP_URL || DEFAULT_CLOUD_ORIGIN;
 
 // ============================================================================
 // 1. HELPERS DE ENVÍO CON BOTONES INTERACTIVOS (SIEMPRE MENSAJES NUEVOS)

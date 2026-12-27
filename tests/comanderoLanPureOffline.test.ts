@@ -12,7 +12,7 @@ import type { PosOrden } from '@/components/pos/types';
 const baseConfig: ComanderoLanConfig = {
   hostIp: '192.168.80.18',
   port: 4545,
-  cloudUrl: 'https://lafincaweb.vercel.app',
+  cloudUrl: 'https://eliana-pos.vercel.app',
   deviceToken: 'eliana_dt_test_token_123',
   establishmentNodeId: 'node-1',
   deviceId: 'apk-device-1',

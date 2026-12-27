@@ -1,4 +1,5 @@
 import type { OperarioPos, PosCaja, PosCategoria, PosMesa, PosOrden, ProductoVenta } from '@/components/pos/types';
+import { DEFAULT_CLOUD_ORIGIN } from '@/lib/cloudOrigin';
 import { sha256PureHex } from '@/lib/sha256Pure';
 
 export type ConnectionTransportMode =
@@ -7,7 +8,7 @@ export type ConnectionTransportMode =
   | 'RESTAURANT_OFFLINE'
   | 'WAITING_ESTABLISHMENT_WIFI';
 
-export const DEFAULT_CLOUD_URL = 'https://lafincaweb.vercel.app';
+export const DEFAULT_CLOUD_URL = DEFAULT_CLOUD_ORIGIN;
 
 export interface ComanderoLanConfig {
   hostIp: string;

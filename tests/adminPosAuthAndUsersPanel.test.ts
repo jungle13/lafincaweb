@@ -214,8 +214,8 @@ describe('WP-BUG-01: isStandaloneTauriPosShell & getApiBaseUrl', () => {
     expect(getApiBaseUrl()).toBe('');
   });
 
-  it('retorna mismo origen relativo "" en ventana Suite con __TAURI_INTERNALS__ sobre lafincaweb.vercel.app', () => {
-    mockBrowserEnv('https://lafincaweb.vercel.app/admin-pos', {}, true);
+  it('retorna mismo origen relativo "" en ventana Suite con __TAURI_INTERNALS__ sobre eliana-pos.vercel.app', () => {
+    mockBrowserEnv('https://eliana-pos.vercel.app/admin-pos', {}, true);
     expect(isStandaloneTauriPosShell()).toBe(false);
     expect(getApiBaseUrl()).toBe('');
   });
@@ -223,7 +223,7 @@ describe('WP-BUG-01: isStandaloneTauriPosShell & getApiBaseUrl', () => {
   it('resuelve DESKTOP_SERVER_URL_KEY / DEFAULT_CLOUD_ORIGIN en shell http://tauri.localhost', () => {
     mockBrowserEnv('http://tauri.localhost/', {}, true);
     expect(isStandaloneTauriPosShell()).toBe(true);
-    expect(getApiBaseUrl()).toBe('https://lafincaweb.vercel.app');
+    expect(getApiBaseUrl()).toBe('https://eliana-pos.vercel.app');
 
     mockBrowserEnv(
       'http://tauri.localhost/',
@@ -237,7 +237,7 @@ describe('WP-BUG-01: isStandaloneTauriPosShell & getApiBaseUrl', () => {
   it('resuelve DESKTOP_SERVER_URL_KEY / DEFAULT_CLOUD_ORIGIN en shell Vite http://localhost:1420', () => {
     mockBrowserEnv('http://localhost:1420/', {}, true);
     expect(isStandaloneTauriPosShell()).toBe(true);
-    expect(getApiBaseUrl()).toBe('https://lafincaweb.vercel.app');
+    expect(getApiBaseUrl()).toBe('https://eliana-pos.vercel.app');
 
     mockBrowserEnv(
       'http://localhost:1420/',

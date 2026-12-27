@@ -23,6 +23,7 @@ import {
   saveTerminalBinding,
   type TerminalBindingCache,
 } from '@/lib/terminalIdentity';
+import { DEFAULT_CLOUD_ORIGIN } from '@/lib/cloudOrigin';
 import {
   authenticateOffline,
   buildDesktopSuiteSsoUrl,
@@ -93,7 +94,7 @@ function DesktopAuthGate() {
   const [password, setPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [serverUrl, setServerUrl] = useState('https://lafincaweb.vercel.app');
+  const [serverUrl, setServerUrl] = useState(DEFAULT_CLOUD_ORIGIN);
   const [showServerCfg, setShowServerCfg] = useState(false);
 
   const [installedVersion, setInstalledVersion] = useState<string>(LOCAL_MANIFEST.appVersion);

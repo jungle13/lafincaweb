@@ -1,8 +1,28 @@
 param(
-  [string]$ServerUrl = "https://lafincaweb.vercel.app",
+  [string]$ServerUrl = "",
   [string]$PrinterIp = "",
   [int]$LanPort = 4545
 )
+
+if (-not $ServerUrl) {
+  if ($env:NEXT_PUBLIC_APP_URL) {
+    $ServerUrl = $env:NEXT_PUBLIC_APP_URL.Trim()
+  } elseif (Test-Path ".env.local") {
+    $envLine = Get-Content ".env.local" | Where-Object { $_ -match '^NEXT_PUBLIC_APP_URL=' } | Select-Object -First 1
+    if ($envLine) {
+      $ServerUrl = ($envLine -replace '^NEXT_PUBLIC_APP_URL=', '').Trim()
+    }
+  }
+  if (-not $ServerUrl) {
+    $cloudOriginPath = Join-Path $PSScriptRoot "..\lib\cloudOrigin.ts"
+    if (Test-Path $cloudOriginPath) {
+      $raw = Get-Content $cloudOriginPath -Raw
+      if ($raw -match "RAW_DEFAULT_CLOUD_ORIGIN\s*=\s*'([^']+)'") {
+        $ServerUrl = $matches[1]
+      }
+    }
+  }
+}
 
 $ErrorActionPreference = "Stop"
 $pass = 0

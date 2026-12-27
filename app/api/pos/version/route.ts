@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import manifest from '@/config/pos-release-manifest.json';
+import { DEFAULT_CLOUD_ORIGIN } from '@/lib/cloudOrigin';
 
 function buildCorsHeaders(req: NextRequest): Record<string, string> {
   const origin = req.headers.get('origin')?.trim();
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
     ...manifest,
     androidApkUrl:
       (manifest as Record<string, unknown>).androidApkUrl ||
-      'https://lafincaweb.vercel.app/api/pos/download-apk',
+      `${DEFAULT_CLOUD_ORIGIN}/api/pos/download-apk`,
   };
   return NextResponse.json(payload, { status: 200, headers: buildCorsHeaders(req) });
 }

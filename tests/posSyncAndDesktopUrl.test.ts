@@ -60,7 +60,7 @@ describe('WP-SYNC-03: normalización de URLs Cloud/Desktop y SSO', () => {
   });
 
   it('normaliza 0.0.0.0, ::, hosts locales sin esquema, RFC1918 y dominios públicos', () => {
-    expect(normalizePosCloudOrigin('')).toBe('https://lafincaweb.vercel.app');
+    expect(normalizePosCloudOrigin('')).toBe('https://eliana-pos.vercel.app');
     expect(normalizePosCloudOrigin('http://0.0.0.0:3000/admin-pos')).toBe('http://localhost:3000');
     expect(normalizePosCloudOrigin('http://[::]:3000/cocina')).toBe('http://localhost:3000');
     expect(normalizePosCloudOrigin('localhost:3000')).toBe('http://localhost:3000');
@@ -69,9 +69,9 @@ describe('WP-SYNC-03: normalización de URLs Cloud/Desktop y SSO', () => {
     expect(normalizePosCloudOrigin('10.0.0.5:3000')).toBe('http://10.0.0.5:3000');
     expect(normalizePosCloudOrigin('172.20.10.2:3000')).toBe('http://172.20.10.2:3000');
     expect(normalizePosCloudOrigin('servidor.local:3000')).toBe('http://servidor.local:3000');
-    expect(normalizePosCloudOrigin('lafincaweb.vercel.app')).toBe('https://lafincaweb.vercel.app');
-    expect(normalizePosCloudOrigin('https://lafincaweb.vercel.app/admin-pos/')).toBe(
-      'https://lafincaweb.vercel.app'
+    expect(normalizePosCloudOrigin('eliana-pos.vercel.app')).toBe('https://eliana-pos.vercel.app');
+    expect(normalizePosCloudOrigin('https://eliana-pos.vercel.app/admin-pos/')).toBe(
+      'https://eliana-pos.vercel.app'
     );
   });
 
@@ -103,11 +103,11 @@ describe('WP-SYNC-03: normalización de URLs Cloud/Desktop y SSO', () => {
 
     const reqForwarded = new NextRequest('http://0.0.0.0:3000/api/auth/sso?next=%2Fadmin-pos', {
       headers: {
-        'x-forwarded-host': 'lafincaweb.vercel.app, proxy.internal',
+        'x-forwarded-host': 'eliana-pos.vercel.app, proxy.internal',
         'x-forwarded-proto': 'https, http',
       },
     });
-    expect(resolveSafeRedirectOrigin(reqForwarded)).toBe('https://lafincaweb.vercel.app');
+    expect(resolveSafeRedirectOrigin(reqForwarded)).toBe('https://eliana-pos.vercel.app');
   });
 
   it('probePosCloudHealthAndResetCircuit hace bypass en OPEN y cierra a CLOSED con 200 OK', async () => {

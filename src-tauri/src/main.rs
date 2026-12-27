@@ -16297,8 +16297,8 @@ mod tests {
             "http://localhost:3000/cocina"
         );
         assert_eq!(
-            sanitize_outbound_desktop_url("https://lafincaweb.vercel.app/admin-pos?tab=1").unwrap(),
-            "https://lafincaweb.vercel.app/admin-pos?tab=1"
+            sanitize_outbound_desktop_url("https://eliana-pos.vercel.app/admin-pos?tab=1").unwrap(),
+            "https://eliana-pos.vercel.app/admin-pos?tab=1"
         );
         assert!(sanitize_outbound_desktop_url("not-a-valid-url").is_err());
     }

@@ -1,6 +1,6 @@
 {
   "appVersion": "2.4.0",
-  "androidApkUrl": "https://lafincaweb.vercel.app/api/pos/download-apk",
+  "androidApkUrl": "https://eliana-pos.vercel.app/api/pos/download-apk",
   "publishedAt": "2026-12-22",
   "releaseNotes": [
     "Núcleo único y paridad total Caja Principal = Caja Auxiliar con bus LAN-First (:4545) y fallback automático",

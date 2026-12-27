@@ -297,7 +297,7 @@ describe('v2.3.5 - Impresión Comanderas y Asignación de Impresoras', () => {
       boundCajaNombre: 'COMANDERO 1',
       deviceId: 'dev-cmd-1',
       deviceToken: 'eliana_dt_test_123456',
-      cloudUrl: 'https://lafincaweb.vercel.app',
+      cloudUrl: 'https://eliana-pos.vercel.app',
       establishmentNodeId: 'est-1',
       theme: 'LIGHT',
     };

@@ -86,7 +86,7 @@ describe('Comandero Client Dual-Path (Cloud Token sin IP local)', () => {
   const cloudOnlyConfig: ComanderoLanConfig = {
     hostIp: '',
     port: 4545,
-    cloudUrl: 'https://lafincaweb.vercel.app',
+    cloudUrl: 'https://eliana-pos.vercel.app',
     deviceToken: 'eliana_dt_testtoken123',
     establishmentNodeId: '',
     deviceId: 'apk-device-1',
@@ -102,6 +102,7 @@ describe('Comandero Client Dual-Path (Cloud Token sin IP local)', () => {
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
+        headers: { get: () => null },
         json: async () => ({
           success: true,
           mesas: [{ id: 'm1', numero: 1, estado: 'LIBRE' }],
@@ -113,6 +114,7 @@ describe('Comandero Client Dual-Path (Cloud Token sin IP local)', () => {
       .mockResolvedValueOnce({
         ok: false,
         status: 401,
+        headers: { get: () => null },
         json: async () => ({
           success: false,
           unbound: true,
@@ -151,7 +153,7 @@ describe('Comandero Client Dual-Path (Cloud Token sin IP local)', () => {
     expect(res.success).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://lafincaweb.vercel.app/api/pos/comandero-bridge');
+    expect(url).toBe('https://eliana-pos.vercel.app/api/pos/comandero-bridge');
     const headers = init.headers as Record<string, string>;
     expect(headers.Authorization).toBe('Bearer eliana_dt_testtoken123');
     expect(headers['X-Eliana-Device-Id']).toBe('apk-device-1');

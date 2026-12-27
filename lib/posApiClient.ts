@@ -43,7 +43,8 @@ export interface CachedSessionUser {
   cachedAt: number;
 }
 
-const DEFAULT_CLOUD_ORIGIN = 'https://lafincaweb.vercel.app';
+import { DEFAULT_CLOUD_ORIGIN } from '@/lib/cloudOrigin';
+export { DEFAULT_CLOUD_ORIGIN };
 
 function shouldInferHttpScheme(rawWithoutScheme: string): boolean {
   const hostPortPart = rawWithoutScheme.split('/')[0]?.split('?')[0]?.split('#')[0]?.trim() || '';
@@ -121,7 +122,7 @@ export function getPosCloudBaseUrl(): string {
  * Distingue el shell standalone de Tauri (`tauri.localhost`, esquema `tauri:` o
  * puerto dev Vite `:1420`) de una ventana WebView2 Suite (`suite_*`) que ya
  * navega sobre un origen HTTP(S) real de Next.js (`localhost:3000`, IP LAN `:3000`,
- * `lafincaweb.vercel.app`).
+ * `eliana-pos.vercel.app`).
  */
 export function isStandaloneTauriPosShell(): boolean {
   if (typeof window === 'undefined') return false;
