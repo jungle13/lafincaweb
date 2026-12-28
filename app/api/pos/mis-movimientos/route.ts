@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
     const devId = String(req.headers.get('x-eliana-device-id') || '').trim();
 
     let authorized = false;
-    if (authCookie || (bearer && !devId)) {
+    if (authCookie || bearer) {
       const ses = await verifyAuthToken(authCookie || bearer);
       if (ses) authorized = true;
     }

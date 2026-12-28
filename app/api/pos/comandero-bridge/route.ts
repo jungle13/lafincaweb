@@ -28,6 +28,7 @@ import {
   isValidFourDigitPin,
 } from '@/lib/posPinAuthEngine';
 import { getPosCatalogVersionCached } from '@/lib/posCatalogCache';
+import { getContiguousTableAnalysis, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -1271,25 +1272,322 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'CAMBIAR_CANAL_ORDEN') {
-      return NextResponse.json(
-        {
-          success: false,
-          code: 'COMANDERO_FORBIDDEN',
-          error: 'Cambiar mesa o canal no está permitido desde Comandero de Salón.',
+      const {
+        orden_id,
+        canal_venta,
+        mesa_numero = null,
+        cliente_nombre = null,
+        cliente_telefono = null,
+        cliente_direccion = null,
+        costo_domicilio = 0,
+        domiciliario_nombre = null,
+      } = body;
+      if (!orden_id || !canal_venta) {
+        return NextResponse.json({ success: false, error: 'orden_id y canal_venta requeridos' }, { status: 400 });
+      }
+      const own = await isSameOwnerOrAdmin(String(orden_id));
+      if (!own.ok) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'FOREIGN_ORDER_READONLY',
+            error: `Mesa asignada a ${own.owner || 'otro mesero'} (solo lectura).`,
+          },
+          { status: 403 }
+        );
+      }
+      const { data: ordPrev } = await supabase
+        .from('pos_ordenes')
+        .select('id, mesa_numero, mesero_nombre, creado_por_usuario, estado, created_at')
+        .eq('id', orden_id)
+        .maybeSingle();
+      if (!ordPrev) {
+        return NextResponse.json({ success: false, error: 'Orden no encontrada' }, { status: 404 });
+      }
+      const { data: rpcCanal, error: rpcCanalErr } = await supabase.rpc('rpc_pos_cambiar_canal_o_mesa', {
+        p_payload: {
+          orden_id,
+          canal_venta,
+          mesa_numero,
+          cajero_nombre: ordPrev.mesero_nombre || cajeroNombre,
+          cliente_nombre,
+          cliente_telefono,
+          cliente_direccion,
+          costo_domicilio,
+          domiciliario_nombre,
         },
-        { status: 403 }
-      );
+      });
+      if (!rpcCanalErr && rpcCanal && typeof rpcCanal === 'object') {
+        const preservedMesero = ordPrev.mesero_nombre || null;
+        const preservedCreador = ordPrev.creado_por_usuario || null;
+        if (preservedMesero || preservedCreador) {
+          await supabase
+            .from('pos_ordenes')
+            .update({
+              ...(preservedMesero ? { mesero_nombre: preservedMesero } : {}),
+              ...(preservedCreador ? { creado_por_usuario: preservedCreador } : {}),
+            })
+            .eq('id', orden_id);
+        }
+        return NextResponse.json({
+          success: true,
+          orden: (rpcCanal as any).orden || null,
+          items: (rpcCanal as any).items || [],
+        });
+      }
+      if (rpcCanalErr && /ocupada|no encontrada|no soportado/i.test(String(rpcCanalErr.message || ''))) {
+        return NextResponse.json({ success: false, error: rpcCanalErr.message }, { status: 400 });
+      }
+      const nextCanal = String(canal_venta).toUpperCase();
+      const targetMesaNum = mesa_numero !== null && mesa_numero !== undefined ? Number(mesa_numero) : null;
+      if (nextCanal === 'SALON_MESA' && targetMesaNum) {
+        const { data: mesaDest } = await supabase
+          .from('pos_mesas')
+          .select('id, estado, orden_activa_id')
+          .eq('numero', targetMesaNum)
+          .maybeSingle();
+        if (mesaDest?.orden_activa_id && String(mesaDest.orden_activa_id) !== String(orden_id)) {
+          return NextResponse.json({ success: false, error: `La Mesa ${targetMesaNum} está ocupada.` }, { status: 400 });
+        }
+        await supabase
+          .from('pos_mesas')
+          .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
+          .eq('orden_activa_id', orden_id);
+        await supabase
+          .from('pos_mesas')
+          .update({
+            estado: ordPrev.estado === 'PRECUENTA' ? 'PRECUENTA_IMPRESA' : 'OCUPADA',
+            orden_activa_id: orden_id,
+            mesero_actual: ordPrev.mesero_nombre || cajeroNombre,
+            abierta_at: ordPrev.created_at || new Date().toISOString(),
+          })
+          .eq('numero', targetMesaNum);
+        await supabase
+          .from('pos_ordenes')
+          .update({
+            canal_venta: 'SALON_MESA',
+            mesa_numero: targetMesaNum,
+            mesas_unidas: [targetMesaNum],
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', orden_id);
+      } else {
+        await supabase
+          .from('pos_mesas')
+          .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
+          .or(`orden_activa_id.eq.${orden_id}${ordPrev.mesa_numero ? `,numero.eq.${ordPrev.mesa_numero}` : ''}`);
+        await supabase
+          .from('pos_ordenes')
+          .update({
+            canal_venta: nextCanal,
+            mesa_numero: null,
+            mesas_unidas: [],
+            ...(cliente_nombre !== null ? { cliente_nombre } : {}),
+            ...(cliente_telefono !== null ? { cliente_telefono } : {}),
+            ...(cliente_direccion !== null ? { cliente_direccion } : {}),
+            ...(nextCanal === 'DOMICILIO' ? { costo_domicilio: Number(costo_domicilio || 0) } : {}),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', orden_id);
+      }
+      const { data: ordUpdated } = await supabase.from('pos_ordenes').select('*').eq('id', orden_id).maybeSingle();
+      return NextResponse.json({ success: true, orden: ordUpdated || null });
     }
 
     if (action === 'UNIR_MESA_CONTIGUA') {
-      return NextResponse.json(
-        {
-          success: false,
-          code: 'COMANDERO_FORBIDDEN',
-          error: 'Unir mesas no está permitido desde Comandero de Salón.',
-        },
-        { status: 403 }
-      );
+      const { orden_id, mesa_contigua_numero } = body;
+      const targetNum = Number(mesa_contigua_numero);
+      if (!orden_id || !targetNum) {
+        return NextResponse.json(
+          { success: false, error: 'orden_id y mesa_contigua_numero requeridos.' },
+          { status: 400 }
+        );
+      }
+      const own = await isSameOwnerOrAdmin(String(orden_id));
+      if (!own.ok) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'FOREIGN_ORDER_READONLY',
+            error: `Mesa asignada a ${own.owner || 'otro mesero'} (solo lectura).`,
+          },
+          { status: 403 }
+        );
+      }
+      const [{ data: ord }, { data: allMesas }] = await Promise.all([
+        supabase.from('pos_ordenes').select('*').eq('id', orden_id).maybeSingle(),
+        supabase.from('pos_mesas').select('*').order('numero', { ascending: true }),
+      ]);
+      if (!ord || ord.estado === 'FACTURADA' || ord.estado === 'ANULADA') {
+        return NextResponse.json({ success: false, error: 'La cuenta debe estar abierta.' }, { status: 400 });
+      }
+      if (!ord.mesa_numero) {
+        return NextResponse.json({ success: false, error: 'El ticket debe tener una mesa asignada primero.' }, { status: 400 });
+      }
+      const analysis = getContiguousTableAnalysis(ord as any, (allMesas || []) as any);
+      const candidate = analysis.contiguousCandidates.find((c) => c.mesa.numero === targetNum);
+      if (!candidate) {
+        return NextResponse.json(
+          { success: false, error: `La Mesa ${targetNum} no es contigua inmediata en ${analysis.currentZone || 'la zona actual'}.` },
+          { status: 400 }
+        );
+      }
+      if (candidate.occupiedByOtherOrder && candidate.mesa.orden_activa_id) {
+        const otherOrdId = String(candidate.mesa.orden_activa_id);
+        const ownOther = await isSameOwnerOrAdmin(otherOrdId);
+        if (!ownOther.ok) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'FOREIGN_ORDER_READONLY',
+              error: `La Mesa ${targetNum} está asignada a ${ownOther.owner || 'otro mesero'} (solo lectura).`,
+            },
+            { status: 403 }
+          );
+        }
+        const { data: otherOrd } = await supabase.from('pos_ordenes').select('*').eq('id', otherOrdId).maybeSingle();
+        if (otherOrd && otherOrd.estado !== 'FACTURADA' && otherOrd.estado !== 'ANULADA') {
+          await supabase
+            .from('pos_orden_items')
+            .update({ orden_id })
+            .eq('orden_id', otherOrdId)
+            .neq('estado_comanda', 'ANULADO');
+          const [{ data: pagosDest }, { data: pagosOrig }] = await Promise.all([
+            supabase.from('pos_orden_pagos').select('id, numero_pago').eq('orden_id', orden_id).order('numero_pago', { ascending: true }),
+            supabase.from('pos_orden_pagos').select('id').eq('orden_id', otherOrdId).order('numero_pago', { ascending: true }),
+          ]);
+          let nextPagoNum = (pagosDest?.length || 0) + 1;
+          for (const po of pagosOrig || []) {
+            await supabase
+              .from('pos_orden_pagos')
+              .update({ orden_id, numero_pago: nextPagoNum++ })
+              .eq('id', po.id);
+          }
+          await supabase
+            .from('pos_ordenes')
+            .update({
+              estado: 'ANULADA',
+              cancelado_motivo: `Unida contigua con ${ord.consecutivo} (Mesa ${ord.mesa_numero})`,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', otherOrdId);
+        }
+      }
+      const currentNums = getOrdenMesaNumeros(ord as any, (allMesas || []) as any);
+      const nextNums = Array.from(new Set([...currentNums, targetNum])).sort((a, b) => a - b);
+      await supabase
+        .from('pos_ordenes')
+        .update({
+          canal_venta: 'SALON_MESA',
+          mesa_numero: nextNums[0],
+          mesas_unidas: nextNums,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', orden_id);
+      await supabase
+        .from('pos_mesas')
+        .update({
+          estado: ord.estado === 'PRECUENTA' ? 'PRECUENTA_IMPRESA' : 'OCUPADA',
+          orden_activa_id: orden_id,
+          mesero_actual: ord.mesero_nombre || cajeroNombre,
+          abierta_at: ord.created_at || new Date().toISOString(),
+        })
+        .in('numero', nextNums);
+      await recalcularOrdenBridge(String(orden_id));
+      const { data: ordUpdated } = await supabase
+        .from('pos_ordenes')
+        .select('*, items:pos_orden_items(*), pagos_detalle:pos_orden_pagos(*)')
+        .eq('id', orden_id)
+        .maybeSingle();
+      return NextResponse.json({ success: true, ...(ordUpdated ? { orden: ordUpdated } : {}) });
+    }
+
+    if (action === 'SEPARAR_MESA_CONTIGUA') {
+      const { orden_id, mesa_numero_separar } = body;
+      const detachNum = Number(mesa_numero_separar);
+      if (!orden_id || !detachNum) {
+        return NextResponse.json({ success: false, error: 'orden_id y mesa_numero_separar requeridos.' }, { status: 400 });
+      }
+      const own = await isSameOwnerOrAdmin(String(orden_id));
+      if (!own.ok) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'FOREIGN_ORDER_READONLY',
+            error: `Mesa asignada a ${own.owner || 'otro mesero'} (solo lectura).`,
+          },
+          { status: 403 }
+        );
+      }
+      const [{ data: ord }, { data: allMesas }] = await Promise.all([
+        supabase.from('pos_ordenes').select('*').eq('id', orden_id).maybeSingle(),
+        supabase.from('pos_mesas').select('*').order('numero', { ascending: true }),
+      ]);
+      if (!ord) {
+        return NextResponse.json({ success: false, error: 'Orden no encontrada.' }, { status: 404 });
+      }
+      const analysis = getContiguousTableAnalysis(ord as any, (allMesas || []) as any);
+      const isEdge = analysis.detachableEdgeMesas.some((m) => m.numero === detachNum);
+      if (!isEdge) {
+        return NextResponse.json(
+          { success: false, error: 'Solo se puede separar una mesa de los extremos para mantener contigüidad.' },
+          { status: 400 }
+        );
+      }
+      const currentNums = getOrdenMesaNumeros(ord as any, (allMesas || []) as any);
+      const remainingNums = currentNums.filter((n) => n !== detachNum);
+      await supabase
+        .from('pos_mesas')
+        .update({ estado: 'LIBRE', orden_activa_id: null, mesero_actual: null, abierta_at: null })
+        .eq('numero', detachNum);
+      await supabase
+        .from('pos_ordenes')
+        .update({
+          mesa_numero: remainingNums[0] || null,
+          mesas_unidas: remainingNums,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', orden_id);
+      await recalcularOrdenBridge(String(orden_id));
+      const { data: ordUpdated } = await supabase
+        .from('pos_ordenes')
+        .select('*, items:pos_orden_items(*), pagos_detalle:pos_orden_pagos(*)')
+        .eq('id', orden_id)
+        .maybeSingle();
+      return NextResponse.json({ success: true, ...(ordUpdated ? { orden: ordUpdated } : {}) });
+    }
+
+    if (action === 'ASIGNAR_CLIENTE_ORDEN') {
+      const { orden_id, cliente_nombre = '', cliente_telefono = '', observaciones = null } = body;
+      if (!orden_id) {
+        return NextResponse.json({ success: false, error: 'orden_id requerido' }, { status: 400 });
+      }
+      const own = await isSameOwnerOrAdmin(String(orden_id));
+      if (!own.ok) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'FOREIGN_ORDER_READONLY',
+            error: `Mesa asignada a ${own.owner || 'otro mesero'} (solo lectura).`,
+          },
+          { status: 403 }
+        );
+      }
+      const { data: orden, error } = await supabase
+        .from('pos_ordenes')
+        .update({
+          cliente_nombre: String(cliente_nombre || '').trim() || null,
+          cliente_telefono: String(cliente_telefono || '').trim() || null,
+          ...(observaciones !== null ? { observaciones } : {}),
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', orden_id)
+        .select('*')
+        .single();
+      if (error) {
+        return NextResponse.json({ success: false, error: error.message || 'Error asignando cliente' }, { status: 400 });
+      }
+      return NextResponse.json({ success: true, orden });
     }
 
     if (action === 'ENVIAR_COMANDA') {

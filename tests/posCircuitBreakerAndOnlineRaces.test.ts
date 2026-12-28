@@ -211,7 +211,7 @@ describe('WP-RES-03 — Circuit breaker, fast-fail 5xx, snapshot y anti-race onl
     expect(appShell).toContain('shouldSkipStaleCashPayload');
     expect(appShell).toContain('pushHotCatalogMirrorToLan');
     expect(appShell).toContain('parseJsonSafe');
-    expect(appShell).toContain('15 * 60 * 1000');
+    expect(appShell).toContain('resolvePosCloudPollIntervalMs');
     expect(appShell).toContain('refreshTerminalCajas(payload.device_id, payload.ip_local, { timeoutMs: 3000 })');
   });
 });

@@ -505,7 +505,6 @@ function PosVentaCheckoutInner({
     }
     return initial;
   });
-  const [drawerStepReady, setDrawerStepReady] = useState(false);
   const [mantenerMesaOcupada, setMantenerMesaOcupada] = useState(false);
   const [motivoPostPago, setMotivoPostPago] = useState('Pagó por adelantado — consumiendo en mesa');
   const [showPartialPanel, setShowPartialPanel] = useState(
@@ -711,21 +710,6 @@ function PosVentaCheckoutInner({
     }
   }, [esSeleccionParcial, metodoPago]);
 
-  // Reiniciar paso 2 del botón Cobrar ante cualquier cambio
-  useEffect(() => {
-    setDrawerStepReady(false);
-  }, [
-    metodoPago,
-    pagoConEfectivo,
-    pagosRegistrados.length,
-    subcuentasFacturadas.length,
-    selectedItemIds.length,
-    splitSummary.selectedUnits,
-    mixDat,
-    mixTrf,
-    mixCred,
-  ]);
-
   // Enfocar automáticamente según focusZone
   useEffect(() => {
     if (focusZone === 'ITEMS_MASTER_CHECK') {
@@ -824,9 +808,6 @@ function PosVentaCheckoutInner({
 
     const hayEfectivo =
       metodoPago === 'EFECTIVO' || (metodoPago === 'MIXTO' && faltaMixEfectivo > 0);
-    if (hayEfectivo) {
-      await openCashDrawer();
-    }
 
     if (onConfirmarCobroSubcuenta) {
       const mFinal = metodoPago === 'CONSUMO_INTERNO' ? 'EFECTIVO' : metodoPago;
@@ -888,11 +869,14 @@ function PosVentaCheckoutInner({
         setMixTrf(0);
         setMixCred(0);
         setComisionTarjeta(0);
-        setDrawerStepReady(false);
         setSelectedQtyByItemId({});
         setFocusZone('ITEMS');
       }
       return;
+    }
+
+    if (hayEfectivo) {
+      await openCashDrawer();
     }
 
     const itemsCovered = splitSummary.breakdown
@@ -1329,13 +1313,6 @@ function PosVentaCheckoutInner({
       }
       return;
     }
-    const hayEfectivoSaldo =
-      metodoPago === 'EFECTIVO' || (metodoPago === 'MIXTO' && faltaMixEfectivo > 0);
-    if (hayEfectivoSaldo && !drawerStepReady) {
-      await openCashDrawer();
-      setDrawerStepReady(true);
-      return;
-    }
     submittingRef.current = true;
     try {
       await handleFinalConfirm();
@@ -1360,8 +1337,6 @@ function PosVentaCheckoutInner({
     handleCobroParcialSeleccion,
     metodoPago,
     pagosRegistrados.length,
-    drawerStepReady,
-    faltaMixEfectivo,
     handleFinalConfirm,
   ]);
 
@@ -2242,10 +2217,7 @@ function PosVentaCheckoutInner({
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => {
-                        setMetodoPago(m.id);
-                        setDrawerStepReady(false);
-                      }}
+                      onClick={() => setMetodoPago(m.id)}
                       className={`py-2 rounded-lg text-[11px] font-bold cursor-pointer ${
                         metodoPago === m.id ? 'bg-zinc-900 text-white' : 'text-zinc-600 hover:text-zinc-950'
                       }`}
@@ -2757,9 +2729,7 @@ function PosVentaCheckoutInner({
                   ? 'bg-emerald-600 hover:bg-emerald-700'
                   : esSeleccionParcial
                     ? 'bg-zinc-900 hover:bg-zinc-800'
-                    : drawerStepReady
-                      ? 'bg-blue-600 hover:bg-blue-700 ring-2 ring-blue-300'
-                      : 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
               } ${focusZone === 'FINAL_CONFIRM' ? 'ring-4 ring-blue-300' : ''}`}
             >
               <Check className="w-4 h-4" />
@@ -2779,33 +2749,19 @@ function PosVentaCheckoutInner({
                       ? `Cobro Parcial (${formatMoney(montoACobrarAhora)})`
                       : metodoPago === 'CONSUMO_INTERNO' && pagosRegistrados.length === 0
                         ? 'Registrar Consumo Interno ($0 Caja)'
-                        : drawerStepReady
-                          ? 'Confirmar Pago e Imprimir Ticket (Enter)'
-                          : pagosRegistrados.length > 0 && faltaPorCobrar > 0
-                            ? `Cobrar Saldo (${formatMoney(faltaPorCobrar)})`
-                            : 'Cobrar'}
+                        : pagosRegistrados.length > 0 && faltaPorCobrar > 0
+                          ? `Cobrar Saldo (${formatMoney(faltaPorCobrar)})`
+                          : 'Cobrar'}
             </button>
 
             <div className="flex items-center justify-end gap-2 pt-0.5">
-              {drawerStepReady && (
-                <button
-                  type="button"
-                  disabled={busyAction}
-                  onClick={() => setDrawerStepReady(false)}
-                  className="px-3 py-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-[11px] font-semibold text-zinc-700 cursor-pointer"
-                >
-                  Cambiar método de pago
-                </button>
-              )}
               <button
                 type="button"
                 disabled={busyAction}
                 onClick={onClose}
                 className="px-3 py-1.5 rounded-lg border border-zinc-200 bg-white hover:bg-rose-50 hover:border-rose-300 hover:text-rose-700 text-[11px] font-semibold text-zinc-600 cursor-pointer transition"
               >
-                {drawerStepReady
-                  ? 'Cancelar confirmación de pago y mantener cuenta (Esc)'
-                  : 'Cancelar cobro y volver al pedido (Esc)'}
+                Cancelar cobro y volver al pedido (Esc)
               </button>
             </div>
           </div>

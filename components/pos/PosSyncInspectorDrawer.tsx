@@ -27,7 +27,13 @@ import {
   lanRetryQuarantinedOps,
   type LanQuarantinedOp,
 } from '@/lib/posHardwareBridge';
-import type { OutboxBlockedDetail } from '@/lib/posOutboxSyncEngine';
+import {
+  loadLocalQuarantinedOps,
+  removeLocalQuarantinedOp,
+  takeLocalQuarantinedOpForRetry,
+  type LocalQuarantinedOutboxOp,
+  type OutboxBlockedDetail,
+} from '@/lib/posOutboxSyncEngine';
 import {
   buildSanitizedSyncDiagnosticJson,
   summarizeOutboxOperation,
@@ -52,6 +58,7 @@ export interface PosSyncInspectorDrawerProps {
   onForceSyncNow: () => void;
   onClearRetryMap: () => void;
   onClearBlockedDetail?: (opId?: string) => void;
+  onRetryLocalQuarantinedOp?: (op: LocalQuarantinedOutboxOp) => void;
   onCountsChanged: (counts: { pendingLanCount?: number; quarantinedOpsCount?: number }) => void;
   onNotify?: (type: 'ok' | 'err', msg: string) => void;
 }
@@ -122,6 +129,7 @@ export default function PosSyncInspectorDrawer({
   onForceSyncNow,
   onClearRetryMap,
   onClearBlockedDetail,
+  onRetryLocalQuarantinedOp,
   onCountsChanged,
   onNotify,
 }: PosSyncInspectorDrawerProps) {
@@ -132,6 +140,7 @@ export default function PosSyncInspectorDrawer({
   const [lanPendingOps, setLanPendingOps] = useState<Array<Record<string, unknown>>>([]);
   const [lanPendingError, setLanPendingError] = useState<string | null>(null);
   const [quarantinedOps, setQuarantinedOps] = useState<LanQuarantinedOp[]>([]);
+  const [localQuarantinedIds, setLocalQuarantinedIds] = useState<Set<string>>(() => new Set());
   const [copied, setCopied] = useState(false);
   const [busyOpId, setBusyOpId] = useState<string | null>(null);
   const [confirmDiscardOpId, setConfirmDiscardOpId] = useState<string | null>(null);
@@ -146,7 +155,27 @@ export default function PosSyncInspectorDrawer({
     setCircuit(getPosCloudCircuitState(tNow));
     setTelemetry(getTelemetrySnapshot());
 
-    if (!effectiveLanHost) return;
+    const localQuarantined = loadLocalQuarantinedOps();
+    const localIds = new Set(localQuarantined.map((q) => q.op_id));
+    setLocalQuarantinedIds(localIds);
+    const localAsLanShape: LanQuarantinedOp[] = localQuarantined.map((q) => ({
+      op_id: q.op_id,
+      action: q.action,
+      payload: q.payload,
+      reason: q.reason,
+      http_status: q.http_status ?? undefined,
+      quarantined_at: q.quarantined_at,
+      retries: q.retries,
+    }));
+
+    if (!effectiveLanHost) {
+      setLanPendingOps([]);
+      setLanPendingError(null);
+      setQuarantinedOps(localAsLanShape);
+      onCountsChanged({ quarantinedOpsCount: localAsLanShape.length });
+      return;
+    }
+
     const [pendingRes, qRes] = await Promise.all([
       lanGetPendingOpsDetailed(effectiveLanHost),
       lanGetQuarantinedOps(effectiveLanHost),
@@ -157,10 +186,18 @@ export default function PosSyncInspectorDrawer({
     } else {
       setLanPendingError(pendingRes.error || `HTTP ${pendingRes.status ?? '—'} leyendo /lan/pending`);
     }
-    setQuarantinedOps(qRes.quarantinedOps);
+    const mergedById = new Map<string, LanQuarantinedOp>();
+    for (const q of qRes.quarantinedOps) {
+      mergedById.set(q.op_id, q);
+    }
+    for (const q of localAsLanShape) {
+      mergedById.set(q.op_id, q);
+    }
+    const mergedQuarantined = Array.from(mergedById.values());
+    setQuarantinedOps(mergedQuarantined);
     onCountsChanged({
       pendingLanCount: pendingRes.ok ? pendingRes.pendingOps.length : undefined,
-      quarantinedOpsCount: qRes.count,
+      quarantinedOpsCount: mergedQuarantined.length,
     });
   }, [effectiveLanHost, getTelemetrySnapshot, onCountsChanged]);
 
@@ -313,11 +350,45 @@ export default function PosSyncInspectorDrawer({
   const handleRetryQuarantined = async (opId: string) => {
     setBusyOpId(opId);
     try {
+      if (localQuarantinedIds.has(opId)) {
+        const { op, remaining } = takeLocalQuarantinedOpForRetry(opId);
+        if (op) {
+          if (onRetryLocalQuarantinedOp) {
+            onRetryLocalQuarantinedOp(op);
+          } else {
+            try {
+              const rawQ = window.localStorage.getItem('eliana_pos_offline_queue_v1');
+              const parsed = rawQ ? JSON.parse(rawQ) : [];
+              const nextQ = Array.isArray(parsed) ? parsed : [];
+              nextQ.push({
+                id: op.op_id,
+                payload: op.payload,
+                createdAt: new Date().toISOString(),
+              });
+              window.localStorage.setItem('eliana_pos_offline_queue_v1', JSON.stringify(nextQ));
+            } catch {
+              // ignore storage error
+            }
+          }
+          const lanRemaining = Math.max(0, quarantinedOps.length - localQuarantinedIds.size);
+          onCountsChanged({ quarantinedOpsCount: lanRemaining + remaining.length });
+          onNotify?.('ok', `Operación local ${opId} reincorporada a la cola de sincronización.`);
+          onForceSyncNow();
+          await refreshInspector();
+        } else {
+          onNotify?.('err', `No se encontró la operación local ${opId} en cuarentena.`);
+        }
+        return;
+      }
       const res = await lanRetryQuarantinedOps(effectiveLanHost, opId);
       if (res.success) {
+        const lanQ =
+          typeof res.quarantinedCount === 'number'
+            ? res.quarantinedCount
+            : Math.max(0, quarantinedOps.length - localQuarantinedIds.size);
         onCountsChanged({
           pendingLanCount: res.pendingCount,
-          quarantinedOpsCount: res.quarantinedCount,
+          quarantinedOpsCount: lanQ + localQuarantinedIds.size,
         });
         onNotify?.('ok', `Operación ${opId} reincorporada a la cola de sincronización.`);
         onForceSyncNow();
@@ -333,11 +404,25 @@ export default function PosSyncInspectorDrawer({
   const handleConfirmDiscardQuarantined = async (opId: string) => {
     setBusyOpId(opId);
     try {
+      if (localQuarantinedIds.has(opId)) {
+        const remaining = removeLocalQuarantinedOp(opId);
+        setConfirmDiscardOpId(null);
+        onClearBlockedDetail?.(opId);
+        const lanRemaining = Math.max(0, quarantinedOps.length - localQuarantinedIds.size);
+        onCountsChanged({ quarantinedOpsCount: lanRemaining + remaining.length });
+        onNotify?.('ok', `Operación local en cuarentena ${opId} descartada definitivamente.`);
+        await refreshInspector();
+        return;
+      }
       const res = await lanDiscardQuarantinedOp(effectiveLanHost, opId);
       if (res.success) {
         setConfirmDiscardOpId(null);
         onClearBlockedDetail?.(opId);
-        onCountsChanged({ quarantinedOpsCount: res.quarantinedCount });
+        const lanQ =
+          typeof res.quarantinedCount === 'number'
+            ? res.quarantinedCount
+            : Math.max(0, quarantinedOps.length - localQuarantinedIds.size - 1);
+        onCountsChanged({ quarantinedOpsCount: lanQ + localQuarantinedIds.size });
         onNotify?.('ok', `Operación en cuarentena ${opId} descartada definitivamente.`);
         await refreshInspector();
       } else {
@@ -357,10 +442,20 @@ export default function PosSyncInspectorDrawer({
       for (const q of quarantinedOps) {
         const opId = q.op_id;
         if (!opId) continue;
+        if (localQuarantinedIds.has(opId)) {
+          removeLocalQuarantinedOp(opId);
+          discarded += 1;
+          lastCount = Math.max(0, lastCount - 1);
+          onClearBlockedDetail?.(opId);
+          continue;
+        }
         const res = await lanDiscardQuarantinedOp(effectiveLanHost, opId);
         if (res.success) {
           discarded += 1;
-          lastCount = typeof res.quarantinedCount === 'number' ? res.quarantinedCount : Math.max(0, lastCount - 1);
+          lastCount =
+            typeof res.quarantinedCount === 'number'
+              ? res.quarantinedCount
+              : Math.max(0, lastCount - 1);
           onClearBlockedDetail?.(opId);
         }
       }

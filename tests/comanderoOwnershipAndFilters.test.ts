@@ -30,17 +30,24 @@ describe('WP-04 — Propiedad de mesas/tickets, bloqueos de comandero y filtros'
     expect(isOrderOwnedByWaiter(null, 'Cualquiera')).toBe(false);
   });
 
-  it('bloquea ASIGNAR_MESERO_ORDEN, CAMBIAR_CANAL_ORDEN, UNIR_MESAS y UNIR_MESA_CONTIGUA en COMANDERO', () => {
+  it('bloquea ASIGNAR_MESERO_ORDEN en COMANDERO y permite mutaciones de mesa/cliente/domicilio solo sobre ticket propio', () => {
+    expect(COMANDERO_FORBIDDEN_ACTIONS.has('ASIGNAR_MESERO_ORDEN')).toBe(true);
+    expect(isComanderoActionAllowed('ASIGNAR_MESERO_ORDEN', true).allowed).toBe(false);
+    // Caja principal conserva acceso total
+    expect(isComanderoActionAllowed('ASIGNAR_MESERO_ORDEN', false).allowed).toBe(true);
+
+    // Permitidas en COMANDERO pero obligatoriamente sujetas a propiedad del ticket
     for (const action of [
-      'ASIGNAR_MESERO_ORDEN',
       'CAMBIAR_CANAL_ORDEN',
       'UNIR_MESAS',
       'UNIR_MESA_CONTIGUA',
+      'SEPARAR_MESA_CONTIGUA',
+      'ASIGNAR_CLIENTE_ORDEN',
+      'ACTUALIZAR_DATOS_DOMICILIO',
     ]) {
-      expect(COMANDERO_FORBIDDEN_ACTIONS.has(action)).toBe(true);
-      expect(isComanderoActionAllowed(action, true).allowed).toBe(false);
-      // Caja principal conserva acceso total
-      expect(isComanderoActionAllowed(action, false).allowed).toBe(true);
+      expect(COMANDERO_FORBIDDEN_ACTIONS.has(action)).toBe(false);
+      expect(isComanderoActionAllowed(action, true).allowed).toBe(true);
+      expect(COMANDERO_OWNED_MUTATION_ACTIONS.has(action)).toBe(true);
     }
 
     // Siempre permite imprimir precuenta en comandero

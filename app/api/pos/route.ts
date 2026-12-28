@@ -33,6 +33,8 @@ import {
   canDirectForceCloseOrphanShift,
   extractOrphanOpenShiftInfo,
   formatOrphanShiftConflictMessage,
+  resolveSessionUsernameCascade,
+  sanitizeUsernameSlug,
 } from '@/lib/posShiftResolutionModel';
 import { verifyStrictAnnulmentAuthorizerPin, verifySupervisorPin } from '@/lib/supervisorAuth';
 import { formatColombiaTime, getColombiaDateStr, sanitizeColombiaTimeToIso } from '@/lib/dateUtils';
@@ -721,9 +723,20 @@ export async function GET(request: Request) {
       .reduce((acc: number, r: any) => acc + Number(r.valor_pagado || 0), 0);
 
     // Libro Mayor de Créditos por Cliente (desde agregación SQL rpc_saldos_creditos_clientes)
+    const getCreditGroupKey = (r: {
+      cliente_id?: unknown;
+      cliente_telefono?: unknown;
+      cliente_nombre?: unknown;
+    }) => {
+      const cid = typeof r.cliente_id === 'string' ? r.cliente_id.trim() : '';
+      if (cid) return `id:${cid}`;
+      const telDigits = normalizePhoneDigits(String(r.cliente_telefono || ''));
+      if (telDigits.length >= 7) return `tel:${telDigits}`;
+      return `nom:${String(r.cliente_nombre || 'Cliente General').trim().toLowerCase()}`;
+    };
     const movsByCliente = new Map<string, Record<string, unknown>[]>();
     for (const mov of creditosMovs || []) {
-      const key = String(mov.cliente_nombre || 'Cliente General').trim().toLowerCase();
+      const key = getCreditGroupKey(mov);
       const arr = movsByCliente.get(key) || [];
       arr.push(mov);
       movsByCliente.set(key, arr);
@@ -731,7 +744,7 @@ export async function GET(request: Request) {
     const creditosClientes =
       scope === 'full'
         ? saldosCreditosRpc.map((row: any) => {
-            const key = String(row.cliente_nombre || '').trim().toLowerCase();
+            const key = getCreditGroupKey(row);
             const clientMovs = movsByCliente.get(key) || [];
             const totalCargosMovs = clientMovs
               .filter((m) => String(m.tipo || '') === 'CARGO_CREDITO')
@@ -741,6 +754,7 @@ export async function GET(request: Request) {
               .reduce((acc, m) => acc + Math.max(0, Number(m.monto || 0)), 0);
             const rpcSaldo = Math.max(0, Number(row.saldo || 0));
             return {
+              cliente_id: row.cliente_id || null,
               cliente_nombre: row.cliente_nombre,
               cliente_telefono: row.cliente_telefono || '',
               total_cargos: clientMovs.length > 0 ? totalCargosMovs : rpcSaldo,
@@ -1144,7 +1158,13 @@ export async function GET(request: Request) {
         ETag: etag,
         'Cache-Control': 'private, no-cache, must-revalidate',
       };
-      if (ifNoneMatch && ifNoneMatch === etag) {
+      if (
+        ifNoneMatch &&
+        ifNoneMatch
+          .split(',')
+          .map((part) => part.trim().replace(/^W\//i, ''))
+          .some((candidate) => candidate === '*' || candidate === etag)
+      ) {
         return new NextResponse(null, { status: 304, headers: liveHeaders });
       }
       return NextResponse.json(responsePayload, { headers: liveHeaders });
@@ -1313,7 +1333,12 @@ async function resolveOrCreateContingencyCreditClient(
 async function ensureOutboxSessionReconciled(
   sb: typeof supabase,
   body: Record<string, unknown>,
-  ctx: { cajaNombre: string; cajeroNombre: string; todayStr: string }
+  ctx: {
+    cajaNombre: string;
+    cajeroNombre: string;
+    todayStr: string;
+    reqSession?: { username?: string | null; name?: string | null } | null;
+  }
 ): Promise<{ sesionId: string; originalId: string; remapped: boolean; created: boolean } | null> {
   if (body.__from_outbox_batch !== true) return null;
   const rawSesId = String(body.sesion_caja_id || body.sesion_id || '').trim();
@@ -1365,6 +1390,43 @@ async function ensureOutboxSessionReconciled(
     };
   }
 
+  const resolvedCajeroNombre = String(body.cajero_nombre || ctx.cajeroNombre || 'CAJERO').trim();
+  const payloadUsername = body.usuario_username ?? body.cashier_username ?? body.username;
+  let dbMatchedUsername: string | null = null;
+  if (!sanitizeUsernameSlug(payloadUsername)) {
+    const rawUserId = String(body.usuario_id || body.cajero_id || '').trim();
+    if (rawUserId && isValidUuidV4(rawUserId)) {
+      const { data: userById } = await sb
+        .from('libro_caja_usuarios')
+        .select('username')
+        .eq('id', rawUserId)
+        .limit(1)
+        .maybeSingle();
+      if (userById?.username) {
+        dbMatchedUsername = String(userById.username);
+      }
+    }
+    if (!dbMatchedUsername && resolvedCajeroNombre) {
+      const { data: userByName } = await sb
+        .from('libro_caja_usuarios')
+        .select('username')
+        .ilike('nombre_cajero', resolvedCajeroNombre)
+        .limit(1)
+        .maybeSingle();
+      if (userByName?.username) {
+        dbMatchedUsername = String(userByName.username);
+      }
+    }
+  }
+  const resolvedUsuarioUsername = resolveSessionUsernameCascade({
+    payloadUsername,
+    authSessionUsername: ctx.reqSession?.username,
+    authSessionName: ctx.reqSession?.name,
+    dbMatchedUsername,
+    cajeroNombre: resolvedCajeroNombre,
+    cajaNombre: targetCajaNombre,
+  });
+
   const nowIso = new Date().toISOString();
   const { data: inserted, error: insErr } = await sb
     .from('libro_caja_sesiones')
@@ -1373,7 +1435,8 @@ async function ensureOutboxSessionReconciled(
       fecha: targetFecha,
       caja_id: targetCajaId,
       caja_nombre: targetCajaNombre,
-      cajero_nombre: String(body.cajero_nombre || ctx.cajeroNombre || 'CAJERO').trim(),
+      cajero_nombre: resolvedCajeroNombre,
+      usuario_username: resolvedUsuarioUsername,
       numero_turno: Number(body.numero_turno || 1),
       hora_apertura: nowIso,
       efectivo_inicial: Math.max(0, Number(body.efectivo_inicial || 0)),
@@ -1387,14 +1450,18 @@ async function ensureOutboxSessionReconciled(
   }
 
   if (insErr && String((insErr as { code?: string }).code || '') === '23505') {
-    const { data: openAfterRace } = await sb
+    let openAfterRaceQuery = sb
       .from('libro_caja_sesiones')
       .select('id')
-      .ilike('caja_nombre', targetCajaNombre)
       .eq('estado', 'ABIERTA')
       .order('hora_apertura', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(1);
+    if (targetCajaId) {
+      openAfterRaceQuery = openAfterRaceQuery.eq('caja_id', targetCajaId);
+    } else {
+      openAfterRaceQuery = openAfterRaceQuery.ilike('caja_nombre', targetCajaNombre);
+    }
+    const { data: openAfterRace } = await openAfterRaceQuery.maybeSingle();
     if (openAfterRace?.id) {
       return {
         sesionId: String(openAfterRace.id),
@@ -1787,7 +1854,7 @@ export async function POST(request: NextRequest) {
           String(cajeroNombre || '').trim().toLowerCase()
         );
       if (!isPrivilegedActor && COMANDERO_OWNED_MUTATION_ACTIONS.has(action)) {
-        const targetOrdenId = String(body.orden_id || itemOrdenIdForCheck || '').trim();
+        const targetOrdenId = String(body.orden_id || body.orden_destino_id || itemOrdenIdForCheck || '').trim();
         if (targetOrdenId) {
           const { data: targetOrd } = await supabase
             .from('pos_ordenes')
@@ -1805,6 +1872,60 @@ export async function POST(request: NextRequest) {
               },
               { status: 403 }
             );
+          }
+        }
+        if (action === 'UNIR_MESAS' && body.orden_origen_id) {
+          const origenId = String(body.orden_origen_id).trim();
+          const { data: origenOrd } = await supabase
+            .from('pos_ordenes')
+            .select('id, mesero_nombre, creado_por_usuario')
+            .eq('id', origenId)
+            .maybeSingle();
+          if (origenOrd && !isOrderOwnedByWaiter(origenOrd, cajeroNombre, false)) {
+            const ownerLabel =
+              String(origenOrd.mesero_nombre || origenOrd.creado_por_usuario || 'otro mesero').trim();
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'FOREIGN_ORDER_READONLY',
+                error: `Mesa origen asignada a ${ownerLabel} (solo lectura).`,
+              },
+              { status: 403 }
+            );
+          }
+        }
+        if (action === 'UNIR_MESA_CONTIGUA' && body.mesa_contigua_numero) {
+          const targetNum = Number(body.mesa_contigua_numero);
+          if (targetNum > 0) {
+            const { data: mesaVecina } = await supabase
+              .from('pos_mesas')
+              .select('orden_activa_id')
+              .eq('numero', targetNum)
+              .maybeSingle();
+            const vecinaOrdId = mesaVecina?.orden_activa_id ? String(mesaVecina.orden_activa_id).trim() : '';
+            if (vecinaOrdId && vecinaOrdId !== targetOrdenId) {
+              const { data: vecinaOrd } = await supabase
+                .from('pos_ordenes')
+                .select('id, estado, mesero_nombre, creado_por_usuario')
+                .eq('id', vecinaOrdId)
+                .maybeSingle();
+              if (
+                vecinaOrd &&
+                (vecinaOrd.estado === 'ABIERTA' || vecinaOrd.estado === 'PRECUENTA') &&
+                !isOrderOwnedByWaiter(vecinaOrd, cajeroNombre, false)
+              ) {
+                const ownerLabel =
+                  String(vecinaOrd.mesero_nombre || vecinaOrd.creado_por_usuario || 'otro mesero').trim();
+                return NextResponse.json(
+                  {
+                    success: false,
+                    code: 'FOREIGN_ORDER_READONLY',
+                    error: `La Mesa ${targetNum} está asignada a ${ownerLabel} (solo lectura).`,
+                  },
+                  { status: 403 }
+                );
+              }
+            }
           }
         }
       }
@@ -2349,6 +2470,13 @@ export async function POST(request: NextRequest) {
           0
         ) + 1;
       const sanitizedHoraApertura = sanitizeColombiaTimeToIso(body.hora_apertura, targetFecha);
+      resolvedUsername = resolveSessionUsernameCascade({
+        payloadUsername: resolvedUsername,
+        authSessionUsername: reqSession?.username,
+        authSessionName: reqSession?.name,
+        cajeroNombre: resolvedCajeroNombre,
+        cajaNombre: effectiveCajaNombre,
+      });
 
       const insertSesionPayload: Record<string, unknown> = {
         fecha: targetFecha,
@@ -4768,6 +4896,62 @@ export async function POST(request: NextRequest) {
           if (!cleanClienteTel) cleanClienteTel = contingencyCli.telefono;
         }
       }
+      // Resolución defensiva de cliente_id para evitar dividir el saldo en rpc_saldos_creditos_clientes()
+      if (!cleanClienteId && orden_id) {
+        const { data: cargoRow } = await supabase
+          .from('pos_creditos_movimientos')
+          .select('cliente_id, cliente_nombre, cliente_telefono')
+          .eq('orden_id', orden_id)
+          .eq('tipo', 'CARGO_CREDITO')
+          .not('cliente_id', 'is', null)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (cargoRow?.cliente_id) {
+          cleanClienteId = String(cargoRow.cliente_id).trim();
+          if (!cleanCliente && cargoRow.cliente_nombre) cleanCliente = String(cargoRow.cliente_nombre).trim();
+          if (!cleanClienteTel && cargoRow.cliente_telefono) cleanClienteTel = String(cargoRow.cliente_telefono).trim();
+        } else {
+          const { data: ordCliRow } = await supabase
+            .from('pos_ordenes')
+            .select('cliente_id')
+            .eq('id', orden_id)
+            .maybeSingle();
+          if (ordCliRow?.cliente_id) {
+            cleanClienteId = String(ordCliRow.cliente_id).trim();
+          }
+        }
+      }
+      if (!cleanClienteId) {
+        const telNorm = normalizePhoneDigits(cleanClienteTel);
+        if (telNorm.length >= 7) {
+          const { data: cliByTel } = await supabase
+            .from('pos_clientes')
+            .select('id, nombre, telefono')
+            .eq('telefono_normalizado', telNorm)
+            .order('activo', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (cliByTel?.id) {
+            cleanClienteId = String(cliByTel.id).trim();
+            if (!cleanCliente && cliByTel.nombre) cleanCliente = String(cliByTel.nombre).trim();
+          }
+        }
+        if (!cleanClienteId && cleanCliente) {
+          const { data: cliByNameRows } = await supabase
+            .from('pos_clientes')
+            .select('id, nombre, telefono')
+            .eq('nombre', cleanCliente)
+            .order('activo', { ascending: false })
+            .order('created_at', { ascending: true })
+            .limit(1);
+          const cliByName = cliByNameRows?.[0];
+          if (cliByName?.id) {
+            cleanClienteId = String(cliByName.id).trim();
+            if (!cleanClienteTel && cliByName.telefono) cleanClienteTel = String(cliByName.telefono).trim();
+          }
+        }
+      }
       const rawMetodosPermitidos = new Set(['EFECTIVO', 'DATAFONO', 'TRANSFERENCIA']);
 
       // Normalizar patas de pago (simple o mixto). Bloquear CREDITO y CONSUMO_INTERNO.
@@ -6702,6 +6886,7 @@ export async function POST(request: NextRequest) {
               cajaNombre,
               cajeroNombre,
               todayStr,
+              reqSession,
             });
             if (sesRec && sesRec.remapped) {
               idMap[sesRec.originalId] = sesRec.sesionId;

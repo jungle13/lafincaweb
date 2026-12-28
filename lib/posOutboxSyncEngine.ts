@@ -667,3 +667,109 @@ export function prepareDeterministicOutboxChunk(
     nextOffset,
   };
 }
+
+export const DEFINITIVE_BUSINESS_4XX_STATUSES = new Set([400, 403, 404, 409, 422]);
+
+/**
+ * Clasifica rechazos HTTP 4xx definitivos de regla de negocio que no deben
+ * reintentarse infinitamente en el outbox local.
+ * Excluye explícitamente 401, 402, 408, 429, 5xx, 0 y null.
+ */
+export function isDefinitiveBusinessRule4xxStatus(httpStatus?: number | null): boolean {
+  if (typeof httpStatus !== 'number' || !Number.isFinite(httpStatus)) return false;
+  return DEFINITIVE_BUSINESS_4XX_STATUSES.has(Math.trunc(httpStatus));
+}
+
+export const LOCAL_QUARANTINED_OPS_STORAGE_KEY = 'eliana_pos_quarantined_ops_v1';
+
+export interface LocalQuarantinedOutboxOp {
+  op_id: string;
+  action: string;
+  payload: OutboxOperation;
+  reason: string;
+  http_status: number | null;
+  quarantined_at: string;
+  retries: number;
+}
+
+function getDefaultLocalStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadLocalQuarantinedOps(
+  storage?: Pick<Storage, 'getItem'> | null
+): LocalQuarantinedOutboxOp[] {
+  const target = storage ?? getDefaultLocalStorage();
+  if (!target) return [];
+  try {
+    const raw = target.getItem(LOCAL_QUARANTINED_OPS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as LocalQuarantinedOutboxOp[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalQuarantinedOps(
+  ops: LocalQuarantinedOutboxOp[],
+  storage?: Pick<Storage, 'setItem'> | null
+): void {
+  const target = storage ?? getDefaultLocalStorage();
+  if (!target) return;
+  try {
+    target.setItem(LOCAL_QUARANTINED_OPS_STORAGE_KEY, JSON.stringify(ops));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function appendLocalQuarantinedOps(
+  ops: LocalQuarantinedOutboxOp[],
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null
+): LocalQuarantinedOutboxOp[] {
+  const existing = loadLocalQuarantinedOps(storage);
+  const byId = new Map<string, LocalQuarantinedOutboxOp>();
+  for (const item of existing) {
+    if (item && typeof item.op_id === 'string' && item.op_id) {
+      byId.set(item.op_id, item);
+    }
+  }
+  for (const item of Array.isArray(ops) ? ops : []) {
+    if (item && typeof item.op_id === 'string' && item.op_id) {
+      byId.set(item.op_id, item);
+    }
+  }
+  const next = Array.from(byId.values());
+  saveLocalQuarantinedOps(next, storage);
+  return next;
+}
+
+export function removeLocalQuarantinedOp(
+  opId: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null
+): LocalQuarantinedOutboxOp[] {
+  const existing = loadLocalQuarantinedOps(storage);
+  const next = existing.filter((item) => item?.op_id !== opId);
+  saveLocalQuarantinedOps(next, storage);
+  return next;
+}
+
+export function takeLocalQuarantinedOpForRetry(
+  opId: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null
+): { op: LocalQuarantinedOutboxOp | null; remaining: LocalQuarantinedOutboxOp[] } {
+  const existing = loadLocalQuarantinedOps(storage);
+  const idx = existing.findIndex((item) => item?.op_id === opId);
+  if (idx === -1) {
+    return { op: null, remaining: existing };
+  }
+  const op = existing[idx];
+  const remaining = existing.filter((_, i) => i !== idx);
+  saveLocalQuarantinedOps(remaining, storage);
+  return { op, remaining };
+}

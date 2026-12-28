@@ -1360,12 +1360,16 @@ export async function printRawEscPosRemote(
   return { ok: res.ok, error: res.error };
 }
 
+const DRAWER_DEDUP_WINDOW_MS = 1500;
+const lastDrawerOpenByPrinter = new Map<string, number>();
+
 /**
  * Envía el pulso de apertura de cajón monedero según el perfil de impresora configurado.
  */
 export async function openCashDrawer(
   printerIpOverride?: string,
-  modelOverride?: ModeloCajon
+  modelOverride?: ModeloCajon,
+  options?: { allowDuplicate?: boolean }
 ): Promise<{ ok: boolean; error?: string }> {
   const cfg = loadElianaPosConfig();
   if (isComanderoTerminal(cfg)) {
@@ -1377,10 +1381,19 @@ export async function openCashDrawer(
       !rawTarget || rawTarget === '127.0.0.1:9100' || rawTarget === 'localhost:9100'
         ? 'usb:default'
         : rawTarget;
+    const now = Date.now();
+    const lastOpenTs = lastDrawerOpenByPrinter.get(effectivePrinter) || 0;
+    if (!options?.allowDuplicate && now - lastOpenTs < DRAWER_DEDUP_WINDOW_MS) {
+      return { ok: true };
+    }
+    lastDrawerOpenByPrinter.set(effectivePrinter, now);
     const res = await invokeTauri('open_cash_drawer', {
       printerIp: effectivePrinter,
       model: modelOverride || cfg.modeloCajon || 'UNIVERSAL_RJ11',
     });
+    if (!res.ok) {
+      lastDrawerOpenByPrinter.delete(effectivePrinter);
+    }
     return res.ok ? { ok: true } : { ok: false, error: res.error };
   }
   return { ok: false, error: 'Disponible solo en aplicativo de escritorio' };
@@ -2520,6 +2533,9 @@ export async function printSalesReportRawText(params: {
   consecutivo: string;
   anchoMm: 58 | 80;
   configOverride?: ElianaPosConfig;
+  printerIpOverride?: string;
+  targetLanHost?: string | null;
+  isLocalToCurrentTerminal?: boolean;
 }): Promise<{ ok: boolean; mode: 'tauri' | 'browser'; error?: string }> {
   const baseCfg = params.configOverride || loadElianaPosConfig();
   const cfg: ElianaPosConfig = {
@@ -2530,13 +2546,17 @@ export async function printSalesReportRawText(params: {
     params.title,
     params.rawText,
     cfg,
-    undefined,
+    params.printerIpOverride,
     {
       categoria: 'Cierres_y_Tickets',
       consecutivo: params.consecutivo,
       prefix: params.title,
     },
-    { allowDuplicate: true }
+    {
+      allowDuplicate: true,
+      targetLanHost: params.targetLanHost,
+      isLocalToCurrentTerminal: params.isLocalToCurrentTerminal,
+    }
   );
   return { ok: res.ok, mode: res.mode, error: res.error };
 }

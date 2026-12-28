@@ -38,6 +38,7 @@ import {
   loadCachedComanderoOperarios,
   loadComanderoLanConfig,
   printComandaSmart,
+  probeLanHost,
   saveComanderoLanConfig,
   sendComanderoOpSmart,
   triggerLanAutoHeal,
@@ -80,6 +81,7 @@ import { formatPeripheralTestSlip, formatThermalTicket } from '@/lib/posHardware
 import localManifestJson from '@/config/pos-release-manifest.json';
 import { compareSemver } from '@/lib/posUpdater';
 import {
+  COMANDERO_OFFLINE_HEALTH_PROBE_INTERVAL_MS,
   resolveComanderoPollIntervalMs,
   shouldRunFocusRefresh,
 } from '@/lib/posCloudPollingPolicy';
@@ -199,6 +201,10 @@ export default function ComanderoMobileApp() {
   const latestMesasRef = useRef<PosMesa[]>(state.mesas);
   const activeOrdenIdRef = useRef<string | null>(activeOrdenId);
   activeOrdenIdRef.current = activeOrdenId;
+  const transportModeRef = useRef<ConnectionTransportMode>(transportMode);
+  transportModeRef.current = transportMode;
+  const onlineRetryTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const syncFromServerRef = useRef<(forceFull?: boolean) => Promise<ComanderoLanState | null>>(async () => null);
 
   const catalogVersionRef = useRef<string | undefined>(undefined);
   const forceFullInFlightRef = useRef(false);
@@ -416,6 +422,7 @@ export default function ComanderoMobileApp() {
     setConsecutiveMisses((c) => c + 1);
     return null;
   }, [lanConfig, handleIpAutoHealed, notify, applyReconciledSnapshot]);
+  syncFromServerRef.current = syncFromServer;
 
   useEffect(() => {
     const onVis = () => {
@@ -611,6 +618,22 @@ export default function ComanderoMobileApp() {
     };
     const onOnline = () => {
       if (!active) return;
+      setConsecutiveMisses(0);
+      onlineRetryTimersRef.current.forEach((id) => clearTimeout(id));
+      onlineRetryTimersRef.current = [];
+      for (const delayMs of [400, 3_000, 8_000]) {
+        const timerId = setTimeout(() => {
+          if (!active) return;
+          const mode = transportModeRef.current;
+          if (mode !== 'WAITING_ESTABLISHMENT_WIFI' && mode !== 'RESTAURANT_OFFLINE') {
+            onlineRetryTimersRef.current.forEach((id) => clearTimeout(id));
+            onlineRetryTimersRef.current = [];
+            return;
+          }
+          void syncFromServerRef.current(false);
+        }, delayMs);
+        onlineRetryTimersRef.current.push(timerId);
+      }
       if (!shouldRunFocusRefresh(lastVersionOnlineCheckAtRef.current, Date.now(), 30_000)) return;
       lastVersionOnlineCheckAtRef.current = Date.now();
       checkApkVersion(true);
@@ -624,10 +647,88 @@ export default function ComanderoMobileApp() {
     return () => {
       active = false;
       window.removeEventListener('online', onOnline);
+      onlineRetryTimersRef.current.forEach((id) => clearTimeout(id));
+      onlineRetryTimersRef.current = [];
       if (retryTimer) clearTimeout(retryTimer);
       clearInterval(verTimer);
     };
   }, [lanConfig.cloudUrl, lanConfig.hostIp]);
+
+  // Sonda liviana exclusiva en estado degradado (0 sondas cuando está conectado)
+  useEffect(() => {
+    const isDegraded =
+      transportMode === 'WAITING_ESTABLISHMENT_WIFI' || transportMode === 'RESTAURANT_OFFLINE';
+    if (!isDegraded) {
+      onlineRetryTimersRef.current.forEach((id) => clearTimeout(id));
+      onlineRetryTimersRef.current = [];
+      return;
+    }
+    if (showLanSetup || documentHidden || (isStandby && !activeWaiter)) return;
+    if (!lanConfig.boundCajaId || (!lanConfig.deviceToken && !lanConfig.hostIp)) return;
+
+    let cancelled = false;
+    let probeInFlight = false;
+    const cloudBase = normalizeCloudOrigin(lanConfig.cloudUrl);
+
+    const runDegradedProbe = async () => {
+      if (cancelled || probeInFlight) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      probeInFlight = true;
+      try {
+        let healthy = false;
+        if (lanConfig.hostIp) {
+          const lanRes = await probeLanHost(lanConfig.hostIp, lanConfig.port || 4545, 1200);
+          if (lanRes?.ok === true) healthy = true;
+        }
+        if (!healthy && lanConfig.deviceToken && !cancelled) {
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+          try {
+            const res = await fetch(`${cloudBase}/api/health`, {
+              method: 'GET',
+              cache: 'no-store',
+              signal: controller?.signal,
+            });
+            if (res.ok) {
+              const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+              if (data?.ok === true) healthy = true;
+            }
+          } catch {
+            // fallo transitorio de red/DNS; siguiente ciclo reintentará
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+        if (!cancelled && healthy) {
+          setConsecutiveMisses(0);
+          void syncFromServer(false);
+        }
+      } finally {
+        probeInFlight = false;
+      }
+    };
+
+    const probeTimer = setInterval(() => {
+      void runDegradedProbe();
+    }, COMANDERO_OFFLINE_HEALTH_PROBE_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      clearInterval(probeTimer);
+    };
+  }, [
+    transportMode,
+    showLanSetup,
+    documentHidden,
+    isStandby,
+    activeWaiter,
+    lanConfig.boundCajaId,
+    lanConfig.hostIp,
+    lanConfig.port,
+    lanConfig.deviceToken,
+    lanConfig.cloudUrl,
+    syncFromServer,
+  ]);
 
   // Transición transparente si la orden temp-*/off-ord-* se graduó a UUID en Supabase; solo salir si la mesa realmente se liberó/facturó y venció el settle
   useEffect(() => {
@@ -2735,6 +2836,8 @@ export default function ComanderoMobileApp() {
             (typeof navigator !== 'undefined' && !navigator.onLine) ||
             (transportMode === 'LAN_CONNECTED' && lastCloudAttemptFailed)
           }
+          isOnline={(typeof navigator === 'undefined' || navigator.onLine !== false) && !lastCloudAttemptFailed}
+          lanConnected={transportMode === 'LAN_CONNECTED'}
           onClose={() => setShowMyMovements(false)}
         />
       )}

@@ -45,7 +45,21 @@ import {
 } from '@/lib/terminalIdentity';
 
 export const POS_THEME_STORAGE_KEY = 'eliana_costeo_pos_theme_v1';
+export const POS_MUTE_PRINTER_ALERTS_KEY = 'eliana_pos_mute_printer_alerts_v1';
 const CAJAS_CATALOGO_CACHE_KEY = 'eliana_cajas_catalogo_v1';
+
+/** Lee la preferencia local para silenciar notificaciones de error de impresora en esta PC. */
+export function readMutePrinterAlertsPreference(
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean {
+  const targetStorage = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+  if (!targetStorage) return false;
+  try {
+    return targetStorage.getItem(POS_MUTE_PRINTER_ALERTS_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 export type PrinterTargetKind = 'CAJA' | 'COCINA' | 'PRECUENTA';
 
@@ -175,6 +189,51 @@ export function restoreBoundCajaFromStorage(
   }
 }
 
+/**
+ * Hidrata de forma síncrona la configuración inicial del POS en el Render 1
+ * evitando el falso flash `PRINCIPAL` / `127.0.0.1:4545` en terminales Comandero.
+ */
+export function resolveInitialHydratedPosConfig(): ElianaPosConfig {
+  if (typeof window === 'undefined') return DEFAULT_ELIANA_POS_CONFIG;
+  const cfg: ElianaPosConfig = { ...loadElianaPosConfig() };
+  const isDesktop = isTauriDesktop();
+  const isLanHostedWebInit = !isDesktop && window.location.port === '4545';
+
+  if (isLanHostedWebInit && window.location.host) {
+    cfg.rolTerminal = 'COMANDERO';
+    cfg.ipCajaPrincipal = window.location.host;
+    return cfg;
+  }
+
+  const isComanderoRoute = window.location.pathname.startsWith('/comandero');
+  if (isComanderoRoute) {
+    cfg.rolTerminal = 'COMANDERO';
+  }
+
+  const boundStored = restoreBoundCajaFromStorage();
+  if (boundStored) {
+    let cachedCat: PosCaja[] = [];
+    try {
+      const rawCat = window.localStorage.getItem(CAJAS_CATALOGO_CACHE_KEY);
+      if (rawCat) cachedCat = JSON.parse(rawCat) as PosCaja[];
+    } catch {
+      // ignore
+    }
+    const resolved = resolveDesktopCajaRoleAndLanHost({
+      bound: boundStored,
+      cajasCatalogo: cachedCat,
+      ipLocal: '',
+      posConfig: cfg,
+      isDesktop,
+    });
+    cfg.rolTerminal = isComanderoRoute ? 'COMANDERO' : resolved.rolTerminal;
+    cfg.ipCajaPrincipal = resolved.ipCajaPrincipal;
+    cfg.nombreCaja = boundStored.nombre || cfg.nombreCaja;
+  }
+
+  return cfg;
+}
+
 /** Mapea el destino operativo POS hacia el propósito de `resolvePrinterForAction`. */
 export function mapPrinterTargetToPurpose(kind: PrinterTargetKind): PrintPurpose {
   if (kind === 'COCINA') return 'COMANDA';
@@ -254,7 +313,7 @@ export function usePosShiftAndHardware({
   onForceCloseTab,
   onForceCloseWebExit,
 }: UsePosShiftAndHardwareParams) {
-  const [posConfig, setPosConfig] = useState<ElianaPosConfig>(DEFAULT_ELIANA_POS_CONFIG);
+  const [posConfig, setPosConfig] = useState<ElianaPosConfig>(() => resolveInitialHydratedPosConfig());
   const [deviceId, setDeviceId] = useState('');
   const [ipLocal, setIpLocal] = useState('127.0.0.1');
   const [boundCaja, setBoundCaja] = useState<PosCaja | null>(() => restoreBoundCajaFromStorage());
@@ -370,7 +429,9 @@ export function usePosShiftAndHardware({
           ...prev,
           { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ticket, error: errMsg },
         ]);
-        notify('err', `Error imprimiendo (${targetKind}): ${errMsg}`);
+        if (!readMutePrinterAlertsPreference()) {
+          notify('err', `Error imprimiendo (${targetKind}): ${errMsg}`);
+        }
       }
       return res;
     },

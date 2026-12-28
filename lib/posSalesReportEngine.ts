@@ -33,6 +33,17 @@ export type SalesReportTaxDisplayMode =
   | 'CON_IMPOCONSUMO'
   | 'SIN_IMPOCONSUMO_BASE';
 
+export type SalesReportCajaFilterMode =
+  | 'TODAS'
+  | 'SOLO_PRINCIPAL'
+  | 'ESPECIFICA';
+
+export interface SalesReportCajaFilter {
+  mode: SalesReportCajaFilterMode;
+  cajaNombre?: string | null;
+  principalCajaNombre?: string | null;
+}
+
 export interface SalesReportItemInput {
   producto_id?: string | null;
   nombre_producto: string;
@@ -123,6 +134,7 @@ export interface SalesReportInput {
   scopeLabel: string;
   impresoPor: string;
   cajaActual: string;
+  cajaFilter?: SalesReportCajaFilter;
   anchoMm: SalesReportPaperWidth;
   mode: SalesReportMode;
   cajaDetail?: SalesReportCajaDetail;
@@ -177,8 +189,85 @@ export interface SalesReportResult {
   cols: number;
   text: string;
   lines: string[];
+  previewText: string;
+  previewLines: string[];
   summary: SalesReportSummary;
   consolidatedItems: ConsolidatedInsumoRow[];
+}
+
+function normalizeCajaName(name?: string | null): string {
+  return String(name || '').trim().toUpperCase();
+}
+
+export function filterSalesReportDataByCaja(params: {
+  filter?: SalesReportCajaFilter;
+  fallbackCajaActual: string;
+  ordenes: SalesReportOrderInput[];
+  devoluciones?: SalesReportDevolucionInput[];
+  abonosCredito?: SalesReportAbonoInput[];
+}): {
+  ordenes: SalesReportOrderInput[];
+  devoluciones: SalesReportDevolucionInput[];
+  abonosCredito: SalesReportAbonoInput[];
+  cajaHeaderLabel: string;
+} {
+  const ordenes = params.ordenes || [];
+  const devoluciones = params.devoluciones || [];
+  const abonosCredito = params.abonosCredito || [];
+  const fallback = String(params.fallbackCajaActual || 'CAJA PRINCIPAL').trim();
+  const filter = params.filter;
+
+  if (!filter) {
+    return {
+      ordenes,
+      devoluciones,
+      abonosCredito,
+      cajaHeaderLabel: fallback,
+    };
+  }
+
+  if (filter.mode === 'TODAS') {
+    return {
+      ordenes,
+      devoluciones,
+      abonosCredito,
+      cajaHeaderLabel: 'TODAS LAS CAJAS',
+    };
+  }
+
+  if (filter.mode === 'SOLO_PRINCIPAL') {
+    let target = String(filter.principalCajaNombre || '').trim();
+    if (!target) {
+      const candidate =
+        ordenes.find((o) => /principal/i.test(String(o.caja_nombre || '')))?.caja_nombre ||
+        devoluciones.find((d) => /principal/i.test(String(d.caja_nombre || '')))?.caja_nombre ||
+        abonosCredito.find((a) => /principal/i.test(String(a.caja_nombre || '')))?.caja_nombre ||
+        '';
+      target = String(candidate || fallback).trim();
+    }
+    const targetNorm = normalizeCajaName(target);
+    const matchCaja = (raw?: string | null) =>
+      normalizeCajaName(raw || fallback) === targetNorm;
+    return {
+      ordenes: ordenes.filter((o) => matchCaja(o.caja_nombre)),
+      devoluciones: devoluciones.filter((d) => matchCaja(d.caja_nombre)),
+      abonosCredito: abonosCredito.filter((a) => matchCaja(a.caja_nombre)),
+      cajaHeaderLabel: /principal/i.test(target)
+        ? target
+        : `CAJA PRINCIPAL (${target})`,
+    };
+  }
+
+  const target = String(filter.cajaNombre || fallback).trim();
+  const targetNorm = normalizeCajaName(target);
+  const matchCaja = (raw?: string | null) =>
+    normalizeCajaName(raw || fallback) === targetNorm;
+  return {
+    ordenes: ordenes.filter((o) => matchCaja(o.caja_nombre)),
+    devoluciones: devoluciones.filter((d) => matchCaja(d.caja_nombre)),
+    abonosCredito: abonosCredito.filter((a) => matchCaja(a.caja_nombre)),
+    cajaHeaderLabel: target,
+  };
 }
 
 const REPORT_TITLES: Record<SalesReportMode, string> = {
@@ -697,9 +786,16 @@ export function buildSalesReport(input: SalesReportInput): SalesReportResult {
   const sep = sepLine(cols, '-');
   const dsep = sepLine(cols, '=');
   const title = REPORT_TITLES[input.mode];
-  const devoluciones = input.devoluciones || [];
-  const abonosCredito = input.abonosCredito || [];
-  const ordenes = sortOrdersChronologically(input.ordenes || []);
+  const filtered = filterSalesReportDataByCaja({
+    filter: input.cajaFilter,
+    fallbackCajaActual: input.cajaActual,
+    ordenes: input.ordenes || [],
+    devoluciones: input.devoluciones || [],
+    abonosCredito: input.abonosCredito || [],
+  });
+  const devoluciones = filtered.devoluciones;
+  const abonosCredito = filtered.abonosCredito;
+  const ordenes = sortOrdersChronologically(filtered.ordenes);
   const summary = computeSummary(ordenes, devoluciones, abonosCredito);
   const consolidatedItems = consolidateInsumos(ordenes, input.taxDisplayMode);
 
@@ -723,7 +819,7 @@ export function buildSalesReport(input: SalesReportInput): SalesReportResult {
   lines.push(dsep);
   lines.push(...wrapWords(`Fecha: ${input.fecha}`, cols));
   lines.push(...wrapWords(`Alcance: ${input.scopeLabel}`, cols));
-  lines.push(...wrapWords(`Caja: ${input.cajaActual}`, cols));
+  lines.push(...wrapWords(`Caja: ${filtered.cajaHeaderLabel}`, cols));
   lines.push(...wrapWords(`Usuario: ${input.impresoPor}`, cols));
   if (input.impresoHora) {
     lines.push(...wrapWords(`Hora: ${input.impresoHora}`, cols));
@@ -858,11 +954,28 @@ export function buildSalesReport(input: SalesReportInput): SalesReportResult {
   lines.push(...renderFooterBlock(summary, abonosCredito, cols));
 
   const text = enforceCols(lines, cols);
+  const rawPreviewLines = text.split('\n');
+  while (rawPreviewLines.length > 0 && rawPreviewLines[rawPreviewLines.length - 1] === '') {
+    rawPreviewLines.pop();
+  }
+  const previewLines: string[] = [];
+  for (const ln of rawPreviewLines) {
+    const chars = Array.from(ln);
+    if (chars.length <= cols) {
+      previewLines.push(ln);
+    } else {
+      for (let i = 0; i < chars.length; i += cols) {
+        previewLines.push(chars.slice(i, i + cols).join(''));
+      }
+    }
+  }
   return {
     title,
     cols,
     text,
     lines: text.split('\n'),
+    previewText: previewLines.join('\n'),
+    previewLines,
     summary,
     consolidatedItems,
   };

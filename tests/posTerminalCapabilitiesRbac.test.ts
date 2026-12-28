@@ -247,7 +247,7 @@ describe('WP-PAR-02: Motor Declarativo (TerminalKind × RBAC × Ticket)', () => 
     expect(pDomEnCaja.canOperateThisTerminal).toBe(false);
   });
 
-  it('3. Reglas de Comandera: incluso ADMIN queda bloqueado en Domicilios, Cobro, Cajón, Corte, Estado manual y Salir', () => {
+  it('3. Reglas de Comandera: bloquea Asignar Personal, Domicilios, Cobro, Cajón, Corte, Estado manual y Salir; permite mesas y domicilio en ticket propio', () => {
     const admin = PROFILES.find((p) => p.label === 'ADMIN')!.actor;
     for (const terminalKind of ['COMANDERO_PC', 'COMANDERO_ANDROID'] as const) {
       const p = resolveEffectivePosPermissions({
@@ -257,24 +257,27 @@ describe('WP-PAR-02: Motor Declarativo (TerminalKind × RBAC × Ticket)', () => 
         habilitaComandasCocina: true,
       });
       expect(p.isComandero).toBe(true);
+      expect(p.canAssignStaffToOrder).toBe(false);
       expect(p.canManageCounterAndDelivery).toBe(false);
       expect(p.canChargeAndInvoiceF12).toBe(false);
       expect(p.canOpenCashDrawerF10).toBe(false);
       expect(p.canPerformCashCutShiftF4).toBe(false);
       expect(p.canManageManualTableState).toBe(false);
-      expect(p.canTransferOrMergeTables).toBe(false);
+      expect(p.canTransferOrMergeTables).toBe(true);
+      expect(p.canConvertOrderToDelivery).toBe(true);
       expect(p.canUnbindOrExitTerminalFromHeader).toBe(false);
       expect(p.canCancelCommandedWithAudit).toBe(false);
       expect(p.primaryLogoutShortcut).toBe('F4');
     }
   });
 
-  it('4. Contexto isForeignReadOnlyTicket apaga todas las mutaciones pero preserva Precuenta', () => {
+  it('4. Contexto isForeignReadOnlyTicket apaga todas las mutaciones (incluidas mesas/domicilio) pero preserva Precuenta', () => {
     const mesero = PROFILES.find((p) => p.label === 'MESERO')!.actor;
     const p = resolveEffectivePosPermissions({
       terminalKind: 'COMANDERO_PC',
       actor: mesero,
       isForeignReadOnlyTicket: true,
+      habilitaDomicilios: true,
       habilitaComandasCocina: true,
     });
     expect(p.isReadOnlyTicketView).toBe(true);
@@ -283,6 +286,8 @@ describe('WP-PAR-02: Motor Declarativo (TerminalKind × RBAC × Ticket)', () => 
     expect(p.canEditOrDeleteTicketItems).toBe(false);
     expect(p.canCancelActiveTicket).toBe(false);
     expect(p.canSendKitchenComandaF6).toBe(false);
+    expect(p.canTransferOrMergeTables).toBe(false);
+    expect(p.canConvertOrderToDelivery).toBe(false);
     expect(p.canRequestPrecuentaAltP).toBe(true);
   });
 

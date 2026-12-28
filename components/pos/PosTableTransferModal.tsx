@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRightLeft, Merge, Unlink, X } from 'lucide-react';
+import { Unlink, X } from 'lucide-react';
 import { useElianaNavLayer } from '@/components/ui/ElianaModalScope';
 import { formatMoney } from '@/lib/formatters';
 import {
@@ -14,11 +14,11 @@ import type { PosMesa, PosOrden } from './types';
 interface PosTableTransferModalProps {
   ordenActiva: PosOrden;
   mesas: PosMesa[];
-  ordenesAbiertas: PosOrden[];
+  ordenesAbiertas?: PosOrden[];
   initialTab?: 'MOVER' | 'UNIR';
   busyAction: boolean;
   onClose: () => void;
-  onMoverMesa: (mesaDestino: PosMesa) => Promise<void>;
+  onMoverMesa?: (mesaDestino: PosMesa) => Promise<void>;
   onUnirMesaContigua: (mesaContigua: PosMesa) => Promise<void>;
   onSepararMesaContigua: (mesaSeparar: PosMesa) => Promise<void>;
 }
@@ -26,15 +26,11 @@ interface PosTableTransferModalProps {
 export default function PosTableTransferModal({
   ordenActiva,
   mesas,
-  ordenesAbiertas,
-  initialTab = 'MOVER',
   busyAction,
   onClose,
-  onMoverMesa,
   onUnirMesaContigua,
   onSepararMesaContigua,
 }: PosTableTransferModalProps) {
-  const [tab, setTab] = useState<'MOVER' | 'UNIR'>(initialTab);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const modalRootRef = useRef<HTMLDivElement | null>(null);
 
@@ -47,24 +43,9 @@ export default function PosTableTransferModal({
     trapArrows: false,
   });
 
-  useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab]);
-
   const occupiedNums = useMemo(
     () => getOrdenMesaNumeros(ordenActiva, mesas),
     [ordenActiva, mesas]
-  );
-
-  const mesasLibres = useMemo(
-    () =>
-      mesas.filter(
-        (m) =>
-          m.estado === 'LIBRE' &&
-          !occupiedNums.includes(m.numero) &&
-          !ordenesAbiertas.some((o) => getOrdenMesaNumeros(o, mesas).includes(m.numero))
-      ),
-    [mesas, occupiedNums, ordenesAbiertas]
   );
 
   const contiguousAnalysis = useMemo(
@@ -72,23 +53,17 @@ export default function PosTableTransferModal({
     [ordenActiva, mesas]
   );
 
-  const activeListLength =
-    tab === 'MOVER' ? mesasLibres.length : contiguousAnalysis.contiguousCandidates.length;
+  const activeListLength = contiguousAnalysis.contiguousCandidates.length;
 
   useEffect(() => {
     setSelectedIdx(0);
-  }, [tab]);
+  }, [activeListLength]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
-        return;
-      }
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        setTab((prev) => (prev === 'MOVER' ? 'UNIR' : 'MOVER'));
         return;
       }
       if (activeListLength === 0) return;
@@ -100,9 +75,7 @@ export default function PosTableTransferModal({
         setSelectedIdx((i) => Math.max(0, i - 1));
       } else if (e.key === 'Enter' && !busyAction) {
         e.preventDefault();
-        if (tab === 'MOVER' && mesasLibres[selectedIdx]) {
-          void onMoverMesa(mesasLibres[selectedIdx]);
-        } else if (tab === 'UNIR' && contiguousAnalysis.contiguousCandidates[selectedIdx]) {
+        if (contiguousAnalysis.contiguousCandidates[selectedIdx]) {
           void onUnirMesaContigua(contiguousAnalysis.contiguousCandidates[selectedIdx].mesa);
         }
       }
@@ -113,12 +86,9 @@ export default function PosTableTransferModal({
     activeListLength,
     busyAction,
     contiguousAnalysis.contiguousCandidates,
-    mesasLibres,
     onClose,
-    onMoverMesa,
     onUnirMesaContigua,
     selectedIdx,
-    tab,
   ]);
 
   const origenLabel =
@@ -139,7 +109,7 @@ export default function PosTableTransferModal({
         <div className="px-5 py-3.5 border-b border-zinc-200 flex items-center justify-between bg-zinc-50">
           <div>
             <h3 className="font-mono text-xs font-black uppercase tracking-[0.1em] text-zinc-950">
-              Mover de Mesa o Unir Mesas Contiguas
+              Unir o Separar Mesas Contiguas (ALT+U)
             </h3>
             <p className="text-[11px] text-zinc-500 mt-0.5">
               Ticket: <b className="text-zinc-900">{origenLabel}</b> ({ordenActiva.consecutivo}) · Total{' '}
@@ -157,79 +127,11 @@ export default function PosTableTransferModal({
           </button>
         </div>
 
-        {/* Tira segmentada 1px de Tabs */}
-        <div className="grid grid-cols-2 border-b border-zinc-300 bg-white divide-x divide-zinc-300">
-          <button
-            type="button"
-            data-testid="transfer-tab-MOVER"
-            onClick={() => setTab('MOVER')}
-            className={`py-2.5 px-3 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 cursor-pointer transition-colors ${
-              tab === 'MOVER'
-                ? 'bg-zinc-900 text-white'
-                : 'bg-white text-zinc-700 hover:bg-zinc-50'
-            }`}
-          >
-            <ArrowRightLeft className="w-3.5 h-3.5" />
-            <span>Mover de Mesa ({mesasLibres.length})</span>
-            <span className="opacity-70 text-[9.5px]">ALT+V</span>
-          </button>
-          <button
-            type="button"
-            data-testid="transfer-tab-UNIR"
-            onClick={() => setTab('UNIR')}
-            className={`py-2.5 px-3 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 cursor-pointer transition-colors ${
-              tab === 'UNIR'
-                ? 'bg-zinc-900 text-white'
-                : 'bg-white text-zinc-700 hover:bg-zinc-50'
-            }`}
-          >
-            <Merge className="w-3.5 h-3.5" />
-            <span>Unir con Mesa Contigua ({contiguousAnalysis.contiguousCandidates.length})</span>
-            <span className="opacity-70 text-[9.5px]">ALT+U</span>
-          </button>
-        </div>
-
         <div className="p-4 overflow-y-auto flex-1 space-y-3 bg-white">
-          {tab === 'MOVER' ? (
-            mesasLibres.length === 0 ? (
-              <div className="py-10 text-center text-xs text-zinc-500 border border-zinc-200 bg-zinc-50">
-                No hay mesas libres disponibles en este momento.
-              </div>
-            ) : (
-              <>
-                {occupiedNums.length > 1 && (
-                  <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2">
-                    Este ticket ocupa actualmente <b>{origenLabel}</b>. Al moverlo, todas esas mesas quedarán libres.
-                  </div>
-                )}
-                <div className="border-t border-l border-zinc-300 grid grid-cols-2 sm:grid-cols-4">
-                  {mesasLibres.map((mesa, idx) => (
-                    <button
-                      key={mesa.id}
-                      type="button"
-                      data-testid={`mover-mesa-btn-${mesa.numero}`}
-                      disabled={busyAction}
-                      onClick={() => void onMoverMesa(mesa)}
-                      className={`p-3 border-r border-b border-zinc-300 text-left transition-colors cursor-pointer ${
-                        idx === selectedIdx
-                          ? 'bg-blue-50 shadow-[inset_0_0_0_2px_#2563EB]'
-                          : 'bg-white hover:bg-zinc-50'
-                      }`}
-                    >
-                      <div className="text-xs font-extrabold text-zinc-900">{mesa.nombre}</div>
-                      <div className="font-mono text-[10px] text-zinc-500 mt-0.5">{mesa.zona}</div>
-                      <div className="font-mono text-[10px] text-emerald-700 font-bold mt-1 uppercase">
-                        Disponible
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </>
-            )
-          ) : occupiedNums.length === 0 ? (
+          {occupiedNums.length === 0 ? (
             <div className="py-10 px-4 text-center text-xs text-zinc-600 border border-zinc-200 bg-zinc-50 space-y-2">
               <div className="font-bold text-zinc-900">Este ticket aún está en Mostrador / Domicilio</div>
-              <p>Asigna primero una mesa (<b>Alt+S</b> o pestaña <b>Mover de Mesa</b>) para poder unirlo con su mesa contigua.</p>
+              <p>Asigna primero una mesa (<b>Alt+S · Asignar Mesa</b>) para poder unirla con su mesa contigua.</p>
             </div>
           ) : (
             <div className="space-y-3">
@@ -324,7 +226,7 @@ export default function PosTableTransferModal({
         </div>
 
         <div className="px-4 py-2.5 border-t border-zinc-200 bg-zinc-50 flex items-center justify-between font-mono text-[10px] text-zinc-500 uppercase">
-          <span>↑↓←→ Navegar · Tab Cambiar Tab · Enter Confirmar · Esc Cerrar</span>
+          <span>↑↓←→ Navegar · Enter Unir Mesa · Esc Cerrar</span>
           <button
             type="button"
             onClick={onClose}

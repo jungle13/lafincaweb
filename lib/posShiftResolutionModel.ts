@@ -112,3 +112,60 @@ export function buildForceCloseOpenShiftPayload(
   }
   return payload;
 }
+
+export function sanitizeUsernameSlug(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'null' || lower === 'undefined') return null;
+
+  const normalized = lower
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9._-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[._-]+|[._-]+$/g, '');
+
+  return normalized || null;
+}
+
+export function resolveSessionUsernameCascade(input: {
+  payloadUsername?: unknown;
+  authSessionUsername?: unknown;
+  authSessionName?: unknown;
+  dbMatchedUsername?: unknown;
+  cajeroNombre?: unknown;
+  cajaNombre?: unknown;
+  fallback?: string;
+}): string {
+  const payloadSlug = sanitizeUsernameSlug(input.payloadUsername);
+  if (payloadSlug) return payloadSlug;
+
+  const authSlug = sanitizeUsernameSlug(input.authSessionUsername);
+  const authNameSlug = sanitizeUsernameSlug(input.authSessionName);
+  const cajeroSlug = sanitizeUsernameSlug(input.cajeroNombre);
+  const hasExplicitCajero = Boolean(cajeroSlug);
+  const authMatchesCajero = Boolean(hasExplicitCajero && authNameSlug && authNameSlug === cajeroSlug);
+
+  if (authSlug && (!hasExplicitCajero || authMatchesCajero)) {
+    return authSlug;
+  }
+
+  const dbSlug = sanitizeUsernameSlug(input.dbMatchedUsername);
+  if (dbSlug) return dbSlug;
+
+  if (cajeroSlug && cajeroSlug !== authSlug) {
+    return cajeroSlug;
+  }
+
+  if (authSlug) return authSlug;
+
+  const cajaSlug = sanitizeUsernameSlug(input.cajaNombre);
+  if (cajaSlug) return cajaSlug;
+
+  const fallbackSlug = sanitizeUsernameSlug(input.fallback);
+  if (fallbackSlug) return fallbackSlug;
+
+  return 'sistema_pos';
+}

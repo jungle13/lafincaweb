@@ -7815,9 +7815,6 @@ impl LanStore {
                     | "GUARDAR_GRUPO_CONFIGURABLE"
                     | "CONVERTIR_O_REVERTIR_GRUPO"
                     | "ASIGNAR_MESERO_ORDEN"
-                    | "CAMBIAR_CANAL_ORDEN"
-                    | "UNIR_MESAS"
-                    | "UNIR_MESA_CONTIGUA"
                     | "CREAR_CLIENTE_POS"
                     | "ACTUALIZAR_CLIENTE_POS"
                     | "ELIMINAR_CLIENTE_POS"
@@ -7903,6 +7900,12 @@ impl LanStore {
                     | "ENVIAR_COMANDA"
                     | "ANULAR_ORDEN_COMPLETA"
                     | "APLICAR_RECARGO_MENU_DIA"
+                    | "CAMBIAR_CANAL_ORDEN"
+                    | "UNIR_MESAS"
+                    | "UNIR_MESA_CONTIGUA"
+                    | "SEPARAR_MESA_CONTIGUA"
+                    | "ASIGNAR_CLIENTE_ORDEN"
+                    | "ACTUALIZAR_DATOS_DOMICILIO"
             )
         {
             let actor_raw = op_json
@@ -7924,6 +7927,8 @@ impl LanStore {
                 let target_ord_id = op_json
                     .get("orden_id")
                     .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| op_json.get("orden_destino_id").and_then(|v| v.as_str()))
                     .unwrap_or("")
                     .trim();
                 let target_item_id = op_json
@@ -7931,6 +7936,21 @@ impl LanStore {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .trim();
+                let is_foreign_order = |ord: &serde_json::Value| -> bool {
+                    let owner = ord
+                        .get("mesero_nombre")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            ord.get("creado_por_usuario")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim())
+                                .filter(|s| !s.is_empty())
+                        })
+                        .unwrap_or("");
+                    !owner.is_empty() && owner.to_lowercase() != actor_norm
+                };
                 if let Some(ordenes) = root.get("ordenes").and_then(|v| v.as_array()) {
                     let found_ord = if !target_ord_id.is_empty() {
                         ordenes.iter().find(|o| {
@@ -7952,24 +7972,72 @@ impl LanStore {
                         None
                     };
                     if let Some(ord) = found_ord {
-                        let owner = ord
-                            .get("mesero_nombre")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.trim())
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| {
-                                ord.get("creado_por_usuario")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| s.trim())
-                                    .filter(|s| !s.is_empty())
-                            })
-                            .unwrap_or("");
-                        if !owner.is_empty() && owner.to_lowercase() != actor_norm {
+                        if is_foreign_order(ord) {
                             return serde_json::json!({
                                 "success": false,
                                 "code": "FOREIGN_ORDER_READONLY",
                                 "error": "Mesa asignada a otro mesero (solo lectura)."
                             });
+                        }
+                    }
+                    if action == "UNIR_MESAS" {
+                        let origen_ord_id = op_json
+                            .get("orden_origen_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if !origen_ord_id.is_empty() {
+                            if let Some(orig_ord) = ordenes.iter().find(|o| {
+                                o.get("id").and_then(|i| i.as_str()).unwrap_or("").trim()
+                                    == origen_ord_id
+                            }) {
+                                if is_foreign_order(orig_ord) {
+                                    return serde_json::json!({
+                                        "success": false,
+                                        "code": "FOREIGN_ORDER_READONLY",
+                                        "error": "Mesa asignada a otro mesero (solo lectura)."
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    if action == "UNIR_MESA_CONTIGUA" {
+                        if let Some(target_num) =
+                            op_json.get("mesa_contigua_numero").and_then(|v| v.as_i64())
+                        {
+                            let neighbor_ord_id = root
+                                .get("mesas")
+                                .and_then(|v| v.as_array())
+                                .and_then(|mesas| {
+                                    mesas.iter().find(|m| {
+                                        m.get("numero").and_then(|n| n.as_i64())
+                                            == Some(target_num)
+                                    })
+                                })
+                                .and_then(|m| m.get("orden_activa_id"))
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim())
+                                .unwrap_or("");
+                            if !neighbor_ord_id.is_empty() && neighbor_ord_id != target_ord_id {
+                                if let Some(neighbor_ord) = ordenes.iter().find(|o| {
+                                    o.get("id").and_then(|i| i.as_str()).unwrap_or("").trim()
+                                        == neighbor_ord_id
+                                }) {
+                                    let est = neighbor_ord
+                                        .get("estado")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    if matches!(est, "ABIERTA" | "PRECUENTA")
+                                        && is_foreign_order(neighbor_ord)
+                                    {
+                                        return serde_json::json!({
+                                            "success": false,
+                                            "code": "FOREIGN_ORDER_READONLY",
+                                            "error": "Mesa asignada a otro mesero (solo lectura)."
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -13400,19 +13468,58 @@ mod tests {
             assert_eq!(r["code"].as_str(), Some("FOREIGN_ORDER_READONLY"));
         }
 
-        // (3) Bloqueo en COMANDERO de CAMBIAR_CANAL_ORDEN / UNIR_MESAS / ASIGNAR_MESERO_ORDEN
-        for act in ["CAMBIAR_CANAL_ORDEN", "UNIR_MESAS", "ASIGNAR_MESERO_ORDEN"] {
-            let r = store.apply_and_queue_action(serde_json::json!({
-                "action": act,
+        // (3) Bloqueo en COMANDERO de ASIGNAR_MESERO_ORDEN y propiedad estricta en CAMBIAR_CANAL_ORDEN / UNIR_MESA_CONTIGUA
+        let r_assign_blocked = store.apply_and_queue_action(serde_json::json!({
+            "action": "ASIGNAR_MESERO_ORDEN",
+            "rol_terminal": "COMANDERO",
+            "orden_id": ord_uuid,
+            "mesa_numero": 5,
+            "mesero_nombre": "Carlos Gomez",
+            "cajero_nombre": "Maria Perez"
+        }));
+        assert_eq!(r_assign_blocked["success"].as_bool(), Some(false));
+        assert_eq!(r_assign_blocked["code"].as_str(), Some("COMANDERO_FORBIDDEN"));
+
+        for foreign_table_op in [
+            serde_json::json!({
+                "action": "CAMBIAR_CANAL_ORDEN",
                 "rol_terminal": "COMANDERO",
                 "orden_id": ord_uuid,
+                "canal_venta": "SALON_MESA",
                 "mesa_numero": 5,
-                "mesero_nombre": "Carlos Gomez",
-                "cajero_nombre": "Maria Perez"
-            }));
+                "cajero_nombre": "Carlos Gomez"
+            }),
+            serde_json::json!({
+                "action": "UNIR_MESA_CONTIGUA",
+                "rol_terminal": "COMANDERO",
+                "orden_id": ord_uuid,
+                "mesa_contigua_numero": 5,
+                "cajero_nombre": "Carlos Gomez"
+            }),
+        ] {
+            let r = store.apply_and_queue_action(foreign_table_op);
             assert_eq!(r["success"].as_bool(), Some(false));
-            assert_eq!(r["code"].as_str(), Some("COMANDERO_FORBIDDEN"));
+            assert_eq!(r["code"].as_str(), Some("FOREIGN_ORDER_READONLY"));
         }
+
+        let r_owner_move = store.apply_and_queue_action(serde_json::json!({
+            "action": "CAMBIAR_CANAL_ORDEN",
+            "rol_terminal": "COMANDERO",
+            "orden_id": ord_uuid,
+            "canal_venta": "SALON_MESA",
+            "mesa_numero": 5,
+            "cajero_nombre": "Maria Perez"
+        }));
+        assert_eq!(r_owner_move["success"].as_bool(), Some(true));
+
+        let r_owner_merge = store.apply_and_queue_action(serde_json::json!({
+            "action": "UNIR_MESA_CONTIGUA",
+            "rol_terminal": "COMANDERO",
+            "orden_id": ord_uuid,
+            "mesa_contigua_numero": 4,
+            "cajero_nombre": "Maria Perez"
+        }));
+        assert_eq!(r_owner_merge["success"].as_bool(), Some(true));
 
         // Caja principal (CAJA_COBRO) conserva acceso total para reasignar y trasladar
         let res_caja_assign = store.apply_and_queue_action(serde_json::json!({

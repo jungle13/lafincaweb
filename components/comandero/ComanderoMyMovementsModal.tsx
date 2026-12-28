@@ -7,7 +7,21 @@ import autoTable from 'jspdf-autotable';
 import { formatMoney } from '@/lib/formatters';
 import { getColombiaDateStr } from '@/lib/dateUtils';
 import { loadCachedEmpresaConfig } from '@/lib/empresaConfig';
+import { posFetch } from '@/lib/posApiClient';
 import type { PosOrden, PosOrdenItem } from '@/components/pos/types';
+
+export type MovementsDataSource = 'CLOUD' | 'LOCAL_FALLBACK' | null;
+
+export function resolveMovementsConnectionBadge(params: {
+  dataSource: MovementsDataSource;
+  isOnline?: boolean;
+  lanConnected?: boolean;
+}): 'LAN Offline' | 'Modo local' | null {
+  if (params.dataSource !== 'LOCAL_FALLBACK' || params.isOnline !== false) {
+    return null;
+  }
+  return params.lanConnected ? 'LAN Offline' : 'Modo local';
+}
 
 export type EstadoCobroMovimiento = 'COBRADO' | 'SIN_COBRAR' | 'CANCELADO';
 
@@ -144,6 +158,8 @@ interface ComanderoMyMovementsModalProps {
   deviceId?: string;
   localOrdenesFallback?: PosOrden[];
   preferLocalOnly?: boolean;
+  isOnline?: boolean;
+  lanConnected?: boolean;
   onClose: () => void;
 }
 
@@ -156,13 +172,15 @@ export default function ComanderoMyMovementsModal({
   deviceId = '',
   localOrdenesFallback,
   preferLocalOnly = false,
+  isOnline,
+  lanConnected = false,
   onClose,
 }: ComanderoMyMovementsModalProps) {
   const [fecha, setFecha] = useState(() => getColombiaDateStr());
   const [viewMode, setViewMode] = useState<'RESUMEN' | 'DETALLE'>('RESUMEN');
   const [cobroFiltro, setCobroFiltro] = useState<'TODAS' | 'SIN_COBRAR' | 'COBRADAS'>('TODAS');
   const [loading, setLoading] = useState(false);
-  const [usingLocalFallback, setUsingLocalFallback] = useState(false);
+  const [dataSource, setDataSource] = useState<MovementsDataSource>(null);
   const [error, setError] = useState<string | null>(null);
   const [ordenes, setOrdenes] = useState<MovimientoOrden[]>([]);
   const [totalCobrado, setTotalCobrado] = useState(0);
@@ -172,7 +190,7 @@ export default function ComanderoMyMovementsModal({
   const fetchMovements = useCallback(async () => {
     if (!isOpen || !waiterName) return;
     setError(null);
-    setUsingLocalFallback(false);
+    setDataSource(null);
 
     const applyLocalSnapshot = () => {
       const snap = buildLocalWaiterMovements(localOrdenesFallback || [], waiterName, fecha);
@@ -186,7 +204,7 @@ export default function ComanderoMyMovementsModal({
         comandados: snap.cantidadComandados,
         cancelados: snap.cantidadCancelados,
       });
-      setUsingLocalFallback(true);
+      setDataSource('LOCAL_FALLBACK');
       setError(null);
     };
 
@@ -198,22 +216,28 @@ export default function ComanderoMyMovementsModal({
     }
 
     setLoading(true);
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? setTimeout(() => controller.abort(), 2500) : null;
+    const trimmedCloudUrl = cloudUrl ? cloudUrl.trim().replace(/\/+$/, '') : '';
+    const controller = trimmedCloudUrl && typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 6000) : null;
     try {
-      const base = cloudUrl ? cloudUrl.replace(/\/+$/, '') : '';
-      const url = `${base}/api/pos/mis-movimientos?fecha=${encodeURIComponent(fecha)}&usuario=${encodeURIComponent(waiterName)}`;
+      const queryPath = `/api/pos/mis-movimientos?fecha=${encodeURIComponent(fecha)}&usuario=${encodeURIComponent(waiterName)}`;
       const headers: Record<string, string> = {};
       if (deviceToken && deviceId) {
         headers['Authorization'] = `Bearer ${deviceToken}`;
         headers['X-Eliana-Device-Token'] = deviceToken;
         headers['X-Eliana-Device-Id'] = deviceId;
       }
-      const res = await fetch(url, {
-        headers,
-        cache: 'no-store',
-        signal: controller?.signal,
-      });
+      const res = trimmedCloudUrl
+        ? await fetch(`${trimmedCloudUrl}${queryPath}`, {
+            headers,
+            cache: 'no-store',
+            signal: controller?.signal,
+          })
+        : await posFetch(queryPath, {
+            timeoutMs: 6000,
+            headers,
+            cache: 'no-store',
+          });
       const data = await res.json();
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || 'No se pudieron consultar tus movimientos.');
@@ -224,6 +248,7 @@ export default function ComanderoMyMovementsModal({
         hora_comanda: o.hora_comanda || o.created_at,
       }));
       setOrdenes(normalized);
+      setDataSource('CLOUD');
       setTotalCobrado(Number(data.totalCobrado || 0));
       setTotalSinCobrar(
         data.totalSinCobrar !== undefined
@@ -330,6 +355,12 @@ export default function ComanderoMyMovementsModal({
     doc.save(`mis-movimientos-${waiterName.toLowerCase().replace(/\s+/g, '-')}-${fecha}.pdf`);
   };
 
+  const connectionBadge = resolveMovementsConnectionBadge({
+    dataSource,
+    isOnline,
+    lanConnected,
+  });
+
   if (!isOpen) return null;
 
   const surfaceCls = isDark ? 'bg-[#141419] border-[#2E2E38] text-[#F4F4F6]' : 'bg-white border-zinc-300 text-zinc-900';
@@ -359,9 +390,9 @@ export default function ComanderoMyMovementsModal({
           <div className="min-w-0">
             <div className={`font-mono text-[10px] font-bold uppercase tracking-[0.12em] ${mutedCls} flex items-center gap-2`}>
               <span>MOVIMIENTOS PERSONALES DEL MESERO</span>
-              {usingLocalFallback && (
+              {connectionBadge && (
                 <span className="px-1.5 py-0.5 border border-amber-500/40 bg-amber-500/15 text-amber-600">
-                  LAN Offline
+                  {connectionBadge}
                 </span>
               )}
             </div>

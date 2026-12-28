@@ -870,7 +870,7 @@ describe('WP-PAR-05 — Regresión E2E del Ecosistema ELIANA POS', () => {
       }
     });
 
-    it('COMANDERO_PC y COMANDERO_ANDROID bloquean Domicilios, Cobro F12, Cajón F10, Corte Shift+F4 y Mover/Unir mesa incluso con ADMIN', () => {
+    it('COMANDERO_PC y COMANDERO_ANDROID bloquean Asignar Personal, Domicilios, Cobro F12, Cajón F10, Corte Shift+F4 y permiten mesas solo en ticket propio', () => {
       for (const terminalKind of ['COMANDERO_PC', 'COMANDERO_ANDROID'] as const) {
         for (const { label, actor } of RBAC_PROFILES) {
           const perms = resolveEffectivePosPermissions({
@@ -879,13 +879,24 @@ describe('WP-PAR-05 — Regresión E2E del Ecosistema ELIANA POS', () => {
             habilitaDomicilios: true,
             habilitaMesas: true,
           });
+          expect(perms.canAssignStaffToOrder, `${terminalKind}/${label}`).toBe(false);
           expect(perms.canManageCounterAndDelivery, `${terminalKind}/${label}`).toBe(false);
           expect(perms.canChargeAndInvoiceF12, `${terminalKind}/${label}`).toBe(false);
           expect(perms.canOpenCashDrawerF10, `${terminalKind}/${label}`).toBe(false);
           expect(perms.canPerformCashCutShiftF4, `${terminalKind}/${label}`).toBe(false);
-          expect(perms.canTransferOrMergeTables, `${terminalKind}/${label}`).toBe(false);
+          expect(perms.canTransferOrMergeTables, `${terminalKind}/${label}`).toBe(true);
           expect(perms.canManageManualTableState, `${terminalKind}/${label}`).toBe(false);
           expect(perms.canUnbindOrExitTerminalFromHeader, `${terminalKind}/${label}`).toBe(false);
+
+          const readOnlyPerms = resolveEffectivePosPermissions({
+            terminalKind,
+            actor,
+            habilitaDomicilios: true,
+            habilitaMesas: true,
+            isForeignReadOnlyTicket: true,
+          });
+          expect(readOnlyPerms.canTransferOrMergeTables, `${terminalKind}/${label}/ro`).toBe(false);
+          expect(readOnlyPerms.canConvertOrderToDelivery, `${terminalKind}/${label}/ro`).toBe(false);
         }
       }
     });

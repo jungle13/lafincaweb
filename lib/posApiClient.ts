@@ -975,7 +975,8 @@ async function invokeDesktopHttpProxy(
       }, hardTimeoutMs);
     });
     const res = await Promise.race([invokePromise, timeoutPromise]);
-    return new Response(res.body, {
+    const isNullBodyStatus = res.status === 204 || res.status === 205 || res.status === 304;
+    return new Response(isNullBodyStatus ? null : res.body, {
       status: res.status,
       headers: { 'Content-Type': res.content_type || 'application/json' },
     });
@@ -987,7 +988,14 @@ async function invokeDesktopHttpProxy(
 }
 
 export const POS_CLOUD_CIRCUIT_COOLDOWN_MS = 15_000;
+export const POS_CLOUD_POLLING_MAX_COOLDOWN_MS = 60_000;
 export const POS_CLOUD_FORCE_SYNC_EVENT = 'eliana-pos-force-cloud-sync';
+export const POS_CLOUD_CIRCUIT_CLOSED_EVENT = 'eliana-pos-cloud-circuit-closed';
+export const POS_CLOUD_CIRCUIT_READY_EVENT = 'eliana-pos-cloud-circuit-ready';
+export const POS_CLOUD_CIRCUIT_STATE_EVENT = 'eliana-pos-cloud-circuit-state';
+
+const OFFLINE_CIRCUIT_RECHECK_MS = 5_000;
+const RECONNECT_GRACE_WINDOW_MS = 8_000;
 
 export type PosCloudCircuitStatus = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 
@@ -1013,21 +1021,75 @@ let posCloudCircuitState: {
   failureCount: number;
   openedAtMs: number | null;
   lastReason: string | null;
+  lastFailureKind: 'mutation' | 'polling' | 'network' | null;
 } = {
   status: 'CLOSED',
   failureCount: 0,
   openedAtMs: null,
   lastReason: null,
+  lastFailureKind: null,
 };
+
+let circuitHalfOpenTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingHalfOpenOnOnline = false;
+let reconnectGraceUntilMs = 0;
+
+function clearCircuitHalfOpenTimer(): void {
+  if (circuitHalfOpenTimer !== null) {
+    clearTimeout(circuitHalfOpenTimer);
+    circuitHalfOpenTimer = null;
+  }
+}
+
+function dispatchCircuitStateEvent(status: PosCloudCircuitStatus): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(POS_CLOUD_CIRCUIT_STATE_EVENT, {
+        detail: { status, isOpen: status === 'OPEN' },
+      })
+    );
+  }
+}
+
+function dispatchCircuitReadyEvent(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(POS_CLOUD_CIRCUIT_READY_EVENT));
+  }
+}
+
+function scheduleCircuitHalfOpenTimer(cooldownMs: number): void {
+  clearCircuitHalfOpenTimer();
+  if (typeof setTimeout === 'undefined') return;
+  const delayMs = isNavigatorExplicitlyOffline()
+    ? OFFLINE_CIRCUIT_RECHECK_MS
+    : Math.max(50, cooldownMs + 50);
+  circuitHalfOpenTimer = setTimeout(() => {
+    circuitHalfOpenTimer = null;
+    if (posCloudCircuitState.status !== 'OPEN') return;
+    if (isNavigatorExplicitlyOffline()) {
+      pendingHalfOpenOnOnline = true;
+      scheduleCircuitHalfOpenTimer(OFFLINE_CIRCUIT_RECHECK_MS);
+      return;
+    }
+    pendingHalfOpenOnOnline = false;
+    posCloudCircuitState.status = 'HALF_OPEN';
+    dispatchCircuitStateEvent('HALF_OPEN');
+    dispatchCircuitReadyEvent();
+  }, delayMs);
+}
 
 function isNavigatorExplicitlyOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
 function getCurrentCircuitCooldownMs(): number {
-  return posCloudCircuitState.failureCount > 0
-    ? computeCloudRetryBackoffMs(posCloudCircuitState.failureCount)
-    : POS_CLOUD_CIRCUIT_COOLDOWN_MS;
+  const raw =
+    posCloudCircuitState.failureCount > 0
+      ? computeCloudRetryBackoffMs(posCloudCircuitState.failureCount)
+      : POS_CLOUD_CIRCUIT_COOLDOWN_MS;
+  return posCloudCircuitState.lastFailureKind === 'polling'
+    ? Math.min(raw, POS_CLOUD_POLLING_MAX_COOLDOWN_MS)
+    : raw;
 }
 
 export function getPosCloudCircuitState(nowMs = Date.now()): PosCloudCircuitState {
@@ -1038,17 +1100,26 @@ export function getPosCloudCircuitState(nowMs = Date.now()): PosCloudCircuitStat
       isOpen: true,
       failureCount: Math.max(1, posCloudCircuitState.failureCount),
       openedAtMs: posCloudCircuitState.openedAtMs ?? nowMs,
-      nextProbeAtMs: (posCloudCircuitState.openedAtMs ?? nowMs) + cooldownMs,
+      nextProbeAtMs: nowMs + POS_CLOUD_CIRCUIT_COOLDOWN_MS,
       lastReason: posCloudCircuitState.lastReason || 'offline',
     };
   }
 
   if (
     posCloudCircuitState.status === 'OPEN' &&
-    posCloudCircuitState.openedAtMs !== null &&
-    nowMs - posCloudCircuitState.openedAtMs >= cooldownMs
+    (pendingHalfOpenOnOnline ||
+      (posCloudCircuitState.openedAtMs !== null &&
+        nowMs - posCloudCircuitState.openedAtMs >= cooldownMs))
   ) {
+    pendingHalfOpenOnOnline = false;
     posCloudCircuitState.status = 'HALF_OPEN';
+    clearCircuitHalfOpenTimer();
+    dispatchCircuitStateEvent('HALF_OPEN');
+    if (typeof window !== 'undefined' && typeof setTimeout !== 'undefined') {
+      setTimeout(() => {
+        dispatchCircuitReadyEvent();
+      }, 0);
+    }
   }
 
   return {
@@ -1064,13 +1135,38 @@ export function getPosCloudCircuitState(nowMs = Date.now()): PosCloudCircuitStat
   };
 }
 
+export function preparePosCloudCircuitForReconnect(nowMs = Date.now()): void {
+  clearCircuitHalfOpenTimer();
+  pendingHalfOpenOnOnline = false;
+  posCloudCircuitState.failureCount = Math.min(posCloudCircuitState.failureCount, 1);
+  reconnectGraceUntilMs = nowMs + RECONNECT_GRACE_WINDOW_MS;
+  if (posCloudCircuitState.status === 'OPEN') {
+    posCloudCircuitState.status = 'HALF_OPEN';
+    dispatchCircuitStateEvent('HALF_OPEN');
+    dispatchCircuitReadyEvent();
+  }
+}
+
 export function recordPosCloudSuccess(): void {
+  clearCircuitHalfOpenTimer();
+  pendingHalfOpenOnOnline = false;
+  reconnectGraceUntilMs = 0;
+  const prevStatus = posCloudCircuitState.status;
+  const wasDegraded =
+    prevStatus !== 'CLOSED' || posCloudCircuitState.failureCount > 0;
   posCloudCircuitState = {
     status: 'CLOSED',
     failureCount: 0,
     openedAtMs: null,
     lastReason: null,
+    lastFailureKind: null,
   };
+  if (prevStatus !== 'CLOSED') {
+    dispatchCircuitStateEvent('CLOSED');
+  }
+  if (wasDegraded && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(POS_CLOUD_CIRCUIT_CLOSED_EVENT));
+  }
 }
 
 export function recordPosCloudFailure(
@@ -1079,28 +1175,68 @@ export function recordPosCloudFailure(
 ): PosCloudCircuitState {
   const nowMs = opts?.nowMs ?? Date.now();
   const kind = opts?.kind ?? 'mutation';
-  const nextFailures = posCloudCircuitState.failureCount + 1;
+  const inReconnectGrace = nowMs < reconnectGraceUntilMs;
+  const nextFailures = inReconnectGrace
+    ? Math.min(1, posCloudCircuitState.failureCount + 1)
+    : posCloudCircuitState.failureCount + 1;
   const threshold =
     kind === 'polling' && posCloudCircuitState.status !== 'HALF_OPEN' ? 2 : 1;
 
   posCloudCircuitState.failureCount = nextFailures;
   posCloudCircuitState.lastReason = reason || posCloudCircuitState.lastReason || 'cloud_failure';
+  posCloudCircuitState.lastFailureKind = kind;
 
   if (isNavigatorExplicitlyOffline() || nextFailures >= threshold) {
+    const prevStatus = posCloudCircuitState.status;
     posCloudCircuitState.status = 'OPEN';
     posCloudCircuitState.openedAtMs = nowMs;
+    if (isNavigatorExplicitlyOffline()) {
+      pendingHalfOpenOnOnline = true;
+      scheduleCircuitHalfOpenTimer(OFFLINE_CIRCUIT_RECHECK_MS);
+    } else {
+      scheduleCircuitHalfOpenTimer(getCurrentCircuitCooldownMs());
+    }
+    if (prevStatus !== 'OPEN') {
+      dispatchCircuitStateEvent('OPEN');
+    }
   }
 
   return getPosCloudCircuitState(nowMs);
 }
 
 export function resetPosCloudCircuit(): void {
+  clearCircuitHalfOpenTimer();
+  pendingHalfOpenOnOnline = false;
+  reconnectGraceUntilMs = 0;
+  const prevStatus = posCloudCircuitState.status;
   posCloudCircuitState = {
     status: 'CLOSED',
     failureCount: 0,
     openedAtMs: null,
     lastReason: null,
+    lastFailureKind: null,
   };
+  if (prevStatus !== 'CLOSED') {
+    dispatchCircuitStateEvent('CLOSED');
+  }
+}
+
+export async function probePosCloudHealthLightweight(timeoutMs = 3500): Promise<boolean> {
+  try {
+    const res = await posFetch('/api/health', {
+      cache: 'no-store',
+      timeoutMs,
+      bypassCircuit: true,
+    });
+    const parsed = await parseJsonSafe<{ ok?: boolean }>(res);
+    if (res.ok && parsed.ok && Boolean(parsed.data?.ok)) {
+      recordPosCloudSuccess();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 const TRANSPORT_ERROR_CODES = new Set([
@@ -1276,8 +1412,23 @@ function resolveDefaultPosFetchTimeoutMs(
 
 async function closeCircuitIfValidCloudJson(pathOrUrl: string, res: Response): Promise<void> {
   if (!res.ok) return;
+  const cleanPath = (() => {
+    try {
+      if (/^https?:\/\//i.test(pathOrUrl)) {
+        return new URL(pathOrUrl).pathname;
+      }
+    } catch {
+      // fallback to manual strip
+    }
+    return pathOrUrl.split('?')[0].split('#')[0];
+  })();
   const isHealthOrPos =
-    pathOrUrl.includes('/api/health') || pathOrUrl.includes('/api/pos');
+    cleanPath === '/api/health' ||
+    cleanPath === '/api/pos' ||
+    cleanPath === '/api/pos/cajas' ||
+    cleanPath.startsWith('/api/pos/cajas/') ||
+    cleanPath === '/api/pos/kds' ||
+    cleanPath.startsWith('/api/pos/kds/');
   if (!isHealthOrPos) return;
   const ct = (res.headers.get('content-type') || '').toLowerCase();
   if (!ct.includes('json')) return;
@@ -1408,7 +1559,8 @@ async function resolveEtagResponse(
   path: string,
   fullUrl: string,
   res: Response,
-  cached: { etag: string; bodyText: string; contentType: string } | undefined
+  cached: { etag: string; bodyText: string; contentType: string } | undefined,
+  retryWithoutEtag?: () => Promise<Response>
 ): Promise<Response> {
   if (res.status === 304 && cached) {
     recordPosCloudSuccess();
@@ -1424,23 +1576,33 @@ async function resolveEtagResponse(
       headers: outHeaders,
     });
   }
-  await closeCircuitIfValidCloudJson(path, res);
-  if (res.status === 200) {
-    const etag = res.headers.get('etag') || res.headers.get('ETag') || '';
+  let effectiveRes = res;
+  if (effectiveRes.status === 304 && !cached && retryWithoutEtag) {
+    effectiveRes = await retryWithoutEtag();
+  }
+  if (effectiveRes.status === 304) {
+    return new Response(JSON.stringify({ ok: false, error: 'HTTP 304 sin caché local' }), {
+      status: 502,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  await closeCircuitIfValidCloudJson(path, effectiveRes);
+  if (effectiveRes.status === 200) {
+    const etag = effectiveRes.headers.get('etag') || effectiveRes.headers.get('ETag') || '';
     if (etag) {
       try {
-        const bodyText = await res.clone().text();
+        const bodyText = await effectiveRes.clone().text();
         setPosEtagCacheEntry(fullUrl, {
           etag,
           bodyText,
-          contentType: res.headers.get('content-type') || 'application/json',
+          contentType: effectiveRes.headers.get('content-type') || 'application/json',
         });
       } catch {
         // ignore clone/body error
       }
     }
   }
-  return res;
+  return effectiveRes;
 }
 
 export async function posFetch(
@@ -1511,14 +1673,26 @@ export async function posFetch(
 
   const startedAt = Date.now();
   try {
-    const res = await fetch(fullUrl, {
+    const fetchInit: RequestInit = {
       ...rest,
-      credentials: rest.credentials ?? (isSameOrigin ? 'same-origin' : 'include'),
+      ...(method === 'GET' && useEtagCache ? { cache: rest.cache ?? 'no-store' } : {}),
+      credentials:
+        rest.credentials ??
+        (isSameOrigin ? 'same-origin' : isStandaloneTauriPosShell() ? 'omit' : 'include'),
       headers: mergedHeaders,
       signal: rest.signal || AbortSignal.timeout(effectiveTimeoutMs),
-    });
+    };
+    const res = await fetch(fullUrl, fetchInit);
     if (method === 'GET' && useEtagCache) {
-      return await resolveEtagResponse(path, fullUrl, res, cachedEtagEntry);
+      return await resolveEtagResponse(path, fullUrl, res, cachedEtagEntry, () => {
+        const cleanHeaders = new Headers(mergedHeaders);
+        cleanHeaders.delete('If-None-Match');
+        return fetch(fullUrl, {
+          ...fetchInit,
+          headers: cleanHeaders,
+          cache: 'no-store',
+        });
+      });
     }
     await closeCircuitIfValidCloudJson(path, res);
     return res;
@@ -1528,25 +1702,45 @@ export async function posFetch(
     const elapsedMs = Date.now() - startedAt;
 
     // Fallback nativo Rust: únicamente en el shell standalone Tauri (`tauri.localhost` / `:1420`)
-    // ante fallos rápidos (<1500ms) típicos de CORS/TLS en WebView2. En ventanas Suite HTTP(S)
+    // ante fallos de red/CORS/TLS en WebView2. En ventanas Suite HTTP(S)
     // con sesión por cookie HttpOnly no se usa el proxy Rust sin cookie jar.
     if (
       !isAbortOrTimeout &&
-      elapsedMs < 1500 &&
+      !rest.signal?.aborted &&
       isTauriDesktop() &&
       isStandaloneTauriPosShell() &&
       fullUrl.startsWith('http')
     ) {
+      const proxyTimeoutMs = Math.max(2500, Math.min(5000, effectiveTimeoutMs - elapsedMs + 1500));
+      const proxyHeaders = new Headers(mergedHeaders);
+      proxyHeaders.delete('If-None-Match');
       const proxyRes = await invokeDesktopHttpProxy(
         fullUrl,
         method,
-        mergedHeaders,
+        proxyHeaders,
         rest.body,
-        Math.min(effectiveTimeoutMs, 3000)
+        proxyTimeoutMs
       );
       if (proxyRes) {
         if (method === 'GET' && useEtagCache) {
-          return await resolveEtagResponse(path, fullUrl, proxyRes, cachedEtagEntry);
+          return await resolveEtagResponse(path, fullUrl, proxyRes, cachedEtagEntry, async () => {
+            const cleanHeaders = new Headers(proxyHeaders);
+            cleanHeaders.delete('If-None-Match');
+            const retryRes = await invokeDesktopHttpProxy(
+              fullUrl,
+              method,
+              cleanHeaders,
+              rest.body,
+              proxyTimeoutMs
+            );
+            return (
+              retryRes ||
+              new Response(JSON.stringify({ ok: false, error: 'HTTP 304 sin caché local' }), {
+                status: 502,
+                headers: { 'Content-Type': 'application/json' },
+              })
+            );
+          });
         }
         await closeCircuitIfValidCloudJson(path, proxyRes);
         return proxyRes;

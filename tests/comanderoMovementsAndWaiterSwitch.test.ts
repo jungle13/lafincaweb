@@ -169,9 +169,10 @@ describe('WP-07: Mis Comandas (REQ-07), Cambio instantáneo de mesera (REQ-09) y
     const pinSrc = readRepoFile('components/comandero/ComanderoPinScreen.tsx');
     const modalSrc = readRepoFile('components/comandero/ComanderoMyMovementsModal.tsx');
 
-    // Sin "$0 Caja" y con etiqueta corregida
+    // Sin "$0 Caja", sin badge ni estado de conexión redundante en encabezado
     expect(gateSrc).not.toContain('$0 Caja');
-    expect(gateSrc).toContain('Comandero de Salón · Pedidos');
+    expect(gateSrc).not.toContain('Comandero de Salón · Pedidos');
+    expect(gateSrc).not.toContain('En línea (Nube)');
     expect(pinSrc).not.toContain('$0 Caja');
     expect(modalSrc).not.toContain('$0 Caja');
 

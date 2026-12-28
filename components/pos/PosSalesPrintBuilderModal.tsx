@@ -13,6 +13,7 @@ import {
   buildSalesReport,
   type SalesReportAbonoInput,
   type SalesReportCajaDetail,
+  type SalesReportCajaFilter,
   type SalesReportCanalDetail,
   type SalesReportDevolucionInput,
   type SalesReportMetodoDetail,
@@ -28,7 +29,7 @@ import {
 import { loadElianaPosConfig } from '@/lib/posConfig';
 import { formatMoney } from '@/lib/formatters';
 
-export type SalesPrintScope = 'DIA_COMPLETO' | 'TURNO_ACTUAL' | 'FILTRADOS';
+export type SalesPrintScope = 'DIA_COMPLETO' | 'TURNO_ACTUAL';
 
 export interface PosSalesPrintBuilderModalProps {
   open: boolean;
@@ -37,8 +38,16 @@ export interface PosSalesPrintBuilderModalProps {
   cajaActual: string;
   impresoPor: string;
   currentSesionId?: string | null;
+  cajasDisponibles?: string[];
+  principalCajaNombre?: string | null;
+  initialCajaFilter?: string;
+  resolvedPaperWidthMm?: SalesReportPaperWidth;
+  receiptPrinterRoute?: {
+    direccion?: string;
+    targetLanHost?: string | null;
+    isLocalToCurrentTerminal?: boolean;
+  };
   ordenesDia: SalesReportOrderInput[];
-  ordenesFiltradas: SalesReportOrderInput[];
   devolucionesDia: SalesReportDevolucionInput[];
   abonosCreditoHoy?: SalesReportAbonoInput[];
 }
@@ -73,22 +82,60 @@ export default function PosSalesPrintBuilderModal({
   cajaActual,
   impresoPor,
   currentSesionId = null,
+  cajasDisponibles = [],
+  principalCajaNombre = null,
+  initialCajaFilter = 'TODAS',
+  resolvedPaperWidthMm,
+  receiptPrinterRoute,
   ordenesDia,
-  ordenesFiltradas,
   devolucionesDia,
   abonosCreditoHoy = [],
 }: PosSalesPrintBuilderModalProps) {
-  const initialWidth: SalesReportPaperWidth = useMemo(() => {
+  const anchoMm: SalesReportPaperWidth = useMemo(() => {
+    if (resolvedPaperWidthMm === 58 || resolvedPaperWidthMm === 80) {
+      return resolvedPaperWidthMm;
+    }
     try {
       const cfg = loadElianaPosConfig();
       return cfg.anchoTicketMm === 80 ? 80 : 58;
     } catch {
       return 58;
     }
-  }, []);
+  }, [resolvedPaperWidthMm]);
+
+  const normalizedPrincipal = useMemo(
+    () => String(principalCajaNombre || '').trim().toUpperCase(),
+    [principalCajaNombre]
+  );
+
+  const cajaSelectOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const specific: string[] = [];
+    const candidates = [cajaActual, ...cajasDisponibles];
+    for (const raw of candidates) {
+      const name = String(raw || '').trim();
+      if (!name) continue;
+      const norm = name.toUpperCase();
+      if (normalizedPrincipal && norm === normalizedPrincipal) continue;
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+      specific.push(name);
+    }
+    specific.sort((a, b) => a.localeCompare(b));
+    return specific;
+  }, [cajaActual, cajasDisponibles, normalizedPrincipal]);
+
+  const initialCajaSelectionKey = useMemo(() => {
+    const init = String(initialCajaFilter || '').trim();
+    if (!init || init.toUpperCase() === 'TODAS') return 'TODAS';
+    if (normalizedPrincipal && init.toUpperCase() === normalizedPrincipal) {
+      return 'SOLO_PRINCIPAL';
+    }
+    return `CAJA:${init}`;
+  }, [initialCajaFilter, normalizedPrincipal]);
 
   const [scope, setScope] = useState<SalesPrintScope>('DIA_COMPLETO');
-  const [anchoMm, setAnchoMm] = useState<SalesReportPaperWidth>(initialWidth);
+  const [cajaSelectionKey, setCajaSelectionKey] = useState<string>(initialCajaSelectionKey);
   const [mode, setMode] = useState<SalesReportMode>('POR_CAJA');
   const [cajaDetail, setCajaDetail] = useState<SalesReportCajaDetail>('RESUMIDO');
   const [canalDetail, setCanalDetail] = useState<SalesReportCanalDetail>('SOLO_COMPROBANTES');
@@ -96,6 +143,43 @@ export default function PosSalesPrintBuilderModal({
   const [taxDisplayMode, setTaxDisplayMode] = useState<SalesReportTaxDisplayMode>('CON_IMPOCONSUMO');
   const [busyAction, setBusyAction] = useState<'PRINT' | 'PDF' | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const cajaFilter: SalesReportCajaFilter = useMemo(() => {
+    if (cajaSelectionKey === 'TODAS') {
+      return { mode: 'TODAS', principalCajaNombre };
+    }
+    if (cajaSelectionKey === 'SOLO_PRINCIPAL') {
+      return { mode: 'SOLO_PRINCIPAL', principalCajaNombre };
+    }
+    return {
+      mode: 'ESPECIFICA',
+      cajaNombre: cajaSelectionKey.replace(/^CAJA:/, ''),
+      principalCajaNombre,
+    };
+  }, [cajaSelectionKey, principalCajaNombre]);
+
+  const handleSelectCaja = (nextKey: string) => {
+    setCajaSelectionKey(nextKey);
+    const actualNorm = String(cajaActual || '').trim().toUpperCase();
+    const isCurrentCaja =
+      (nextKey === 'SOLO_PRINCIPAL' && normalizedPrincipal === actualNorm) ||
+      (nextKey.startsWith('CAJA:') && nextKey.slice(5).trim().toUpperCase() === actualNorm);
+    if (!isCurrentCaja && scope === 'TURNO_ACTUAL') {
+      setScope('DIA_COMPLETO');
+    }
+  };
+
+  const handleSelectScope = (nextScope: SalesPrintScope) => {
+    setScope(nextScope);
+    if (nextScope === 'TURNO_ACTUAL') {
+      const actualNorm = String(cajaActual || '').trim().toUpperCase();
+      if (normalizedPrincipal && actualNorm === normalizedPrincipal) {
+        setCajaSelectionKey('SOLO_PRINCIPAL');
+      } else if (cajaActual) {
+        setCajaSelectionKey(`CAJA:${cajaActual}`);
+      }
+    }
+  };
 
   const scopedData = useMemo(() => {
     let ordenes = ordenesDia;
@@ -120,16 +204,10 @@ export default function PosSalesPrintBuilderModal({
           ? a.sesion_caja_id === currentSesionId
           : (a.caja_nombre || cajaActual) === cajaActual
       );
-    } else if (scope === 'FILTRADOS') {
-      scopeLabel = `FILTRADOS (${ordenesFiltradas.length})`;
-      ordenes = ordenesFiltradas;
-      const ids = new Set(ordenes.map((o) => o.id));
-      devoluciones = devolucionesDia.filter((d) => (d.orden_id ? ids.has(d.orden_id) : false));
-      abonos = abonosCreditoHoy;
     }
 
     return { ordenes, devoluciones, abonos, scopeLabel };
-  }, [scope, ordenesDia, ordenesFiltradas, devolucionesDia, abonosCreditoHoy, currentSesionId, cajaActual]);
+  }, [scope, ordenesDia, devolucionesDia, abonosCreditoHoy, currentSesionId, cajaActual]);
 
   const headerInfo = useMemo(() => {
     try {
@@ -158,6 +236,7 @@ export default function PosSalesPrintBuilderModal({
       scopeLabel: scopedData.scopeLabel,
       impresoPor,
       cajaActual,
+      cajaFilter,
       anchoMm,
       mode,
       cajaDetail,
@@ -175,6 +254,7 @@ export default function PosSalesPrintBuilderModal({
     scopedData,
     impresoPor,
     cajaActual,
+    cajaFilter,
     anchoMm,
     mode,
     cajaDetail,
@@ -195,6 +275,9 @@ export default function PosSalesPrintBuilderModal({
         rawText: report.text,
         consecutivo: `REPORTE-${mode}-${fecha}`,
         anchoMm,
+        printerIpOverride: receiptPrinterRoute?.direccion,
+        targetLanHost: receiptPrinterRoute?.targetLanHost,
+        isLocalToCurrentTerminal: receiptPrinterRoute?.isLocalToCurrentTerminal,
       });
       setFeedback(
         res.ok
@@ -251,7 +334,7 @@ export default function PosSalesPrintBuilderModal({
                 Imprimir Reporte de Ventas
               </h3>
               <p className="text-[11px] text-zinc-600 truncate">
-                {fecha} · {scopedData.ordenes.length} comprobante(s) · {anchoMm}mm ({report.cols} cols)
+                {fecha} · {report.summary.cantidadComprobantesVenta + report.summary.cantidadConsumosInternos} comprobante(s) · {anchoMm}mm ({report.cols} cols)
               </p>
             </div>
           </div>
@@ -274,18 +357,17 @@ export default function PosSalesPrintBuilderModal({
               <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-700">
                 1. Alcance
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5">
                 {(
                   [
                     { id: 'DIA_COMPLETO', label: 'Día completo' },
                     { id: 'TURNO_ACTUAL', label: 'Turno actual' },
-                    { id: 'FILTRADOS', label: 'Filtrados' },
                   ] as const
                 ).map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => setScope(opt.id)}
+                    onClick={() => handleSelectScope(opt.id)}
                     className={`px-2 py-2 text-xs font-bold border cursor-pointer transition ${
                       scope === opt.id
                         ? 'bg-zinc-950 text-white border-zinc-950'
@@ -298,27 +380,28 @@ export default function PosSalesPrintBuilderModal({
               </div>
             </div>
 
-            {/* Ancho */}
+            {/* Caja (filtro transversal) */}
             <div className="space-y-1.5">
               <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-700">
-                2. Ancho de Papel Térmico
+                2. Caja
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                {([58, 80] as const).map((w) => (
-                  <button
-                    key={w}
-                    type="button"
-                    onClick={() => setAnchoMm(w)}
-                    className={`px-3 py-2 text-xs font-bold border cursor-pointer transition ${
-                      anchoMm === w
-                        ? 'bg-blue-600 text-white border-blue-600'
-                        : 'bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-50'
-                    }`}
-                  >
-                    {w}mm ({w === 58 ? '32' : '42'} cols)
-                  </button>
+              <select
+                value={cajaSelectionKey}
+                onChange={(e) => handleSelectCaja(e.target.value)}
+                aria-label="Filtrar reporte por caja"
+                className="w-full px-3 py-2 text-xs font-bold border border-zinc-300 bg-white text-zinc-900 outline-none focus:border-zinc-950 cursor-pointer"
+              >
+                <option value="TODAS">Todas las cajas</option>
+                <option value="SOLO_PRINCIPAL">
+                  Solo Caja Principal{principalCajaNombre ? ` (${principalCajaNombre})` : ''}
+                </option>
+                {cajaSelectOptions.map((c) => (
+                  <option key={c} value={`CAJA:${c}`}>
+                    {c}
+                    {c === cajaActual ? ' (Esta PC)' : ''}
+                  </option>
                 ))}
-              </div>
+              </select>
             </div>
 
             {/* Modo */}
@@ -497,7 +580,7 @@ export default function PosSalesPrintBuilderModal({
           <div className="lg:col-span-7 bg-zinc-200/80 flex flex-col min-h-0 overflow-hidden">
             <div className="px-4 py-2.5 border-b border-zinc-300 bg-zinc-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="text-xs font-bold text-zinc-800">
-                Vista previa en vivo ({report.lines.length} líneas · {report.cols}ch)
+                Vista previa en vivo ({report.previewLines.length} líneas · {report.cols}ch)
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -539,12 +622,21 @@ export default function PosSalesPrintBuilderModal({
             )}
 
             <div className="flex-1 min-h-0 overflow-y-auto p-4 flex justify-center items-start">
-              <div className="bg-white border border-zinc-300 shadow-md px-3 py-4">
+              <div className="bg-white border border-zinc-300 shadow-md px-3 py-4 box-content">
                 <pre
-                  style={{ width: `${report.cols}ch` }}
-                  className="font-mono text-[11px] leading-[1.35] text-zinc-950 whitespace-pre select-all m-0"
+                  style={{
+                    fontFamily:
+                      "ui-monospace, 'Cascadia Mono', 'Consolas', 'Courier New', 'Liberation Mono', Menlo, Monaco, monospace",
+                    width: `${report.cols}ch`,
+                    minWidth: `${report.cols}ch`,
+                    maxWidth: `${report.cols}ch`,
+                    letterSpacing: '0px',
+                    fontVariantLigatures: 'none',
+                    fontFeatureSettings: '"liga" 0, "calt" 0',
+                  }}
+                  className="text-[11px] leading-[1.35] text-zinc-950 whitespace-pre overflow-x-hidden select-all m-0"
                 >
-                  {report.text}
+                  {report.previewText}
                 </pre>
               </div>
             </div>

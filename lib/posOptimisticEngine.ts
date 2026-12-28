@@ -1008,3 +1008,80 @@ export function shouldSkipStaleCashPayload(params: {
     scheduleFollowUpRefresh: false,
   };
 }
+
+const SAFE_CLOUD_CATALOG_KEYS = [
+  'productos',
+  'categorias',
+  'zonas',
+  'operarios',
+  'clientes',
+  'cajasCatalogo',
+  'dispositivos',
+  'insumos',
+  'subcategoriasPos',
+  'categoriasContables',
+  'conceptosGastoRecientes',
+  'categoriasGastoRecientes',
+  'catalogVersion',
+  'empresaConfig',
+] as const;
+
+/**
+ * Construye un payload seguro desde la nube cuando `mustBlockCloud === true`:
+ * - Hidrata catálogos maestros (incl. productos, menú del día, categorías, zonas, operarios).
+ * - Reconcilia `mesas` proyectando como ocupadas aquellas con orden local ABIERTA/PRECUENTA.
+ * - Fuerza `ordenes: undefined` para jamás sobrescribir órdenes activas locales.
+ * - Si `preserveLocalCashSession === true`, omite campos de sesión/arqueo local.
+ */
+export function buildSafeCloudCatalogAndTablesPayload(params: {
+  cloudData: Record<string, unknown>;
+  currentOrders: PosOrden[];
+  preserveLocalCashSession: boolean;
+}): Record<string, unknown> {
+  const { cloudData, currentOrders, preserveLocalCashSession } = params;
+  const source = cloudData && typeof cloudData === 'object' ? cloudData : {};
+  const result: Record<string, unknown> = preserveLocalCashSession ? {} : { ...source };
+
+  for (const key of SAFE_CLOUD_CATALOG_KEYS) {
+    if (key in source && source[key] !== undefined) {
+      result[key] = source[key];
+    }
+  }
+
+  if (Array.isArray(source.mesas)) {
+    const activeOrdersByMesa = new Map<number, PosOrden>();
+    for (const ord of Array.isArray(currentOrders) ? currentOrders : []) {
+      if (!ord || (ord.estado !== 'ABIERTA' && ord.estado !== 'PRECUENTA')) continue;
+      if (typeof ord.mesa_numero === 'number' && ord.mesa_numero > 0) {
+        activeOrdersByMesa.set(ord.mesa_numero, ord);
+      }
+      if (Array.isArray(ord.mesas_unidas)) {
+        for (const num of ord.mesas_unidas) {
+          if (typeof num === 'number' && num > 0) {
+            activeOrdersByMesa.set(num, ord);
+          }
+        }
+      }
+    }
+
+    result.mesas = (source.mesas as PosMesa[]).map((mesa) => {
+      if (!mesa || typeof mesa !== 'object') return mesa;
+      const activeOrd = activeOrdersByMesa.get(mesa.numero);
+      if (!activeOrd) return mesa;
+      return {
+        ...mesa,
+        estado: activeOrd.estado === 'PRECUENTA' ? ('PRECUENTA_IMPRESA' as const) : ('OCUPADA' as const),
+        orden_activa_id: activeOrd.id,
+        mesero_actual: activeOrd.mesero_nombre || mesa.mesero_actual || null,
+        estado_manual: null,
+        motivo_estado: null,
+        estado_manual_por: null,
+        estado_manual_at: null,
+        orden_activa: activeOrd,
+      };
+    });
+  }
+
+  result.ordenes = undefined;
+  return result;
+}

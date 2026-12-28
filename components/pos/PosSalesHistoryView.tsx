@@ -34,6 +34,14 @@ import type { CreditoMovimiento, DevolucionDia, PosOrden, PosOrdenItem, SesionCa
 interface PosSalesHistoryViewProps {
   currentCajaNombre: string;
   cajasAbiertasHoy: string[];
+  principalCajaNombre?: string | null;
+  cajasCatalogoNombres?: string[];
+  resolvedPaperWidthMm?: 58 | 80;
+  receiptPrinterRoute?: {
+    direccion?: string;
+    targetLanHost?: string | null;
+    isLocalToCurrentTerminal?: boolean;
+  };
   ordenesFacturadas: PosOrden[];
   consumosInternosHoy: PosOrden[];
   ordenesAnuladas?: PosOrden[];
@@ -131,6 +139,10 @@ export function getBilledTicketItems(o: PosOrden, devs: DevolucionDia[] = []): P
 export default function PosSalesHistoryView({
   currentCajaNombre,
   cajasAbiertasHoy,
+  principalCajaNombre = null,
+  cajasCatalogoNombres = [],
+  resolvedPaperWidthMm,
+  receiptPrinterRoute,
   ordenesFacturadas,
   consumosInternosHoy,
   ordenesAnuladas = [],
@@ -180,11 +192,12 @@ export default function PosSalesHistoryView({
   const cajasDisponibles = useMemo(() => {
     const set = new Set<string>();
     if (currentCajaNombre) set.add(currentCajaNombre);
+    cajasCatalogoNombres.forEach((c) => { if (c) set.add(c); });
     cajasAbiertasHoy.forEach((c) => { if (c) set.add(c); });
     ordenesFacturadas.forEach((o) => { if (o.caja_nombre) set.add(o.caja_nombre); });
     consumosInternosHoy.forEach((o) => { if (o.caja_nombre) set.add(o.caja_nombre); });
     return Array.from(set).sort();
-  }, [currentCajaNombre, cajasAbiertasHoy, ordenesFacturadas, consumosInternosHoy]);
+  }, [currentCajaNombre, cajasCatalogoNombres, cajasAbiertasHoy, ordenesFacturadas, consumosInternosHoy]);
 
   const ordenesPorCaja = useMemo(() => {
     if (cajaFilter === 'TODAS') return ordenesFacturadas;
@@ -1508,6 +1521,11 @@ export default function PosSalesHistoryView({
         cajaActual={currentCajaNombre}
         impresoPor={cajeroActualNombre}
         currentSesionId={currentSesionId}
+        cajasDisponibles={cajasDisponibles}
+        principalCajaNombre={principalCajaNombre}
+        initialCajaFilter={cajaFilter}
+        resolvedPaperWidthMm={resolvedPaperWidthMm}
+        receiptPrinterRoute={receiptPrinterRoute}
         ordenesDia={Array.from(
           new Map([...ordenesFacturadas, ...consumosInternosHoy].map((o) => [o.id, o])).values()
         ).map((o) => ({
@@ -1517,15 +1535,6 @@ export default function PosSalesHistoryView({
             devolucionesDia.filter((d) => d.orden_id === o.id)
           ),
         }))}
-        ordenesFiltradas={ticketsFiltrados
-          .filter((t) => t.estado !== 'ANULADA')
-          .map((o) => ({
-            ...o,
-            items: getBilledTicketItems(
-              o,
-              devolucionesDia.filter((d) => d.orden_id === o.id)
-            ),
-          }))}
         devolucionesDia={devolucionesDia}
         abonosCreditoHoy={abonosCreditoHoy}
       />

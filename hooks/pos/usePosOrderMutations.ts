@@ -31,7 +31,7 @@ import { evaluateCheckoutLock } from '@/lib/posMultiTerminal';
 import { calcularDiscriminacionImpoconsumo } from '@/lib/impoconsumoCalculator';
 import { roundToColombianCash50 } from '@/lib/colombianCurrency';
 import { formatOrdenMesasLabel, getOrdenMesaNumeros } from '@/lib/posContiguousTables';
-import { enqueueThermalPrintJob, type ThermalTicketData } from '@/lib/posHardwareBridge';
+import { enqueueThermalPrintJob, openCashDrawer, type ThermalTicketData } from '@/lib/posHardwareBridge';
 import { loadElianaPosConfig } from '@/lib/posConfig';
 import {
   shouldTriggerPrincipioModal,
@@ -135,6 +135,7 @@ export interface UsePosOrderMutationsParams {
     target?: 'CAJA' | 'COCINA' | 'PRECUENTA',
     opts?: { allowDuplicate?: boolean }
   ) => Promise<void | { ok: boolean; error?: string }>;
+  openCheckoutCashDrawer?: () => Promise<void>;
   inFlightPosMutationsRef: React.MutableRefObject<number>;
   inFlightOrderIdsRef: React.MutableRefObject<Set<string>>;
   intentStoreRef?: React.MutableRefObject<PendingOrderIntentStore | null>;
@@ -249,6 +250,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
     fetchPosState,
     scheduleDebouncedLiveSync,
     safePrintTicket,
+    openCheckoutCashDrawer,
     inFlightPosMutationsRef,
     inFlightOrderIdsRef,
     intentStoreRef,
@@ -2936,6 +2938,12 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
             : `Factura ${closedConsecutivo} cobrada.`
         );
 
+        const incluyeEfectivo = !isConsumo && Number(payload.pago_efectivo || 0) > 0;
+        if (incluyeEfectivo) {
+          void (openCheckoutCashDrawer ? openCheckoutCashDrawer() : openCashDrawer()).catch(
+            () => undefined
+          );
+        }
         enqueueThermalPrintJob(`Factura ${closedConsecutivo}`, () => safePrintTicket(ticketData));
         scheduleDebouncedLiveSync();
       } catch (e: unknown) {
@@ -2956,6 +2964,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       notify,
       optimisticOrderIdMapRef,
       onCreditOrderInvoiced,
+      openCheckoutCashDrawer,
       ordenActiva,
       prodTarifaMap,
       safePrintTicket,
@@ -3204,6 +3213,11 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
 
         focusCapture();
         notify('ok', `Subcuenta ${finalChild.consecutivo} cobrada. Mesa abierta con ítems restantes.`);
+        if (Number(payload.pago_efectivo || 0) > 0) {
+          void (openCheckoutCashDrawer ? openCheckoutCashDrawer() : openCashDrawer()).catch(
+            () => undefined
+          );
+        }
         enqueueThermalPrintJob(`Subcuenta ${finalChild.consecutivo}`, () => safePrintTicket(ticketData));
         scheduleDebouncedLiveSync();
         return true;
@@ -3227,6 +3241,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
       lastPaymentStorageKey,
       notify,
       onCreditOrderInvoiced,
+      openCheckoutCashDrawer,
       optimisticOrderIdMapRef,
       ordenActiva,
       prodTarifaMap,
@@ -3276,22 +3291,26 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
         mesaNumero: m.numero,
         cajeroNombre,
       });
-      const tableLocks = [m.numero, ...(ordenActiva.mesa_numero ? [ordenActiva.mesa_numero] : [])];
+      const prevOccupiedNums = getOrdenMesaNumeros(ordenActiva, mesas);
+      const tableLocks = Array.from(new Set([m.numero, ...prevOccupiedNums]));
       intentStoreRef?.current?.recordOrderPatch(targetOrdenId, {
         canal_venta: 'SALON_MESA',
         mesa_numero: m.numero,
+        mesas_unidas: [m.numero],
       });
       intentStoreRef?.current?.recordMesaPatch(m.numero, {
         estado: 'OCUPADA',
         orden_activa_id: targetOrdenId,
       });
-      if (ordenActiva.mesa_numero && ordenActiva.mesa_numero !== m.numero) {
-        intentStoreRef?.current?.recordMesaPatch(ordenActiva.mesa_numero, {
-          estado: 'LIBRE',
-          orden_activa_id: null,
-          mesero_actual: null,
-          orden_activa: null,
-        });
+      for (const prevNum of prevOccupiedNums) {
+        if (prevNum !== m.numero) {
+          intentStoreRef?.current?.recordMesaPatch(prevNum, {
+            estado: 'LIBRE',
+            orden_activa_id: null,
+            mesero_actual: null,
+            orden_activa: null,
+          });
+        }
       }
       setOrdenes(next.ordenes);
       setMesas(next.mesas);
@@ -3309,6 +3328,7 @@ export function usePosOrderMutations(params: UsePosOrderMutationsParams) {
                 optimisticOrderIdMapRef.current[targetOrdenId] ||
                 targetOrdenId,
               canal_venta: 'SALON_MESA',
+              mesa_id: m.id,
               mesa_numero: m.numero,
             });
           } catch (err: unknown) {

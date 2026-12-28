@@ -20,6 +20,10 @@ export const CLOUD_RETRY_BASE_MS = 15_000;
 export const CLOUD_RETRY_MAX_MS = 300_000;
 export const FOCUS_REFRESH_MIN_COOLDOWN_MS = 15_000;
 
+export const POS_OFFLINE_HEALTH_PROBE_INTERVAL_MS = 12_000;
+export const COMANDERO_OFFLINE_HEALTH_PROBE_INTERVAL_MS = 15_000;
+export const POS_ONLINE_EVENT_RETRY_DELAYS_MS = [300, 2_500, 6_000, 12_000] as const;
+
 export type PosTerminalRole = 'PRINCIPAL' | 'SECUNDARIA' | 'COMANDERO';
 export type ComanderoTransportMode =
   | 'LAN_CONNECTED'
@@ -172,4 +176,47 @@ export function shouldRunFocusRefresh(
   if (!Number.isFinite(lastFetchAtMs) || lastFetchAtMs <= 0) return true;
   if (!Number.isFinite(nowMs)) return false;
   return nowMs - lastFetchAtMs >= Math.max(0, minCooldownMs);
+}
+
+export interface OfflineHealthRecoveryProbeInput {
+  isLanHostedWeb: boolean;
+  navigatorOffline: boolean;
+  isOnline: boolean;
+  circuitOpen: boolean;
+  lanConnected: boolean;
+  pendingLanCount: number;
+  offlineQueueLength: number;
+}
+
+export function shouldRunOfflineHealthRecoveryProbe(
+  input: OfflineHealthRecoveryProbeInput
+): boolean {
+  if (input.isLanHostedWeb || input.navigatorOffline) return false;
+  return (
+    !input.isOnline ||
+    input.circuitOpen ||
+    input.lanConnected ||
+    input.pendingLanCount > 0 ||
+    input.offlineQueueLength > 0
+  );
+}
+
+export interface OfflineRecoveryDelayInput {
+  shouldProbe: boolean;
+  isOnline: boolean;
+  circuitOpen: boolean;
+  earliestOutboxReadyAtMs: number | null;
+  nowMs: number;
+}
+
+export function resolveOfflineRecoveryDelayMs(
+  params: OfflineRecoveryDelayInput
+): number | null {
+  if (!params.shouldProbe) return null;
+  if (!params.isOnline || params.circuitOpen) {
+    return POS_OFFLINE_HEALTH_PROBE_INTERVAL_MS;
+  }
+  return params.earliestOutboxReadyAtMs && params.earliestOutboxReadyAtMs > params.nowMs
+    ? Math.min(30_000, Math.max(1_000, params.earliestOutboxReadyAtMs - params.nowMs + 100))
+    : POS_OFFLINE_HEALTH_PROBE_INTERVAL_MS;
 }

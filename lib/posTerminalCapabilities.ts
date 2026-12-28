@@ -65,6 +65,8 @@ export interface EffectivePosPermissions {
   canCreateCounterTakeoutInMesas: boolean;
   canManageManualTableState: boolean;
   canTransferOrMergeTables: boolean;
+  canAssignStaffToOrder: boolean;
+  canConvertOrderToDelivery: boolean;
   canViewProductsModuleF3: boolean;
   canEditProductsCatalog: boolean;
   canViewInventoryModuleF4: boolean;
@@ -189,7 +191,9 @@ export function resolveEffectivePosPermissions(
     canManageCounterAndDelivery: isCashRegister && habilitaDomicilios,
     canCreateCounterTakeoutInMesas: true,
     canManageManualTableState: isCashRegister,
-    canTransferOrMergeTables: isCashRegister,
+    canTransferOrMergeTables: canMutateActiveTicket && input.habilitaMesas !== false,
+    canAssignStaffToOrder: isCashRegister && canMutateActiveTicket,
+    canConvertOrderToDelivery: canMutateActiveTicket && habilitaDomicilios,
     canViewProductsModuleF3: isCashRegister,
     canEditProductsCatalog: isCashRegister && isFullAdminUser,
     canViewInventoryModuleF4: isCashRegister,

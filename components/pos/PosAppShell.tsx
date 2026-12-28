@@ -102,6 +102,7 @@ import {
   executeOpenTargetDrawer,
   getAccessibleDrawersForTerminal,
   reconcilePendingPeripheralSyncWithCloud,
+  resolvePrinterForAction,
 } from '@/lib/posPeripheralManager';
 import { deduplicatePrintersAndRemapCajas } from '@/lib/posPrinterDeduplicator';
 import {
@@ -119,6 +120,7 @@ import {
   reconcileServerOrdersWithTombstonesAndInFlight,
   sanitizeOrderGeneralNote,
   updateOptimisticItemQtyOrPrice,
+  buildSafeCloudCatalogAndTablesPayload,
   buildSnapshotPayloadWithReconciledOrders,
   shouldBlockCloudPayloadForPendingOutbox,
   shouldPreserveLocalOrdersOverStaleSnapshot,
@@ -137,7 +139,10 @@ import {
   type PosOrderMutationQueue,
 } from '@/lib/posOrderMutationQueue';
 import {
+  appendLocalQuarantinedOps,
   compactAndPrioritizeOutboxOps,
+  isDefinitiveBusinessRule4xxStatus,
+  loadLocalQuarantinedOps,
   prepareDeterministicOutboxChunk,
   remapOutboxOperationPayload,
   type OutboxBlockedDetail,
@@ -145,8 +150,11 @@ import {
 import {
   computeCloudRetryBackoffMs,
   getEarliestOutboxReadyAtMs,
+  POS_ONLINE_EVENT_RETRY_DELAYS_MS,
+  resolveOfflineRecoveryDelayMs,
   resolvePosCloudPollIntervalMs,
   shouldRunFocusRefresh,
+  shouldRunOfflineHealthRecoveryProbe,
 } from '@/lib/posCloudPollingPolicy';
 import {
   DEFAULT_POS_SYNC_TELEMETRY,
@@ -171,9 +179,13 @@ import {
   getPosCloudCircuitState,
   isRetriableCloudOutageError,
   parseJsonSafe,
+  POS_CLOUD_CIRCUIT_CLOSED_EVENT,
+  POS_CLOUD_CIRCUIT_READY_EVENT,
+  POS_CLOUD_CIRCUIT_STATE_EVENT,
   POS_CLOUD_FORCE_SYNC_EVENT,
   PosCloudUnavailableError,
   posFetch,
+  preparePosCloudCircuitForReconnect,
   pruneOfflineUsersCache,
   recordPosCloudFailure,
   recordPosCloudSuccess,
@@ -219,7 +231,15 @@ import {
   getLocalIpAddress,
   setBoundTerminalCajaNombre,
 } from '@/lib/terminalIdentity';
-import { usePosShiftAndHardware } from '@/hooks/pos/usePosShiftAndHardware';
+import {
+  readMutePrinterAlertsPreference,
+  usePosShiftAndHardware,
+} from '@/hooks/pos/usePosShiftAndHardware';
+import {
+  PosPrintErrorToast,
+  PosPrintPendingBadge,
+  writeMutePrinterAlertsPreference,
+} from '@/components/pos/PosPrintErrorToast';
 import PosCashCutView from '@/components/pos/PosCashCutView';
 import PosCashCloseReceiptModal from '@/components/pos/PosCashCloseReceiptModal';
 import {
@@ -473,6 +493,22 @@ export default function PosAppShell({
   const [smartSearchIdx, setSmartSearchIdx] = useState(0);
   const [isOnline, setIsOnline] = useState(true);
   const [lanConnected, setLanConnected] = useState(false);
+  const [circuitOpen, setCircuitOpen] = useState<boolean>(() => getPosCloudCircuitState().isOpen);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncCircuitState = () => {
+      setCircuitOpen(getPosCloudCircuitState().isOpen);
+    };
+    syncCircuitState();
+    window.addEventListener(POS_CLOUD_CIRCUIT_STATE_EVENT, syncCircuitState);
+    window.addEventListener(POS_CLOUD_CIRCUIT_CLOSED_EVENT, syncCircuitState);
+    window.addEventListener(POS_CLOUD_CIRCUIT_READY_EVENT, syncCircuitState);
+    return () => {
+      window.removeEventListener(POS_CLOUD_CIRCUIT_STATE_EVENT, syncCircuitState);
+      window.removeEventListener(POS_CLOUD_CIRCUIT_CLOSED_EVENT, syncCircuitState);
+      window.removeEventListener(POS_CLOUD_CIRCUIT_READY_EVENT, syncCircuitState);
+    };
+  }, []);
   const [syncingProgress, setSyncingProgress] = useState<{ current: number; total: number } | null>(null);
   const [showSyncingBadge, setShowSyncingBadge] = useState(false);
   const isSyncTransferActive = Boolean(syncingProgress && syncingProgress.total > 0);
@@ -840,6 +876,63 @@ export default function PosAppShell({
     onForceCloseWebExit: goDashboard,
   });
 
+  const [mutePrinterAlerts, setMutePrinterAlerts] = useState<boolean>(() =>
+    readMutePrinterAlertsPreference()
+  );
+  const [printToastVisible, setPrintToastVisible] = useState<boolean>(false);
+  const [retryingFailedPrints, setRetryingFailedPrints] = useState<boolean>(false);
+  const prevFailedPrintsMetaRef = useRef<{ count: number; lastId: string | null }>({
+    count: 0,
+    lastId: null,
+  });
+
+  useEffect(() => {
+    const count = failedPrints.length;
+    const lastId = count > 0 ? String(failedPrints[count - 1]?.id ?? '') : null;
+    const prev = prevFailedPrintsMetaRef.current;
+    prevFailedPrintsMetaRef.current = { count, lastId };
+    if (count === 0) {
+      setPrintToastVisible(false);
+      return;
+    }
+    const addedOrChanged = count > prev.count || (lastId !== null && lastId !== prev.lastId);
+    if (addedOrChanged && !mutePrinterAlerts) {
+      setPrintToastVisible(true);
+    }
+  }, [failedPrints, mutePrinterAlerts]);
+
+  const handleToggleMutePrinterAlerts = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const next = e.target.checked;
+      setMutePrinterAlerts(next);
+      writeMutePrinterAlertsPreference(next);
+      if (next) {
+        setPrintToastVisible(false);
+      }
+    },
+    []
+  );
+
+  const handleRetryAllFailedPrints = useCallback(async () => {
+    if (failedPrints.length === 0 || retryingFailedPrints) return;
+    setRetryingFailedPrints(true);
+    const pending = [...failedPrints];
+    setFailedPrints([]);
+    setPrintToastVisible(false);
+    try {
+      for (const item of pending) {
+        await safePrintTicket(item.ticket);
+      }
+    } finally {
+      setRetryingFailedPrints(false);
+    }
+  }, [failedPrints, retryingFailedPrints, setFailedPrints, safePrintTicket]);
+
+  const handleDiscardAllFailedPrints = useCallback(() => {
+    setFailedPrints([]);
+    setPrintToastVisible(false);
+  }, [setFailedPrints]);
+
   const [showButtonShortcuts, setShowButtonShortcuts] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -907,6 +1000,16 @@ export default function PosAppShell({
     cajeroNombre,
     usesPrimaryLanBusFirst,
   };
+
+  const computeEffectiveDegradedLanConnected = useCallback((): boolean => {
+    return (
+      posRuntimeRef.current.isLanHostedWeb ||
+      !isOnlineRef.current ||
+      getPosCloudCircuitState().isOpen ||
+      pendingLanCountRef.current > 0 ||
+      offlineQueueRef.current.length > 0
+    );
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -1258,7 +1361,7 @@ export default function PosAppShell({
                 requestEpoch: fetchStartedEpoch,
                 source: 'LAN_GET',
               });
-              setLanConnected(true);
+              setLanConnected(computeEffectiveDegradedLanConnected());
               return;
             }
             setLanHostReachable(false);
@@ -1269,7 +1372,7 @@ export default function PosAppShell({
               cur.deviceId ? `&device_id=${encodeURIComponent(cur.deviceId)}` : ''
             }${cur.posConfig.rolTerminal === 'PRINCIPAL' ? '&claim_print=1' : ''}`,
             {
-              timeoutMs: scope === 'full' ? 5000 : 4000,
+              timeoutMs: scope === 'full' ? 7500 : 6500,
               useEtagCache: scope === 'live',
             }
           );
@@ -1277,16 +1380,49 @@ export default function PosAppShell({
             cloudFailureStreakRef.current = 0;
             lastCloudOkAtRef.current = Date.now();
             recordPosCloudSuccess();
+            syncDiagnosticsRef.current.lastSuccessAtIso = new Date().toISOString();
+            syncDiagnosticsRef.current.lastSyncError = null;
+            let lanOpsLen304 = 0;
+            if (shouldReadLocalLan) {
+              const lanRes304 = await lanGetPendingOpsDetailed(cur.effectiveLanHost);
+              if (lanRes304.ok) {
+                lanOpsLen304 = lanRes304.pendingOps.length;
+                pendingLanCountRef.current = lanOpsLen304;
+                setPendingLanCount(lanOpsLen304);
+              }
+            }
+            const mustBlockCloud304 = shouldBlockCloudPayloadForPendingOutbox({
+              rolTerminal: cur.posConfig.rolTerminal,
+              pendingLanCount: pendingLanCountRef.current,
+              offlineQueueLength: offlineQueueRef.current.length,
+              lanPendingOpsLength: lanOpsLen304,
+            });
             setIsOnline(true);
+            if (!mustBlockCloud304) {
+              setLanConnected(false);
+              if (
+                syncDiagnosticsRef.current.phase === 'WAITING_BACKOFF' ||
+                syncDiagnosticsRef.current.phase === 'ERROR'
+              ) {
+                syncDiagnosticsRef.current.phase = 'IDLE';
+              }
+            } else if (!syncPromiseRef.current && !syncBidirectionalInFlightRef.current) {
+              void syncBidirectionalFnRef.current?.();
+            }
             setLoading(false);
             return;
           }
           const parsed = await parseJsonSafe<Record<string, unknown>>(res);
           if (!res.ok || !parsed.ok) {
-            const statusErr = new Error(
-              parsed.ok
-                ? String(parsed.data?.error || `HTTP ${res.status}`)
-                : `HTTP ${res.status}: ${parsed.error.message}`
+            const isOkStatusParseErr = !parsed.ok && (res.ok || res.status === 304);
+            const statusErr = (
+              isOkStatusParseErr
+                ? parsed.error
+                : new Error(
+                    parsed.ok
+                      ? String(parsed.data?.error || `HTTP ${res.status}`)
+                      : `HTTP ${res.status}: ${parsed.error.message}`
+                  )
             ) as Error & { status?: number; body?: unknown };
             statusErr.status = res.status;
             statusErr.body = parsed.ok ? parsed.data : parsed.rawText;
@@ -1323,6 +1459,25 @@ export default function PosAppShell({
               if (!syncPromiseRef.current && !syncBidirectionalInFlightRef.current) {
                 void syncBidirectionalFnRef.current?.();
               }
+              const safeCloudPayload = buildSafeCloudCatalogAndTablesPayload({
+                cloudData: data,
+                currentOrders: latestOrdenesRef.current,
+                preserveLocalCashSession: shouldReadLocalLan,
+              });
+              applyPosPayload(safeCloudPayload, fetchStartedAtMs, {
+                scope,
+                fetchSeq: myFetchSeq,
+                requestEpoch: fetchStartedEpoch,
+                source: 'CLOUD_POLL',
+              });
+              syncDiagnosticsRef.current.lastSuccessAtIso = new Date().toISOString();
+              if (
+                productosCountRef.current === 0 &&
+                scope === 'live' &&
+                !fetchFullPromiseRef.current
+              ) {
+                void fetchPosStateRef.current?.('full', { force: true });
+              }
               if (shouldReadLocalLan) {
                 const lanPendingView = await lanGetState(
                   cur.effectiveLanHost,
@@ -1341,6 +1496,7 @@ export default function PosAppShell({
                   setLanConnected(true);
                 }
               }
+              setIsOnline(true);
               return;
             }
             applyPosPayload(data, fetchStartedAtMs, {
@@ -1351,6 +1507,14 @@ export default function PosAppShell({
             });
             setIsOnline(true);
             setLanConnected(false);
+            syncDiagnosticsRef.current.lastSuccessAtIso = new Date().toISOString();
+            syncDiagnosticsRef.current.lastSyncError = null;
+            if (
+              syncDiagnosticsRef.current.phase === 'WAITING_BACKOFF' ||
+              syncDiagnosticsRef.current.phase === 'ERROR'
+            ) {
+              syncDiagnosticsRef.current.phase = 'IDLE';
+            }
             if (shouldReadLocalLan) {
               const epochChangedDuringFetch =
                 (intentStoreRef.current?.getCurrentEpoch() ?? 0) !== fetchStartedEpoch;
@@ -1423,45 +1587,66 @@ export default function PosAppShell({
             return;
           }
         } catch (err: unknown) {
-          cloudFailureStreakRef.current += 1;
           const errWithMeta = err as { status?: number; body?: unknown; message?: string } | null;
           const isOutage =
             err instanceof PosCloudUnavailableError ||
             isRetriableCloudOutageError(err, errWithMeta?.status, errWithMeta?.body);
           if (isOutage) {
+            cloudFailureStreakRef.current += 1;
             recordPosCloudFailure(errWithMeta?.message || 'polling_outage', { kind: 'polling' });
+            syncDiagnosticsRef.current.lastSyncError = {
+              endpoint: 'GET /api/pos',
+              httpStatus: typeof errWithMeta?.status === 'number' ? errWithMeta.status : null,
+              message: errWithMeta?.message || 'polling_outage',
+              timestampIso: new Date().toISOString(),
+            };
           }
           if (
-            cloudFailureStreakRef.current < 2 &&
-            navigator.onLine &&
-            !getPosCloudCircuitState().isOpen
+            !isOutage ||
+            (cloudFailureStreakRef.current < 2 &&
+              navigator.onLine &&
+              !getPosCloudCircuitState().isOpen)
           ) {
             return;
           }
           setIsOnline(false);
-          let lanData = await lanGetState(cur.effectiveLanHost, cur.cajaNombre);
+          let lanData = cur.effectiveLanHost
+            ? await lanGetState(cur.effectiveLanHost, cur.cajaNombre)
+            : null;
           if (
             !lanData &&
             cur.posConfig.rolTerminal !== 'PRINCIPAL' &&
             Date.now() - lastLanHealAtRef.current > 15000
           ) {
             lastLanHealAtRef.current = Date.now();
-            try {
-              const subnetPrefix =
-                extractIpv4Subnet24Prefix(cur.ipLocal) ||
-                extractIpv4Subnet24Prefix(cur.effectiveLanHost);
-              const discovered = subnetPrefix
-                ? await discoverPrimaryServerOnSubnet(subnetPrefix, 4545)
-                : null;
-              if (discovered?.hostIp) {
-                const newHost = `${discovered.hostIp}:4545`;
-                const nextCfg = { ...cur.posConfig, ipCajaPrincipal: newHost };
-                saveElianaPosConfig(nextCfg);
-                setPosConfig(nextCfg);
-                lanData = await lanGetState(newHost, cur.cajaNombre);
-              }
-            } catch {
-              // ignore subnet scan errors
+            const subnetPrefix =
+              extractIpv4Subnet24Prefix(cur.ipLocal) ||
+              extractIpv4Subnet24Prefix(cur.effectiveLanHost);
+            if (subnetPrefix) {
+              void discoverPrimaryServerOnSubnet(subnetPrefix, 4545)
+                .then(async (discovered) => {
+                  if (!discovered?.hostIp) return;
+                  const newHost = `${discovered.hostIp}:4545`;
+                  const nextCfg = { ...posRuntimeRef.current.posConfig, ipCajaPrincipal: newHost };
+                  saveElianaPosConfig(nextCfg);
+                  setPosConfig(nextCfg);
+                  const healedLanData = await lanGetState(newHost, posRuntimeRef.current.cajaNombre);
+                  if (healedLanData) {
+                    applyPosPayload(healedLanData, Date.now(), {
+                      persistSnapshot: true,
+                      scope: 'lan',
+                    });
+                    setLanConnected(true);
+                    const healedOpsRes = await lanGetPendingOpsDetailed(newHost);
+                    if (healedOpsRes.ok) {
+                      pendingLanCountRef.current = healedOpsRes.pendingOps.length;
+                      setPendingLanCount(healedOpsRes.pendingOps.length);
+                    }
+                  }
+                })
+                .catch(() => {
+                  // ignore subnet scan errors
+                });
             }
           }
           if (lanData) {
@@ -1518,34 +1703,72 @@ export default function PosAppShell({
       }
       return p;
     },
-    [applyPosPayload, persistSnapshotPreservingCatalogs, notify]
+    [applyPosPayload, persistSnapshotPreservingCatalogs, notify, computeEffectiveDegradedLanConnected]
   );
 
   fetchPosStateRef.current = fetchPosState;
 
   useEffect(() => {
+    if (productosCountRef.current > 0 || mesas.length > 0) return;
+    try {
+      const rawSnap = localStorage.getItem('eliana_pos_snapshot_v1');
+      if (!rawSnap) return;
+      const parsedSnap = JSON.parse(rawSnap) as Record<string, unknown>;
+      const preserveLocalOrders = shouldPreserveLocalOrdersOverStaleSnapshot({
+        offlineQueueLength: offlineQueueRef.current.length,
+        localOrdersCount: latestOrdenesRef.current.length,
+      });
+      const safeSnap: Record<string, unknown> = {
+        ...parsedSnap,
+        ordenes: preserveLocalOrders ? undefined : parsedSnap.ordenes,
+      };
+      applyPosPayload(safeSnap, Date.now(), { scope: 'lan', persistSnapshot: false });
+    } catch {
+      // ignore snapshot parse errors
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!loading) return;
+    const watchdog = setTimeout(() => {
+      setLoading(false);
+    }, 4000);
+    return () => clearTimeout(watchdog);
+  }, [loading]);
+
+  useEffect(() => {
     if (initialFetchCajaRef.current === cajaNombre) return;
-    initialFetchCajaRef.current = cajaNombre;
     if (usesPrimaryLanBusFirst && effectiveLanHost) {
       let cancelled = false;
       void (async () => {
-        const lanInitial = await lanGetState(effectiveLanHost, cajaNombre);
-        if (cancelled) return;
-        if (lanInitial && Array.isArray(lanInitial.productos) && lanInitial.productos.length > 0) {
-          setLanHostReachable(true);
-          lanHostReachableRef.current = true;
-          applyPosPayload(lanInitial, Date.now(), { persistSnapshot: true, scope: 'lan' });
-          setLanConnected(true);
-          return;
+        try {
+          const lanInitial = await lanGetState(effectiveLanHost, cajaNombre);
+          if (cancelled) return;
+          if (lanInitial && Array.isArray(lanInitial.productos) && lanInitial.productos.length > 0) {
+            initialFetchCajaRef.current = cajaNombre;
+            setLanHostReachable(true);
+            lanHostReachableRef.current = true;
+            applyPosPayload(lanInitial, Date.now(), { persistSnapshot: true, scope: 'lan' });
+            setLanConnected(computeEffectiveDegradedLanConnected());
+            setLoading(false);
+            return;
+          }
+          initialFetchCajaRef.current = cajaNombre;
+          void fetchPosState('full', { force: true });
+        } catch {
+          if (cancelled) return;
+          initialFetchCajaRef.current = cajaNombre;
+          void fetchPosState('full', { force: true });
         }
-        void fetchPosState('full', { force: true });
       })();
       return () => {
         cancelled = true;
       };
     }
+    initialFetchCajaRef.current = cajaNombre;
     void fetchPosState('full', { force: true });
-  }, [cajaNombre, effectiveLanHost, usesPrimaryLanBusFirst, applyPosPayload, fetchPosState]);
+  }, [cajaNombre, effectiveLanHost, usesPrimaryLanBusFirst, applyPosPayload, fetchPosState, computeEffectiveDegradedLanConnected]);
 
   useEffect(() => {
     if (activeTab !== 'CARTERA') return;
@@ -1575,7 +1798,7 @@ export default function PosAppShell({
         setLanHostReachable(true);
         lanHostReachableRef.current = true;
         applyPosPayload(initialLan, Date.now(), { persistSnapshot: true, scope: 'lan' });
-        setLanConnected(true);
+        setLanConnected(computeEffectiveDegradedLanConnected());
       } else {
         setLanHostReachable(false);
         lanHostReachableRef.current = false;
@@ -1603,7 +1826,7 @@ export default function PosAppShell({
             requestEpoch: waitStartedEpoch,
             incomingLanVersion: typeof res.lanVersion === 'number' ? res.lanVersion : null,
           });
-          setLanConnected(true);
+          setLanConnected(computeEffectiveDegradedLanConnected());
         } else if (res && res.unchanged) {
           setLanHostReachable(true);
           lanHostReachableRef.current = true;
@@ -1673,8 +1896,6 @@ export default function PosAppShell({
     }, intervalMs);
     return () => clearInterval(timer);
   }, [
-    isOnline,
-    lanConnected,
     lanHostReachable,
     isLanHostedWeb,
     usesPrimaryLanBusFirst,
@@ -1777,6 +1998,7 @@ export default function PosAppShell({
           caja_id: boundCaja?.id || null,
           sesion_caja_id: sesionActiva?.id || null,
           cajero_nombre: cajeroNombre,
+          usuario_username: activeWaiter?.username || sesionActiva?.usuario_username || user?.username,
           rol_terminal: isComanderoMode ? 'COMANDERO' : posConfig.rolTerminal,
           ...payload,
           fecha:
@@ -1819,8 +2041,10 @@ export default function PosAppShell({
             throw lanErr;
           }
           if (lanRes?.success) {
-            setIsOnline(false);
-            setLanConnected(true);
+            if (!navigator.onLine || getPosCloudCircuitState().isOpen || !isOnlineRef.current) {
+              setIsOnline(false);
+            }
+            setLanConnected(computeEffectiveDegradedLanConnected());
             pendingLanCountRef.current += 1;
             setPendingLanCount((c) => c + 1);
             if (typeof lanRes.lanVersion === 'number' && lanRes.lanVersion > 0) {
@@ -1996,7 +2220,11 @@ export default function PosAppShell({
         } else if (
           busStrategy === 'LOCAL_OFFLINE_QUEUE' ||
           isLanHostedWeb ||
-          (lanConnected && !usesPrimaryLanBusFirst)
+          (lanConnected &&
+            !usesPrimaryLanBusFirst &&
+            (!isCloudReachableNow ||
+              pendingLanCountRef.current > 0 ||
+              offlineQueueRef.current.length > 0))
         ) {
           await ensureSupervisorPinOffline();
           return await runLanFallback();
@@ -2143,13 +2371,17 @@ export default function PosAppShell({
         syncBidirectionalInFlightRef.current = true;
         const cur = posRuntimeRef.current;
         try {
-          // Respetar circuit breaker abierto en sondeos automáticos (solo forceNow lo bypassa)
-          if (!opts?.forceNow) {
-            const circuitState = getPosCloudCircuitState();
-            if (circuitState.status === 'OPEN') {
-              syncDiagnosticsRef.current.phase = 'WAITING_BACKOFF';
-              return;
-            }
+          const circuitStateBeforeProbe = getPosCloudCircuitState();
+          const shouldProbeHealthBypassingCircuit =
+            Boolean(opts?.forceNow) || !isOnlineRef.current || circuitStateBeforeProbe.isOpen;
+          if (
+            shouldProbeHealthBypassingCircuit &&
+            !opts?.forceNow &&
+            typeof navigator !== 'undefined' &&
+            !navigator.onLine
+          ) {
+            syncDiagnosticsRef.current.phase = 'WAITING_BACKOFF';
+            return;
           }
 
           // Si todas las ops LAN pendientes están en backoff y estamos online, evitar martillar /api/health
@@ -2163,34 +2395,45 @@ export default function PosAppShell({
           }
 
           const recentlyHealthy =
-            !opts?.forceNow && Date.now() - lastCloudOkAtRef.current < 15_000;
+            !opts?.forceNow &&
+            isOnlineRef.current &&
+            syncDiagnosticsRef.current.lastHealthCheck !== null &&
+            syncDiagnosticsRef.current.phase !== 'WAITING_BACKOFF' &&
+            Date.now() - lastCloudOkAtRef.current < 15_000;
           if (!recentlyHealthy) {
             syncDiagnosticsRef.current.phase = 'PROBING_HEALTH';
             const healthT0 = Date.now();
             try {
               const healthRes = await posFetch('/api/health', {
                 cache: 'no-store',
-                timeoutMs: 4500,
-                bypassCircuit: Boolean(opts?.forceNow),
+                timeoutMs: shouldProbeHealthBypassingCircuit ? 3500 : 4500,
+                bypassCircuit: shouldProbeHealthBypassingCircuit,
               });
               const latencyMs = Date.now() - healthT0;
-              if (!healthRes.ok) {
+              const parsedHealth = await parseJsonSafe<{ ok?: boolean }>(healthRes);
+              if (!healthRes.ok || !parsedHealth.ok || parsedHealth.data?.ok !== true) {
+                const healthErrText = !healthRes.ok
+                  ? `HTTP ${healthRes.status}`
+                  : !parsedHealth.ok
+                    ? parsedHealth.error.message
+                    : 'Respuesta /api/health inválida';
                 syncDiagnosticsRef.current.lastHealthCheck = {
                   ok: false,
                   status: healthRes.status,
                   latencyMs,
                   checkedAtIso: new Date().toISOString(),
-                  error: `HTTP ${healthRes.status}`,
+                  error: healthErrText,
                 };
                 syncDiagnosticsRef.current.lastSyncError = {
                   endpoint: 'GET /api/health',
                   httpStatus: healthRes.status,
-                  message: `Health check respondió HTTP ${healthRes.status}`,
+                  message: `Health check respondió ${healthErrText}`,
                   timestampIso: new Date().toISOString(),
                 };
                 syncDiagnosticsRef.current.phase = 'ERROR';
                 return;
               }
+              cloudFailureStreakRef.current = 0;
               lastCloudOkAtRef.current = Date.now();
               recordPosCloudSuccess();
               syncDiagnosticsRef.current.lastHealthCheck = {
@@ -2265,6 +2508,9 @@ export default function PosAppShell({
                 // Reintentará en el próximo ciclo si el puente LAN no respondió
               }
             }
+          } else if (pendingLanCountRef.current !== 0) {
+            pendingLanCountRef.current = 0;
+            setPendingLanCount(0);
           }
 
           const currentOfflineQueue = offlineQueueRef.current;
@@ -2392,6 +2638,7 @@ export default function PosAppShell({
                 });
                 const batchData = await batchRes.json().catch(() => ({}));
                 if (batchRes.ok && batchData?.success) {
+                  cloudFailureStreakRef.current = 0;
                   lastCloudOkAtRef.current = Date.now();
                   recordPosCloudSuccess();
                   const batchAcked = Array.isArray(batchData.ackedOpIds)
@@ -2615,14 +2862,38 @@ export default function PosAppShell({
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok || !data?.success) {
+                  const errMsg = String(data?.error || `HTTP ${res.status}`);
                   syncDiagnosticsRef.current.lastSyncError = {
                     endpoint: 'POST /api/pos (localQueue)',
                     httpStatus: res.status,
-                    message: String(data?.error || `HTTP ${res.status}`),
+                    message: errMsg,
                     timestampIso: new Date().toISOString(),
                     opId: op.id,
                   };
-                  remainingLocal.push(op);
+                  if (!res.ok && isDefinitiveBusinessRule4xxStatus(res.status)) {
+                    const prevMeta = failedLanOpRetriesRef.current.get(op.id);
+                    const nextLocalQuarantine = appendLocalQuarantinedOps([
+                      {
+                        op_id: op.id,
+                        action: String(payload?.action || 'OPERACION'),
+                        payload,
+                        reason: errMsg,
+                        http_status: res.status,
+                        quarantined_at: new Date().toISOString(),
+                        retries: (prevMeta?.count ?? 0) + 1,
+                      },
+                    ]);
+                    failedLanOpRetriesRef.current.delete(op.id);
+                    delete syncBlockedDetailsRef.current[op.id];
+                    let lanQuarantineCount = 0;
+                    if (shouldReadLocalLan) {
+                      const qRes = await lanGetQuarantinedOps(cur.effectiveLanHost);
+                      lanQuarantineCount = qRes.count;
+                    }
+                    setQuarantinedOpsCount(lanQuarantineCount + nextLocalQuarantine.length);
+                  } else {
+                    remainingLocal.push(op);
+                  }
                 }
               } catch (localErr: unknown) {
                 syncDiagnosticsRef.current.lastSyncError = {
@@ -2655,17 +2926,34 @@ export default function PosAppShell({
             drainedCatalogMutationRef.current = false;
             if (needFullPull) {
               await fetchPosStateRef.current?.('full', { force: true });
+            } else if (cur.usesPrimaryLanBusFirst && lanHostReachableRef.current) {
+              const lanFresh = await lanGetState(cur.effectiveLanHost, cur.cajaNombre);
+              if (lanFresh) {
+                applyPosPayload(lanFresh, Date.now(), {
+                  persistSnapshot: true,
+                  scope: 'lan',
+                  source: 'LAN_GET',
+                });
+              }
             } else {
               await fetchPosStateRef.current?.('live');
             }
+            cloudFailureStreakRef.current = 0;
             setIsOnline(true);
             setLanConnected(false);
+            syncDiagnosticsRef.current.phase = 'IDLE';
           }
         } finally {
           setSyncingProgress(null);
           syncBidirectionalInFlightRef.current = false;
           syncPromiseRef.current = null;
-          if (syncDiagnosticsRef.current.phase !== 'ERROR' && syncDiagnosticsRef.current.phase !== 'WAITING_BACKOFF') {
+          if (
+            syncDiagnosticsRef.current.phase !== 'ERROR' &&
+            (syncDiagnosticsRef.current.phase !== 'WAITING_BACKOFF' ||
+              (!getPosCloudCircuitState().isOpen &&
+                pendingLanCountRef.current === 0 &&
+                offlineQueueRef.current.length === 0))
+          ) {
             syncDiagnosticsRef.current.phase = 'IDLE';
           }
           if (pendingForceSyncRef.current) {
@@ -2679,7 +2967,7 @@ export default function PosAppShell({
       syncPromiseRef.current = p;
       return p;
     },
-    [notify]
+    [notify, applyPosPayload]
   );
 
   syncBidirectionalFnRef.current = syncBidirectionalWithCloud;
@@ -2709,34 +2997,110 @@ export default function PosAppShell({
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setIsOnline(false);
     }
-    const goOnline = () => {
-      void syncBidirectionalWithCloud();
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let onlineRetryTimers: Array<ReturnType<typeof setTimeout>> = [];
+    let alive = true;
+    const clearOnlineRetryTimers = () => {
+      if (onlineRetryTimers.length === 0) return;
+      for (const t of onlineRetryTimers) clearTimeout(t);
+      onlineRetryTimers = [];
     };
-    const goOffline = () => setIsOnline(false);
+    const clearReconnectTimer = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+    const readProbeNeeded = () =>
+      shouldRunOfflineHealthRecoveryProbe({
+        isLanHostedWeb,
+        navigatorOffline: typeof navigator !== 'undefined' && !navigator.onLine,
+        isOnline: isOnlineRef.current,
+        circuitOpen: getPosCloudCircuitState().isOpen,
+        lanConnected,
+        pendingLanCount: pendingLanCountRef.current,
+        offlineQueueLength: offlineQueueRef.current.length,
+      });
+    const scheduleReconnectCheck = () => {
+      clearReconnectTimer();
+      if (!alive) return;
+      const circuit = getPosCloudCircuitState();
+      const delayMs = resolveOfflineRecoveryDelayMs({
+        shouldProbe: readProbeNeeded(),
+        isOnline: isOnlineRef.current,
+        circuitOpen: circuit.isOpen,
+        earliestOutboxReadyAtMs: null,
+        nowMs: Date.now(),
+      });
+      if (delayMs === null) {
+        clearOnlineRetryTimers();
+        return;
+      }
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!alive) return;
+        if (readProbeNeeded()) {
+          void syncBidirectionalWithCloud();
+          scheduleReconnectCheck();
+        } else {
+          clearOnlineRetryTimers();
+        }
+      }, delayMs);
+    };
+    const goOnline = () => {
+      preparePosCloudCircuitForReconnect();
+      clearReconnectTimer();
+      clearOnlineRetryTimers();
+      for (const retryDelayMs of POS_ONLINE_EVENT_RETRY_DELAYS_MS) {
+        const t = setTimeout(() => {
+          if (!alive) return;
+          if (readProbeNeeded()) {
+            void syncBidirectionalWithCloud();
+          } else {
+            clearOnlineRetryTimers();
+          }
+        }, retryDelayMs);
+        onlineRetryTimers.push(t);
+      }
+      scheduleReconnectCheck();
+    };
+    const goOffline = () => {
+      setIsOnline(false);
+      clearReconnectTimer();
+      clearOnlineRetryTimers();
+    };
     const onForceCloudSync = () => {
       void syncBidirectionalWithCloud({ forceNow: true });
+    };
+    const onCircuitChanged = () => {
+      if (readProbeNeeded()) {
+        scheduleReconnectCheck();
+      } else {
+        clearReconnectTimer();
+        clearOnlineRetryTimers();
+      }
+    };
+    const onCircuitClosed = () => {
+      if (
+        !isOnlineRef.current ||
+        syncDiagnosticsRef.current.phase === 'WAITING_BACKOFF' ||
+        pendingLanCountRef.current > 0 ||
+        offlineQueueRef.current.length > 0
+      ) {
+        clearReconnectTimer();
+        scheduleReconnectCheck();
+        void syncBidirectionalWithCloud();
+      } else {
+        clearReconnectTimer();
+        clearOnlineRetryTimers();
+      }
     };
     window.addEventListener('online', goOnline);
     window.addEventListener('offline', goOffline);
     window.addEventListener(POS_CLOUD_FORCE_SYNC_EVENT, onForceCloudSync);
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let alive = true;
-    const scheduleReconnectCheck = () => {
-      if (!alive) return;
-      const circuit = getPosCloudCircuitState();
-      const delayMs = computeCloudRetryBackoffMs(Math.max(1, circuit.failureCount), 15_000, 300_000);
-      reconnectTimer = setTimeout(() => {
-        if (!alive) return;
-        if (
-          !isOnlineRef.current ||
-          pendingLanCountRef.current > 0 ||
-          offlineQueueRef.current.length > 0
-        ) {
-          void syncBidirectionalWithCloud();
-        }
-        scheduleReconnectCheck();
-      }, delayMs);
-    };
+    window.addEventListener(POS_CLOUD_CIRCUIT_STATE_EVENT, onCircuitChanged);
+    window.addEventListener(POS_CLOUD_CIRCUIT_CLOSED_EVENT, onCircuitClosed);
+    window.addEventListener(POS_CLOUD_CIRCUIT_READY_EVENT, onCircuitClosed);
     scheduleReconnectCheck();
     const lanDrainTimer =
       posConfig.rolTerminal === 'PRINCIPAL'
@@ -2756,10 +3120,23 @@ export default function PosAppShell({
       window.removeEventListener('online', goOnline);
       window.removeEventListener('offline', goOffline);
       window.removeEventListener(POS_CLOUD_FORCE_SYNC_EVENT, onForceCloudSync);
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      window.removeEventListener(POS_CLOUD_CIRCUIT_STATE_EVENT, onCircuitChanged);
+      window.removeEventListener(POS_CLOUD_CIRCUIT_CLOSED_EVENT, onCircuitClosed);
+      window.removeEventListener(POS_CLOUD_CIRCUIT_READY_EVENT, onCircuitClosed);
+      clearReconnectTimer();
+      clearOnlineRetryTimers();
       if (lanDrainTimer) clearInterval(lanDrainTimer);
     };
-  }, [isLanHostedWeb, posConfig.rolTerminal, syncBidirectionalWithCloud]);
+  }, [
+    isLanHostedWeb,
+    posConfig.rolTerminal,
+    syncBidirectionalWithCloud,
+    isOnline,
+    circuitOpen,
+    lanConnected,
+    pendingLanCount,
+    offlineQueue.length,
+  ]);
 
   // Detector local de cambio de IP DHCP en Caja Principal (solo consulta Cloud /api/pos/cajas si cambia la IP o al inicio)
   useEffect(() => {
@@ -3387,6 +3764,19 @@ export default function PosAppShell({
   const selectCategoryTabRef = useRef<((cat: string) => void) | null>(null);
   const escapeComposerToTodasRef = useRef<(() => void) | null>(null);
 
+  const openCheckoutCashDrawer = useCallback(async () => {
+    const targetDisp = getAccessibleDrawersForTerminal(boundCaja, dispositivos)[0] || null;
+    if (targetDisp) {
+      await executeOpenTargetDrawer({
+        targetDispositivo: targetDisp,
+        actorCaja: boundCaja,
+        cajasCatalogo,
+      });
+    } else {
+      await openCashDrawer(resolvePrinterTarget('CAJA'), 'UNIVERSAL_RJ11');
+    }
+  }, [boundCaja, dispositivos, cajasCatalogo, resolvePrinterTarget]);
+
   const {
     doesOrderItemRequireComanda,
     pendingKitchenItems,
@@ -3458,6 +3848,7 @@ export default function PosAppShell({
     fetchPosState,
     scheduleDebouncedLiveSync,
     safePrintTicket,
+    openCheckoutCashDrawer,
     inFlightPosMutationsRef,
     inFlightOrderIdsRef,
     intentStoreRef,
@@ -5055,18 +5446,6 @@ export default function PosAppShell({
     );
   }
 
-  if (loading) {
-    return (
-      <div
-        data-pos-theme={themeMode}
-        className="eliana-pos-editorial fixed inset-0 z-[10000] w-screen h-screen bg-zinc-100 flex flex-col items-center justify-center gap-3 select-none"
-      >
-        <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="md" />
-        <div className="font-mono text-xs text-zinc-500 uppercase tracking-wider">Verificando estado del turno...</div>
-      </div>
-    );
-  }
-
   if (isComanderoMode && standbyMode && !activeWaiter) {
     return (
       <ElianaBrandStandbyScreen
@@ -5079,6 +5458,18 @@ export default function PosAppShell({
         onInstallAndRestart={onInstallAndRestart ? () => void onInstallAndRestart() : undefined}
         onWake={() => setStandbyMode(false)}
       />
+    );
+  }
+
+  if (loading && !isComanderoMode) {
+    return (
+      <div
+        data-pos-theme={themeMode}
+        className="eliana-pos-editorial fixed inset-0 z-[10000] w-screen h-screen bg-zinc-100 flex flex-col items-center justify-center gap-3 select-none"
+      >
+        <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="md" />
+        <div className="font-mono text-xs text-zinc-500 uppercase tracking-wider">Verificando estado del turno...</div>
+      </div>
     );
   }
 
@@ -5733,39 +6124,6 @@ export default function PosAppShell({
     >
       <PosBusyIndicator visible={busyAction || loading} />
 
-      {failedPrints.length > 0 && (
-        <div className="bg-red-600 text-white px-4 py-2 text-xs font-semibold flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2">
-            <Printer className="w-4 h-4 shrink-0" />
-            <span>
-              Error de impresora ({failedPrints.length} pendiente{failedPrints.length > 1 ? 's' : ''}): {failedPrints[0].error}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={async () => {
-                const pending = [...failedPrints];
-                setFailedPrints([]);
-                for (const item of pending) {
-                  await safePrintTicket(item.ticket);
-                }
-              }}
-              className="px-3 py-1 rounded bg-white text-red-700 hover:bg-red-50 text-xs font-bold cursor-pointer"
-            >
-              Reintentar Impresión ({failedPrints.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setFailedPrints([])}
-              className="px-2 py-1 rounded bg-red-700 hover:bg-red-800 text-white text-xs font-semibold cursor-pointer"
-            >
-              Descartar
-            </button>
-          </div>
-        </div>
-      )}
-
       {forceCloseMode && (
         <div className="bg-amber-600 text-white px-4 py-2 text-xs font-semibold flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2">
@@ -5807,7 +6165,7 @@ export default function PosAppShell({
             {(() => {
               const indicator = resolveCashierSyncIndicatorState({
                 isOnline,
-                circuitOpen: getPosCloudCircuitState().isOpen,
+                circuitOpen,
                 isActivelySyncing: showSyncingBadge,
                 terminalLabel:
                   posConfig.rolTerminal === 'PRINCIPAL'
@@ -5832,6 +6190,17 @@ export default function PosAppShell({
                 </div>
               );
             })()}
+            <PosPrintPendingBadge
+              pendingCount={failedPrints.length}
+              toastVisible={printToastVisible && !mutePrinterAlerts}
+              onReopenToast={() => {
+                if (mutePrinterAlerts) {
+                  setMutePrinterAlerts(false);
+                  writeMutePrinterAlertsPreference(false);
+                }
+                setPrintToastVisible(true);
+              }}
+            />
 
             {isComanderoMode ? (
               <button
@@ -5963,7 +6332,7 @@ export default function PosAppShell({
           {(() => {
             const indicator = resolveCashierSyncIndicatorState({
               isOnline,
-              circuitOpen: getPosCloudCircuitState().isOpen,
+              circuitOpen,
               isActivelySyncing: showSyncingBadge,
               terminalLabel:
                 posConfig.rolTerminal === 'PRINCIPAL'
@@ -6001,6 +6370,17 @@ export default function PosAppShell({
               </div>
             );
           })()}
+          <PosPrintPendingBadge
+            pendingCount={failedPrints.length}
+            toastVisible={printToastVisible && !mutePrinterAlerts}
+            onReopenToast={() => {
+              if (mutePrinterAlerts) {
+                setMutePrinterAlerts(false);
+                writeMutePrinterAlertsPreference(false);
+              }
+              setPrintToastVisible(true);
+            }}
+          />
 
           {isComanderoMode ? (
             <button
@@ -6240,6 +6620,16 @@ export default function PosAppShell({
                   data-testid="toggle-show-shortcuts-checkbox"
                   checked={showButtonShortcuts}
                   onChange={handleToggleButtonShortcuts}
+                  className="w-3.5 h-3.5 accent-zinc-900 cursor-pointer"
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                <span className="text-[11px] font-semibold text-zinc-700">Silenciar alertas de impresora en esta PC</span>
+                <input
+                  type="checkbox"
+                  data-testid="toggle-mute-printer-alerts-checkbox"
+                  checked={mutePrinterAlerts}
+                  onChange={handleToggleMutePrinterAlerts}
                   className="w-3.5 h-3.5 accent-zinc-900 cursor-pointer"
                 />
               </label>
@@ -6674,7 +7064,7 @@ export default function PosAppShell({
                             onOpenChange={setShowTableActionsMenu}
                             onCloseReturnFocus={focusCapture}
                             options={[
-                              ...(posConfig.habilitaMesas && !isComanderoMode
+                              ...(posConfig.habilitaMesas && perms.canTransferOrMergeTables
                                 ? [
                                     {
                                       id: 'CAMBIAR_MESA',
@@ -6683,16 +7073,6 @@ export default function PosAppShell({
                                       onSelect: () => {
                                         setShowMobileTicketActions(false);
                                         openAsignarMesaModal();
-                                      },
-                                    },
-                                    {
-                                      id: 'MOVER_MESA',
-                                      label: 'Mover a otra Mesa',
-                                      shortcut: 'ALT+V',
-                                      onSelect: () => {
-                                        setShowMobileTicketActions(false);
-                                        setTableTransferInitialTab('MOVER');
-                                        setShowTableTransferModal(true);
                                       },
                                     },
                                     {
@@ -6707,7 +7087,7 @@ export default function PosAppShell({
                                     },
                                   ] as TableActionOption[]
                                 : []),
-                              ...(ordenActiva.canal_venta !== 'MOSTRADOR_LLEVAR' && !isComanderoMode
+                              ...(ordenActiva.canal_venta !== 'MOSTRADOR_LLEVAR' && perms.canMutateActiveTicket
                                 ? [
                                     {
                                       id: 'DESASIGNAR_MESA',
@@ -6751,7 +7131,7 @@ export default function PosAppShell({
                                     },
                                   ] as TableActionOption[]
                                 : []),
-                              ...(posConfig.habilitaDomicilios && ordenActiva.canal_venta !== 'DOMICILIO'
+                              ...(perms.canConvertOrderToDelivery && ordenActiva.canal_venta !== 'DOMICILIO'
                                 ? [
                                     {
                                       id: 'PASAR_DOMICILIO',
@@ -6768,28 +7148,36 @@ export default function PosAppShell({
                                     },
                                   ] as TableActionOption[]
                                 : []),
-                              {
-                                id: 'ASIGNAR_CLIENTE',
-                                label: 'Asignar Cliente',
-                                shortcut: 'ALT+C',
-                                onSelect: () => {
-                                  setShowMobileTicketActions(false);
-                                  setAsignarNombre(ordenActiva.cliente_nombre || '');
-                                  setAsignarTel(ordenActiva.cliente_telefono || '');
-                                  setShowAsignarClienteModal(true);
-                                },
-                              },
-                              {
-                                id: 'ASIGNAR_PERSONAL',
-                                label: 'Asignar Personal',
-                                shortcut: 'ALT+M',
-                                onSelect: () => {
-                                  setShowMobileTicketActions(false);
-                                  const curIdx = operarios.findIndex((o) => o.nombre_cajero === ordenActiva.mesero_nombre);
-                                  setFocusedMeseroIdx(curIdx >= 0 ? curIdx : 0);
-                                  setShowAsignarMeseroModal(true);
-                                },
-                              },
+                              ...(perms.canMutateActiveTicket
+                                ? [
+                                    {
+                                      id: 'ASIGNAR_CLIENTE',
+                                      label: 'Asignar Cliente',
+                                      shortcut: 'ALT+C',
+                                      onSelect: () => {
+                                        setShowMobileTicketActions(false);
+                                        setAsignarNombre(ordenActiva.cliente_nombre || '');
+                                        setAsignarTel(ordenActiva.cliente_telefono || '');
+                                        setShowAsignarClienteModal(true);
+                                      },
+                                    },
+                                  ] as TableActionOption[]
+                                : []),
+                              ...(perms.canAssignStaffToOrder
+                                ? [
+                                    {
+                                      id: 'ASIGNAR_PERSONAL',
+                                      label: 'Asignar Personal',
+                                      shortcut: 'ALT+M',
+                                      onSelect: () => {
+                                        setShowMobileTicketActions(false);
+                                        const curIdx = operarios.findIndex((o) => o.nombre_cajero === ordenActiva.mesero_nombre);
+                                        setFocusedMeseroIdx(curIdx >= 0 ? curIdx : 0);
+                                        setShowAsignarMeseroModal(true);
+                                      },
+                                    },
+                                  ] as TableActionOption[]
+                                : []),
                             ]}
                           />
                         </div>
@@ -6820,32 +7208,93 @@ export default function PosAppShell({
 
                     <div className={`${showMobileTicketActions ? 'flex lg:hidden' : 'hidden'} items-center gap-1.5 flex-wrap`}>
                       {/* Acciones adicionales accesibles en móvil/tablet desde el mismo menú */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowMobileTicketActions(false);
-                          setAsignarNombre(ordenActiva.cliente_nombre || '');
-                          setAsignarTel(ordenActiva.cliente_telefono || '');
-                          setShowAsignarClienteModal(true);
-                        }}
-                        className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>Cliente</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowMobileTicketActions(false);
-                          const curIdx = operarios.findIndex((o) => o.nombre_cajero === ordenActiva.mesero_nombre);
-                          setFocusedMeseroIdx(curIdx >= 0 ? curIdx : 0);
-                          setShowAsignarMeseroModal(true);
-                        }}
-                        className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-black/15 text-xs font-bold text-sky-900 flex items-center gap-1 cursor-pointer"
-                      >
-                        <Users className="w-3.5 h-3.5" />
-                        <span>Mesero</span>
-                      </button>
+                      {posConfig.habilitaMesas && perms.canTransferOrMergeTables && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowMobileTicketActions(false);
+                              openAsignarMesaModal();
+                            }}
+                            className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                          >
+                            <ArrowRightLeft className="w-3.5 h-3.5" />
+                            <span>{ordenActiva.mesa_numero ? 'Cambiar Mesa' : 'Asignar Mesa'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowMobileTicketActions(false);
+                              setTableTransferInitialTab('UNIR');
+                              setShowTableTransferModal(true);
+                            }}
+                            className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Merge className="w-3.5 h-3.5" />
+                            <span>Unir Mesa</span>
+                          </button>
+                        </>
+                      )}
+                      {ordenActiva.canal_venta !== 'MOSTRADOR_LLEVAR' && perms.canMutateActiveTicket && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMobileTicketActions(false);
+                            void handleDesasignarAMostrador();
+                          }}
+                          className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-red-200 text-xs font-bold text-red-700 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Unlink className="w-3.5 h-3.5" />
+                          <span>{ordenActiva.canal_venta === 'DOMICILIO' ? 'Desasignar Domicilio' : 'Desasignar Mesa'}</span>
+                        </button>
+                      )}
+                      {perms.canConvertOrderToDelivery && ordenActiva.canal_venta !== 'DOMICILIO' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMobileTicketActions(false);
+                            setDomNombre(ordenActiva.cliente_nombre || '');
+                            setDomTelefono(ordenActiva.cliente_telefono || '');
+                            setDomDireccion(ordenActiva.cliente_direccion || '');
+                            setDomModoConversion(true);
+                            setShowDomicilioModal(true);
+                          }}
+                          className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Bike className="w-3.5 h-3.5" />
+                          <span>Pasar a Domicilio</span>
+                        </button>
+                      )}
+                      {perms.canMutateActiveTicket && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMobileTicketActions(false);
+                            setAsignarNombre(ordenActiva.cliente_nombre || '');
+                            setAsignarTel(ordenActiva.cliente_telefono || '');
+                            setShowAsignarClienteModal(true);
+                          }}
+                          className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-black/15 text-xs font-bold text-zinc-900 flex items-center gap-1 cursor-pointer"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>Cliente</span>
+                        </button>
+                      )}
+                      {perms.canAssignStaffToOrder && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMobileTicketActions(false);
+                            const curIdx = operarios.findIndex((o) => o.nombre_cajero === ordenActiva.mesero_nombre);
+                            setFocusedMeseroIdx(curIdx >= 0 ? curIdx : 0);
+                            setShowAsignarMeseroModal(true);
+                          }}
+                          className="lg:hidden px-2.5 py-1.5 bg-white/90 border border-black/15 text-xs font-bold text-sky-900 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          <span>Mesero</span>
+                        </button>
+                      )}
                       {posConfig.habilitaComandasCocina && (
                         <button
                           type="button"
@@ -8885,6 +9334,8 @@ export default function PosAppShell({
           waiterName={cajeroNombre}
           isDark={themeMode === 'DARK'}
           localOrdenesFallback={ordenes}
+          isOnline={isOnline}
+          lanConnected={lanConnected}
           onClose={() => setShowMyMovementsModal(false)}
         />
       )}
@@ -9097,9 +9548,27 @@ export default function PosAppShell({
       )}
 
       {/* ==================== F5: VENTAS Y DEVOLUCIONES (INTEGRADO) ==================== */}
-      {activeTab === 'VENTAS_DIA' && (
+      {activeTab === 'VENTAS_DIA' && (() => {
+        const receiptRoute = resolvePrinterForAction({
+          purpose: 'RECIBO',
+          currentCaja: boundCaja,
+          cajasCatalogo,
+          dispositivos,
+          fallbackConfig: posConfig,
+        });
+        return (
         <PosSalesHistoryView
           currentCajaNombre={cajaNombre}
+          principalCajaNombre={cajasCatalogo.find((c) => c.es_principal)?.nombre || null}
+          cajasCatalogoNombres={cajasCatalogo
+            .filter((c) => c.tipo_terminal !== 'COMANDERO_SALON')
+            .map((c) => c.nombre)}
+          resolvedPaperWidthMm={receiptRoute.anchoPapel}
+          receiptPrinterRoute={{
+            direccion: receiptRoute.direccion,
+            targetLanHost: receiptRoute.targetLanHost,
+            isLocalToCurrentTerminal: receiptRoute.isLocalToCurrentTerminal,
+          }}
           cajasAbiertasHoy={cajasAbiertasHoy}
           ordenesFacturadas={ordenesFacturadasHoy}
           consumosInternosHoy={consumosInternosHoy}
@@ -9226,10 +9695,11 @@ export default function PosAppShell({
             }
           }}
         />
-      )}
+        );
+      })()}
 
       {/* Modal Asignar Personal / Mesero (Alt+M) */}
-      {showAsignarMeseroModal && ordenActiva && (
+      {showAsignarMeseroModal && perms.canAssignStaffToOrder && ordenActiva && (
         <div className="fixed inset-0 z-[10000] bg-zinc-950/55 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-zinc-300 max-w-lg w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
@@ -9699,7 +10169,7 @@ export default function PosAppShell({
           <div className="bg-white rounded-2xl border border-zinc-300 max-w-2xl w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-zinc-200 pb-3">
               <div>
-                <h3 className="font-bold text-base text-zinc-950">Asignar Mesa a {getOrdenTabLabel(ordenActiva)}</h3>
+                <h3 className="font-bold text-base text-zinc-950">{ordenActiva.mesa_numero ? 'Cambiar Mesa de' : 'Asignar Mesa a'} {getOrdenTabLabel(ordenActiva)}</h3>
                 <p className="text-xs text-zinc-500">Usa ↑ ↓ ← → para elegir mesa y Enter para confirmar.</p>
               </div>
               <button type="button" onClick={() => setShowAsignarMesaModal(false)} className="p-1.5 text-zinc-400 hover:text-zinc-700 cursor-pointer">
@@ -10353,6 +10823,17 @@ export default function PosAppShell({
           }}
         />
       )}
+
+      <PosPrintErrorToast
+        failedPrints={failedPrints}
+        visible={printToastVisible}
+        muted={mutePrinterAlerts}
+        retrying={retryingFailedPrints}
+        themeMode={themeMode}
+        onRetryAll={() => void handleRetryAllFailedPrints()}
+        onDiscardAll={handleDiscardAllFailedPrints}
+        onHide={() => setPrintToastVisible(false)}
+      />
 
       {supervisorPrompt && (
         <PosSupervisorPinModal

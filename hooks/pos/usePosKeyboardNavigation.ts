@@ -602,6 +602,7 @@ export function createPosKeyDownHandler(
     if (
       !isAnyModalOpen &&
       ctx.ordenActiva &&
+      ctx.perms?.canMutateActiveTicket !== false &&
       ((e.altKey && e.key.toLowerCase() === 'c') || (e.ctrlKey && e.key.toLowerCase() === 'b'))
     ) {
       e.preventDefault();
@@ -612,7 +613,15 @@ export function createPosKeyDownHandler(
     }
 
     // Atajo fácil para Asignar Personal / Mesero: Alt+M
-    if (!isAnyModalOpen && ctx.ordenActiva && e.altKey && e.key.toLowerCase() === 'm') {
+    if (
+      !isAnyModalOpen &&
+      ctx.ordenActiva &&
+      e.altKey &&
+      e.key.toLowerCase() === 'm' &&
+      !ctx.isComanderoMode &&
+      ctx.perms?.canAssignStaffToOrder !== false &&
+      ctx.perms?.canMutateActiveTicket !== false
+    ) {
       e.preventDefault();
       const curIdx = ctx.operarios.findIndex((o) => o.nombre_cajero === ctx.ordenActiva?.mesero_nombre);
       setters.setFocusedMeseroIdx(curIdx >= 0 ? curIdx : 0);
@@ -621,7 +630,14 @@ export function createPosKeyDownHandler(
     }
 
     // Atajo rápido: Alt+S (Asignar Mesa) / Alt+D (Pasar a Domicilio)
-    if (!isAnyModalOpen && ctx.ordenActiva && e.altKey && e.key.toLowerCase() === 's' && ctx.posConfig.habilitaMesas) {
+    if (
+      !isAnyModalOpen &&
+      ctx.ordenActiva &&
+      ctx.perms?.canMutateActiveTicket !== false &&
+      e.altKey &&
+      e.key.toLowerCase() === 's' &&
+      ctx.posConfig.habilitaMesas
+    ) {
       e.preventDefault();
       ctx.openAsignarMesaModal();
       return;
@@ -629,6 +645,7 @@ export function createPosKeyDownHandler(
     if (
       !isAnyModalOpen &&
       ctx.ordenActiva &&
+      ctx.perms?.canMutateActiveTicket !== false &&
       e.altKey &&
       e.key.toLowerCase() === 'd' &&
       ctx.posConfig.habilitaDomicilios
@@ -643,22 +660,27 @@ export function createPosKeyDownHandler(
     }
 
     // Alt+Q: Desasignar Mesa o Domicilio -> vuelve por defecto a Mostrador
-    if (!isAnyModalOpen && ctx.ordenActiva && e.altKey && e.key.toLowerCase() === 'q') {
+    if (
+      !isAnyModalOpen &&
+      ctx.ordenActiva &&
+      ctx.perms?.canMutateActiveTicket !== false &&
+      e.altKey &&
+      e.key.toLowerCase() === 'q'
+    ) {
       e.preventDefault();
       void ctx.handleDesasignarAMostrador();
       return;
     }
 
-    // Alt+V: Mover de Mesa un ticket
-    if (!isAnyModalOpen && ctx.ordenActiva && e.altKey && e.key.toLowerCase() === 'v' && ctx.posConfig.habilitaMesas) {
-      e.preventDefault();
-      ctx.setTableTransferInitialTab('MOVER');
-      ctx.setShowTableTransferModal(true);
-      return;
-    }
-
     // Alt+U: Unir con Mesa contigua
-    if (!isAnyModalOpen && ctx.ordenActiva && e.altKey && e.key.toLowerCase() === 'u' && ctx.posConfig.habilitaMesas) {
+    if (
+      !isAnyModalOpen &&
+      ctx.ordenActiva &&
+      ctx.perms?.canMutateActiveTicket !== false &&
+      e.altKey &&
+      e.key.toLowerCase() === 'u' &&
+      ctx.posConfig.habilitaMesas
+    ) {
       e.preventDefault();
       ctx.setTableTransferInitialTab('UNIR');
       ctx.setShowTableTransferModal(true);

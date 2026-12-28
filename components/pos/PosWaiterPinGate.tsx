@@ -18,8 +18,8 @@ interface PosWaiterPinGateProps {
   terminalNombre: string;
   operarios: OperarioPos[];
   requierePin?: boolean;
-  isOnline: boolean;
-  lanConnected: boolean;
+  isOnline?: boolean;
+  lanConnected?: boolean;
   lanHost?: string | null;
   lanPort?: number;
   lanKey?: string | null;
@@ -63,8 +63,6 @@ function formatPinAuthError(code: string, fallback?: string): string {
 export default function PosWaiterPinGate({
   terminalNombre,
   operarios,
-  isOnline,
-  lanConnected,
   lanHost = null,
   lanPort = 4545,
   lanKey = null,
@@ -254,28 +252,9 @@ export default function PosWaiterPinGate({
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <ElianaBrandLogo variant="pos" theme={themeMode === 'DARK' ? 'dark' : 'light'} size="sm" />
-              <span className="px-2 py-0.5 text-[10px] font-mono font-bold uppercase bg-sky-100 text-sky-900 border border-sky-300">
-                Comandero de Salón · Pedidos
-              </span>
             </div>
-            <p className="text-[11px] text-zinc-500 flex items-center gap-1.5 flex-wrap">
-              <span>
-                Terminal: <b>{terminalNombre}</b>
-              </span>
-              <span>·</span>
-              <span
-                className={
-                  isOnline || lanConnected
-                    ? 'text-emerald-700 font-semibold'
-                    : 'text-amber-700 font-semibold'
-                }
-              >
-                {isOnline
-                  ? 'En línea (Nube)'
-                  : lanConnected
-                    ? 'Conectado a Principal (LAN)'
-                    : 'Modo Local'}
-              </span>
+            <p className="text-[11px] text-zinc-500">
+              Terminal: <b>{terminalNombre}</b>
             </p>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
