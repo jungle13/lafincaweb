@@ -1,12 +1,11 @@
 {
-  "appVersion": "2.4.0",
+  "appVersion": "2.4.1",
   "androidApkUrl": "https://eliana-pos.vercel.app/api/pos/download-apk",
-  "publishedAt": "2026-12-22",
+  "publishedAt": "2026-12-29",
   "releaseNotes": [
-    "Núcleo único y paridad total Caja Principal = Caja Auxiliar con bus LAN-First (:4545) y fallback automático",
-    "Aislamiento estricto por mesero en Comanderas (PC y Android) con modo Solo Lectura y botón Cerrar vista",
-    "Menú del Día en 1 sola fila con tags, exclusión garantizada de MENU-DIA en Grupos y limpieza de chips bajo TODAS",
-    "Auto-creación de tickets sellando mesero en Comandera, sync transparente y resolución de turno previo"
+    "Asistente de Costeo por Voz con soporte de atajo hardware opt-in (F9 / MediaPlayPause) aislado en ventana suite_costeo_diario",
+    "Modo Bolsillo Android con Bluetooth SCO, TTS es-CO anti-eco y cola offline IndexedDB",
+    "Núcleo único y paridad total Caja Principal = Caja Auxiliar con bus LAN-First (:4545) y fallback automático"
   ],
   "modules": {
     "POS": {
@@ -19,10 +18,10 @@
       "href": "/pos",
       "executionMode": "LOCAL_POS",
       "cashierAllowed": true,
-      "version": "2.4.0",
-      "updatedAt": "2026-12-22",
+      "version": "2.4.1",
+      "updatedAt": "2026-12-29",
       "description": "Facturación en caja con operación offline/LAN, comanderos de salón, app móvil Android (.apk), mesas, comandas y corte X/Z multi-caja.",
-      "changelog": "Paridad total Caja Principal = Auxiliar, aislamiento estricto Comanderas, Menú del Día en 1 fila con tags y auto-healing LAN/Cloud v2.4.0."
+      "changelog": "Atajo hardware opt-in (F9 / MediaPlayPause) aislado para Costeo por Voz y actualización Desktop v2.4.1."
     },
     "LIBRO_CAJA": {
       "title": "Libro de Caja",
