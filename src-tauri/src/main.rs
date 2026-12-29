@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod costeo_voice_hotkey;
 mod local_db;
 mod winspool_native;
 
@@ -12083,14 +12084,24 @@ fn main() {
     let shift_flag_for_event = shift_flag.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(OpenShiftState(shift_flag))
+        .manage(costeo_voice_hotkey::CosteoHotkeyState::default())
         .on_window_event(move |window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" && shift_flag_for_event.load(Ordering::SeqCst) {
-                    api.prevent_close();
-                    let _ = window.emit("eliana-close-requested", ());
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if window.label() == "main" && shift_flag_for_event.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = window.emit("eliana-close-requested", ());
+                    }
                 }
+                WindowEvent::Destroyed => {
+                    if window.label() == costeo_voice_hotkey::COSTEO_WINDOW_LABEL {
+                        costeo_voice_hotkey::cleanup_on_window_destroyed(window.app_handle());
+                    }
+                }
+                _ => {}
             }
         })
         .setup(|app| {
@@ -12151,7 +12162,9 @@ fn main() {
             toggle_window_fullscreen,
             authorize_lan_firewall_port,
             get_local_db_status,
-            export_local_backup_now
+            export_local_backup_now,
+            costeo_voice_hotkey::configure_costeo_voice_shortcut,
+            costeo_voice_hotkey::get_costeo_voice_shortcut_state
         ])
         .run(tauri::generate_context!())
         .expect("Error iniciando ELIANA POS");

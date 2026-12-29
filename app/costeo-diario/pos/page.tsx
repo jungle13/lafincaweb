@@ -30,9 +30,12 @@ import {
   PosCatalogItem,
   PosEquivalenceOption,
   PosMacroCategory,
+  applyPortionWeightKgToItem,
   evaluatePosExpression,
   getInsumoVisualMeta,
+  getPortionWeightKgForPos,
   getPosEquivalenceOptions,
+  parsePortionGramsInput,
   resolveOfficialBaseUnit,
 } from '@/lib/posInsumosHelper';
 import {
@@ -51,6 +54,13 @@ import {
 import { usePersistedState, hasPersistedValue } from '@/lib/usePersistedState';
 import { getCachedData, setCachedData } from '@/lib/dataCache';
 import { loadElianaPosConfig } from '@/lib/posConfig';
+import CosteoVoiceAssistantBar from '@/components/costeo-diario/CosteoVoiceAssistantBar';
+import {
+  type CosteoVoiceTabKey,
+  type ResolvedVoiceCorrection,
+  type ResolvedVoiceItem,
+  type VoiceRecentEntry,
+} from '@/lib/costeoVoiceEngine';
 
 type OperationalViewKey =
   | 'TRASLADOS'
@@ -168,6 +178,9 @@ export default function CosteoDiarioPosPage() {
   const [expr, setExpr] = useState<string>('');
   const [customUnitPrice, setCustomUnitPrice] = useState<string>('');
   const [editingPrice, setEditingPrice] = useState(false);
+  const [editingPortionGrams, setEditingPortionGrams] = useState(false);
+  const [customPortionGrams, setCustomPortionGrams] = useState<string>('');
+  const [savingPortionGrams, setSavingPortionGrams] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -370,6 +383,26 @@ export default function CosteoDiarioPosPage() {
 
   const combinedCatalogPool = useMemo(() => [...catalog, ...platosVenta], [catalog, platosVenta]);
 
+  const voiceRecentEntries = useMemo<VoiceRecentEntry[]>(
+    () =>
+      savedRegistrosActiveView.slice(0, 10).map((r) => ({
+        id: r.id,
+        nombre: r.itemName,
+        cantidad: r.cantidad,
+        unidad: r.unidad,
+        total: r.total,
+        hora: r.hora,
+        tab: activeView as CosteoVoiceTabKey,
+        observaciones: r.observaciones,
+      })),
+    [activeView, savedRegistrosActiveView]
+  );
+
+  const voiceTabTotal = useMemo(
+    () => savedRegistrosActiveView.reduce((acc, r) => acc + Number(r.total || 0), 0),
+    [savedRegistrosActiveView]
+  );
+
   const f5Board = useMemo(
     () => buildCountedTodayBoard(activeSheet, combinedCatalogPool),
     [activeSheet, combinedCatalogPool]
@@ -399,6 +432,7 @@ export default function CosteoDiarioPosPage() {
       setSelectedEq(eqOptions[0] || null);
       setExpr('');
       setEditingPrice(false);
+      setEditingPortionGrams(false);
       const { price } = getEffectivePriceInfo(item);
       setCustomUnitPrice(String(price));
       if (enterCalculator) {
@@ -509,6 +543,148 @@ export default function CosteoDiarioPosPage() {
     setToast({ type, text });
     setTimeout(() => setToast(null), 2800);
   }, []);
+
+  const handleVoiceAddItems = useCallback(
+    async (items: ResolvedVoiceItem[]): Promise<string[]> => {
+      if (items.length === 0) return [];
+      const tempIds = items.map(
+        (_, i) => `opt-voz-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`
+      );
+      const idempKeys = items.map(
+        (_, i) => `costeo-voz-${selectedDate}-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`
+      );
+      const entries = items.map((it, idx) => ({
+        draftId: tempIds[idx],
+        insumoId: it.insumoId,
+        insumoNombre: it.nombre,
+        esPlatoVenta: it.esPlatoVenta,
+        categoria: it.categoria,
+        eqId: it.eqId,
+        eqShortLabel: it.eqShortLabel,
+        qtyInput: it.qtyInput,
+        baseQty: it.baseQty,
+        baseUnit: it.baseUnit,
+        unitPrice: it.unitPrice,
+        total: it.total,
+        observaciones: it.observaciones,
+        horaExacta: it.horaExacta,
+      }));
+
+      setSheets((prev) =>
+        applyOptimisticBatchInsert(prev, {
+          dateStr: selectedDate,
+          uiTipo: activeVistaMeta.uiTipo,
+          entries,
+          tempIds,
+        })
+      );
+
+      showToastMsg(
+        'ok',
+        items.length === 1
+          ? `Voz: ${items[0].nombre} +${items[0].baseQty} ${items[0].baseUnit}`
+          : `Voz: ${items.length} ítems agregados`
+      );
+
+      try {
+        const res = await fetch('/api/costeo-diario', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'BATCH_INSERT_POS',
+            fecha: selectedDate,
+            titulo: activeSheet?.title || `${selectedDate} - Hoja Costeo Cocina`,
+            pos_sales: activeSheet?.posSales || 0,
+            targetView: activeView,
+            movimientos: items.map((it, idx) => ({
+              tipo: activeVistaMeta.uiTipo,
+              insumo_id: it.esPlatoVenta ? null : it.insumoId,
+              nombre_insumo: it.nombre,
+              categoria: it.categoria,
+              cantidad: it.baseQty,
+              unidad: it.baseUnit,
+              costo_unitario: it.unitPrice,
+              total: it.total,
+              observaciones: it.observaciones,
+              idempotency_key: idempKeys[idx],
+            })),
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data.success && Array.isArray(data.movimientos) && data.movimientos.length > 0) {
+          setSheets((prev) => reconcileOptimisticBatch(prev, selectedDate, tempIds, data.movimientos));
+          return data.movimientos.map((m: { id: string }) => m.id);
+        }
+      } catch {
+        showToastMsg('err', 'Error al sincronizar ingreso por voz.');
+      }
+      return tempIds;
+    },
+    [activeSheet?.posSales, activeSheet?.title, activeView, activeVistaMeta.uiTipo, selectedDate, showToastMsg]
+  );
+
+  const handleVoiceUndo = useCallback(
+    async (registroIds: string[]) => {
+      if (registroIds.length === 0) return;
+      const snapshot = sheets;
+      setSheets((prev) =>
+        registroIds.reduce((acc, id) => applyOptimisticDeleteRegistro(acc, selectedDate, id), prev)
+      );
+      showToastMsg('ok', registroIds.length === 1 ? 'Último registro deshecho' : `${registroIds.length} registros deshechos`);
+      try {
+        const res = await fetch('/api/costeo-diario', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'DELETE_ITEM',
+            fecha: selectedDate,
+            registroIds,
+          }),
+        });
+        if (!res.ok) throw new Error('Error al deshacer');
+      } catch {
+        setSheets(snapshot);
+        showToastMsg('err', 'No se pudo deshacer en servidor; revertido.');
+      }
+    },
+    [selectedDate, sheets, showToastMsg]
+  );
+
+  const handleVoiceCorrectItem = useCallback(
+    async (correction: ResolvedVoiceCorrection) => {
+      const snapshot = sheets;
+      setSheets((prev) =>
+        applyOptimisticUpdateRegistro(
+          prev,
+          selectedDate,
+          correction.targetRegistroId,
+          correction.newBaseQty,
+          correction.newTotal
+        )
+      );
+      showToastMsg('ok', `Corregido: ${correction.nombre} → ${correction.newBaseQty} ${correction.newBaseUnit}`);
+      try {
+        const res = await fetch('/api/costeo-diario', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'UPDATE_REGISTRO',
+            fecha: selectedDate,
+            registroId: correction.targetRegistroId,
+            cantidad: correction.newBaseQty,
+            total: correction.newTotal,
+          }),
+        });
+        if (!res.ok) {
+          throw new Error('Error actualizando');
+        }
+      } catch {
+        setSheets(snapshot);
+        showToastMsg('err', 'No se pudo corregir el registro en servidor.');
+      }
+    },
+    [selectedDate, sheets, showToastMsg]
+  );
 
   const appendKey = useCallback((key: string) => {
     setExpr((prev) => {
@@ -772,6 +948,124 @@ export default function CosteoDiarioPosPage() {
     [selectedItem]
   );
 
+  const toggleCountedMode = useCallback(() => {
+    const nextOnlyCounted = !onlyCounted;
+    setOnlyCounted(nextOnlyCounted);
+    if (nextOnlyCounted) {
+      setShowParallelPanel(false);
+    }
+    setFocusZone('GRID');
+    setGridIdx(0);
+  }, [onlyCounted]);
+
+  const handleSavePortionGrams = useCallback(async () => {
+    if (!selectedItem || savingPortionGrams) return;
+    const parsed = parsePortionGramsInput(customPortionGrams);
+    if (!parsed.valid) {
+      showToastMsg('err', 'Gramaje inválido (10g a 5000g).');
+      return;
+    }
+
+    const prevItem = selectedItem;
+    const prevCatalog = catalog;
+    const prevEq = selectedEq;
+    const prevDrafts = draftsByInsumoId[prevItem.id];
+
+    const updatedItem = applyPortionWeightKgToItem(prevItem, parsed.weightKg);
+    const nextCatalog = prevCatalog.map((c) => (c.id === updatedItem.id ? updatedItem : c));
+    const nextEqOptions = getPosEquivalenceOptions(updatedItem);
+    const nextPortionEq = nextEqOptions.find((o) => o.isPortion) || null;
+
+    // 1. Actualización optimista instantánea (0ms)
+    setSelectedItem(updatedItem);
+    setCatalog(nextCatalog);
+    setCachedData('catalogo_insumos_list', nextCatalog);
+    if (prevEq?.isPortion && nextPortionEq) {
+      setSelectedEq(nextPortionEq);
+    }
+    if (prevDrafts && prevDrafts.length > 0 && nextPortionEq) {
+      const recalculatedDrafts = prevDrafts.map((p) => {
+        if (p.eqId !== 'porcion') return p;
+        const rebuilt = buildDraftPartialFromInput({
+          item: updatedItem,
+          eq: nextPortionEq,
+          qtyInput: p.qtyInput,
+          unitPrice: p.unitPrice,
+          isConsumosView: activeView === 'CONSUMOS',
+          consumoResponsable: '',
+          draftId: p.draftId,
+        });
+        return {
+          ...rebuilt,
+          observaciones: activeView === 'CONSUMOS' ? p.observaciones : rebuilt.observaciones,
+        };
+      });
+      setDraftsByInsumoId((prev) => ({
+        ...prev,
+        [updatedItem.id]: recalculatedDrafts,
+      }));
+    }
+
+    setEditingPortionGrams(false);
+    setFocusZone('CALC_UNITS');
+    setSavingPortionGrams(true);
+
+    try {
+      const res = await fetch('/api/costeo-diario', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'UPDATE_INSUMO_PORTION_WEIGHT',
+          fecha: selectedDate,
+          insumo_id: updatedItem.id,
+          peso_estandar_porcion_kg: parsed.weightKg,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json?.error || 'Error guardando gramaje');
+      }
+      try {
+        localStorage.setItem('catalogo_sync_timestamp', String(Date.now()));
+        const ch = new BroadcastChannel('catalogo_sync_channel');
+        ch.postMessage({ type: 'CATALOG_UPDATED', insumoId: updatedItem.id });
+        ch.close();
+      } catch {
+        // Ignorar si BroadcastChannel no está disponible
+      }
+      showToastMsg('ok', `✓ Porción actualizada a ${Math.round(parsed.grams)}g`);
+    } catch (err: unknown) {
+      // Rollback limpio si falla la persistencia
+      setSelectedItem(prevItem);
+      setCatalog(prevCatalog);
+      setCachedData('catalogo_insumos_list', prevCatalog);
+      if (prevEq) setSelectedEq(prevEq);
+      setDraftsByInsumoId((prev) => {
+        const next = { ...prev };
+        if (prevDrafts && prevDrafts.length > 0) {
+          next[prevItem.id] = prevDrafts;
+        } else {
+          delete next[prevItem.id];
+        }
+        return next;
+      });
+      const msg = err instanceof Error ? err.message : 'No se pudo guardar el gramaje; revertido.';
+      showToastMsg('err', msg);
+    } finally {
+      setSavingPortionGrams(false);
+    }
+  }, [
+    activeView,
+    catalog,
+    customPortionGrams,
+    draftsByInsumoId,
+    savingPortionGrams,
+    selectedDate,
+    selectedEq,
+    selectedItem,
+    showToastMsg,
+  ]);
+
   // Máquina global de teclado (Capture Phase)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -785,16 +1079,15 @@ export default function CosteoDiarioPosPage() {
       if (e.key === 'F5') {
         e.preventDefault();
         e.stopPropagation();
-        setOnlyCounted((v) => !v);
-        setFocusZone('GRID');
-        setGridIdx(0);
+        toggleCountedMode();
         return;
       }
 
-      // F4: Mostrar / ocultar Panel Paralelo izquierdo
+      // F4: Mostrar / ocultar Panel Paralelo izquierdo (bloqueado en modo F5)
       if (e.key === 'F4') {
         e.preventDefault();
         e.stopPropagation();
+        if (onlyCounted) return;
         setShowParallelPanel((v) => !v);
         return;
       }
@@ -803,6 +1096,7 @@ export default function CosteoDiarioPosPage() {
         if (e.key === 'Escape') {
           (target as HTMLElement).blur();
           setEditingPrice(false);
+          setEditingPortionGrams(false);
           setEditingSavedId(null);
           setFocusZone('GRID');
         }
@@ -818,6 +1112,7 @@ export default function CosteoDiarioPosPage() {
             setSelectedItem(null);
             setExpr('');
             setEditingPrice(false);
+            setEditingPortionGrams(false);
           } else {
             setSearchText('');
           }
@@ -1200,6 +1495,7 @@ export default function CosteoDiarioPosPage() {
     handleEditDraftPartial,
     handleRemoveDraftPartial,
     handleSelectInsumo,
+    onlyCounted,
     parallelAction,
     parallelIdx,
     parallelNavEntries,
@@ -1208,6 +1504,7 @@ export default function CosteoDiarioPosPage() {
     selectedItem,
     setActiveView,
     showToastMsg,
+    toggleCountedMode,
     topBarIdx,
   ]);
 
@@ -1328,6 +1625,22 @@ export default function CosteoDiarioPosPage() {
         </div>
       </header>
 
+      <CosteoVoiceAssistantBar
+        activeTab={activeView as CosteoVoiceTabKey}
+        fecha={selectedDate}
+        catalog={combinedCatalogPool}
+        preciosVigentes={activeSheet?.preciosVigentes}
+        recentEntries={voiceRecentEntries}
+        tabCount={savedRegistrosActiveView.length}
+        tabTotal={voiceTabTotal}
+        theme={themeMode}
+        onVoiceAddItems={handleVoiceAddItems}
+        onVoiceSwitchTab={(tab) => setActiveView(tab as OperationalViewKey)}
+        onVoiceUndo={handleVoiceUndo}
+        onVoiceCorrectItem={handleVoiceCorrectItem}
+        onToast={showToastMsg}
+      />
+
       {/* Toast flotante */}
       {toast && (
         <div
@@ -1345,7 +1658,7 @@ export default function CosteoDiarioPosPage() {
       {/* Cuerpo 3 Columnas: [Izquierda: Paralelo Colapsable / Drawer en <lg] | [Centro: Catálogo] | [Derecha: Calculadora / Bottom-Sheet en <lg] */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden relative">
         {/* COLUMNA IZQUIERDA: PANEL PARALELO (Lote en Curso + Ya Contados Hoy) */}
-        {showParallelPanel && (
+        {!onlyCounted && showParallelPanel && (
           <aside
             data-testid="costeo-parallel-panel"
             className={`fixed inset-0 top-[140px] z-40 lg:static lg:inset-auto lg:z-auto w-full lg:w-[300px] xl:w-[330px] border-t lg:border-t-0 lg:border-r flex flex-col min-h-0 shrink-0 ${borderCol} ${panelBg}`}
@@ -1575,6 +1888,7 @@ export default function CosteoDiarioPosPage() {
               )}
             </div>
 
+            {!onlyCounted && (
             <button
               type="button"
               data-testid="costeo-toggle-parallel"
@@ -1593,14 +1907,12 @@ export default function CosteoDiarioPosPage() {
               <span>Paralelo</span>
               <span className="eliana-kbd opacity-65">F4</span>
             </button>
+            )}
 
             <button
               type="button"
               data-testid="costeo-toggle-counted"
-              onClick={() => {
-                setOnlyCounted((v) => !v);
-                setGridIdx(0);
-              }}
+              onClick={toggleCountedMode}
               className={`h-9 px-3 border font-mono text-[10px] font-bold tracking-[0.12em] uppercase inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${borderCol} ${
                 onlyCounted
                   ? 'bg-emerald-600 text-white border-emerald-600'
@@ -1689,8 +2001,11 @@ export default function CosteoDiarioPosPage() {
               </div>
 
               {/* Columnas por Categoría Operativa */}
-              <div className={`flex-1 overflow-auto border-t border-l ${borderCol}`}>
-                <div className="grid grid-cols-1 md:grid-flow-col md:auto-cols-[minmax(230px,1fr)] min-h-full">
+              <div
+                data-testid="costeo-f5-columns-scroll"
+                className={`flex-1 min-h-0 w-full overflow-x-auto overflow-y-hidden border-t border-l ${borderCol}`}
+              >
+                <div className="flex flex-row items-stretch min-w-max h-full">
                   {f5Board.columns
                     .filter((col) => {
                       const q = searchText.trim().toLowerCase();
@@ -1713,7 +2028,7 @@ export default function CosteoDiarioPosPage() {
                         <div
                           key={col.key}
                           data-testid={`f5-col-${col.key}`}
-                          className={`border-r border-b flex flex-col min-h-[240px] ${borderCol} ${
+                          className={`min-w-[260px] w-[260px] shrink-0 flex flex-col h-full border-r border-b ${borderCol} ${
                             isDark ? 'bg-[#121216]' : 'bg-white'
                           }`}
                         >
@@ -1764,6 +2079,14 @@ export default function CosteoDiarioPosPage() {
                                     )}
                                     <span className={`font-bold ${mutedTxt}`}>{it.baseLabel}</span>
                                     <span className={microTxt}>· ${Math.round(it.unitPrice).toLocaleString('es-CO')}/{it.baseUnit}</span>
+                                    {it.hora && (
+                                      <span
+                                        data-testid="f5-item-hora"
+                                        className={`ml-auto px-1 border font-mono text-[9.5px] font-bold tabular-nums ${borderCol} ${microTxt}`}
+                                      >
+                                        {it.hora}
+                                      </span>
+                                    )}
                                   </div>
                                   {it.observaciones && (
                                     <div className={`text-[10px] mt-1 truncate ${microTxt}`} title={it.observaciones}>
@@ -1997,6 +2320,61 @@ export default function CosteoDiarioPosPage() {
                             OK
                           </button>
                         </div>
+                      )}
+                      {!selectedItem.esPlatoVenta && eqOptionsForSelected.some((o) => o.isPortion) && (
+                        <>
+                          <span>·</span>
+                          {!editingPortionGrams ? (
+                            <button
+                              type="button"
+                              data-testid="costeo-edit-portion-grams-btn"
+                              onClick={() => {
+                                setCustomPortionGrams(
+                                  String(Math.round(getPortionWeightKgForPos(selectedItem) * 1000))
+                                );
+                                setEditingPortionGrams(true);
+                              }}
+                              className="font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                              title="Editar peso estándar por porción (guarda en catálogo y recalcula al instante)"
+                            >
+                              Porc: {Math.round(getPortionWeightKgForPos(selectedItem) * 1000)}g [Editar g]
+                            </button>
+                          ) : (
+                            <div className="inline-flex items-center gap-1">
+                              <input
+                                autoFocus
+                                data-testid="costeo-portion-grams-input"
+                                type="number"
+                                min={10}
+                                max={5000}
+                                step={1}
+                                value={customPortionGrams}
+                                onChange={(e) => setCustomPortionGrams(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleSavePortionGrams();
+                                  } else if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    setEditingPortionGrams(false);
+                                    setFocusZone('CALC_UNITS');
+                                  }
+                                }}
+                                className={`w-16 border px-1.5 py-0.5 text-xs font-mono font-bold ${borderCol} ${isDark ? 'bg-[#0D0D0F] text-white' : 'bg-white text-black'}`}
+                              />
+                              <span className="text-[10px] font-bold">g</span>
+                              <button
+                                type="button"
+                                data-testid="costeo-portion-grams-save-btn"
+                                disabled={savingPortionGrams}
+                                onClick={() => void handleSavePortionGrams()}
+                                className="px-2 py-0.5 bg-emerald-600 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                OK
+                              </button>
+                            </div>
+                          )}
+                        </>
                       )}
                     </div>
                     {selectedPriceInfo?.invoice && (

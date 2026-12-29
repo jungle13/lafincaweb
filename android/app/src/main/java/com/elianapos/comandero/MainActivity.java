@@ -6,10 +6,12 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
+import com.elianapos.comandero.voice.CosteoHandsFreePlugin;
 
 public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(CosteoHandsFreePlugin.class);
         super.onCreate(savedInstanceState);
         View rootView = findViewById(android.R.id.content);
         if (rootView != null) {

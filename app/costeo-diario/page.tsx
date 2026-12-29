@@ -47,6 +47,21 @@ import {
   Settings
 } from 'lucide-react';
 import { formatSpanishWeekday } from '@/lib/costeoPosKeyboardEngine';
+import CosteoVoiceAssistantBar from '@/components/costeo-diario/CosteoVoiceAssistantBar';
+import {
+  applyOptimisticBatchInsert,
+  applyOptimisticDeleteRegistro,
+  applyOptimisticUpdateRegistro,
+  reconcileOptimisticBatch,
+} from '@/lib/costeoOptimisticEngine';
+import {
+  COSTEO_VOICE_TAB_META,
+  type CosteoVoiceTabKey,
+  type ResolvedVoiceCorrection,
+  type ResolvedVoiceItem,
+  type VoiceCatalogCandidate,
+  type VoiceRecentEntry,
+} from '@/lib/costeoVoiceEngine';
 
 interface InsumoRegistro {
   id: string;
@@ -2264,6 +2279,194 @@ export default function CosteoDiarioPage() {
   const activeSheet = sheets.find(s => s.id === activeTabId);
   const isSheetCerrado = isPeriodoCerrado(activeSheet?.month || activeSheet?.dateStr || selectedMonth);
 
+  const voiceCatalogCandidates = useMemo<VoiceCatalogCandidate[]>(
+    () =>
+      (catalogItems || []).map((row: any) => ({
+        id: String(row.id || ''),
+        codigo: row.codigo,
+        nombre: String(row.nombre || row.name || ''),
+        nombre_normalizado: row.nombre_normalizado,
+        categoria: row.categoria || row.category,
+        unidad_medida: row.unidad_medida || row.unit || 'Kg',
+        tipo_medida: row.tipo_medida,
+        es_carne: Boolean(row.es_carne),
+        peso_estandar_porcion_kg: Number(row.peso_estandar_porcion_kg || 0),
+        costo_unitario_kg: Number(row.costo_unitario_kg || row.unitPrice || 0),
+        activo: row.activo !== false,
+      })),
+    [catalogItems]
+  );
+
+  const activeVoiceUiTipo = COSTEO_VOICE_TAB_META[activeOperationalView as CosteoVoiceTabKey]?.uiTipo || 'BODEGA_A_COCINA';
+
+  const voiceRecentEntries = useMemo<VoiceRecentEntry[]>(() => {
+    if (!activeSheet) return [];
+    const list: VoiceRecentEntry[] = [];
+    for (const cat of activeSheet.categories || []) {
+      for (const it of cat.items || []) {
+        for (const reg of it.registros || []) {
+          if (reg.tipo === activeVoiceUiTipo) {
+            list.push({
+              id: reg.id,
+              nombre: it.name,
+              cantidad: Number(reg.cantidad || 0),
+              unidad: reg.unidad || it.unit,
+              total: Number(reg.total || 0),
+              hora: reg.hora,
+              tab: activeOperationalView as CosteoVoiceTabKey,
+              observaciones: reg.observaciones,
+            });
+          }
+        }
+      }
+    }
+    return list.slice(-10).reverse();
+  }, [activeOperationalView, activeSheet, activeVoiceUiTipo]);
+
+  const voiceTabTotal = useMemo(
+    () => voiceRecentEntries.reduce((acc, r) => acc + Number(r.total || 0), 0),
+    [voiceRecentEntries]
+  );
+
+  const showVoiceToast = (type: 'ok' | 'err', msg: string) => {
+    setConteosSuccessToast(type === 'ok' ? `✓ ${msg}` : msg);
+    setTimeout(() => setConteosSuccessToast(''), 4000);
+  };
+
+  const handleVoiceAddItems = async (items: ResolvedVoiceItem[]): Promise<string[]> => {
+    if (!activeSheet || items.length === 0) return [];
+    const dateStr = activeSheet.dateStr;
+    const tempIds = items.map(
+      (_, i) => `opt-voz-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`
+    );
+    const idempKeys = items.map(
+      (_, i) => `costeo-voz-${dateStr}-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`
+    );
+    const entries = items.map((it, idx) => ({
+      draftId: tempIds[idx],
+      insumoId: it.insumoId,
+      insumoNombre: it.nombre,
+      esPlatoVenta: it.esPlatoVenta,
+      categoria: it.categoria,
+      eqId: it.eqId,
+      eqShortLabel: it.eqShortLabel,
+      qtyInput: it.qtyInput,
+      baseQty: it.baseQty,
+      baseUnit: it.baseUnit,
+      unitPrice: it.unitPrice,
+      total: it.total,
+      observaciones: it.observaciones,
+      horaExacta: it.horaExacta,
+    }));
+
+    setSheets((prev) =>
+      applyOptimisticBatchInsert(prev, {
+        dateStr,
+        uiTipo: activeVoiceUiTipo,
+        entries,
+        tempIds,
+      })
+    );
+    showVoiceToast(
+      'ok',
+      items.length === 1
+        ? `Voz: ${items[0].nombre} +${items[0].baseQty} ${items[0].baseUnit}`
+        : `Voz: ${items.length} ítems agregados`
+    );
+
+    try {
+      const res = await fetch('/api/costeo-diario', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'BATCH_INSERT_POS',
+          fecha: dateStr,
+          titulo: activeSheet.title,
+          pos_sales: activeSheet.posSales || 0,
+          targetView: activeOperationalView,
+          movimientos: items.map((it, idx) => ({
+            tipo: activeVoiceUiTipo,
+            insumo_id: it.esPlatoVenta ? null : it.insumoId,
+            nombre_insumo: it.nombre,
+            categoria: it.categoria,
+            cantidad: it.baseQty,
+            unidad: it.baseUnit,
+            costo_unitario: it.unitPrice,
+            total: it.total,
+            observaciones: it.observaciones,
+            idempotency_key: idempKeys[idx],
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && Array.isArray(data.movimientos) && data.movimientos.length > 0) {
+        setSheets((prev) => reconcileOptimisticBatch(prev, dateStr, tempIds, data.movimientos));
+        return data.movimientos.map((m: { id: string }) => m.id);
+      }
+    } catch {
+      showVoiceToast('err', 'Error al sincronizar ingreso por voz.');
+    }
+    return tempIds;
+  };
+
+  const handleVoiceUndo = async (registroIds: string[]) => {
+    if (!activeSheet || registroIds.length === 0) return;
+    const dateStr = activeSheet.dateStr;
+    const snapshot = sheets;
+    setSheets((prev) =>
+      registroIds.reduce((acc, id) => applyOptimisticDeleteRegistro(acc, dateStr, id), prev)
+    );
+    showVoiceToast('ok', registroIds.length === 1 ? 'Último registro deshecho' : `${registroIds.length} registros deshechos`);
+    try {
+      const res = await fetch('/api/costeo-diario', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'DELETE_ITEM',
+          fecha: dateStr,
+          registroIds,
+        }),
+      });
+      if (!res.ok) throw new Error('Error al deshacer');
+    } catch {
+      setSheets(snapshot);
+      showVoiceToast('err', 'No se pudo deshacer en servidor; revertido.');
+    }
+  };
+
+  const handleVoiceCorrectItem = async (correction: ResolvedVoiceCorrection) => {
+    if (!activeSheet) return;
+    const dateStr = activeSheet.dateStr;
+    const snapshot = sheets;
+    setSheets((prev) =>
+      applyOptimisticUpdateRegistro(
+        prev,
+        dateStr,
+        correction.targetRegistroId,
+        correction.newBaseQty,
+        correction.newTotal
+      )
+    );
+    showVoiceToast('ok', `Corregido: ${correction.nombre} → ${correction.newBaseQty} ${correction.newBaseUnit}`);
+    try {
+      const res = await fetch('/api/costeo-diario', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'UPDATE_REGISTRO',
+          fecha: dateStr,
+          registroId: correction.targetRegistroId,
+          cantidad: correction.newBaseQty,
+          total: correction.newTotal,
+        }),
+      });
+      if (!res.ok) throw new Error('Error al corregir');
+    } catch {
+      setSheets(snapshot);
+      showVoiceToast('err', 'No se pudo corregir en servidor; revertido.');
+    }
+  };
+
   // Sincronizar URL en tiempo real al cambiar pestaña activa de hoja o vista operativa
   useEffect(() => {
     if (typeof window === 'undefined' || isLoadingSheets) return;
@@ -3650,7 +3853,7 @@ Trucha 8`;
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setActiveTabId(null)}
-                  className="font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-zinc-700 hover:text-[#111111] flex items-center gap-1.5 bg-white hover:bg-zinc-50 border border-zinc-300 px-2.5 py-1 rounded-none transition-colors cursor-pointer"
+                  className="font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-zinc-700 hover:text-[#111111] flex items-center gap-1.5 bg-white hover:bg-zinc-50 border border-zinc-200 px-2.5 py-1 rounded-none transition-colors cursor-pointer"
                 >
                   <ArrowLeft className="w-3 h-3" />
                   <span>Volver a Hojas de Costeo</span>
@@ -3661,7 +3864,7 @@ Trucha 8`;
                 {formatSpanishWeekday(activeSheet.dateStr, 'long') && (
                   <span
                     data-testid="costeo-sheet-weekday-badge"
-                    className="px-2 py-0.5 border border-zinc-300 bg-white font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-zinc-800 rounded-none"
+                    className="px-2 py-0.5 border border-zinc-200 bg-white font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-zinc-800 rounded-none"
                   >
                     {formatSpanishWeekday(activeSheet.dateStr, 'long')}
                   </span>
@@ -3697,7 +3900,7 @@ Trucha 8`;
                       setConteosTargetView(activeOperationalView === 'CONSUMOS' ? 'COCINA_CIERRE' : activeOperationalView);
                       refreshCatalog(conteosRawText);
                     }}
-                    className="flex items-center justify-center gap-1.5 h-8 px-3 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] text-[#111111] bg-white hover:bg-zinc-50 border border-zinc-300 rounded-none transition-all cursor-pointer group touch-manipulation whitespace-nowrap"
+                    className="flex items-center justify-center gap-1.5 h-8 px-3 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] text-[#111111] bg-white hover:bg-zinc-50 border border-zinc-200 rounded-none transition-all cursor-pointer group touch-manipulation whitespace-nowrap"
                     title="Añadir conteos de texto rápido"
                   >
                     <ClipboardList className="w-3.5 h-3.5 text-zinc-600 group-hover:text-[#111111]" />
@@ -3711,7 +3914,7 @@ Trucha 8`;
                 <button
                   type="button"
                   onClick={() => setIsUtilidadesOpen(!isUtilidadesOpen)}
-                  className="w-full flex items-center justify-center gap-1.5 h-8 px-3 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] text-[#111111] bg-white hover:bg-zinc-50 border border-zinc-300 rounded-none transition-all cursor-pointer group touch-manipulation whitespace-nowrap"
+                  className="w-full flex items-center justify-center gap-1.5 h-8 px-3 font-mono text-[10.5px] font-bold uppercase tracking-[0.08em] text-[#111111] bg-white hover:bg-zinc-50 border border-zinc-200 rounded-none transition-all cursor-pointer group touch-manipulation whitespace-nowrap"
                   title="Utilidades (Exportar informe, importar conteos, limpiar hoja)"
                 >
                   <Settings className="w-3.5 h-3.5 text-zinc-600 group-hover:text-[#111111]" />
@@ -3774,6 +3977,29 @@ Trucha 8`;
 
             
           </div>
+        )}
+        {activeSheet && !isSheetCerrado && (
+          <CosteoVoiceAssistantBar
+            activeTab={activeOperationalView as CosteoVoiceTabKey}
+            fecha={activeSheet.dateStr}
+            catalog={voiceCatalogCandidates}
+            recentEntries={voiceRecentEntries}
+            tabCount={voiceRecentEntries.length}
+            tabTotal={voiceTabTotal}
+            theme="LIGHT"
+            hasBlockingModal={
+              isModalOpen ||
+              isClearModalOpen ||
+              isExportPdfModalOpen ||
+              isImportTxtModalOpen ||
+              isConteosDrawerOpen
+            }
+            onVoiceAddItems={handleVoiceAddItems}
+            onVoiceSwitchTab={(tab) => setActiveOperationalView(tab)}
+            onVoiceUndo={handleVoiceUndo}
+            onVoiceCorrectItem={handleVoiceCorrectItem}
+            onToast={showVoiceToast}
+          />
         )}
       </div>
 
@@ -3860,8 +4086,8 @@ Trucha 8`;
               {filteredSheets.length} {filteredSheets.length === 1 ? 'hoja registrada' : 'hojas registradas'}
             </p>
 
-            {/* Listado de Tarjetas Editoriales 1px Blanco Puro */}
-            <div className="border-t border-l border-zinc-300 bg-white">
+            {/* Listado de Tarjetas Editoriales limpias */}
+            <div className="border-y border-zinc-200/70 divide-y divide-zinc-200/70 bg-white">
               {filteredSheets.map(sh => {
                 const totalCOP = calculateSheetTotal(sh);
                 const isOpen = openTabs.includes(sh.id);
@@ -3871,10 +4097,10 @@ Trucha 8`;
                   <div
                     key={sh.id}
                     onClick={() => handleOpenSheet(sh.id)}
-                    className="group flex flex-col sm:flex-row sm:items-center justify-between p-3.5 px-4 bg-white border-r border-b border-zinc-300 hover:bg-zinc-50 rounded-none cursor-pointer transition-all gap-2"
+                    className="group flex flex-col sm:flex-row sm:items-center justify-between p-3.5 px-4 bg-white hover:bg-zinc-50/80 rounded-none cursor-pointer transition-all gap-2"
                   >
                     <div className="flex items-start gap-3">
-                      <div className="p-2 rounded-none border border-zinc-200 bg-white text-zinc-700 group-hover:text-[#111111] transition-colors mt-0.5 sm:mt-0">
+                      <div className="p-2 rounded-none bg-zinc-50 text-zinc-700 group-hover:text-[#111111] transition-colors mt-0.5 sm:mt-0">
                         <FileSpreadsheet className="w-4 h-4" />
                       </div>
                       <div>
@@ -3883,12 +4109,12 @@ Trucha 8`;
                             {sh.title}
                           </h3>
                           {dayLong && (
-                            <span className="font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-zinc-700 bg-white px-1.5 py-0.5 border border-zinc-300 rounded-none">
+                            <span className="font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-zinc-600 bg-zinc-100/80 px-1.5 py-0.5 rounded-none">
                               {dayLong}
                             </span>
                           )}
                           {isOpen && (
-                            <span className="font-mono text-[10px] text-zinc-700 bg-zinc-100 px-1.5 py-0.5 rounded-none border border-zinc-300 uppercase">
+                            <span className="font-mono text-[10px] text-zinc-700 bg-zinc-100 px-1.5 py-0.5 rounded-none uppercase">
                               Abierta
                             </span>
                           )}
@@ -3936,13 +4162,13 @@ Trucha 8`;
           <div className="flex flex-col lg:flex-row gap-6 items-start w-full">
             
             {/* Columna Izquierda: Listados de Insumos */}
-            <div className="flex-1 w-full min-w-0 space-y-3.5">
+            <div className="flex-1 w-full min-w-0 space-y-5">
 
               {/* -------------------------------------------------------- */}
               {/* SELECTOR DE VISTAS OPERATIVAS (Tira Segmentada 1px Blanca) */}
               {/* -------------------------------------------------------- */}
               <div className="overflow-x-auto select-none scrollbar-none">
-                <div className="inline-flex min-w-full sm:min-w-0 items-center border border-zinc-300 bg-white rounded-none divide-x divide-zinc-300">
+                <div className="inline-flex min-w-full sm:min-w-0 items-center border border-zinc-200/80 dark:border-zinc-800 bg-white rounded-none divide-x divide-zinc-200/80 dark:divide-zinc-800">
                   {[
                     { key: 'COCINA_APERTURA' as const, label: 'Apertura', count: clearSheetStats.apertura.count },
                     { key: 'TRASLADOS' as const, label: 'Traslados', count: clearSheetStats.movimientos.count },
@@ -4046,7 +4272,7 @@ Trucha 8`;
               {/* -------------------------------------------------------- */}
               {/* BARRA SUPERIOR DE VISTA OPERATIVA Y SWITCHES MINIMALISTAS */}
               {/* -------------------------------------------------------- */}
-              <div className="bg-white border border-zinc-300 rounded-none p-3 px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="py-1 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-zinc-100 dark:border-zinc-800/60">
                 <div className="flex items-center gap-2.5">
                   <span className="font-mono text-xs font-bold text-[#111111] uppercase tracking-[0.08em]">
                     {activeOperationalView === 'TRASLADOS' && 'Traslados Bodega a Cocina'}
@@ -4056,9 +4282,6 @@ Trucha 8`;
                     {activeOperationalView === 'CONSUMOS' && 'Consumos (Insumos y Productos de Venta)'}
                     {activeOperationalView === 'MERMAS' && 'Mermas (Dañados, Vencidos y Deteriorados)'}
                     {activeOperationalView === 'BODEGA' && 'Bodega General (Existencias)'}
-                  </span>
-                  <span className="font-mono text-[10px] bg-white text-zinc-700 px-2 py-0.5 rounded-none font-bold border border-zinc-300 uppercase">
-                    Operación Activa
                   </span>
                 </div>
 
@@ -4150,9 +4373,9 @@ Trucha 8`;
                   )}
                 </div>
               ) : (
-              <div className="bg-white border border-zinc-300 rounded-none p-3.5 sm:p-4 space-y-3 relative z-30 transition-all">
+              <div className="bg-zinc-50/30 dark:bg-zinc-900/30 border border-zinc-200/80 dark:border-zinc-800 rounded-none p-4 space-y-3 relative z-30 transition-all">
                 {/* Encabezado estético de la barra desplegada */}
-                <div className="flex items-start sm:items-center justify-between gap-2 border-b border-zinc-200 pb-2.5">
+                <div className="flex items-start sm:items-center justify-between gap-2 border-b border-zinc-200/70 dark:border-zinc-800 pb-2.5">
                   <div className="flex items-center gap-2.5">
                     <div className="w-7 h-7 rounded-none bg-[#111111] text-white flex items-center justify-center shrink-0">
                       <Plus className="w-4 h-4" />
@@ -4494,80 +4717,118 @@ Trucha 8`;
               </div>
               )}
 
-              {/* Barra de utilidades: Expandir/Colapsar categorías */}
-              <div className="flex items-center justify-between px-1 mb-2">
-                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                  Categorías de Insumos ({activeSheet.categories.length})
-                </span>
-                <div className="flex items-center gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={expandAllCategories}
-                    className="text-[11px] text-blue-600 hover:text-blue-800 font-medium hover:underline cursor-pointer"
-                  >
-                    Expandir todas
-                  </button>
-                  <span className="text-slate-300">|</span>
-                  <button
-                    type="button"
-                    onClick={collapseAllCategories}
-                    className="text-[11px] text-slate-500 hover:text-slate-700 font-medium hover:underline cursor-pointer"
-                  >
-                    Colapsar todas
-                  </button>
-                </div>
-              </div>
+              {/* Barra de utilidades y listado filtrado (solo categorías con >= 1 registro) */}
+              {(() => {
+                const baseCategories =
+                  activeOperationalView === 'CONSUMOS'
+                    ? (() => {
+                        const existingInsumos = activeSheet.categories.find(
+                          (c) =>
+                            c.id === 'consumos_insumos' ||
+                            c.name.toLowerCase().includes('insumos y carne')
+                        );
+                        const existingProds = activeSheet.categories.find(
+                          (c) =>
+                            c.id === 'consumos_productos' ||
+                            c.name.toLowerCase().includes('productos para la venta')
+                        );
+                        return [
+                          existingInsumos || {
+                            id: 'consumos_insumos',
+                            name: 'Consumido del Catálogo de Insumos y Carne',
+                            items: [],
+                            subtotal: 0,
+                            itemsCount: 0,
+                          },
+                          existingProds || {
+                            id: 'consumos_productos',
+                            name: 'Consumido de Productos para la Venta',
+                            items: [],
+                            subtotal: 0,
+                            itemsCount: 0,
+                          },
+                        ];
+                      })()
+                    : activeSheet.categories.filter(
+                        (cat) =>
+                          cat.id !== 'consumos_insumos' &&
+                          cat.id !== 'consumos_productos' &&
+                          !cat.name.toLowerCase().includes('consumido')
+                      );
 
-              {/* LISTADO DE CATEGORÍAS */}
-              {(activeOperationalView === 'CONSUMOS' 
-                ? (() => {
-                    const existingInsumos = activeSheet.categories.find(c => c.id === 'consumos_insumos' || c.name.toLowerCase().includes('insumos y carne'));
-                    const existingProds = activeSheet.categories.find(c => c.id === 'consumos_productos' || c.name.toLowerCase().includes('productos para la venta'));
-                    return [
-                      existingInsumos || {
-                        id: 'consumos_insumos',
-                        name: 'Consumido del Catálogo de Insumos y Carne',
-                        items: [],
-                        subtotal: 0,
-                        itemsCount: 0
-                      },
-                      existingProds || {
-                        id: 'consumos_productos',
-                        name: 'Consumido de Productos para la Venta',
-                        items: [],
-                        subtotal: 0,
-                        itemsCount: 0
+                const visibleCategoriesForView = baseCategories
+                  .map((cat) => {
+                    const displayItems = cat.items.filter((it) => {
+                      const m = getItemMetricsForView(it);
+                      if (activeOperationalView === 'TRASLADOS') {
+                        if (!incluirCocinaApertura) {
+                          return m.hasEntries && m.qty > 0;
+                        }
+                        return m.hasEntries;
                       }
-                    ];
-                  })()
-                : activeSheet.categories.filter(cat => cat.id !== 'consumos_insumos' && cat.id !== 'consumos_productos' && !cat.name.toLowerCase().includes('consumido'))
-              ).map((cat) => {
-                const isCollapsed = Boolean(collapsedCategories[cat.id]);
-                const catViewTotal = calculateCategoryViewTotal(cat);
-                
-                // Filtrar items según la vista activa
-                const displayItems = cat.items.filter(it => {
-                  const m = getItemMetricsForView(it);
-                  if (activeOperationalView === 'TRASLADOS') {
-                    // Si no se incluye cocina apertura, no mostrar insumos que queden en cero
-                    if (!incluirCocinaApertura) {
-                      return m.hasEntries && m.qty > 0;
-                    }
-                    return m.hasEntries;
-                  }
-                  return m.hasEntries;
-                });
+                      return m.hasEntries;
+                    });
+                    const catViewTotal = displayItems.reduce(
+                      (acc, it) => acc + getItemMetricsForView(it).total,
+                      0
+                    );
+                    return { cat, displayItems, catViewTotal };
+                  })
+                  .filter((entry) => entry.displayItems.length >= 1);
+
+                if (visibleCategoriesForView.length === 0) {
+                  return null;
+                }
 
                 return (
-                  <div
-                    key={cat.id}
-                    className="bg-white border border-zinc-300 rounded-none transition-all relative z-0 overflow-hidden"
-                  >
-                    
-                    {/* Encabezado de Categoría Interactivo con Expandir/Contraer */}
-                    <div 
-                      onClick={() => toggleCategoryCollapse(cat.id)}
-                      className="p-2.5 px-4 flex items-center justify-between border-b border-zinc-200 bg-white hover:bg-zinc-50 transition-colors cursor-pointer select-none"
+                  <div className="space-y-5">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                        Categorías de Insumos ({visibleCategoriesForView.length})
+                      </span>
+                      <div className="flex items-center gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next: Record<string, boolean> = {};
+                            visibleCategoriesForView.forEach(({ cat }) => {
+                              next[cat.id] = false;
+                            });
+                            setCollapsedCategories(next);
+                          }}
+                          className="text-[11px] text-blue-600 hover:text-blue-800 font-medium hover:underline cursor-pointer"
+                        >
+                          Expandir todas
+                        </button>
+                        <span className="text-slate-300">|</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next: Record<string, boolean> = {};
+                            visibleCategoriesForView.forEach(({ cat }) => {
+                              next[cat.id] = true;
+                            });
+                            setCollapsedCategories(next);
+                          }}
+                          className="text-[11px] text-slate-500 hover:text-slate-700 font-medium hover:underline cursor-pointer"
+                        >
+                          Colapsar todas
+                        </button>
+                      </div>
+                    </div>
+
+                    {visibleCategoriesForView.map(({ cat, displayItems, catViewTotal }) => {
+                      const isCollapsed = Boolean(collapsedCategories[cat.id]);
+
+                      return (
+                        <div
+                          key={cat.id}
+                          className="bg-transparent transition-all relative z-0"
+                        >
+                          {/* Encabezado de Categoría Interactivo con Expandir/Contraer */}
+                          <div
+                            onClick={() => toggleCategoryCollapse(cat.id)}
+                            className="pb-2 px-1 flex items-center justify-between border-b border-zinc-200/80 dark:border-zinc-800 hover:bg-zinc-50/70 transition-colors cursor-pointer select-none"
                     >
                       <div className="flex items-center gap-2">
                         <span className={`text-[10px] text-zinc-500 transition-transform duration-200 inline-block ${isCollapsed ? '-rotate-90' : 'rotate-0'}`}>
@@ -4593,7 +4854,7 @@ Trucha 8`;
                     {!isCollapsed && (
                       <>
                     {/* Encabezado de Columnas */}
-                    <div className="hidden sm:grid grid-cols-12 gap-2 p-2 px-4 bg-white border-b border-slate-100 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                    <div className="hidden sm:grid grid-cols-12 gap-2 py-2 px-1 border-b border-zinc-100 dark:border-zinc-800/60 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                       <div className="col-span-6">Insumo / Producto</div>
                       <div className="col-span-2 text-right">Cantidad</div>
                       <div className="col-span-2 text-right">
@@ -4833,25 +5094,22 @@ Trucha 8`;
                         );
                       })}
 
-                      {/* Estado Vacío */}
-                      {displayItems.length === 0 && (
-                        <div className="p-3 text-center text-xs text-slate-400 italic">
-                          Sin registros activos para esta categoría en la vista seleccionada.
-                        </div>
-                      )}
                     </div>
                       </>
                     )}
                   </div>
+                      );
+                    })}
+                  </div>
                 );
-              })}
+              })()}
             </div>
 
             {/* Columna Derecha: Contenedor de Liquidaciones y Enlaces de Navegación */}
             <aside className="w-full lg:w-80 xl:w-88 shrink-0 space-y-4 lg:sticky lg:top-4">
-              <div className="bg-white border border-zinc-300 rounded-none p-4 space-y-4">
+              <div className="bg-white border border-zinc-200/80 dark:border-zinc-800 rounded-none p-5 space-y-5">
                 {/* Encabezado: LIQUIDACIÓN COCINA DEL DIA */}
-                <div className="border-b border-zinc-200 pb-2.5">
+                <div className="border-b border-zinc-200/80 dark:border-zinc-800 pb-2.5">
                   <h3 className="font-mono text-xs font-bold text-[#111111] uppercase tracking-[0.08em]">
                     LIQUIDACIÓN COCINA DEL DÍA
                   </h3>
@@ -4999,7 +5257,7 @@ Trucha 8`;
                   </button>
 
                   {/* Costo Consumo Real Total */}
-                  <div className="flex items-center justify-between pt-2.5 pb-2.5 border-t border-b border-zinc-300 bg-white -mx-4 px-4 my-2">
+                  <div className="flex items-center justify-between bg-zinc-50/80 dark:bg-zinc-900/50 px-3 py-2.5 border-t border-zinc-200/70 dark:border-zinc-800 my-2">
                     <span className="font-bold text-[#111111]">Costo Consumo Real :</span>
                     <span className="font-mono font-black text-[#111111] text-sm tabular-nums">
                       ${consumoReal.toLocaleString('es-CO')} <span className="text-[10px] text-zinc-500 font-sans font-normal">(Total)</span>
@@ -5015,7 +5273,7 @@ Trucha 8`;
                   </div>
 
                   {/* Rendimiento */}
-                  <div className="flex items-center justify-between pt-2 border-t border-zinc-200">
+                  <div className="flex items-center justify-between pt-2 border-t border-zinc-200/70 dark:border-zinc-800">
                     <span className="font-bold text-[#111111]">Rendimiento :</span>
                     <span className={`font-mono font-bold tabular-nums ${rendimientoDia >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
                       {rendimientoDia >= 0 ? '+$' : '-$'}{Math.abs(rendimientoDia).toLocaleString('es-CO')} COP
@@ -5032,8 +5290,8 @@ Trucha 8`;
                 </div>
 
                 {/* LIQUIDACIÓN BODEGA DEL DIA */}
-                <div className="border-t border-zinc-300 pt-3">
-                  <div className="border-b border-zinc-200 pb-2 mb-2">
+                <div className="border-t border-zinc-200/80 dark:border-zinc-800 pt-3">
+                  <div className="mb-2">
                     <h3 className="font-mono text-xs font-bold text-[#111111] uppercase tracking-[0.08em]">
                       LIQUIDACIÓN BODEGA DEL DÍA
                     </h3>
@@ -6168,6 +6426,14 @@ Trucha 8`;
                             <span className="text-slate-500 font-medium text-[11px]">
                               {reg.usuario}
                             </span>
+                            {reg.hora && (
+                              <span
+                                data-testid="drawer-reg-hora"
+                                className="px-1.5 py-0.5 border border-slate-200 bg-slate-50 font-mono text-[10px] font-bold tabular-nums text-slate-700"
+                              >
+                                {reg.hora}
+                              </span>
+                            )}
                           </div>
 
                           {/* Fila 2: Cantidad y Subtotal */}

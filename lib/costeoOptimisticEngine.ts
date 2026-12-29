@@ -1,4 +1,5 @@
 import type { DraftPartialCount } from '@/lib/costeoPosKeyboardEngine';
+import { formatBogotaExactTime } from '@/lib/costeoVoiceEngine';
 
 export interface CosteoSheetRegistro {
   id: string;
@@ -36,9 +37,9 @@ export interface CosteoSheetLike {
 
 function nowHoraLabel(): string {
   try {
-    return new Date().toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' });
+    return formatBogotaExactTime();
   } catch {
-    return 'Ahora';
+    return '00:00:00';
   }
 }
 
@@ -62,7 +63,7 @@ export function applyOptimisticBatchInsert<T extends CosteoSheetLike>(
   params: {
     dateStr: string;
     uiTipo: string;
-    entries: DraftPartialCount[];
+    entries: Array<DraftPartialCount & { horaExacta?: string }>;
     tempIds: string[];
   }
 ): T[] {
@@ -113,7 +114,7 @@ export function applyOptimisticBatchInsert<T extends CosteoSheetLike>(
 
       const newReg: CosteoSheetRegistro = {
         id: tempIds[idx],
-        hora,
+        hora: entry.horaExacta || hora,
         tipo: uiTipo,
         cantidad: entry.baseQty,
         unidad: entry.baseUnit,

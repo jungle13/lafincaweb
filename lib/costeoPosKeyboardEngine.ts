@@ -13,6 +13,19 @@ export type CosteoFocusZone =
   | 'CALC_ADD_PARTIAL'
   | 'CALC_COMMIT';
 
+export type CosteoVoiceMode = 'OFF' | 'PTT_HOLD' | 'PTT_TAP' | 'HANDS_FREE';
+
+export function shouldInterceptSpaceForVoice(params: {
+  voiceMode: CosteoVoiceMode;
+  isInputFocused?: boolean;
+  hasBlockingModal?: boolean;
+}): boolean {
+  if (params.voiceMode === 'OFF' || params.voiceMode === 'HANDS_FREE') return false;
+  if (params.isInputFocused) return false;
+  if (params.hasBlockingModal) return false;
+  return true;
+}
+
 export type ParallelListAction = 'EDIT' | 'DELETE';
 
 export interface DraftPartialCount {

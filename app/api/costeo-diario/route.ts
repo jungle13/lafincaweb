@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
+import { bumpPosCatalogVersion } from '@/lib/posCatalogCache';
+import { resolveRegistroHoraLabel } from '@/lib/costeoVoiceEngine';
 
 export const dynamic = 'force-dynamic';
 
@@ -405,7 +407,7 @@ async function getCachedCatalog() {
   }
   const { data } = await supabase
     .from('catalogo_insumos')
-    .select('id, codigo, nombre, categoria, unidad_medida, costo_unitario_kg, ultima_factura_numero, ultima_factura_fecha, ultima_factura_proveedor');
+    .select('id, codigo, nombre, categoria, unidad_medida, tipo_medida, es_carne, peso_estandar_porcion_kg, costo_unitario_kg, ultima_factura_numero, ultima_factura_fecha, ultima_factura_proveedor');
   cachedCatalog = data || [];
   cacheCatalogExpiry = now + 60000; // Cache 60 segundos
   return cachedCatalog;
@@ -647,7 +649,8 @@ export async function GET(request: Request) {
 
         const itemReg = {
           id: reg.id,
-          hora: reg.created_at ? new Date(reg.created_at).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }) : '08:00 AM',
+          hora: resolveRegistroHoraLabel(reg.observaciones, reg.created_at),
+          createdAtIso: reg.created_at || null,
           usuario: 'Administradora / Cocina',
           tipo: uiTipo,
           origen: uiOrigen,
@@ -778,6 +781,44 @@ export async function POST(request: Request) {
       tipos,
       targetTypes
     } = body;
+
+    if (action === 'UPDATE_INSUMO_PORTION_WEIGHT') {
+      const insumoId = String(body.insumo_id || '').trim();
+      const rawWeightKg = Number(body.peso_estandar_porcion_kg);
+      if (!insumoId) {
+        return NextResponse.json({ error: 'insumo_id es requerido' }, { status: 400 });
+      }
+      if (!Number.isFinite(rawWeightKg) || rawWeightKg < 0.01 || rawWeightKg > 5) {
+        return NextResponse.json(
+          { error: 'peso_estandar_porcion_kg debe estar entre 0.01 y 5 Kg' },
+          { status: 400 }
+        );
+      }
+      const weightKg = Number(rawWeightKg.toFixed(4));
+      const { data: updated, error: updateErr } = await supabase
+        .from('catalogo_insumos')
+        .update({
+          peso_estandar_porcion_kg: weightKg,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', insumoId)
+        .select('id, nombre, peso_estandar_porcion_kg')
+        .single();
+
+      if (updateErr) {
+        return NextResponse.json(
+          { error: updateErr.message || 'No se pudo actualizar el gramaje por porción' },
+          { status: 500 }
+        );
+      }
+
+      cachedCatalog = null;
+      cacheCatalogExpiry = 0;
+      cachedSheetsResponse = null;
+      await bumpPosCatalogVersion(supabase);
+
+      return NextResponse.json({ success: true, insumo: updated });
+    }
 
     const targetDate = fecha || bulkConteos?.fecha;
     if (!targetDate) {

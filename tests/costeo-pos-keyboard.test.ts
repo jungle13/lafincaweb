@@ -9,7 +9,12 @@ import {
   removeLastDraftPartial,
   summarizeDraftPartials,
 } from '@/lib/costeoPosKeyboardEngine';
-import { getPosEquivalenceOptions, type PosCatalogItem } from '@/lib/posInsumosHelper';
+import {
+  applyPortionWeightKgToItem,
+  getPosEquivalenceOptions,
+  parsePortionGramsInput,
+  type PosCatalogItem,
+} from '@/lib/posInsumosHelper';
 
 describe('Costeo POS Keyboard & Multi-Measure Engine', () => {
   const samplePork: PosCatalogItem = {
@@ -202,5 +207,72 @@ describe('Costeo POS Keyboard & Multi-Measure Engine', () => {
     const trasladosCol = board.columns.find((c) => c.key === 'TRASLADOS')!;
     expect(trasladosCol.items[0].unitsLabel).toBe('10 Porc');
     expect(trasladosCol.items[0].baseLabel).toBe('3.33 Kg');
+  });
+
+  it('valida parsePortionGramsInput en rango operativo 10g..5000g', () => {
+    expect(parsePortionGramsInput('333')).toEqual({ valid: true, grams: 333, weightKg: 0.333 });
+    expect(parsePortionGramsInput('350,5')).toEqual({ valid: true, grams: 350.5, weightKg: 0.3505 });
+    expect(parsePortionGramsInput(5000)).toEqual({ valid: true, grams: 5000, weightKg: 5 });
+    expect(parsePortionGramsInput('9').valid).toBe(false);
+    expect(parsePortionGramsInput('5001').valid).toBe(false);
+    expect(parsePortionGramsInput('0').valid).toBe(false);
+    expect(parsePortionGramsInput('abc').valid).toBe(false);
+    expect(parsePortionGramsInput('').valid).toBe(false);
+  });
+
+  it('recalcula Kg y $ COP instantáneamente al cambiar peso de porción (333g -> 350g)', () => {
+    const parsed = parsePortionGramsInput('350');
+    expect(parsed.valid).toBe(true);
+
+    const updatedPork = applyPortionWeightKgToItem(samplePork, parsed.weightKg);
+    expect(samplePork.peso_estandar_porcion_kg).toBe(0.333);
+    expect(updatedPork.peso_estandar_porcion_kg).toBe(0.35);
+
+    const eqOptionsBefore = getPosEquivalenceOptions(samplePork);
+    const porcBefore = eqOptionsBefore.find((e) => e.isPortion)!;
+    const eqOptionsAfter = getPosEquivalenceOptions(updatedPork);
+    const porcAfter = eqOptionsAfter.find((e) => e.isPortion)!;
+
+    expect(porcAfter.shortLabel).toBe('Porc (350g)');
+    expect(porcAfter.factorToBase).toBe(0.35);
+
+    const draftBefore = buildDraftPartialFromInput({
+      item: samplePork,
+      eq: porcBefore,
+      qtyInput: 10,
+      unitPrice: 16900,
+      isConsumosView: false,
+      consumoResponsable: '',
+      draftId: 'd-porc',
+    });
+    const draftAfter = buildDraftPartialFromInput({
+      item: updatedPork,
+      eq: porcAfter,
+      qtyInput: 10,
+      unitPrice: 16900,
+      isConsumosView: false,
+      consumoResponsable: '',
+      draftId: 'd-porc',
+    });
+
+    expect(draftBefore.baseQty).toBe(3.33);
+    expect(draftBefore.total).toBe(Math.round(3.33 * 16900));
+    expect(draftAfter.baseQty).toBe(3.5);
+    expect(draftAfter.total).toBe(Math.round(3.5 * 16900));
+    expect(draftAfter.total).toBeGreaterThan(draftBefore.total);
+  });
+
+  it('mantiene el invariante de 7 columnas fijas en el tablero F5 incluso sin registros', () => {
+    const emptyBoard = buildCountedTodayBoard({ categories: [] }, [samplePork]);
+    expect(emptyBoard.columns.map((c) => c.key)).toEqual([
+      'TRASLADOS',
+      'COCINA_APERTURA',
+      'COCINA_CIERRE',
+      'BODEGA',
+      'DEVOLUCIONES',
+      'CONSUMOS',
+      'MERMAS',
+    ]);
+    expect(emptyBoard.totalMovedCost).toBe(0);
   });
 });

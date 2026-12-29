@@ -198,6 +198,35 @@ export function getPortionWeightKgForPos(item: PosCatalogItem): number {
   return 0.25;
 }
 
+export function parsePortionGramsInput(rawGrams: string | number): {
+  valid: boolean;
+  grams: number;
+  weightKg: number;
+} {
+  const normalized = String(rawGrams ?? '')
+    .replace(/,/g, '.')
+    .trim();
+  if (!normalized || !/^[0-9]+(\.[0-9]+)?$/.test(normalized)) {
+    return { valid: false, grams: 0, weightKg: 0 };
+  }
+  const grams = Number(normalized);
+  if (!Number.isFinite(grams) || grams < 10 || grams > 5000) {
+    return { valid: false, grams: 0, weightKg: 0 };
+  }
+  const weightKg = Number((grams / 1000).toFixed(4));
+  return { valid: true, grams, weightKg };
+}
+
+export function applyPortionWeightKgToItem(
+  item: PosCatalogItem,
+  weightKg: number
+): PosCatalogItem {
+  return {
+    ...item,
+    peso_estandar_porcion_kg: weightKg,
+  };
+}
+
 export function resolveOfficialBaseUnit(item: PosCatalogItem): string {
   const n = normStr(item.nombre || '');
   if (n.includes('chorizo') || n.includes('choripollo') || n.includes('huevo') || n.includes('pernil') || n.includes('tamal')) {
