@@ -14,7 +14,7 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-const GEMINI_MODEL = 'gemini-2.5-flash-lite';
+const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const CATALOG_CACHE_TTL_MS = 60_000;
 
 let cachedInsumos: VoiceCatalogCandidate[] | null = null;
