@@ -281,7 +281,26 @@ export async function POST(req: NextRequest) {
         }
       }
       await bumpPosCatalogVersion(supabase);
-      return NextResponse.json({ success: true, dispositivos: registered });
+      const [{ data: fullDispositivos }, { data: fullCajas }] = await Promise.all([
+        supabase
+          .from('pos_dispositivos')
+          .select('*')
+          .eq('activo', true)
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('pos_cajas')
+          .select('id, nombre, es_principal, tipo_terminal, ip_local, activa, impresora_recibos_id, impresora_comandas_id, monedero_dispositivo_id'),
+      ]);
+      const finalDedup = deduplicatePrintersAndRemapCajas(
+        (fullDispositivos || registered) as PrinterDeviceLike[],
+        (fullCajas || []) as CajaPrinterRefLike[]
+      );
+      return NextResponse.json({
+        success: true,
+        dispositivos: finalDedup.dispositivos,
+        cajas: finalDedup.cajas,
+        registered,
+      });
     }
 
     if (!(await isAdminOrBoundCajaReq(req))) {

@@ -174,7 +174,7 @@ export function buildAdvancedNetworkPrinterPayload(
     conexion: 'LAN_9100';
     direccion: string;
     ancho_papel: 58 | 80;
-    rol_uso: 'COMANDAS_COCINA';
+    rol_uso: 'AMBOS';
     tiene_monedero_rj11: false;
     modelo_hardware: 'GENERICA_TERMICA';
     modelo_monedero: 'UNIVERSAL_RJ11';
@@ -197,7 +197,7 @@ export function buildAdvancedNetworkPrinterPayload(
       conexion: 'LAN_9100',
       direccion: v.direccion,
       ancho_papel: v.normalizedAnchoPapel,
-      rol_uso: 'COMANDAS_COCINA',
+      rol_uso: 'AMBOS',
       tiene_monedero_rj11: false,
       modelo_hardware: 'GENERICA_TERMICA',
       modelo_monedero: 'UNIVERSAL_RJ11',
