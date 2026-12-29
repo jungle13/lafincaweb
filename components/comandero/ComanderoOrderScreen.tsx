@@ -763,17 +763,15 @@ export default function ComanderoOrderScreen({
               <span className="hidden sm:inline">Nota Ticket</span>
             </button>
           )}
-          {onSwitchWaiter && (
-            <button
-              type="button"
-              onClick={onSwitchWaiter}
-              title="Cambiar de Mesero"
-              className="h-9 px-2.5 border border-sky-400/50 bg-sky-500/10 text-sky-600 font-mono text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
-            >
-              <UserCheck className="w-3.5 h-3.5 shrink-0" />
-              <span className="max-w-[72px] truncate hidden sm:inline">{waiterName || 'Mesero'}</span>
-            </button>
-          )}
+          <div
+            title="Mesero titular"
+            className="h-9 px-2.5 border border-sky-400/50 bg-sky-500/10 text-sky-600 font-mono text-[10px] font-bold uppercase flex items-center gap-1 select-none"
+          >
+            <UserCheck className="w-3.5 h-3.5 shrink-0" />
+            <span className="max-w-[72px] truncate hidden sm:inline">
+              {orden.mesero_nombre || waiterName || 'Mesero'}
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => setShowMoreMenu((v) => !v)}
@@ -799,7 +797,7 @@ export default function ComanderoOrderScreen({
               }}
               className="h-7 px-2.5 bg-blue-600 text-white font-mono text-[10px] font-bold uppercase shrink-0 cursor-pointer disabled:opacity-40"
             >
-              Prefactura
+              Precuenta
             </button>
             <button
               type="button"
@@ -828,7 +826,7 @@ export default function ComanderoOrderScreen({
             className={`h-9 px-3 border ${t.secondaryBtn} font-mono text-[10px] font-bold uppercase flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40 cursor-pointer`}
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Imprimir Prefactura</span>
+            <span>Imprimir Precuenta</span>
           </button>
           {!isForeignOrder && (onCancelUncommandedOrder || onCancelCommandedOrder) && (
             <button
@@ -1422,7 +1420,7 @@ export default function ComanderoOrderScreen({
                 className={`h-11 px-3 border ${t.secondaryBtn} font-mono text-xs font-bold uppercase flex items-center justify-center gap-1.5 disabled:opacity-40 cursor-pointer`}
               >
                 <Printer className="w-4 h-4" />
-                <span>Prefactura</span>
+                <span>Precuenta</span>
               </button>
               {!isForeignOrder && (
                 <button

@@ -617,11 +617,11 @@ export async function POST(req: NextRequest) {
 
     const resolveTerminalPrinterRoute = async (
       purpose: 'COMANDA' | 'PRECUENTA' = 'COMANDA'
-    ): Promise<{ printerIp: string; printerName: string }> => {
+    ): Promise<{ printerIp: string; printerName: string; anchoPapel: 58 | 80 }> => {
       if (purpose === 'COMANDA') {
         const { data: contingenciaDisp } = await supabase
           .from('pos_dispositivos')
-          .select('nombre, direccion')
+          .select('nombre, direccion, ancho_papel')
           .eq('activo', true)
           .eq('tipo', 'IMPRESORA_TERMICA')
           .eq('es_contingencia_cocina', true)
@@ -631,6 +631,7 @@ export async function POST(req: NextRequest) {
           return {
             printerIp: String(contingenciaDisp.direccion),
             printerName: String(contingenciaDisp.nombre || 'Impresora Contingencia Cocina'),
+            anchoPapel: Number(contingenciaDisp.ancho_papel) === 58 ? 58 : 80,
           };
         }
       }
@@ -640,12 +641,12 @@ export async function POST(req: NextRequest) {
               terminal!.impresora_recibos_id,
               (ctx.principalRow as { impresora_recibos_id?: string | null } | null)?.impresora_recibos_id,
             ]
-          : [terminal!.impresora_comandas_id, terminal!.impresora_recibos_id];
+          : [terminal!.impresora_comandas_id];
       for (const dispId of candidateIds) {
         if (!dispId) continue;
         const { data: disp } = await supabase
           .from('pos_dispositivos')
-          .select('nombre, direccion, rol_uso')
+          .select('nombre, direccion, rol_uso, ancho_papel')
           .eq('id', dispId)
           .eq('activo', true)
           .maybeSingle();
@@ -653,12 +654,16 @@ export async function POST(req: NextRequest) {
           disp?.direccion &&
           (purpose !== 'PRECUENTA' || String(disp.rol_uso || '') !== 'COMANDAS_COCINA')
         ) {
-          return { printerIp: String(disp.direccion), printerName: String(disp.nombre || 'Impresora Asignada') };
+          return {
+            printerIp: String(disp.direccion),
+            printerName: String(disp.nombre || 'Impresora Asignada'),
+            anchoPapel: Number(disp.ancho_papel) === 58 ? 58 : 80,
+          };
         }
       }
       const { data: fallbackDisp } = await supabase
         .from('pos_dispositivos')
-        .select('nombre, direccion')
+        .select('nombre, direccion, ancho_papel')
         .eq('activo', true)
         .in('rol_uso', purpose === 'PRECUENTA' ? ['RECIBOS_CAJA', 'AMBOS'] : ['COMANDAS_COCINA', 'AMBOS'])
         .limit(1)
@@ -666,6 +671,7 @@ export async function POST(req: NextRequest) {
       return {
         printerIp: fallbackDisp?.direccion ? String(fallbackDisp.direccion) : '',
         printerName: fallbackDisp?.nombre ? String(fallbackDisp.nombre) : 'Impresora POS',
+        anchoPapel: Number(fallbackDisp?.ancho_papel) === 58 ? 58 : 80,
       };
     };
 
@@ -1164,7 +1170,7 @@ export async function POST(req: NextRequest) {
 
       const itemsActivosOrd = (ord.items || []).filter((it: any) => it.estado_comanda !== 'ANULADO');
       const groupedItems = sortAndGroupMenuDelDiaItems(itemsActivosOrd);
-      const [{ printerIp, printerName }, empCfg] = await Promise.all([
+      const [{ printerIp, printerName, anchoPapel }, empCfg] = await Promise.all([
         resolveTerminalPrinterRoute('PRECUENTA'),
         resolveEmpresaThermalConfig(),
       ]);
@@ -1198,7 +1204,7 @@ export async function POST(req: NextRequest) {
         costoDomicilio: ord.costo_domicilio,
         total: Math.max(0, Number(ord.subtotal_bruto || 0) - Number(ord.descuento || 0) + Number(ord.costo_domicilio || 0)),
         footer: `Solicitada desde ${cajaNombre}`,
-      }, empCfg);
+      }, { ...empCfg, anchoTicketMm: anchoPapel });
       const skipQueuePrint = Boolean(body.skip_queue_print || body.skipQueuePrint);
       if (!skipQueuePrint) {
         const jobKey = `precuenta-${terminal!.id}-${orden_id}-${nextCount}`;
@@ -1676,10 +1682,16 @@ export async function POST(req: NextRequest) {
         }
       }
       const purposeForJob = String(estacion || '').toUpperCase() === 'PRECUENTA' ? 'PRECUENTA' : 'COMANDA';
-      const resolvedRoute =
-        printer_ip && String(printer_ip).trim()
-          ? { printerIp: String(printer_ip).trim() }
-          : await resolveTerminalPrinterRoute(purposeForJob);
+      const rawPrinterIp = String(printer_ip || '').trim();
+      const lowerPrinterIp = rawPrinterIp.toLowerCase();
+      const isPlaceholderPrinterIp =
+        !rawPrinterIp ||
+        lowerPrinterIp === 'usb:default' ||
+        lowerPrinterIp === '127.0.0.1:9100' ||
+        lowerPrinterIp === 'localhost:9100';
+      const resolvedRoute = isPlaceholderPrinterIp
+        ? await resolveTerminalPrinterRoute(purposeForJob)
+        : { printerIp: rawPrinterIp };
       const { data: inserted, error: insErr } = await supabase
         .from('pos_cola_impresion')
         .insert({

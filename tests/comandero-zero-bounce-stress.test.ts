@@ -435,7 +435,6 @@ describe('WP-REB-03 — Comandero Android Cero Rebote (Estrés + Regresión)', (
     expect(mobileSrc).toContain("actionName: 'APLICAR_RECARGO_MENU_DIA'");
     expect(mobileSrc).toContain("actionName: 'ENVIAR_COMANDA'");
     expect(mobileSrc).toContain("actionName: 'IMPRIMIR_PRECUENTA'");
-    expect(mobileSrc).toContain("actionName: 'CAMBIAR_ESTADO_MANUAL_MESA'");
     expect(mobileSrc).toContain("estado_comanda: 'COMANDADO'");
 
     // Ráfagas rápidas +/- con latestOrdenesRef y coalesceKey

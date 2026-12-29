@@ -136,11 +136,13 @@ export default function ComanderoTablesScreen({
     (mesa: PosMesa) => {
       const ocupada = mesa.estado !== 'LIBRE';
       const manualState = !ocupada ? mesa.estado_manual : null;
-      if (manualState && onManageManualTableState) {
-        onManageManualTableState(mesa);
-      } else {
-        onSelectMesa(mesa);
+      if (manualState) {
+        if (onManageManualTableState) {
+          onManageManualTableState(mesa);
+        }
+        return;
       }
+      onSelectMesa(mesa);
     },
     [onManageManualTableState, onSelectMesa]
   );
@@ -720,8 +722,14 @@ export default function ComanderoTablesScreen({
                       <div className={`text-[11px] font-semibold ${t.text} line-clamp-2`}>
                         {m.motivo_estado || 'Ocupada sin ticket'}
                       </div>
-                      <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-blue-500 font-bold">
-                        Tocar para liberar / editar →
+                      <div
+                        className={`font-mono text-[10px] uppercase tracking-[0.06em] font-bold ${
+                          onManageManualTableState ? 'text-blue-500' : t.muted
+                        }`}
+                      >
+                        {onManageManualTableState
+                          ? 'Tocar para liberar / editar →'
+                          : 'Gestionado en Caja'}
                       </div>
                     </div>
                   ) : (

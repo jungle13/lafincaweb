@@ -1285,35 +1285,77 @@ export interface ExecuteClaimedRemotePrintContext {
   fallbackConfig?: ElianaPosConfig;
 }
 
-export async function executeClaimedRemotePrintJob(
-  job: RemotePrintJobDescriptor,
-  ctx?: ExecuteClaimedRemotePrintContext
-): Promise<{ ok: boolean; error?: string; classified: ClassifiedRemotePrintJob }> {
-  const cfg = ctx?.fallbackConfig || loadElianaPosConfig();
-  const classified = classifyRemotePrintJob(job);
+function isGenericPrinterPlaceholder(addr: string | null | undefined): boolean {
+  const low = String(addr || '').trim().toLowerCase();
+  return !low || low === '127.0.0.1:9100' || low === 'localhost:9100' || low === 'usb:default';
+}
 
-  let targetPrinter = (job.printerIpOverride || job.printer_ip || '').trim() || undefined;
+function isUsbPrinterTarget(addr: string | null | undefined): boolean {
+  const low = String(addr || '').trim().toLowerCase();
+  return low.startsWith('usb:') || low.startsWith('win:') || low.startsWith('spool:');
+}
+
+export interface ResolvedRemoteJobPrinterExecution {
+  targetPrinter: string | undefined;
+  anchoTicketMm: 58 | 80;
+  targetLanHost: string | null;
+  usedJobPrinterIp: boolean;
+}
+
+/**
+ * Resuelve de forma pura la impresora efectiva, ancho de papel y host LAN destino
+ * para trabajos remotos reclamados de `pos_cola_impresion`.
+ * - En `PRECUENTA`, respeta `job.printer_ip` cuando es una dirección específica válida
+ *   y no pertenece a una impresora exclusiva de `COMANDAS_COCINA`; en caso contrario
+ *   cae al fallback de Caja Principal.
+ */
+export function resolveRemoteJobPrinterExecution(
+  job: RemotePrintJobDescriptor,
+  classified: ClassifiedRemotePrintJob,
+  ctx?: ExecuteClaimedRemotePrintContext
+): ResolvedRemoteJobPrinterExecution {
+  const cfg = ctx?.fallbackConfig || loadElianaPosConfig();
+  const cajasCatalogo = ctx?.cajasCatalogo || [];
+  const dispositivos = ctx?.dispositivos || [];
+  const activePrinters = dispositivos.filter((d) => d.activo && d.tipo === 'IMPRESORA_TERMICA');
+  const principalCaja = cajasCatalogo.find((c) => c.es_principal) || null;
+
+  const rawJobPrinter = (job.printerIpOverride || job.printer_ip || '').trim();
+  const hasExplicitJobPrinter = !isGenericPrinterPlaceholder(rawJobPrinter);
+  const matchedJobDisp = hasExplicitJobPrinter
+    ? activePrinters.find(
+        (d) => String(d.direccion || '').trim().toLowerCase() === rawJobPrinter.toLowerCase()
+      ) || null
+    : null;
+
+  let targetPrinter: string | undefined = hasExplicitJobPrinter ? rawJobPrinter : undefined;
+  let usedJobPrinterIp = hasExplicitJobPrinter;
 
   if (classified.kind === 'PRECUENTA') {
-    const cajasCatalogo = ctx?.cajasCatalogo || [];
-    const dispositivos = ctx?.dispositivos || [];
-    const principalCaja = cajasCatalogo.find((c) => c.es_principal) || null;
-    try {
-      const { resolvePrinterForAction } = await import('@/lib/posPeripheralManager');
-      const resolved = resolvePrinterForAction({
-        purpose: 'PRECUENTA',
-        currentCaja: principalCaja,
-        cajasCatalogo,
-        dispositivos,
-        fallbackConfig: cfg,
-      });
-      if (resolved.direccion && resolved.direccion.trim()) {
-        targetPrinter = resolved.direccion.trim();
-      } else if (!targetPrinter) {
+    const jobPrinterIsKitchenOnly = matchedJobDisp?.rol_uso === 'COMANDAS_COCINA';
+    if (hasExplicitJobPrinter && !jobPrinterIsKitchenOnly) {
+      targetPrinter = rawJobPrinter;
+      usedJobPrinterIp = true;
+    } else {
+      usedJobPrinterIp = false;
+      const isKitchenOnly = (d: { rol_uso?: string | null } | null | undefined) =>
+        Boolean(d && d.rol_uso === 'COMANDAS_COCINA');
+      let fallbackDisp: import('@/components/pos/types').PosDispositivo | null = null;
+      if (principalCaja?.impresora_recibos_id) {
+        const cand = activePrinters.find((d) => d.id === principalCaja.impresora_recibos_id) || null;
+        if (cand && !isKitchenOnly(cand)) fallbackDisp = cand;
+      }
+      if (!fallbackDisp) {
+        fallbackDisp =
+          activePrinters.find((d) => d.rol_uso === 'RECIBOS_CAJA' || d.rol_uso === 'AMBOS') ||
+          activePrinters.find((d) => !isKitchenOnly(d) && isUsbPrinterTarget(d.direccion)) ||
+          null;
+      }
+      if (fallbackDisp?.direccion && fallbackDisp.direccion.trim()) {
+        targetPrinter = fallbackDisp.direccion.trim();
+      } else {
         targetPrinter = cfg.ipImpresora || undefined;
       }
-    } catch {
-      targetPrinter = targetPrinter || cfg.ipImpresora || undefined;
     }
     // Blindaje adicional: nunca enviar una PRECUENTA a la IP exclusiva de cocina
     const cocinaStationIp = String(
@@ -1327,8 +1369,66 @@ export async function executeClaimedRemotePrintJob(
       cfg.ipImpresora !== cocinaStationIp
     ) {
       targetPrinter = cfg.ipImpresora;
+      usedJobPrinterIp = false;
+    }
+  } else if (classified.kind === 'COMANDA' && !hasExplicitJobPrinter) {
+    usedJobPrinterIp = false;
+    const contingencia = activePrinters.find((d) => d.es_contingencia_cocina) || null;
+    const principalComanda = principalCaja?.impresora_comandas_id
+      ? activePrinters.find((d) => d.id === principalCaja.impresora_comandas_id) || null
+      : null;
+    const fallbackDisp =
+      contingencia ||
+      principalComanda ||
+      activePrinters.find((d) => d.rol_uso === 'COMANDAS_COCINA') ||
+      activePrinters.find((d) => d.rol_uso === 'AMBOS') ||
+      null;
+    if (fallbackDisp?.direccion && fallbackDisp.direccion.trim()) {
+      targetPrinter = fallbackDisp.direccion.trim();
     }
   }
+
+  const matchedTargetDisp = targetPrinter
+    ? activePrinters.find(
+        (d) => String(d.direccion || '').trim().toLowerCase() === targetPrinter!.toLowerCase()
+      ) || null
+    : null;
+
+  const anchoTicketMm: 58 | 80 = matchedTargetDisp
+    ? Number(matchedTargetDisp.ancho_papel) === 80
+      ? 80
+      : 58
+    : Number(cfg.anchoTicketMm) === 80
+      ? 80
+      : 58;
+
+  let targetLanHost: string | null = null;
+  if (matchedTargetDisp && isUsbPrinterTarget(matchedTargetDisp.direccion)) {
+    const hostId = matchedTargetDisp.caja_host_usb_id || null;
+    if (hostId && (!principalCaja || hostId !== principalCaja.id)) {
+      const hostCaja = cajasCatalogo.find((c) => c.id === hostId);
+      targetLanHost = hostCaja?.ip_local || matchedTargetDisp.host_ip_lan || null;
+    }
+  }
+
+  return {
+    targetPrinter,
+    anchoTicketMm,
+    targetLanHost,
+    usedJobPrinterIp,
+  };
+}
+
+export async function executeClaimedRemotePrintJob(
+  job: RemotePrintJobDescriptor,
+  ctx?: ExecuteClaimedRemotePrintContext
+): Promise<{ ok: boolean; error?: string; classified: ClassifiedRemotePrintJob }> {
+  const cfg = ctx?.fallbackConfig || loadElianaPosConfig();
+  const classified = classifyRemotePrintJob(job);
+  const resolved = resolveRemoteJobPrinterExecution(job, classified, {
+    ...ctx,
+    fallbackConfig: cfg,
+  });
 
   const pdfCategoria: PrintablePdfCategory =
     classified.categoriaPdf === 'Otros' ? 'Cierres_y_Tickets' : classified.categoriaPdf;
@@ -1336,13 +1436,14 @@ export async function executeClaimedRemotePrintJob(
   const res = await sendRawTicketOutput(
     classified.title,
     String(job.contenido_escpos || ''),
-    cfg,
-    targetPrinter,
+    { ...cfg, anchoTicketMm: resolved.anchoTicketMm },
+    resolved.targetPrinter,
     {
       categoria: pdfCategoria,
       consecutivo: classified.consecutivo,
       prefix: classified.kind === 'PRECUENTA' ? 'PRECUENTA' : undefined,
-    }
+    },
+    resolved.targetLanHost ? { targetLanHost: resolved.targetLanHost } : undefined
   );
   return { ok: res.ok, error: res.error, classified };
 }

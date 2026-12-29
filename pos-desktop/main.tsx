@@ -447,7 +447,7 @@ function DesktopAuthGate() {
         lastKeepaliveAtRef.current = Date.now();
         const fecha = getColombiaDateStr();
         const res = await posFetch(
-          `/api/pos?fecha=${encodeURIComponent(fecha)}&caja=${encodeURIComponent(terminalBinding.cajaNombre)}&scope=live&device_id=${encodeURIComponent(terminalBinding.deviceId)}`,
+          `/api/pos?fecha=${encodeURIComponent(fecha)}&caja=${encodeURIComponent(terminalBinding.cajaNombre)}&scope=live&claim_print=1&device_id=${encodeURIComponent(terminalBinding.deviceId)}`,
           { timeoutMs: 5000, useEtagCache: true }
         );
         if (!res.ok || !active) return;

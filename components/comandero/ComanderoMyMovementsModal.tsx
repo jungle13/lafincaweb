@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Calendar, Download, FileText, Layers, List, Loader2, RefreshCw, X } from 'lucide-react';
+import { ArrowLeft, Calendar, Download, FileText, Layers, List, Loader2, RefreshCw, X } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { formatMoney } from '@/lib/formatters';
@@ -160,6 +160,7 @@ interface ComanderoMyMovementsModalProps {
   preferLocalOnly?: boolean;
   isOnline?: boolean;
   lanConnected?: boolean;
+  presentation?: 'modal' | 'fullscreen';
   onClose: () => void;
 }
 
@@ -174,6 +175,7 @@ export default function ComanderoMyMovementsModal({
   preferLocalOnly = false,
   isOnline,
   lanConnected = false,
+  presentation = 'modal',
   onClose,
 }: ComanderoMyMovementsModalProps) {
   const [fecha, setFecha] = useState(() => getColombiaDateStr());
@@ -377,15 +379,57 @@ export default function ComanderoMyMovementsModal({
     return { label: 'Sin cobrar', cls: 'bg-amber-500/15 border-amber-500/40 text-amber-600' };
   };
 
-  return (
+  const isFullscreen = presentation === 'fullscreen';
+
+  const contentCard = (
     <div
-      onClick={onClose}
-      className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-4"
+      onClick={isFullscreen ? undefined : (e) => e.stopPropagation()}
+      className={
+        isFullscreen
+          ? `w-full h-dvh-safe flex flex-col overflow-hidden safe-area-pb ${surfaceCls}`
+          : `w-full max-w-3xl border shadow-2xl flex flex-col max-h-[90dvh] overflow-hidden ${surfaceCls}`
+      }
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-3xl border shadow-2xl flex flex-col max-h-[90dvh] overflow-hidden ${surfaceCls}`}
-      >
+      {isFullscreen ? (
+        <header className={`px-3 py-2.5 border-b flex items-center justify-between gap-2 shrink-0 ${panelCls}`}>
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Volver a mesas"
+              className={`w-9 h-9 border flex items-center justify-center shrink-0 cursor-pointer ${
+                isDark ? 'border-[#2E2E38] hover:bg-[#23232D]' : 'border-zinc-300 hover:bg-zinc-100'
+              }`}
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="font-extrabold text-sm sm:text-base truncate">Mis Ventas</h1>
+                {connectionBadge && (
+                  <span className="px-1.5 py-0.5 border border-amber-500/40 bg-amber-500/15 text-amber-600 font-mono text-[9.5px] font-bold uppercase shrink-0">
+                    {connectionBadge}
+                  </span>
+                )}
+              </div>
+              <div className={`font-mono text-[10px] font-semibold truncate ${mutedCls}`}>
+                {waiterName}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void fetchMovements()}
+            disabled={loading}
+            aria-label="Refrescar mis ventas"
+            className={`w-9 h-9 border flex items-center justify-center shrink-0 cursor-pointer ${
+              isDark ? 'border-[#2E2E38] bg-[#1B1B22]' : 'border-zinc-300 bg-white hover:bg-zinc-50'
+            }`}
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+        </header>
+      ) : (
         <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 shrink-0 ${panelCls}`}>
           <div className="min-w-0">
             <div className={`font-mono text-[10px] font-bold uppercase tracking-[0.12em] ${mutedCls} flex items-center gap-2`}>
@@ -410,6 +454,7 @@ export default function ComanderoMyMovementsModal({
             <X className="w-4 h-4" />
           </button>
         </div>
+      )}
 
         <div className={`px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 ${isDark ? 'border-[#2E2E38]' : 'border-zinc-200'}`}>
           <div className="flex items-center gap-2">
@@ -520,7 +565,7 @@ export default function ComanderoMyMovementsModal({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
           {loading ? (
             <div className="py-12 flex items-center justify-center gap-2 text-xs text-zinc-500">
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -596,7 +641,19 @@ export default function ComanderoMyMovementsModal({
           <span className="text-amber-600">SIN COBRAR: {formatMoney(totalSinCobrar)}</span>
           <span className="text-emerald-600">COBRADO: {formatMoney(totalCobrado)}</span>
         </div>
-      </div>
+    </div>
+  );
+
+  if (isFullscreen) {
+    return contentCard;
+  }
+
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-[1px] flex items-center justify-center p-2 sm:p-4"
+    >
+      {contentCard}
     </div>
   );
 }

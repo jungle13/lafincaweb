@@ -743,6 +743,20 @@ export async function fetchComanderoStateSmart(
   };
 }
 
+export function normalizeComanderoActorFields(
+  payload: Record<string, unknown>
+): Record<string, unknown> {
+  const rawCajero = typeof payload.cajero_nombre === 'string' ? payload.cajero_nombre.trim() : '';
+  const rawMesero = typeof payload.mesero_nombre === 'string' ? payload.mesero_nombre.trim() : '';
+  const actor = rawCajero || rawMesero;
+  if (!actor) return payload;
+  return {
+    ...payload,
+    cajero_nombre: actor,
+    mesero_nombre: actor,
+  };
+}
+
 export async function sendComanderoOpSmart(
   cfg: ComanderoLanConfig,
   action: string,
@@ -764,6 +778,7 @@ export async function sendComanderoOpSmart(
     };
   }
 
+  const normalizedPayload = normalizeComanderoActorFields(payload);
   const bodyObj = {
     action,
     caja_nombre: cfg.boundCajaNombre || 'COMANDERO',
@@ -771,10 +786,10 @@ export async function sendComanderoOpSmart(
     device_id: cfg.deviceId || null,
     rol_terminal: 'COMANDERO',
     idempotency_key:
-      typeof payload.idempotency_key === 'string' && payload.idempotency_key
-        ? payload.idempotency_key
+      typeof normalizedPayload.idempotency_key === 'string' && normalizedPayload.idempotency_key
+        ? normalizedPayload.idempotency_key
         : `apk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    ...payload,
+    ...normalizedPayload,
   };
 
   let lanOpFailed = false;
