@@ -33,6 +33,20 @@ import { getContiguousTableAnalysis, getOrdenMesaNumeros } from '@/lib/posContig
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
+const LITE_BRIDGE_CACHE_TTL_MS = 2_500;
+const LITE_CATALOG_VERSION_TTL_MS = 30_000;
+
+interface LiteBridgeSnapshotCacheEntry {
+  expiresAt: number;
+  todayStr: string;
+  mesas: unknown[];
+  ordenesEnriquecidas: unknown[];
+  ordenesSig: Array<[unknown, unknown, unknown, unknown, number]>;
+  catalogVersion: string;
+}
+
+let liteBridgeSnapshotCache: LiteBridgeSnapshotCacheEntry | null = null;
+
 function getSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -154,22 +168,77 @@ export async function GET(req: NextRequest) {
         .eq('id', ctx.terminal.id);
     }
 
-    const [
-      { data: mesas, error: errM },
-      { data: ordenes, error: errO },
-      catalogVersion,
-    ] = await Promise.all([
-      supabase.from('pos_mesas').select('*').order('numero', { ascending: true }),
-      supabase
-        .from('pos_ordenes')
-        .select('*, items:pos_orden_items(*), pagos_detalle:pos_orden_pagos(*)')
-        .or(`fecha.eq.${todayStr},estado.in.(ABIERTA,PRECUENTA)`)
-        .order('created_at', { ascending: false }),
-      getPosCatalogVersionCached(supabase),
-    ]);
+    const nowMs = Date.now();
+    let mesas: unknown[] = [];
+    let ordenesEnriquecidas: unknown[] = [];
+    let ordenesSig: Array<[unknown, unknown, unknown, unknown, number]> | null = null;
+    let catalogVersion = '';
 
-    if (errM) throw errM;
-    if (errO) throw errO;
+    if (
+      lite &&
+      liteBridgeSnapshotCache &&
+      liteBridgeSnapshotCache.expiresAt > nowMs &&
+      liteBridgeSnapshotCache.todayStr === todayStr
+    ) {
+      mesas = liteBridgeSnapshotCache.mesas;
+      ordenesEnriquecidas = liteBridgeSnapshotCache.ordenesEnriquecidas;
+      ordenesSig = liteBridgeSnapshotCache.ordenesSig;
+      catalogVersion = liteBridgeSnapshotCache.catalogVersion;
+    } else {
+      const ordenesQuery = lite
+        ? supabase
+            .from('pos_ordenes')
+            .select('*, items:pos_orden_items(*)')
+            .in('estado', ['ABIERTA', 'PRECUENTA'])
+            .order('created_at', { ascending: false })
+        : supabase
+            .from('pos_ordenes')
+            .select('*, items:pos_orden_items(*), pagos_detalle:pos_orden_pagos(*)')
+            .or(`fecha.eq.${todayStr},estado.in.(ABIERTA,PRECUENTA)`)
+            .order('created_at', { ascending: false });
+
+      const [
+        { data: mesasData, error: errM },
+        { data: ordenesData, error: errO },
+        catVersion,
+      ] = await Promise.all([
+        supabase.from('pos_mesas').select('*').order('numero', { ascending: true }),
+        ordenesQuery,
+        lite
+          ? getPosCatalogVersionCached(supabase, null, LITE_CATALOG_VERSION_TTL_MS)
+          : getPosCatalogVersionCached(supabase),
+      ]);
+
+      if (errM) throw errM;
+      if (errO) throw errO;
+
+      mesas = mesasData || [];
+      ordenesEnriquecidas = (ordenesData || []).map((o: any) => ({
+        ...o,
+        items: Array.isArray(o.items)
+          ? o.items.sort((a: any, b: any) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+          : [],
+      }));
+      catalogVersion = catVersion;
+
+      if (lite) {
+        ordenesSig = ordenesEnriquecidas.map((o: any) => [
+          o.id,
+          o.estado,
+          o.updated_at || '',
+          o.gran_total || 0,
+          Array.isArray(o.items) ? o.items.length : 0,
+        ]);
+        liteBridgeSnapshotCache = {
+          expiresAt: nowMs + LITE_BRIDGE_CACHE_TTL_MS,
+          todayStr,
+          mesas,
+          ordenesEnriquecidas,
+          ordenesSig,
+          catalogVersion,
+        };
+      }
+    }
 
     let productos: unknown[] | undefined;
     let categorias: unknown[] | undefined;
@@ -320,16 +389,9 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const ordenesEnriquecidas = (ordenes || []).map((o: any) => ({
-      ...o,
-      items: Array.isArray(o.items)
-        ? o.items.sort((a: any, b: any) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
-        : [],
-    }));
-
     const payload = {
       success: true,
-      mesas: mesas || [],
+      mesas,
       ordenes: ordenesEnriquecidas,
       ...(productos !== undefined ? { productos } : {}),
       ...(categorias !== undefined ? { categorias } : {}),
@@ -346,20 +408,13 @@ export async function GET(req: NextRequest) {
     };
 
     if (lite) {
-      const ordenesSig = ordenesEnriquecidas.map((o: any) => [
-        o.id,
-        o.estado,
-        o.updated_at || '',
-        o.gran_total || 0,
-        Array.isArray(o.items) ? o.items.length : 0,
-      ]);
       const sigSource = JSON.stringify({
         catalogVersion,
         hasOpenShift: ctx.hasOpenShift,
         principalOnline: ctx.principalOnline,
         principalIp: ctx.principalRow?.ip_local || '',
-        mesas: mesas || [],
-        ordenesSig,
+        mesas,
+        ordenesSig: ordenesSig || [],
       });
       const etag = `"${createHash('sha1').update(sigSource).digest('hex').slice(0, 16)}"`;
       const ifNoneMatch = req.headers.get('if-none-match');

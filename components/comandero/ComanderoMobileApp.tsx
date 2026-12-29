@@ -2750,6 +2750,8 @@ export default function ComanderoMobileApp() {
           waiter={activeWaiter}
           mesas={state.mesas}
           ordenes={state.ordenes}
+          productos={state.productos}
+          categorias={state.categorias}
           hostLabel={hostLabel}
           boundCajaNombre={lanConfig.boundCajaNombre}
           transportMode={transportMode}

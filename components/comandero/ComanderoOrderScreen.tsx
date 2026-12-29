@@ -24,6 +24,7 @@ import {
 } from '@/lib/menuDelDiaClassifier';
 import {
   buildDynamicCategoryChips,
+  evaluateOrderKitchenComandaStatus,
   filterOrderKitchenItems,
   filterPosCatalogProducts,
 } from '@/lib/posSharedOrderCore';
@@ -665,6 +666,174 @@ export default function ComanderoOrderScreen({
     [itemsPendientes, productos, categorias]
   );
 
+  const pendingDirectItems = useMemo(() => {
+    const kitchenIds = new Set(pendingKitchenItems.map((it) => it.id));
+    return itemsPendientes.filter((it) => !kitchenIds.has(it.id));
+  }, [itemsPendientes, pendingKitchenItems]);
+
+  const groupedPendientesKitchen = useMemo(
+    () => sortAndGroupMenuDelDiaItems(pendingKitchenItems),
+    [pendingKitchenItems]
+  );
+
+  const groupedPendientesDirect = useMemo(
+    () => sortAndGroupMenuDelDiaItems(pendingDirectItems),
+    [pendingDirectItems]
+  );
+
+  const comandaStatus = useMemo(
+    () => evaluateOrderKitchenComandaStatus(orden.items || [], productos, categorias),
+    [orden.items, productos, categorias]
+  );
+
+  const renderEditablePendingItem = ({
+    item: it,
+    isMenuDia,
+    isGroupHeader,
+    menuSequence,
+  }: (typeof groupedPendientes)[number]) => {
+    const parsedGroup = deserializeGroupInstanceFromItem(it);
+    const isIncompleteGroup = parsedGroup?.meta.status === 'EN_CONSTRUCCION';
+    return (
+      <div key={it.id} className={`p-3.5 space-y-2 ${t.surface}`}>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {isMenuDia && isGroupHeader && menuSequence && (
+              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-blue-500">
+                Menú #{menuSequence}
+              </span>
+            )}
+            {parsedGroup && (
+              <span
+                className={`font-mono text-[9px] font-bold uppercase px-1.5 py-0.5 border ${
+                  isIncompleteGroup
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-500'
+                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500'
+                }`}
+              >
+                {isIncompleteGroup ? 'En construcción' : 'Completo'}
+              </span>
+            )}
+          </div>
+          {parsedGroup && !isForeignOrder && (
+            <button
+              type="button"
+              onClick={() => {
+                setComposerState((prev) => focusGroupInstanceFromTicket(prev, it, productos));
+                setShowOrderSheet(false);
+              }}
+              className="h-7 px-2 border border-blue-500/40 bg-blue-500/10 text-blue-500 font-mono text-[10px] font-bold uppercase cursor-pointer"
+            >
+              Editar grupo
+            </button>
+          )}
+        </div>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className={`font-bold text-sm ${t.text}`}>{it.nombre_producto}</div>
+            {parsedGroup && (() => {
+              const parentProd = catalogById.get(parsedGroup.meta.parent_producto_id);
+              const selectedIds = new Set(parsedGroup.selections.map((s) => s.grupo_id));
+              const pendingGroups = isIncompleteGroup && parentProd
+                ? getSortedGroups(parentProd).filter(
+                    (g) => (g.obligatorio || (g.min_selecciones ?? 0) > 0) && !selectedIds.has(g.id)
+                  )
+                : [];
+              if (parsedGroup.selections.length === 0 && pendingGroups.length === 0) return null;
+              return (
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {parsedGroup.selections.map((sel) => (
+                    <span
+                      key={`${sel.grupo_id}-${sel.opcion_id}`}
+                      className={`px-1.5 py-0.5 border ${t.border} ${t.panel} font-mono text-[10px] ${t.muted}`}
+                    >
+                      {sel.grupo_nombre}: {sel.opcion_nombre}
+                    </span>
+                  ))}
+                  {pendingGroups.map((pg) => (
+                    <span
+                      key={`${it.id}-pending-${pg.id}`}
+                      className="px-1.5 py-0.5 border border-amber-500/40 bg-amber-500/15 font-mono text-[10px] font-semibold text-amber-500"
+                    >
+                      {pg.nombre.toUpperCase()}: Pendiente...
+                    </span>
+                  ))}
+                </div>
+              );
+            })()}
+            {(() => {
+              const manualNote = parsedGroup
+                ? extractManualNoteFromComanda(it.notas_comanda)
+                : (it.notas_comanda ?? '').trim();
+              return manualNote ? (
+                <div className="mt-1 inline-block px-2 py-0.5 bg-amber-500/15 border border-amber-500/40 text-[11px] font-semibold text-amber-500">
+                  Cocina: {manualNote}
+                </div>
+              ) : null;
+            })()}
+          </div>
+          <span className="font-mono font-extrabold text-sm tabular-nums shrink-0">
+            {formatMoney(it.subtotal)}
+          </span>
+        </div>
+
+        {!isForeignOrder ? (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label={`Disminuir cantidad de ${it.nombre_producto}`}
+                onClick={() => onChangeQtyRef.current(it, -1)}
+                className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <span className="font-mono font-extrabold text-sm min-w-[24px] text-center">
+                {it.cantidad}
+              </span>
+              <button
+                type="button"
+                aria-label={`Aumentar cantidad de ${it.nombre_producto}`}
+                onClick={() => onChangeQtyRef.current(it, 1)}
+                className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setNoteTarget(it);
+                  setNoteDraft(
+                    parsedGroup
+                      ? extractManualNoteFromComanda(it.notas_comanda)
+                      : it.notas_comanda || ''
+                  );
+                }}
+                className="h-9 px-2.5 border border-amber-500/40 bg-amber-500/15 text-amber-500 text-xs font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Nota</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onRemoveItem(it)}
+                className={`w-9 h-9 border ${t.border} text-rose-500 flex items-center justify-center cursor-pointer`}
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className={`font-mono text-[10px] font-bold uppercase ${t.muted}`}>
+            Cant: {it.cantidad} · Solo lectura
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const handleTriggerSendComanda = () => {
     if (isForeignOrder) return;
     if (pendingKitchenItems.length === 0) {
@@ -1168,9 +1337,9 @@ export default function ComanderoOrderScreen({
 
         <button
           type="button"
-          disabled={busy || itemsActivos.length === 0 || isForeignOrder}
+          disabled={busy || itemsActivos.length === 0 || isForeignOrder || comandaStatus.kind === 'NONE'}
           onClick={() => {
-            if (isForeignOrder) return;
+            if (isForeignOrder || comandaStatus.kind === 'NONE') return;
             const now = Date.now();
             if (now - lastActionTapRef.current < 800) return;
             lastActionTapRef.current = now;
@@ -1182,9 +1351,11 @@ export default function ComanderoOrderScreen({
           <span>
             {isForeignOrder
               ? 'Solo Consulta'
-              : totalPendingUnits > 0
-                ? `Enviar Comanda (${totalPendingUnits})`
-                : 'Reenviar Comanda'}
+              : comandaStatus.hasPendingAlert
+                ? `Enviar Comanda (${comandaStatus.pendingCommandableUnits})`
+                : comandaStatus.kind === 'COMANDADO'
+                  ? 'Reenviar Comanda'
+                  : 'Sin comanda cocina'}
           </span>
         </button>
       </footer>
@@ -1223,153 +1394,19 @@ export default function ComanderoOrderScreen({
                 </div>
               ) : (
                 <>
-                  {itemsPendientes.length > 0 && (
+                  {pendingKitchenItems.length > 0 && (
                     <div className="bg-amber-500/15 px-4 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-amber-500">
-                      Por enviar a cocina ({itemsPendientes.length})
+                      Por comandar en cocina ({comandaStatus.pendingCommandableItems})
                     </div>
                   )}
-                  {groupedPendientes.map(({ item: it, isMenuDia, isGroupHeader, menuSequence }) => {
-                    const parsedGroup = deserializeGroupInstanceFromItem(it);
-                    const isIncompleteGroup = parsedGroup?.meta.status === 'EN_CONSTRUCCION';
-                    return (
-                    <div key={it.id} className={`p-3.5 space-y-2 ${t.surface}`}>
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {isMenuDia && isGroupHeader && menuSequence && (
-                            <span className="font-mono text-[10px] font-bold uppercase tracking-[0.08em] text-blue-500">
-                              Menú #{menuSequence}
-                            </span>
-                          )}
-                          {parsedGroup && (
-                            <span
-                              className={`font-mono text-[9px] font-bold uppercase px-1.5 py-0.5 border ${
-                                isIncompleteGroup
-                                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-500'
-                                  : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500'
-                              }`}
-                            >
-                              {isIncompleteGroup ? 'En construcción' : 'Completo'}
-                            </span>
-                          )}
-                        </div>
-                        {parsedGroup && !isForeignOrder && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setComposerState((prev) => focusGroupInstanceFromTicket(prev, it, productos));
-                              setShowOrderSheet(false);
-                            }}
-                            className="h-7 px-2 border border-blue-500/40 bg-blue-500/10 text-blue-500 font-mono text-[10px] font-bold uppercase cursor-pointer"
-                          >
-                            Editar grupo
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className={`font-bold text-sm ${t.text}`}>{it.nombre_producto}</div>
-                          {parsedGroup && (() => {
-                            const parentProd = catalogById.get(parsedGroup.meta.parent_producto_id);
-                            const selectedIds = new Set(parsedGroup.selections.map((s) => s.grupo_id));
-                            const pendingGroups = isIncompleteGroup && parentProd
-                              ? getSortedGroups(parentProd).filter(
-                                  (g) => (g.obligatorio || (g.min_selecciones ?? 0) > 0) && !selectedIds.has(g.id)
-                                )
-                              : [];
-                            if (parsedGroup.selections.length === 0 && pendingGroups.length === 0) return null;
-                            return (
-                              <div className="mt-1 flex flex-wrap gap-1">
-                                {parsedGroup.selections.map((sel) => (
-                                  <span
-                                    key={`${sel.grupo_id}-${sel.opcion_id}`}
-                                    className={`px-1.5 py-0.5 border ${t.border} ${t.panel} font-mono text-[10px] ${t.muted}`}
-                                  >
-                                    {sel.grupo_nombre}: {sel.opcion_nombre}
-                                  </span>
-                                ))}
-                                {pendingGroups.map((pg) => (
-                                  <span
-                                    key={`${it.id}-pending-${pg.id}`}
-                                    className="px-1.5 py-0.5 border border-amber-500/40 bg-amber-500/15 font-mono text-[10px] font-semibold text-amber-500"
-                                  >
-                                    {pg.nombre.toUpperCase()}: Pendiente...
-                                  </span>
-                                ))}
-                              </div>
-                            );
-                          })()}
-                          {(() => {
-                            const manualNote = parsedGroup
-                              ? extractManualNoteFromComanda(it.notas_comanda)
-                              : (it.notas_comanda ?? '').trim();
-                            return manualNote ? (
-                              <div className="mt-1 inline-block px-2 py-0.5 bg-amber-500/15 border border-amber-500/40 text-[11px] font-semibold text-amber-500">
-                                Cocina: {manualNote}
-                              </div>
-                            ) : null;
-                          })()}
-                        </div>
-                        <span className="font-mono font-extrabold text-sm tabular-nums shrink-0">
-                          {formatMoney(it.subtotal)}
-                        </span>
-                      </div>
+                  {groupedPendientesKitchen.map(renderEditablePendingItem)}
 
-                      {!isForeignOrder ? (
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              aria-label={`Disminuir cantidad de ${it.nombre_producto}`}
-                              onClick={() => onChangeQtyRef.current(it, -1)}
-                              className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
-                            >
-                              <Minus className="w-4 h-4" />
-                            </button>
-                            <span className="font-mono font-extrabold text-sm min-w-[24px] text-center">
-                              {it.cantidad}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={`Aumentar cantidad de ${it.nombre_producto}`}
-                              onClick={() => onChangeQtyRef.current(it, 1)}
-                              className={`w-9 h-9 border ${t.secondaryBtn} flex items-center justify-center cursor-pointer`}
-                            >
-                              <Plus className="w-4 h-4" />
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setNoteTarget(it);
-                                setNoteDraft(
-                                  parsedGroup
-                                    ? extractManualNoteFromComanda(it.notas_comanda)
-                                    : it.notas_comanda || ''
-                                );
-                              }}
-                              className="h-9 px-2.5 border border-amber-500/40 bg-amber-500/15 text-amber-500 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                              <span>Nota</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onRemoveItem(it)}
-                              className={`w-9 h-9 border ${t.border} text-rose-500 flex items-center justify-center cursor-pointer`}
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className={`font-mono text-[10px] font-bold uppercase ${t.muted}`}>
-                          Cant: {it.cantidad} · Solo lectura
-                        </div>
-                      )}
+                  {pendingDirectItems.length > 0 && (
+                    <div className={`${t.panel} px-4 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.1em] ${t.muted}`}>
+                      Entrega directa · Sin cocina ({pendingDirectItems.length})
                     </div>
-                    );
-                  })}
+                  )}
+                  {groupedPendientesDirect.map(renderEditablePendingItem)}
 
                   {itemsComandados.length > 0 && (
                     <div className={`${t.panel} px-4 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.1em] ${t.muted}`}>
@@ -1425,8 +1462,9 @@ export default function ComanderoOrderScreen({
               {!isForeignOrder && (
                 <button
                   type="button"
-                  disabled={busy || itemsActivos.length === 0}
+                  disabled={busy || itemsActivos.length === 0 || comandaStatus.kind === 'NONE'}
                   onClick={() => {
+                    if (comandaStatus.kind === 'NONE') return;
                     const now = Date.now();
                     if (now - lastActionTapRef.current < 800) return;
                     lastActionTapRef.current = now;
@@ -1436,7 +1474,13 @@ export default function ComanderoOrderScreen({
                   className="flex-1 h-11 bg-[#1D4ED8] text-white font-mono text-xs font-bold uppercase tracking-[0.08em] flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
                 >
                   <ChefHat className="w-4 h-4" />
-                  <span>{totalPendingUnits > 0 ? 'Enviar Comanda a Cocina' : 'Reenviar Comanda'}</span>
+                  <span>
+                    {comandaStatus.hasPendingAlert
+                      ? `Enviar Comanda (${comandaStatus.pendingCommandableUnits})`
+                      : comandaStatus.kind === 'COMANDADO'
+                        ? 'Reenviar Comanda'
+                        : 'Sin comanda cocina'}
+                  </span>
                 </button>
               )}
             </div>

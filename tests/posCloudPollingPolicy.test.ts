@@ -243,7 +243,8 @@ describe('WP-CLOUD-OPT-01/02 — posCloudPollingPolicy', () => {
     ).toBe(PRINCIPAL_KEEPALIVE_IDLE_MS);
   });
 
-  it('gobierna ComanderoMobileApp: pausa en Standby/hidden, 25s LAN, 12s/45s Cloud y backoff offline', () => {
+  it('gobierna ComanderoMobileApp: pausa en Standby/hidden, 25s LAN, 20s/45s Cloud y backoff offline', () => {
+    expect(COMANDERO_POLL_CLOUD_ACTIVE_MS).toBe(20_000);
     expect(
       resolveComanderoPollIntervalMs({
         transportMode: 'CLOUD_CONNECTED',

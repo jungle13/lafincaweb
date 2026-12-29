@@ -404,3 +404,149 @@ export function buildPrecuentaThermalTicket(
     ...(footer ? { footer } : {}),
   };
 }
+
+export type OrderKitchenComandaStatusKind =
+  | 'NONE'
+  | 'COMANDADO'
+  | 'PARCIAL'
+  | 'POR_COMANDAR';
+
+export interface OrderKitchenComandaStatusSummary {
+  kind: OrderKitchenComandaStatusKind;
+  /** Etiqueta canónica para tarjeta/alerta: "COMANDADO" | "PARCIAL (X pend.)" | "POR COMANDAR (X)" | null */
+  badgeLabel: string | null;
+  /** true únicamente cuando existen ítems comandables en estado PENDIENTE */
+  hasPendingAlert: boolean;
+  totalCommandableItems: number;
+  pendingCommandableItems: number;
+  sentCommandableItems: number;
+  pendingCommandableUnits: number;
+  sentCommandableUnits: number;
+}
+
+function formatPendingQty(qty: number): string {
+  const safe = Number(qty || 0);
+  if (!Number.isFinite(safe) || safe <= 0) return '0';
+  if (Math.abs(safe - Math.round(safe)) < 1e-6) return String(Math.round(safe));
+  return Number(safe.toFixed(2)).toString();
+}
+
+/**
+ * Clasifica el estado real de comanda de una orden evaluando únicamente los ítems
+ * activos con `requiere_comanda = true` (ignorando bebidas/desechables y anulados).
+ */
+export function evaluateOrderKitchenComandaStatus<
+  T extends Pick<
+    PosOrdenItem,
+    'producto_id' | 'categoria' | 'nombre_producto' | 'componentes_compuesto' | 'cantidad' | 'estado_comanda'
+  > & { comandado_at?: string | null },
+>(
+  items?: ReadonlyArray<T> | null,
+  productos?: ReadonlyArray<Pick<ProductoVenta, 'id' | 'requiere_comanda'> & { categoria?: string | null }>,
+  categorias?: ReadonlyArray<Pick<PosCategoria, 'nombre' | 'requiere_comanda'>>
+): OrderKitchenComandaStatusSummary {
+  const empty: OrderKitchenComandaStatusSummary = {
+    kind: 'NONE',
+    badgeLabel: null,
+    hasPendingAlert: false,
+    totalCommandableItems: 0,
+    pendingCommandableItems: 0,
+    sentCommandableItems: 0,
+    pendingCommandableUnits: 0,
+    sentCommandableUnits: 0,
+  };
+
+  if (!Array.isArray(items) || items.length === 0) return empty;
+
+  const prodCategoryById = new Map<string, string>();
+  if (Array.isArray(productos)) {
+    for (const p of productos) {
+      if (p?.id && p.categoria && String(p.categoria).trim()) {
+        prodCategoryById.set(p.id, String(p.categoria).trim());
+      }
+    }
+  }
+
+  const activeItems = items
+    .filter((it) => it && it.estado_comanda !== 'ANULADO')
+    .map((it) => {
+      if ((!it.categoria || !String(it.categoria).trim()) && it.producto_id) {
+        const resolvedCat = prodCategoryById.get(it.producto_id);
+        if (resolvedCat) {
+          return { ...it, categoria: resolvedCat };
+        }
+      }
+      return it;
+    });
+
+  if (activeItems.length === 0) return empty;
+
+  const commandableItems = filterOrderKitchenItems(activeItems, productos, categorias);
+  if (commandableItems.length === 0) return empty;
+
+  let pendingCommandableItems = 0;
+  let sentCommandableItems = 0;
+  let pendingCommandableUnits = 0;
+  let sentCommandableUnits = 0;
+
+  for (const it of commandableItems) {
+    const qty = Math.max(0, Number(it.cantidad || 0));
+    const isSent =
+      it.estado_comanda === 'COMANDADO' ||
+      it.estado_comanda === 'ENTREGADO' ||
+      Boolean(it.comandado_at);
+
+    if (isSent) {
+      sentCommandableItems += 1;
+      sentCommandableUnits += qty;
+    } else if (it.estado_comanda === 'PENDIENTE') {
+      pendingCommandableItems += 1;
+      pendingCommandableUnits += qty;
+    }
+  }
+
+  const totalCommandableItems = pendingCommandableItems + sentCommandableItems;
+  if (totalCommandableItems === 0) return empty;
+
+  const displayPendingQty =
+    pendingCommandableUnits > 0
+      ? formatPendingQty(pendingCommandableUnits)
+      : String(pendingCommandableItems);
+
+  if (sentCommandableItems > 0 && pendingCommandableItems === 0) {
+    return {
+      kind: 'COMANDADO',
+      badgeLabel: 'COMANDADO',
+      hasPendingAlert: false,
+      totalCommandableItems,
+      pendingCommandableItems,
+      sentCommandableItems,
+      pendingCommandableUnits,
+      sentCommandableUnits,
+    };
+  }
+
+  if (sentCommandableItems > 0 && pendingCommandableItems > 0) {
+    return {
+      kind: 'PARCIAL',
+      badgeLabel: `PARCIAL (${displayPendingQty} pend.)`,
+      hasPendingAlert: true,
+      totalCommandableItems,
+      pendingCommandableItems,
+      sentCommandableItems,
+      pendingCommandableUnits,
+      sentCommandableUnits,
+    };
+  }
+
+  return {
+    kind: 'POR_COMANDAR',
+    badgeLabel: `POR COMANDAR (${displayPendingQty})`,
+    hasPendingAlert: true,
+    totalCommandableItems,
+    pendingCommandableItems,
+    sentCommandableItems,
+    pendingCommandableUnits,
+    sentCommandableUnits,
+  };
+}
